@@ -29,21 +29,23 @@ X3 AI 營運作業系統的第一個垂直切片：用 Claude Code 上的多個�
 | Hooks 守衛與追蹤 | **完成並通過基本測試**（`.claude/hooks/`） |
 | 設定驗證腳本 | **完成**（`scripts/validate_config.py`） |
 | 服務程式：tracker、erp、gateway、evidence、派工、保證、營運總覽頁 | **未實作**，有完整規格（`docs/specs/`）；總覽頁另有畫面示意 |
-| Jira 專案 | **未建立**，有建置規格 |
+| Jira 專案 | 開發用的專案 XAIOS **已建立**（SDLC 框架 v3 使用）；產品執行期的 Jira 專案**另建**，不在 XAIOS（T14 決定站台與專案代號） |
 | 以真實代理執行 | **尚未進行** |
 
-也就是說：設計與設定已完成，程式要由你依規格實作。順序與驗收條件在 `backlog/BACKLOG.md`。
+也就是說：設計與設定已完成，程式要由你依規格實作。任務定義與驗收條件在 `backlog/BACKLOG.md`。
+
+> 這張表是 2026 年 11 月的快照。**任務進度以 Jira 專案 XAIOS 為準**，不再記在 `backlog/STATUS.md`。
 
 ## 3. 閱讀順序
 
-開始任何工作前，依序讀完（約四十分鐘）：
+開發這個儲存庫是透過 SDLC 框架 v3 進行的。**先做 v3 的 bootstrap**（`docs/00-handover.md` 與 `.claude/CLAUDE.md`；開發 session 用 `/sdlc-start`），再依序讀完以下產品文件（約四十分鐘）：
 
 1. `docs/00-overview.md`：全貌與六個設計決定
 2. `docs/01-glossary.md`：用詞
 3. `docs/04-control-tower.md`：控制鏈。這是系統的核心
 4. `docs/03-agents.md`，以及被指定的流程的規格：`docs/02-o2c-process.md`、`docs/13-p2p-process.md` 或 `docs/14-r2r-process.md`（其餘瀏覽即可）
 5. `docs/decisions.md`：每個決定的原因與放棄的方案
-6. `backlog/BACKLOG.md` 與 `backlog/STATUS.md`
+6. `backlog/BACKLOG.md`（任務定義），以及 `backlog/STATUS.md` 的「假設驗證結果」。任務狀態不在這兩個檔案，在 Jira
 
 做到某個任務時，再讀該任務列出的規格。其餘文件（05 至 11）在相關任務時閱讀。
 
@@ -51,19 +53,22 @@ X3 AI 營運作業系統的第一個垂直切片：用 Claude Code 上的多個�
 
 ```bash
 pip install -r requirements.txt
-python3 scripts/validate_config.py     # 應為 0 錯誤、1 個關於 Jira 欄位未填的警告
+python3 scripts/validate_config.py     # 應為 0 錯誤、2 個警告（Jira 欄位未填；R2R 的 period.lock 無補償，為刻意設計）
 ```
 
 ## 4. 工作規則
 
-### 每個任務的做法
+### 每個任務的做法（Story 流程）
 
-1. 讀 `backlog/STATUS.md`，找到下一個未完成的任務。一次做一個。
-2. 讀該任務列出的文件。
-3. 實作。先寫測試描述驗收條件，再寫程式。
-4. 執行該任務的全部驗收指令。**全部通過才算完成。**
-5. 更新 `backlog/STATUS.md`：完成了什麼、怎麼驗證的、發現了什麼、偏離規格之處及原因。
-6. 提交。提交訊息寫任務編號與一句說明。
+每個任務 T## 在 Jira 拆成數張 Story，標 label `T##`；每個任務另有一張「T## 驗收總掃」Story，負責執行該任務在 `backlog/BACKLOG.md` 的全部驗收指令並關閉任務。一次只做一張 Story。
+
+1. 認領 Story（`scripts/claim.py acquire`），讀該任務在 `backlog/BACKLOG.md` 列出的文件。
+2. 在分支 `story/XAIOS-<n>-<slug>` 上實作。先寫測試描述驗收條件，再寫程式。每個子步驟做完就推送。
+3. 執行驗收指令。**該任務的全部驗收指令都通過，任務才算完成**（由「驗收總掃」Story 確認）。
+4. 開 PR：說明寫任務編號與驗收結果（逐項列出執行的指令與結果）、偏離規格之處及原因、發現的問題或風險。
+5. 經 v3 的關卡與審查後合併。提交訊息格式 `<type>(XAIOS-<n>): <summary>`，任務編號放標題與 label。
+
+進度、發現與偏離都記在 Jira 留言與 PR 說明，不記在檔案裡。
 
 ### 不可違反的原則
 
@@ -106,7 +111,7 @@ R2R 另有五項（`docs/14-r2r-process.md` 第 5 節）：代理不輸入金額
 
 ## 5. 什麼時候必須停下來問人
 
-遇到以下情況，停止工作，在 `backlog/STATUS.md` 的「待決問題」寫下問題與你建議的選項，然後等待回覆。不要自行假設後繼續。
+遇到以下情況，停止該工單的工作，開一張 HUMAN-INPUT 工單（Task 加 label `human-input`），寫下問題、背景、你建議的選項、影響哪個任務，然後去處理其他不受影響的工單。不要自行假設後繼續。
 
 | 情況 | 為什麼 |
 |---|---|
@@ -121,7 +126,7 @@ R2R 另有五項（`docs/14-r2r-process.md` 第 5 節）：代理不輸入金額
 | `docs/decisions.md` 的「待需求方決定的事項」影響你正在做的任務 | 那些是預設值，不是決定 |
 | 同一個任務嘗試三種不同作法都無法通過驗收 | 可能是規格或設計的問題 |
 
-不需要問人的事：實作細節、內部函式的命名與拆分、測試的寫法、規格沒寫到但不影響介面與原則的小決定。自己決定，並在 `STATUS.md` 記一句。
+不需要問人的事：實作細節、內部函式的命名與拆分、測試的寫法、規格沒寫到但不影響介面與原則的小決定。自己決定，並在 PR 說明記一句。
 
 ## 6. 尚未驗證的假設
 
@@ -143,38 +148,42 @@ R2R 另有五項（`docs/14-r2r-process.md` 第 5 節）：代理不輸入金額
 | A12 | `CLAUDE.md` 會被子代理載入 | CLAUDE.md | 把共用規則移入預載的技能 |
 | A13 | Jira Cloud REST API v3 的議題實體屬性可用來存案件事實與版本 | Jira 對應表 | 改用自訂欄位 |
 | A14 | MCP Python SDK 的 FastMCP 介面與 stdio 傳輸的用法 | 服務規格 | 依當時文件調整 |
+| A15 | Claude Code 能在執行期設定中機械式排除 v3 的 `.claude/CLAUDE.md`（可能是 `claudeMdExcludes`，未查證） | CLAUDE.md、執行期設定 | 把 v3 的檔案搬到 `.claude/sdlc/`，並由根 `CLAUDE.md` 規定同步後的重啟檢查 |
+| A16 | 兩台開發機（Windows、Linux）上 `python3`、hook 指令與 MCP stdio 伺服器都能啟動（`.mcp.json` 的 `python3` 在 Windows 的 pyenv shim 下可能無法直接啟動） | `.mcp.json`、hooks | 改寫啟動指令 |
+| A17 | `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1` 的語意與 v3 的委派方式相容 | 執行期設定 | 調整深度設定或委派方式 |
+| A18 | 根目錄與 `.claude/` 兩份 `CLAUDE.md` 在建置模式都會載入 | CLAUDE.md | 把規則集中到單一檔案 |
+| A21 | G1 通過後用 Jira 轉換 `G1b Verified to` 能從 Awaiting Gate 轉到 Ready | `config/gates.yaml`、Jira | 改為兩步轉換或調整 Jira 流程（需需求方同意） |
+| A22 | Jira 有 G1、G2 駁回的轉換，且 `GATE REJECTED` 能退回正確階段 | Jira | 補轉換（需需求方同意） |
 
 驗證方式：查 `claude --help`、當時的官方文件，並以最小的實驗確認。**不要憑記憶認定這些行為**，Claude Code 更新很快。
 
-## 7. 給需求方：啟動下一個模型的提示
+## 7. 給需求方：啟動開發 session 的提示
 
-把儲存庫交給接手的模型時（在儲存庫目錄以 Claude Code 開啟），可使用以下提示：
+在儲存庫目錄以 Claude Code 開啟開發 session，機器身分由環境變數 `SDLC_MACHINE_ID`（`m1` 或 `m2`）決定。輸入：
 
 ```
-你接手了這個儲存庫。請先完整閱讀 HANDOFF.md，並依其中第 3 節的順序讀完指定文件，
-然後執行 python3 scripts/validate_config.py 確認環境。
+/sdlc-start
+```
 
-讀完後，先不要寫任何程式。請回報：
+這個指令會先同步 main、檢查身分，再進入 v3 的主循環。第一次或需要重新交接時，在它之後補上這段：
+
+```
+請先完整閱讀 HANDOFF.md 的第 1、4、6 節與 CONSTITUTION.md，然後再開始處理任何工單。
+先不要寫程式。請回報：
 1. 你對這個系統的理解（五句話以內）
 2. 九項不可違反的原則中，你認為實作時最容易不小心破壞的是哪兩項，為什麼
-3. backlog/STATUS.md 顯示的下一個任務，以及你打算怎麼做
-4. 任何你認為文件互相矛盾或不清楚的地方
+3. 任何你認為文件互相矛盾或不清楚的地方
 
-我確認後，你再開始該任務。之後每完成一個任務就更新 backlog/STATUS.md 並向我回報，
-遇到 HANDOFF.md 第 5 節列出的情況就停下來問我。
+我確認後，你再依 v3 的流程開始。遇到 HANDOFF.md 第 5 節列出的情況，開 HUMAN-INPUT 工單並停下該工單。
 ```
 
-之後每個工作階段的開頭：
-
-```
-請讀 HANDOFF.md 第 4、5 節與 backlog/STATUS.md，繼續下一個未完成的任務。
-```
+之後每個工作階段的開頭，直接輸入 `/sdlc-start`。
 
 ## 8. 範圍之外
 
 以下不在目前的任務內，除非需求方另行指示：
 
-- 以代理自動開發平台本身（需求方已明確排除；有開發需求時依 `docs/specs/_template.md` 寫規格另行處理）
+- 以代理自動開發平台本身：x3 產品不是自動開發平台（需求方已明確排除；有開發需求時依 `docs/specs/_template.md` 寫規格另行處理）。開發 x3 所用的 SDLC 框架 v3 是獨立的另一套工具，與產品隔離：產品不呼叫它，它也不呼叫產品的服務
 - O2C、P2P、R2R 以外的流程；以及在需求方指示前，三個流程中未被指定的那些
 - 真實 ERP、真實郵件、電子發票平台的串接
 - 有寫入能力的管理介面（唯讀的營運總覽頁在範圍內，見 T17）

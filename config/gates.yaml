@@ -39,9 +39,10 @@ defaults:
 gates:
   G1:
     name: requirements-approved
-    transition: "Refining -> Designing"   # architecture module enabled: G1 now
-                                           # leads into Designing, not directly to
-                                           # Ready — see G1b and modules/architecture
+    transition: "Refining -> Ready"       # eXtremeAIOS: architecture module and G1b are not used,
+                                           # so G1 leads directly to Ready. Approve it with the Jira
+                                           # transition "G1b Verified to" (never "G1 Verified to",
+                                           # which would move the ticket to Designing).
     mode: manual              # manual | auto
     criteria:                 # ALL must pass (checked in both modes; in manual
                               # mode they gate the report, human is final say)
@@ -69,6 +70,14 @@ gates:
         check: "Every item in review checklist has an explicit result"
       - id: coverage_met
         check: "Coverage >= profile.quality.coverage_threshold"
+      - id: principles_checked
+        check: |
+          The reviewer's checklist states, for each of the nine principles in
+          HANDOFF.md section 4 (plus the extra items of any process the change
+          touches), whether the change touches it and how it is upheld.
+          A change that weakens a control, an invariant or an assurance
+          expectation is rejected unless it cites a decision number in
+          docs/decisions.md.
       - id: e2e_declared_and_honored
         check: |
           Testing stage's e2e declaration (docs/02 §3.3) is present in
@@ -76,29 +85,6 @@ gates:
           non-skipped Playwright test under tests/e2e/ was added/changed
           in this PR's diff and is passing in CI. A skip-only placeholder
           does not satisfy this — reject and send back to Testing.
-
-  G1b:
-    name: design-approved
-    module: architecture
-    transition: "Designing -> Ready"
-    mode: manual              # start manual; see docs/06 §5 for the graduation path
-    criteria:
-      - id: design_doc_exists
-        check: "docs/design/<JIRA-KEY>.md exists, following templates/design-spec.md"
-      - id: interface_declared
-        check: "Interface/API contract section is non-empty (or explicitly 'N/A' with reason)"
-      - id: data_model_declared
-        check: "Data model section is non-empty (or explicitly 'no new data model')"
-      - id: no_open_design_questions
-        check: "Open design questions section is empty"
-      - id: ui_prototype_present
-        check: |
-          If the story adds or changes frontend UI, the design doc's
-          "UI 原型" section references a static, browser-openable
-          prototype file (e.g. docs/design/<JIRA-KEY>-prototype.html)
-          that exists in the PR/branch. If the story does not touch
-          frontend UI, this section explicitly states so with a reason
-          instead.
 
 # Module-provided gates are appended below by the module enablement
 # procedure (docs/05 §3). Example:

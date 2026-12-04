@@ -1,82 +1,88 @@
 # ============================================================
 # PROJECT PROFILE — the ONLY place project-specific facts live.
 # Agents read this before running any build/test/lint command. (docs/04)
-#
-# This is a filled EXAMPLE kept as a starting point (not a blank form) —
-# config/project-profile.template.yaml is the bare version. Values marked
-# TODO / <...> MUST be replaced; the other sections show HOW to write that
-# section (shape/format) for a Python/FastAPI + React stack — replace the
-# concrete values with your own stack's equivalents.
-# Your Jira site, GitHub account and people live HERE (and in
-# config/agents.yaml) and nowhere else in the framework.
+# Filled for eXtremeAIOS (X3 AI Operating System). Human-editable only.
+# Machines and agent Jira accounts live in config/agents.yaml.
 # ============================================================
 
 project:
-  name: "TODO"                         # TODO: your project name
-  jira_key: "TODO"                     # TODO: your Jira project key
-  repo: "TODO"                         # TODO: github.com/<org>/<repo>
+  name: "eXtremeAIOS"
+  jira_key: "XAIOS"
+  repo: "github.com/r90521209/eXtremeAIOS"
   default_branch: main
   description: >
-    TODO: 1-2 句話描述這個專案在做什麼、給誰用。
+    X3 AI Operating System: a controlled platform in which Claude Code agents run the
+    O2C, P2P and R2R business processes (action gateway, evidence chain, assurance).
+    First version: a demo for customers.
 
-jira:                                  # always reached via jira-skill >= 1.2 (never an MCP)
-  site: "https://<your-site>.atlassian.net"   # TODO must equal the site jira-skill is configured for
-  issue_types: {}                      # localized names, e.g. {Story: 故事, Task: 任務, BUG: 漏洞}
-  states: {}                           # localized states, e.g. {Done: 完成}
+jira:                                  # always reached via jira-skill >= 1.2.2 (never an MCP)
+  site: "https://r90521209.atlassian.net"
+  # Names as seen by a zh_TW account (2026-12-04). Built-in names are localized per viewing
+  # account; jira.py also accepts a transition id or a transition name (workflow-defined,
+  # not localized, e.g. "G1b Verified to"), which is the safer way. M0 verifies the names
+  # on each machine's account; if they differ, fix this mapping through a PR.
+  issue_types:
+    Epic: 大型工作
+    Story: 故事
+    Task: 任務
+    Sub-task: 子任務
+    BUG: 漏洞                          # HUMAN-INPUT is not a type here: use Task + label human-input
+  states:
+    In Progress: 進行中
+    Ready: 已準備就緒
+    Testing: 測試中
+    In Review: 審核中
+    Done: 完成
+    # Backlog, Refining, Designing, Awaiting Gate and Blocked keep their English names.
 
 github:
-  account: ""                          # TODO the GitHub login all machines push with; empty = not verified
+  account: "r90521209"
 
-supervisors: []                        # TODO Jira accountIds of the humans who may approve gates;
-                                       # agent accounts (config/agents.yaml) must NOT be listed
+supervisors:                           # Jira accountIds of the humans who may approve gates
+  - "70121:dde60912-07dc-4fd3-8ebe-d77f5423c2c4"   # Boris Lin
+  - "712020:453747c2-5c05-48a3-98a8-16ad7122ec57"  # Eric
+                                       # Agent accounts (config/agents.yaml) must NOT be listed here.
 
 stack:
-  language: "TODO"                     # TODO e.g. "python 3.12", "node 20"
-  frameworks: []                       # TODO e.g. [fastapi, react, vite]
-  database: "TODO"                     # TODO or "none"
+  language: "python 3.11+"
+  frameworks: [mcp, fastapi]
+  database: "sqlite (control.sqlite per tenant) + jsonl"
   notes: >
-    TODO: 架構補充（部署目標、前後端關係、任何後續 Story 該知道的既有
-    骨架決策），沒有就寫「無」。
+    Four MCP stdio servers (tracker, erp, gateway, evidence), a dispatcher and a read-only
+    ops console (native JS). Demo runs on one Windows laptop; development on Windows + Linux.
+    All design is in docs/specs/; Stories implement it.
 
-# Example shape (Python/FastAPI + React project) — replace commands
-# with your own stack's actual build/test/lint invocations.
+# BEFORE T01 exists there is no pytest, no ruff and no tests/unit yet, so every command is
+# the config validator. The T01 PR changes these to:
+#   test:     python3 -m pytest tests/unit -q
+#   lint:     ruff check .
+#   coverage: python3 -m pytest tests/unit --cov=services -q
 commands:
-  setup: "pip install -r requirements.txt"   # TODO the exact command; agents never improvise another
+  setup: "pip install -r requirements.txt"
   build: ""
-  test: "pytest -q"
-  lint: "ruff check ."
-  coverage: "pytest --cov=src --cov-report=term-missing -q"
-  frontend_setup: "cd frontend && npm install"
-  frontend_build: "cd frontend && npm run build"
-  frontend_test: "cd frontend && npm run test"
-  frontend_lint: "cd frontend && npm run lint"
+  test: "python3 scripts/validate_config.py"
+  lint: "python3 scripts/validate_config.py"
+  coverage: "python3 scripts/validate_config.py"
 
 quality:
-  coverage_threshold: 70               # TODO: tune per project
+  coverage_threshold: 0                # T01 merged -> 70
   lint_zero_tolerance: true
 
-# Example shape — adjust to your actual conventions.
 conventions:
-  code_style: "TODO e.g. PEP8 via ruff, or your linter's config file"
+  code_style: "PEP8 via ruff once T01 is merged"
   commit_format: "<type>(<JIRA-KEY>): <summary>"
   branch_format: "story/<JIRA-KEY>-<slug>"
-  test_layout: "TODO e.g. tests/ mirrors src/ structure; tests/e2e/ for e2e"
+  test_layout: "tests/unit, tests/integration; tests/test_*.py at the top are SDLC script tests; tests/sdlc_integration checks the SDLC/x3 integration"
   notes: >
-    TODO: e2e 測試工具與慣例（若有涉及畫面的 Story）。若專案有 UI，
-    建議比照這個範例的做法：CI 對 e2e 測試全程截圖（不只失敗時，例如
-    pytest-playwright `--screenshot=on`）並把結果當 CI artifact 上傳
-    （例如命名 `<project>-e2e-artifacts`），失敗時額外存錄影
-    （`--video=retain-on-failure`）——這樣任何一次 CI run 都留有畫面的
-    永久記錄，不用只靠文字結果推測畫面長什麼樣，之後除錯或驗收都能直接
-    調當時的截圖看，不用重跑。
+    Controls must not be weakened (HANDOFF.md section 4). Tests use temporary directories
+    and dynamic ports, never the shared var/ directory. Run scripts/validate_config.py after
+    changing config/, contracts/ or .claude/agents/.
 
-# Example shape — replace paths with your actual repo layout.
 structure:
-  src: "TODO"
-  frontend: "TODO or delete this line if no separate frontend"
-  tests: "TODO"
-  docs: "docs/ (framework docs, not product docs)"
+  src: "services/aios/"
+  tests: "tests/"
+  docs: "docs/ (product design and specs + SDLC framework docs; see the numbering note in CLAUDE.md)"
 
 deployment:
   environments: []
-  notes: "TODO：部署目標與現況（例如尚未啟用 deployment 模組、v1 手動部署）。"
+  notes: "Single-machine demo, no deployment module."

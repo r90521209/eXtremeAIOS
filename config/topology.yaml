@@ -8,7 +8,8 @@
 
 # --- claims (git branches claim/<KEY>) ---------------------------------------
 claim_stale_minutes: 60      # a claim whose last heartbeat is older is considered dead and may be taken over
-lead_stale_minutes: 15       # same for the lead lease (_lead); the lead heartbeats at least every 5 minutes
+lead_stale_minutes: 30       # same for the lead lease (_lead); the lead heartbeats at least every 5 minutes.
+                             # eXtremeAIOS: 30 (v3 default 15) so a long CI wait or a restart does not hand the lead to the other machine
 claim_settle_seconds: 3      # wait before the global-WIP recount after acquiring (see docs/09 §5)
 heartbeat_minutes: 10        # workers heartbeat after every sub-step and at least this often
 

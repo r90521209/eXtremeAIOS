@@ -1,10 +1,9 @@
-# Copy to project repo root as modules-enabled.yaml.
 # Orchestrator reads this at bootstrap to learn about extra stages/gates.
 # Modules are enabled/disabled ONLY by human decision (docs/05 §3).
+# eXtremeAIOS: no module is enabled. The architecture module (stage Designing, gate G1b)
+# is deliberately not used in this project; the framework files are unchanged.
 framework_version: 3.0.0
-enabled:
-  - name: architecture
-    version: 1.0.0
+enabled: []
 # enabled:
 #   - name: deployment
 #     version: 1.0.0

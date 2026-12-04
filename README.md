@@ -14,7 +14,7 @@
 
 ## 現況
 
-設計、設定、代理定義與守衛已完成；服務程式依 `backlog/BACKLOG.md` 實作中。詳見 `HANDOFF.md` 第 2 節與 `backlog/STATUS.md`。
+設計、設定、代理定義與守衛已完成；服務程式依 `backlog/BACKLOG.md` 實作中。詳見 `HANDOFF.md` 第 2 節；任務進度在 Jira 專案 XAIOS。
 
 ## 從哪裡開始
 

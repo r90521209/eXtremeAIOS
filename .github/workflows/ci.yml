@@ -1,10 +1,7 @@
-# TEMPLATE workflow — the framework is stack-agnostic, so every command below is a placeholder that must be
-# replaced by the exact commands in project-profile.yaml `commands` (setup / lint / test / coverage). Keep the
-# SHAPE: one required job that runs lint -> tests -> coverage gate, because G2 depends on its status check, plus an
-# artifact upload for anything that helps debugging later (e2e screenshots, coverage report).
-#
-# Cost note (v3, several machines): on a GitHub Free plan the Actions minutes belong to the repository owner and are
-# shared by every machine. More parallel sessions = more PR runs. See config/limits.yaml `ci_budget`.
+# CI for eXtremeAIOS (framework v3 template, filled in).
+# Linux only for now. The T01 PR adds pytest, ruff, the coverage gate and a Windows job.
+# Cost note (v3, several machines): on a GitHub Free plan the Actions minutes belong to the
+# repository owner and are shared by every machine. See config/limits.yaml `ci_budget`.
 name: CI
 
 on:
@@ -23,22 +20,15 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # TODO: toolchain setup for YOUR stack, e.g.
-      # - uses: actions/setup-python@v5
-      #   with: { python-version: "3.12" }
-      # - uses: actions/setup-node@v4
-      #   with: { node-version: "20" }
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
 
       - name: Install dependencies
-        run: echo "TODO replace with project-profile.yaml commands.setup (exact command; an install error must fail the job)"
+        run: pip install -r requirements.txt
 
-      - name: Lint
-        run: echo "TODO replace with commands.lint"
+      - name: Validate configuration
+        run: python3 scripts/validate_config.py
 
-      - name: Test + coverage gate
-        run: echo "TODO replace with commands.coverage, failing below quality.coverage_threshold"
-
-      # - name: Upload artifacts
-      #   if: always()
-      #   uses: actions/upload-artifact@v4
-      #   with: { name: test-artifacts, path: test-results/, retention-days: 14 }
+      - name: SDLC integration tests
+        run: python3 -I -m unittest discover -s tests/sdlc_integration

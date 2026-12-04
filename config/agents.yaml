@@ -1,0 +1,14 @@
+# ============================================================
+# agents.yaml — registry of the machines that run SDLC sessions (framework v3).
+# MULTI mode: scripts/identity_check.py runs at bootstrap and the session refuses to
+# start on any mismatch. Account ids are NOT secrets; tokens never go here.
+# These two Jira accounts must never appear in `supervisors` (project-profile.yaml).
+# The machine id of a running session comes from --machine or $SDLC_MACHINE_ID.
+# ============================================================
+agents:
+  - id: m1                              # Linux machine
+    jira_account_id: "712020:4aa39813-4b86-4595-a5aa-27b246a972c9"   # Jira account "AI team1"
+    claude_account: "m1 (Linux)"
+  - id: m2                              # Windows machine
+    jira_account_id: "712020:27f743ab-aafc-4d22-a288-c9d6e00e337a"   # Jira account "AI team2"
+    claude_account: "m2 (Windows)"

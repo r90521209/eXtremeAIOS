@@ -9,9 +9,25 @@ secrets/
 
 # Python
 __pycache__/
-*.pyc
+*.py[cod]
 .pytest_cache/
+.ruff_cache/
+htmlcov/
+.coverage
 .venv/
+venv/
+*.egg-info/
 
-# Claude Code local settings
+# Node / build output
+node_modules/
+dist/
+build/
+cdk.out/
+test-results/
+
+# Claude Code local state (per machine)
 .claude/settings.local.json
+.claude/worktrees/
+
+# Scratch
+.tmp/

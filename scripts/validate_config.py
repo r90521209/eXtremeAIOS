@@ -22,6 +22,9 @@ import yaml
 from jsonschema import Draft202012Validator
 
 ROOT = Path(__file__).resolve().parents[1]
+# Agents of the SDLC development framework (they build this repository; they are not runtime
+# agents). They are not in the roster, but they must not be able to reach the product.
+SDLC_AGENTS = {"architect", "developer", "reporter", "requirements-analyst", "reviewer", "tester"}
 errors: list[str] = []
 warnings: list[str] = []
 
@@ -73,6 +76,22 @@ def tool_list(fm: dict) -> list[str]:
         return [str(t).strip() for t in tools]
     # split on commas that are not inside parentheses
     return [t.strip() for t in re.split(r",\s*(?![^()]*\))", str(tools)) if t.strip()]
+
+
+def check_sdlc_agent(stem: str, fm: dict) -> None:
+    """An SDLC development agent: not a runtime agent, and no way into the product."""
+    where = f".claude/agents/{stem}.md"
+    tools = tool_list(fm)
+    if not tools or "*" in tools:
+        err(f"{where}: SDLC agent needs an explicit `tools` allowlist (never `*`, never inherit all tools)")
+    for t in tools:
+        if t.startswith("mcp__"):
+            err(f"{where}: SDLC agent must not have MCP tool '{t}'")
+        if t == "Agent" or t.startswith("Agent("):
+            err(f"{where}: SDLC agent must not have the Agent tool")
+    for key in ("mcpServers", "hooks"):
+        if key in fm:
+            err(f"{where}: SDLC agent must not define `{key}` in its frontmatter")
 
 
 def validate_platform():
@@ -178,6 +197,8 @@ def validate_roster(processes: dict, contracts: dict):
     by_id = {}
     for kind in ("orchestrators", "agents", "verifiers"):
         for a in roster.get(kind) or []:
+            if a["id"] in SDLC_AGENTS:
+                err(f"roster: '{a['id']}' is an SDLC development agent and must not be in the runtime roster")
             if a["id"] in by_id:
                 err(f"roster: duplicate agent id '{a['id']}'")
             by_id[a["id"]] = dict(a, kind=kind)
@@ -190,6 +211,9 @@ def validate_roster(processes: dict, contracts: dict):
         fm = frontmatter(path)
         if fm.get("name") != stem:
             err(f".claude/agents/{stem}.md: frontmatter name must equal the file name")
+        if stem in SDLC_AGENTS:
+            check_sdlc_agent(stem, fm)
+            continue
         if stem not in by_id:
             err(f".claude/agents/{stem}.md: agent is not in the roster")
             continue
