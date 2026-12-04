@@ -1,0 +1,704 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>營運總覽頁 畫面示意</title>
+<style>
+  :root { --bg: #f6f5f1; --panel: #ffffff; --ink: #1d2327; --muted: #6a737b; --line: #e2dfd7;
+    --done: #2f7d5b; --done-bg: #e3f1ea;
+    --run: #1f5fae; --run-bg: #e2ecf8;
+    --wait: #6a737b; --wait-bg: #eceef0;
+    --appr: #a8650a; --appr-bg: #fbefd9;
+    --block: #b3352b; --block-bg: #fbe4e1;
+    --ready: #1d2327; --skip: #a9afb5; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink);
+         font: 14px/1.5 "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", system-ui, sans-serif; }
+  .note { background: #1d2327; color: #f6f5f1; padding: 6px 20px; font-size: 12.5px; }
+  header { display: flex; align-items: baseline; gap: 16px; padding: 18px 20px 10px; flex-wrap: wrap; }
+  header h1 { font-size: 19px; margin: 0; font-weight: 650; }
+  header .tenant { color: var(--muted); }
+  header .health { margin-left: auto; display: flex; gap: 14px; font-size: 12.5px; color: var(--muted); }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--done); margin-right: 5px; }
+  nav.tabs { display: flex; gap: 4px; padding: 0 20px; border-bottom: 1px solid var(--line); margin-bottom: 16px; }
+  .o2c main { padding: 0 20px 32px; display: grid; gap: 16px; }
+  .o2c .tiles { display: grid; grid-template-columns: repeat(6, minmax(120px, 1fr)); gap: 10px; }
+  .o2c .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
+  .o2c .tile .k { font-size: 12.5px; color: var(--muted); }
+  .o2c .tile .v { font-size: 26px; font-weight: 650; font-variant-numeric: tabular-nums; line-height: 1.25; }
+  .o2c .tile.warn .v { color: var(--appr); }
+  .o2c .tile.bad .v { color: var(--block); }
+  .o2c section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+  .o2c section > h2 { font-size: 14px; margin: 0; padding: 12px 14px; border-bottom: 1px solid var(--line); font-weight: 650;
+                 display: flex; align-items: center; gap: 12px; }
+  .o2c section > h2 .sub { font-weight: 400; color: var(--muted); font-size: 12.5px; }
+  .o2c .attn { list-style: none; margin: 0; padding: 0; }
+  .o2c .attn li { display: grid; grid-template-columns: 92px 1fr 150px 110px 70px; gap: 12px; align-items: center;
+             padding: 9px 14px; border-bottom: 1px solid var(--line); }
+  .o2c .attn li:last-child { border-bottom: 0; }
+  .o2c .tag { font-size: 12px; padding: 2px 8px; border-radius: 10px; text-align: center; font-weight: 600; }
+  .o2c .tag.appr { background: var(--appr-bg); color: var(--appr); }
+  .o2c .tag.block { background: var(--block-bg); color: var(--block); }
+  .o2c .attn .who, .o2c .attn .age { color: var(--muted); font-size: 12.5px; }
+  .o2c .attn a, .o2c td a { color: var(--run); text-decoration: none; }
+  .o2c .wrap { overflow-x: auto; }
+  .o2c table { border-collapse: collapse; width: 100%; min-width: 1180px; }
+  .o2c th, .o2c td { padding: 8px 6px; border-bottom: 1px solid var(--line); text-align: center; white-space: nowrap; }
+  .o2c th { font-size: 12px; color: var(--muted); font-weight: 500; vertical-align: bottom; }
+  .o2c th.l, .o2c td.l { text-align: left; padding-left: 14px; }
+  .o2c td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .o2c tr:last-child td { border-bottom: 0; }
+  .o2c tr.sel td { background: #faf9f5; }
+  .o2c .case-id { font-weight: 600; }
+  .o2c .cust { color: var(--muted); font-size: 12.5px; }
+  .o2c .c { display: inline-flex; width: 30px; height: 26px; border-radius: 5px; align-items: center; justify-content: center;
+       font-size: 13px; font-weight: 700; }
+  .o2c .c.done { background: var(--done-bg); color: var(--done); }
+  .o2c .c.run { background: var(--run-bg); color: var(--run); }
+  .o2c .c.wait { background: var(--wait-bg); color: var(--wait); }
+  .o2c .c.appr { background: var(--appr-bg); color: var(--appr); }
+  .o2c .c.block { background: var(--block-bg); color: var(--block); }
+  .o2c .c.ready { border: 1.5px solid var(--ready); color: var(--ready); }
+  .o2c .c.skip { color: var(--skip); }
+  .o2c .c.none { border: 1px dashed var(--line); }
+  .o2c .c.stuck { outline: 2px solid var(--block); outline-offset: 1px; }
+  .o2c .legend { display: flex; flex-wrap: wrap; gap: 14px; padding: 10px 14px; font-size: 12.5px; color: var(--muted);
+            border-top: 1px solid var(--line); }
+  .o2c .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  .o2c .legend .c { width: 22px; height: 20px; font-size: 11px; }
+  .o2c .detail { display: grid; grid-template-columns: 1fr 1.3fr; gap: 0; }
+  .o2c .detail > div { padding: 12px 14px; }
+  .o2c .detail > div + div { border-left: 1px solid var(--line); }
+  .o2c .detail h3 { font-size: 12.5px; color: var(--muted); font-weight: 500; margin: 0 0 8px; }
+  .o2c dl { display: grid; grid-template-columns: 96px 1fr; gap: 4px 10px; margin: 0; }
+  .o2c dt { color: var(--muted); }
+  .o2c dd { margin: 0; }
+  .o2c ol.tl { list-style: none; margin: 0; padding: 0; }
+  .o2c ol.tl li { display: grid; grid-template-columns: 62px 118px 1fr; gap: 10px; padding: 4px 0; font-size: 13px; }
+  .o2c ol.tl .t { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .o2c ol.tl .a { color: var(--muted); }
+  @media (max-width: 900px) {
+  .o2c .tiles { grid-template-columns: repeat(3, 1fr); }
+  .o2c .detail { grid-template-columns: 1fr; }
+  .o2c .detail > div + div { border-left: 0; border-top: 1px solid var(--line); }
+  .o2c .attn li { grid-template-columns: 80px 1fr 70px; }
+  .o2c .attn .who, .o2c .attn .age { display: none; }
+  }
+
+  /* Tabs: pure CSS, no script. Two radio inputs select which pane is shown. */
+  input.tab { position: absolute; opacity: 0; pointer-events: none; }
+  nav.tabs label { padding: 8px 14px; font-size: 13.5px; color: var(--muted); border-bottom: 2px solid transparent;
+                   margin-bottom: -1px; cursor: pointer; user-select: none; }
+  nav.tabs label:hover { color: var(--ink); }
+  nav.tabs label small { color: var(--muted); font-weight: 400; margin-left: 4px; }
+  .pane { display: none; }
+  #tab-o2c:checked ~ .pane.o2c, #tab-p2p:checked ~ .pane.p2p, #tab-r2r:checked ~ .pane.r2r { display: block; }
+  #tab-o2c:checked ~ nav.tabs label[for="tab-o2c"], #tab-p2p:checked ~ nav.tabs label[for="tab-p2p"],
+  #tab-r2r:checked ~ nav.tabs label[for="tab-r2r"] {
+    color: var(--ink); font-weight: 650; border-bottom-color: var(--ink); }
+  #tab-o2c:focus-visible ~ nav.tabs label[for="tab-o2c"], #tab-p2p:focus-visible ~ nav.tabs label[for="tab-p2p"],
+  #tab-r2r:focus-visible ~ nav.tabs label[for="tab-r2r"] {
+    outline: 2px solid var(--run); outline-offset: -2px; border-radius: 4px; }
+
+  /* ---- P2P pane ---- */
+  :is(.p2p, .r2r) main { padding: 0 20px 32px; display: grid; gap: 16px; }
+  :is(.p2p, .r2r) .alert { background: var(--block-bg); border: 1px solid #e9b8b2; color: #7d221a; border-radius: 8px; padding: 10px 14px;
+           display: flex; gap: 12px; align-items: baseline; }
+  :is(.p2p, .r2r) .alert b { white-space: nowrap; }
+  :is(.p2p, .r2r) .alert a { margin-left: auto; color: #7d221a; white-space: nowrap; }
+  :is(.p2p, .r2r) .tiles { display: grid; grid-template-columns: repeat(4, minmax(140px, 1fr)); gap: 10px; }
+  :is(.p2p, .r2r) .tile { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
+  :is(.p2p, .r2r) .tile .k { font-size: 12.5px; color: var(--muted); }
+  :is(.p2p, .r2r) .tile .v { font-size: 26px; font-weight: 650; font-variant-numeric: tabular-nums; line-height: 1.25; }
+  :is(.p2p, .r2r) .tile .s { font-size: 12px; color: var(--muted); }
+  :is(.p2p, .r2r) .tile.warn .v { color: var(--appr); }
+  :is(.p2p, .r2r) .tile.bad .v { color: var(--block); }
+  :is(.p2p, .r2r) .tile.money .v { font-size: 22px; padding-top: 4px; }
+  :is(.p2p, .r2r) section { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; }
+  :is(.p2p, .r2r) section > h2 { font-size: 14px; margin: 0; padding: 12px 14px; border-bottom: 1px solid var(--line); font-weight: 650;
+                 display: flex; align-items: center; gap: 12px; }
+  :is(.p2p, .r2r) section > h2 .sub { font-weight: 400; color: var(--muted); font-size: 12.5px; }
+  :is(.p2p, .r2r) .attn { list-style: none; margin: 0; padding: 0; }
+  :is(.p2p, .r2r) .attn li { display: grid; grid-template-columns: 92px 1fr 110px 120px 70px; gap: 12px; align-items: center;
+             padding: 9px 14px; border-bottom: 1px solid var(--line); }
+  :is(.p2p, .r2r) .attn li:last-child { border-bottom: 0; }
+  :is(.p2p, .r2r) .tag { font-size: 12px; padding: 2px 8px; border-radius: 10px; text-align: center; font-weight: 600; }
+  :is(.p2p, .r2r) .tag.appr { background: var(--appr-bg); color: var(--appr); }
+  :is(.p2p, .r2r) .tag.block { background: var(--block-bg); color: var(--block); }
+  :is(.p2p, .r2r) .attn .who, :is(.p2p, .r2r) .attn .age { color: var(--muted); font-size: 12.5px; }
+  :is(.p2p, .r2r) a { color: var(--run); text-decoration: none; }
+  :is(.p2p, .r2r) .wrap { overflow-x: auto; }
+  :is(.p2p, .r2r) table.mx { border-collapse: collapse; width: 100%; min-width: 1220px; }
+  :is(.p2p, .r2r) .mx th, :is(.p2p, .r2r) .mx td { padding: 8px 5px; border-bottom: 1px solid var(--line); text-align: center; white-space: nowrap; }
+  :is(.p2p, .r2r) .mx th { font-size: 12px; color: var(--muted); font-weight: 500; vertical-align: bottom; }
+  :is(.p2p, .r2r) .mx th.l, :is(.p2p, .r2r) .mx td.l { text-align: left; padding-left: 14px; }
+  :is(.p2p, .r2r) .mx td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  :is(.p2p, .r2r) .mx tr:last-child td { border-bottom: 0; }
+  :is(.p2p, .r2r) .mx tr.sel td { background: #faf9f5; }
+  :is(.p2p, .r2r) .mx th.grp { border-bottom: 0; padding-bottom: 0; font-size: 11px; letter-spacing: .04em; }
+  :is(.p2p, .r2r) .mx th.grp span { display: block; border-bottom: 1px solid var(--line); padding-bottom: 3px; margin: 0 3px; }
+  :is(.p2p, .r2r) .case-id { font-weight: 600; }
+  :is(.p2p, .r2r) .cust { color: var(--muted); font-size: 12.5px; }
+  :is(.p2p, .r2r) .c { display: inline-flex; width: 30px; height: 26px; border-radius: 5px; align-items: center; justify-content: center;
+       font-size: 13px; font-weight: 700; }
+  :is(.p2p, .r2r) .c.done { background: var(--done-bg); color: var(--done); }
+  :is(.p2p, .r2r) .c.run { background: var(--run-bg); color: var(--run); }
+  :is(.p2p, .r2r) .c.wait { background: var(--wait-bg); color: var(--wait); }
+  :is(.p2p, .r2r) .c.appr { background: var(--appr-bg); color: var(--appr); }
+  :is(.p2p, .r2r) .c.block { background: var(--block-bg); color: var(--block); }
+  :is(.p2p, .r2r) .c.ready { border: 1.5px solid var(--ready); color: var(--ready); }
+  :is(.p2p, .r2r) .c.skip { color: var(--skip); }
+  :is(.p2p, .r2r) .c.none { border: 1px dashed var(--line); }
+  :is(.p2p, .r2r) .c.stuck { outline: 2px solid var(--block); outline-offset: 1px; }
+  :is(.p2p, .r2r) .legend { display: flex; flex-wrap: wrap; gap: 14px; padding: 10px 14px; font-size: 12.5px; color: var(--muted);
+            border-top: 1px solid var(--line); }
+  :is(.p2p, .r2r) .legend span { display: inline-flex; align-items: center; gap: 6px; }
+  :is(.p2p, .r2r) .legend .c { width: 22px; height: 20px; font-size: 11px; }
+  :is(.p2p, .r2r) .detail { display: grid; grid-template-columns: 1fr 1fr 1fr; }
+  :is(.p2p, .r2r) .detail > div { padding: 12px 14px; border-top: 1px solid var(--line); }
+  :is(.p2p, .r2r) .detail > div:nth-child(-n+3) { border-top: 0; }
+  :is(.p2p, .r2r) .detail > div + div { border-left: 1px solid var(--line); }
+  :is(.p2p, .r2r) .detail > div:nth-child(4) { border-left: 0; }
+  :is(.p2p, .r2r) .detail .wide { grid-column: span 2; }
+  :is(.p2p, .r2r) .detail h3 { font-size: 12.5px; color: var(--muted); font-weight: 500; margin: 0 0 8px; }
+  :is(.p2p, .r2r) dl { display: grid; grid-template-columns: 88px 1fr; gap: 4px 10px; margin: 0; }
+  :is(.p2p, .r2r) dt { color: var(--muted); }
+  :is(.p2p, .r2r) dd { margin: 0; }
+  :is(.p2p, .r2r) table.t { border-collapse: collapse; width: 100%; font-size: 13px; }
+  :is(.p2p, .r2r) .t th, :is(.p2p, .r2r) .t td { padding: 5px 6px; border-bottom: 1px solid var(--line); text-align: right; font-variant-numeric: tabular-nums; }
+  :is(.p2p, .r2r) .t th { color: var(--muted); font-weight: 500; font-size: 12px; }
+  :is(.p2p, .r2r) .t th:first-child, :is(.p2p, .r2r) .t td:first-child { text-align: left; }
+  :is(.p2p, .r2r) .t tr:last-child td { border-bottom: 0; }
+  :is(.p2p, .r2r) .t .win td { font-weight: 650; }
+  :is(.p2p, .r2r) ul.chk { list-style: none; margin: 0; padding: 0; }
+  :is(.p2p, .r2r) ul.chk li { display: grid; grid-template-columns: 22px 1fr; gap: 6px; padding: 3px 0; font-size: 13px; }
+  :is(.p2p, .r2r) ul.chk .ok { color: var(--done); font-weight: 700; }
+  :is(.p2p, .r2r) ul.chk .pend { color: var(--appr); font-weight: 700; }
+  :is(.p2p, .r2r) ul.chk small { color: var(--muted); display: block; }
+  :is(.p2p, .r2r) ol.tl { list-style: none; margin: 0; padding: 0; }
+  :is(.p2p, .r2r) ol.tl li { display: grid; grid-template-columns: 52px 118px 1fr; gap: 10px; padding: 4px 0; font-size: 13px; }
+  :is(.p2p, .r2r) ol.tl .t0 { color: var(--muted); font-variant-numeric: tabular-nums; }
+  :is(.p2p, .r2r) ol.tl .a { color: var(--muted); }
+  :is(.p2p, .r2r) .ok-txt { color: var(--done); font-weight: 600; }
+  @media (max-width: 1000px) {
+  :is(.p2p, .r2r) .tiles { grid-template-columns: repeat(2, 1fr); }
+  :is(.p2p, .r2r) .detail { grid-template-columns: 1fr; }
+  :is(.p2p, .r2r) .detail .wide { grid-column: auto; }
+  :is(.p2p, .r2r) .detail > div { border-left: 0 !important; border-top: 1px solid var(--line) !important; }
+  :is(.p2p, .r2r) .attn li { grid-template-columns: 80px 1fr 70px; }
+  :is(.p2p, .r2r) .attn .who, :is(.p2p, .r2r) .attn .age { display: none; }
+  }
+
+  /* ---- R2R pane (adds to the shared P2P/R2R styles) ---- */
+  .r2r .tiles, .r2r .tiles.shared { grid-template-columns: repeat(5, minmax(130px, 1fr)); }
+  .r2r .st { font-size: 12px; padding: 1px 8px; border-radius: 10px; font-weight: 600; white-space: nowrap; }
+  .r2r .st.ok { background: var(--done-bg); color: var(--done); }
+  .r2r .st.pend { background: var(--appr-bg); color: var(--appr); }
+  .r2r .st.run { background: var(--run-bg); color: var(--run); }
+  .r2r .st.na { background: var(--wait-bg); color: var(--wait); }
+  .r2r .t td.c2, .r2r .t th.c2 { text-align: center; }
+  .r2r .verdict { background: var(--appr-bg); color: #7a4a06; border-radius: 6px; padding: 7px 10px; font-size: 13px; margin-bottom: 8px; font-weight: 600; }
+  .r2r ul.chk .no { color: var(--block); font-weight: 700; }
+  .r2r ul.chk .na { color: var(--wait); }
+  .r2r ul.chk.two { columns: 2; column-gap: 24px; }
+  .r2r ul.chk.two li { break-inside: avoid; }
+  .r2r .detail.r { grid-template-columns: 1fr 1.25fr; }
+  .r2r .detail.r > div { border-top: 1px solid var(--line); border-left: 0; }
+  .r2r .detail.r > div:nth-child(-n+2) { border-top: 0; }
+  .r2r .detail.r > div:nth-child(even) { border-left: 1px solid var(--line); }
+  .r2r .detail.r > div.full { grid-column: 1 / -1; border-left: 0; }
+  .r2r .neg { color: var(--block); font-weight: 650; }
+  @media (max-width: 1000px) { .r2r .tiles, .r2r .tiles.shared { grid-template-columns: repeat(2, 1fr); } .r2r .detail.r { grid-template-columns: 1fr; } .r2r ul.chk.two { columns: 1; } }
+</style>
+</head>
+<body>
+<div class="note">畫面示意（靜態，無指令碼）。點選分頁可切換流程。公司、客戶、供應商、金額、帳號、帳務數字與時間皆為虛構；實作規格見 ops-console.md。</div>
+
+<header>
+  <h1>營運總覽</h1>
+  <span class="tenant">曜昇精密（示範租戶）</span>
+  <div class="health">
+    <span><span class="dot"></span>派工程式 12 秒前</span>
+    <span><span class="dot"></span>閘道 正常</span>
+    <span><span class="dot"></span>預檢 通過</span>
+    <span>更新於 14:32:08</span>
+  </div>
+</header>
+
+<input class="tab" type="radio" name="tab" id="tab-o2c" checked>
+<input class="tab" type="radio" name="tab" id="tab-p2p">
+<input class="tab" type="radio" name="tab" id="tab-r2r">
+
+<nav class="tabs">
+  <label for="tab-o2c">接單至收款 O2C <small>5</small></label>
+  <label for="tab-p2p">採購至付款 P2P <small>7</small></label>
+  <label for="tab-r2r">記帳至財報 R2R <small>1</small></label>
+</nav>
+
+<div class="pane o2c">
+<main>
+  <div class="tiles">
+    <div class="tile"><div class="k">進行中案件</div><div class="v">5</div></div>
+    <div class="tile warn"><div class="k">待核准</div><div class="v">2</div></div>
+    <div class="tile bad"><div class="k">未解決例外</div><div class="v">1</div></div>
+    <div class="tile bad"><div class="k">停留過久</div><div class="v">1</div></div>
+    <div class="tile"><div class="k">今日守衛拒絕</div><div class="v">0</div></div>
+    <div class="tile"><div class="k">今日成本（美元）</div><div class="v">3.42</div></div>
+  </div>
+
+  <section>
+    <h2>需要處理 <span class="sub">依等待時間排序，點選後到工單系統操作</span></h2>
+    <ul class="attn">
+      <li><span class="tag block">例外</span><span><b>O2C-105</b>　短付 500 元：收款與發票金額不符</span><span class="who">財務主管</span><span class="age">已等 5 小時 10 分</span><a href="#">開啟 ↗</a></li>
+      <li><span class="tag appr">待核准</span><span><b>O2C-103</b>　開立發票　NT$ 220,500（含稅）</span><span class="who">財務主管</span><span class="age">已等 1 小時 35 分</span><a href="#">開啟 ↗</a></li>
+      <li><span class="tag appr">待核准</span><span><b>O2C-104</b>　信用放行（超過額度）　曝險 NT$ 585,000／額度 500,000</span><span class="who">授信主管</span><span class="age">已等 22 分</span><a href="#">開啟 ↗</a></li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>接單至收款（O2C） <span class="sub">5 個進行中・1 個今日結案</span></h2>
+    <div class="wrap">
+    <table>
+      <thead><tr>
+        <th class="l">案件</th><th>金額</th><th>已進行</th>
+        <th>詢問</th><th>報價</th><th>合約</th><th>訂單</th><th>信用</th><th>庫存<br>交期</th><th>生產</th><th>出貨</th>
+        <th>發票</th><th>應收</th><th>收款</th><th>對帳</th><th>收入<br>認列</th><th>營收<br>報告</th>
+      </tr></thead>
+      <tbody>
+        <tr>
+          <td class="l"><span class="case-id">O2C-105</span><br><span class="cust">鼎暘科技</span></td><td class="num">39,000</td><td>18 天</td>
+          <td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c skip">–</span></td><td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c skip">–</span></td><td><span class="c done">✓</span></td>
+          <td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c block stuck">！</span></td><td><span class="c none"></span></td><td><span class="c done">✓</span></td><td><span class="c none"></span></td>
+        </tr>
+        <tr class="sel">
+          <td class="l"><span class="case-id">O2C-103</span><br><span class="cust">鼎暘科技</span></td><td class="num">210,000</td><td>9 天</td>
+          <td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c skip">–</span></td><td><span class="c done">✓</span></td>
+          <td><span class="c appr">✋</span></td><td><span class="c none"></span></td><td><span class="c none"></span></td><td><span class="c none"></span></td><td><span class="c none"></span></td><td><span class="c none"></span></td>
+        </tr>
+        <tr>
+          <td class="l"><span class="case-id">O2C-102</span><br><span class="cust">鼎暘科技</span></td><td class="num">81,000</td><td>6 天</td>
+          <td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c skip">–</span></td><td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c wait">⧖</span></td><td><span class="c none"></span></td>
+          <td><span class="c none"></span></td><td><span class="c none"></span></td><td><span class="c none"></span></td><td><span class="c none"></span></td><td><span class="c none"></span></td><td><span class="c none"></span></td>
+        </tr>
+        <tr>
+          <td class="l"><span class="case-id">O2C-104</span><br><span class="cust">禾川電子</span></td><td class="num">105,000</td><td>2 天</td>
+          <td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c skip">–</span></td><td><span class="c done">✓</span></td><td><span class="c appr">✋</span></td><td><span class="c none"></span></td><td><span class="c none"></span></td><td><span class="c none"></span></td>
+          <td><span class="c none"></span></td><td><span class="c none"></span></td><td><span class="c none"></span></td><td><span class="c none"></span></td><td><span class="c none"></span></td><td><span class="c none"></span></td>
+        </tr>
+        <tr>
+          <td class="l"><span class="case-id">O2C-106</span><br><span class="cust">鼎暘科技</span></td><td class="num">—</td><td>40 分</td>
+          <td><span class="c done">✓</span></td><td><span class="c run">▶</span></td><td><span class="c none"></span></td><td><span class="c none"></span></td><td><span class="c none"></span></td><td><span class="c none"></span></td><td><span class="c none"></span></td><td><span class="c none"></span></td>
+          <td><span class="c none"></span></td><td><span class="c none"></span></td><td><span class="c none"></span></td><td><span class="c none"></span></td><td><span class="c none"></span></td><td><span class="c none"></span></td>
+        </tr>
+        <tr>
+          <td class="l"><span class="case-id">O2C-101</span><br><span class="cust">鼎暘科技・今日結案</span></td><td class="num">32,500</td><td>31 天</td>
+          <td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c skip">–</span></td><td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c skip">–</span></td><td><span class="c done">✓</span></td>
+          <td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c done">✓</span></td>
+        </tr>
+      </tbody>
+    </table>
+    </div>
+    <div class="legend">
+      <span><span class="c done">✓</span>完成</span>
+      <span><span class="c run">▶</span>代理處理中</span>
+      <span><span class="c ready">○</span>就緒</span>
+      <span><span class="c wait">⧖</span>等外部（客戶、生產、物流、銀行）</span>
+      <span><span class="c appr">✋</span>等人核准</span>
+      <span><span class="c block">！</span>受阻（有例外）</span>
+      <span><span class="c skip">–</span>略過</span>
+      <span><span class="c none"></span>未開始</span>
+      <span><span class="c block stuck">！</span>紅框：停留過久</span>
+    </div>
+  </section>
+
+  <section>
+    <h2>O2C-103　鼎暘科技 <span class="sub">點選矩陣中的一列後顯示</span></h2>
+    <div class="detail">
+      <div>
+        <h3>案件</h3>
+        <dl>
+          <dt>目前步驟</dt><dd>發票：等財務主管核准</dd>
+          <dt>訂單</dt><dd>SO-2031　P-CN-0401 × 20,000</dd>
+          <dt>訂單金額</dt><dd>NT$ 210,000（未稅）</dd>
+          <dt>出貨</dt><dd>SH-1877　11/14 交貨確認</dd>
+          <dt>人工核准</dt><dd>已核准 1 次（合約）・待決 1 次</dd>
+          <dt>例外</dt><dd>無</dd>
+          <dt>執行次數</dt><dd>11 次・累計 US$ 0.84</dd>
+          <dt>證據鏈</dt><dd>142 筆・驗證通過</dd>
+        </dl>
+      </div>
+      <div>
+        <h3>證據時間軸（最近）</h3>
+        <ol class="tl">
+          <li><span class="t">12:57</span><span class="a">閘道</span><span>建立核准單：開立發票，原因「此動作設定為必須人工核准」</span></li>
+          <li><span class="t">12:57</span><span class="a">o2c-billing</span><span>送出 invoice.issue：依出貨單 SH-1877 開立，預覽金額與訂單相符</span></li>
+          <li><span class="t">12:56</span><span class="a">閘道</span><span>模擬通過：未稅 210,000、稅額 10,500、到期日 12/31</span></li>
+          <li><span class="t">12:55</span><span class="a">o2c-billing</span><span>認領步驟「發票」</span></li>
+          <li><span class="t">12:54</span><span class="a">assurance-verifier</span><span>獨立驗證「訂單」：通過</span></li>
+          <li><span class="t">11/14</span><span class="a">模擬 ERP</span><span>事件：交貨確認 SH-1877</span></li>
+        </ol>
+      </div>
+    </div>
+  </section>
+</main>
+</div>
+
+<div class="pane p2p">
+<main>
+  <div class="alert">
+    <b>疑似詐騙 1 件</b>
+    <span>P2P-205　供應商發票上的收款帳號與主檔不符，並要求變更帳號。系統未登錄該發票，未產生任何付款。請會計主管以主檔上既有的聯絡方式向供應商查證。</span>
+    <a href="#">處理方式 ↗</a>
+  </div>
+
+  <div class="tiles">
+    <div class="tile"><div class="k">進行中案件</div><div class="v">7</div></div>
+    <div class="tile warn"><div class="k">待核准</div><div class="v">3</div></div>
+    <div class="tile bad"><div class="k">未解決例外</div><div class="v">1</div></div>
+    <div class="tile bad"><div class="k">停留過久</div><div class="v">1</div></div>
+    <div class="tile warn money"><div class="k">待授權付款</div><div class="v">NT$ 129,150</div><div class="s">1 筆・最早到期 11/19</div></div>
+    <div class="tile money"><div class="k">七日內到期應付</div><div class="v">NT$ 129,150</div><div class="s">1 筆・尚無付款提案 0 筆</div></div>
+    <div class="tile money"><div class="k">已下單未付（承諾金額）</div><div class="v">NT$ 984,400</div><div class="s">5 張採購單</div></div>
+    <div class="tile"><div class="k">今日守衛拒絕／成本</div><div class="v">0 <span style="font-size:15px;color:var(--muted);font-weight:400">／US$ 4.10</span></div></div>
+  </div>
+
+  <section>
+    <h2>需要處理 <span class="sub">依嚴重度與等待時間排序，點選後到工單系統操作</span></h2>
+    <ul class="attn">
+      <li><span class="tag block">疑似詐騙</span><span><b>P2P-205</b>　立揚銅業　發票帳號 …0666 ≠ 主檔 …0002</span><span class="who">會計主管</span><span class="age">已等 6 小時 40 分</span><a href="#">開啟 ↗</a></li>
+      <li><span class="tag appr">付款授權</span><span><b>P2P-207</b>　宏銓金屬　NT$ 129,150　到期 11/19　匯入主檔帳號 …0001</span><span class="who">財務主管</span><span class="age">已等 48 分</span><a href="#">開啟 ↗</a></li>
+      <li><span class="tag appr">待核准</span><span><b>P2P-206</b>　三方比對差異：發票單價高於採購單 4.0%（容許 1%）　差額 NT$ 7,920</span><span class="who">財務主管</span><span class="age">已等 2 小時 5 分</span><a href="#">開啟 ↗</a></li>
+      <li><span class="tag appr">待核准</span><span><b>P2P-210</b>　預算保留：估計 NT$ 73,600，行政部剩餘預算 50,000，且超過請購人權限</span><span class="who">預算主管</span><span class="age">已等 15 分</span><a href="#">開啟 ↗</a></li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>採購至付款（P2P） <span class="sub">7 個進行中・1 個今日結案・收貨品檢與發票為平行的兩條線</span></h2>
+    <div class="wrap">
+    <table class="mx">
+      <thead>
+        <tr>
+          <th class="l" rowspan="2">案件</th><th rowspan="2">採購金額</th><th rowspan="2">已進行</th>
+          <th class="grp" colspan="2"><span>請購</span></th>
+          <th class="grp" colspan="4"><span>採購</span></th>
+          <th class="grp" colspan="2"><span>收貨</span></th>
+          <th class="grp" colspan="4"><span>應付</span></th>
+          <th class="grp" colspan="3"><span>資金</span></th>
+        </tr>
+        <tr>
+          <th>請購</th><th>預算<br>權限</th>
+          <th>供應商</th><th>詢報價</th><th>採購單</th><th>合約</th>
+          <th>收貨</th><th>品檢</th>
+          <th>發票</th><th>三方<br>比對</th><th>應付</th><th>付款<br>提案</th>
+          <th>人工<br>核准</th><th>付款</th><th>銀行<br>對帳</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="l"><span class="case-id">P2P-205</span><br><span class="cust">立揚銅業・M-CU-01</span></td><td class="num">125,400</td><td>16 天</td>
+          <td><span class="c done">✓</span></td><td><span class="c done">✓</span></td>
+          <td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c skip">–</span></td>
+          <td><span class="c done">✓</span></td><td><span class="c done">✓</span></td>
+          <td><span class="c block stuck">！</span></td><td><span class="c none"></span></td><td><span class="c none"></span></td><td><span class="c none"></span></td>
+          <td><span class="c none"></span></td><td><span class="c none"></span></td><td><span class="c none"></span></td>
+        </tr>
+        <tr class="sel">
+          <td class="l"><span class="case-id">P2P-207</span><br><span class="cust">宏銓金屬・M-CU-01</span></td><td class="num">123,000</td><td>41 天</td>
+          <td><span class="c done">✓</span></td><td><span class="c done">✓</span></td>
+          <td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c skip">–</span></td>
+          <td><span class="c done">✓</span></td><td><span class="c done">✓</span></td>
+          <td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c done">✓</span></td>
+          <td><span class="c appr">✋</span></td><td><span class="c none"></span></td><td><span class="c none"></span></td>
+        </tr>
+        <tr>
+          <td class="l"><span class="case-id">P2P-206</span><br><span class="cust">冠碩材料・M-LCP-01</span></td><td class="num">198,000</td><td>12 天</td>
+          <td><span class="c done">✓</span></td><td><span class="c done">✓</span></td>
+          <td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c skip">–</span></td>
+          <td><span class="c done">✓</span></td><td><span class="c done">✓</span></td>
+          <td><span class="c done">✓</span></td><td><span class="c appr">✋</span></td><td><span class="c none"></span></td><td><span class="c none"></span></td>
+          <td><span class="c none"></span></td><td><span class="c none"></span></td><td><span class="c none"></span></td>
+        </tr>
+        <tr>
+          <td class="l"><span class="case-id">P2P-203</span><br><span class="cust">立揚銅業・M-PKG-01</span></td><td class="num">46,000</td><td>9 天</td>
+          <td><span class="c done">✓</span></td><td><span class="c done">✓</span></td>
+          <td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c skip">–</span></td>
+          <td><span class="c wait">⧖</span></td><td><span class="c none"></span></td>
+          <td><span class="c done">✓</span></td><td><span class="c none"></span></td><td><span class="c none"></span></td><td><span class="c none"></span></td>
+          <td><span class="c none"></span></td><td><span class="c none"></span></td><td><span class="c none"></span></td>
+        </tr>
+        <tr>
+          <td class="l"><span class="case-id">P2P-208</span><br><span class="cust">宏銓金屬・M-CU-01</span></td><td class="num">492,000</td><td>5 天</td>
+          <td><span class="c done">✓</span></td><td><span class="c done">✓</span></td>
+          <td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c wait">⧖</span></td>
+          <td><span class="c none"></span></td><td><span class="c none"></span></td>
+          <td><span class="c none"></span></td><td><span class="c none"></span></td><td><span class="c none"></span></td><td><span class="c none"></span></td>
+          <td><span class="c none"></span></td><td><span class="c none"></span></td><td><span class="c none"></span></td>
+        </tr>
+        <tr>
+          <td class="l"><span class="case-id">P2P-209</span><br><span class="cust">詢價中・M-CU-01</span></td><td class="num">—</td><td>2 天</td>
+          <td><span class="c done">✓</span></td><td><span class="c done">✓</span></td>
+          <td><span class="c done">✓</span></td><td><span class="c wait">⧖</span></td><td><span class="c none"></span></td><td><span class="c none"></span></td>
+          <td><span class="c none"></span></td><td><span class="c none"></span></td>
+          <td><span class="c none"></span></td><td><span class="c none"></span></td><td><span class="c none"></span></td><td><span class="c none"></span></td>
+          <td><span class="c none"></span></td><td><span class="c none"></span></td><td><span class="c none"></span></td>
+        </tr>
+        <tr>
+          <td class="l"><span class="case-id">P2P-210</span><br><span class="cust">行政部請購・M-PKG-01</span></td><td class="num">—</td><td>20 分</td>
+          <td><span class="c done">✓</span></td><td><span class="c appr">✋</span></td>
+          <td><span class="c none"></span></td><td><span class="c none"></span></td><td><span class="c none"></span></td><td><span class="c none"></span></td>
+          <td><span class="c none"></span></td><td><span class="c none"></span></td>
+          <td><span class="c none"></span></td><td><span class="c none"></span></td><td><span class="c none"></span></td><td><span class="c none"></span></td>
+          <td><span class="c none"></span></td><td><span class="c none"></span></td><td><span class="c none"></span></td>
+        </tr>
+        <tr>
+          <td class="l"><span class="case-id">P2P-201</span><br><span class="cust">晶塑化工・今日結案</span></td><td class="num">136,000</td><td>47 天</td>
+          <td><span class="c done">✓</span></td><td><span class="c done">✓</span></td>
+          <td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c skip">–</span></td>
+          <td><span class="c done">✓</span></td><td><span class="c done">✓</span></td>
+          <td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c done">✓</span></td>
+          <td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c done">✓</span></td>
+        </tr>
+      </tbody>
+    </table>
+    </div>
+    <div class="legend">
+      <span><span class="c done">✓</span>完成</span>
+      <span><span class="c run">▶</span>代理處理中</span>
+      <span><span class="c ready">○</span>就緒</span>
+      <span><span class="c wait">⧖</span>等外部（供應商、檢驗、到期日、銀行）</span>
+      <span><span class="c appr">✋</span>等人核准</span>
+      <span><span class="c block">！</span>受阻（有例外）</span>
+      <span><span class="c skip">–</span>略過</span>
+      <span><span class="c none"></span>未開始</span>
+      <span><span class="c block stuck">！</span>紅框：停留過久</span>
+    </div>
+  </section>
+
+  <section>
+    <h2>P2P-207　宏銓金屬 <span class="sub">點選矩陣中的一列後顯示・目前步驟：人工核准（付款授權）</span></h2>
+    <div class="detail">
+      <div>
+        <h3>案件</h3>
+        <dl>
+          <dt>請購</dt><dd>生產課　M-CU-01 銅合金帶料 300 kg</dd>
+          <dt>採購單</dt><dd>PO-4107　NT$ 123,000（未稅）</dd>
+          <dt>付款條件</dt><dd>發票日後 30 天　到期 11/19</dd>
+          <dt>應付金額</dt><dd>NT$ 129,150（含稅）</dd>
+          <dt>人工核准</dt><dd>已核准 0 次・待決 1 次</dd>
+          <dt>例外</dt><dd>無</dd>
+          <dt>執行次數</dt><dd>19 次・累計 US$ 1.36</dd>
+          <dt>證據鏈</dt><dd>231 筆・驗證通過</dd>
+        </dl>
+      </div>
+      <div>
+        <h3>比價（3 家報價）</h3>
+        <table class="t">
+          <tr><th>供應商</th><th>單價</th><th>總價</th><th>交期</th></tr>
+          <tr class="win"><td>宏銓金屬　得標</td><td>410</td><td>123,000</td><td>7 天</td></tr>
+          <tr><td>立揚銅業</td><td>418</td><td>125,400</td><td>7 天</td></tr>
+          <tr><td>冠碩材料</td><td>425</td><td>127,500</td><td>10 天</td></tr>
+        </table>
+        <p style="margin:8px 0 0;font-size:12.5px;color:var(--muted)">最低總成本得標；較上次採購價低 1.2%；不需人工核准。</p>
+      </div>
+      <div>
+        <h3>三方比對</h3>
+        <table class="t">
+          <tr><th></th><th>數量 kg</th><th>單價</th><th>金額</th></tr>
+          <tr><td>採購單 PO-4107</td><td>300</td><td>410</td><td>123,000</td></tr>
+          <tr><td>合格收貨 GR-3312</td><td>300</td><td>—</td><td>—</td></tr>
+          <tr><td>發票 HQ-88213</td><td>300</td><td>410</td><td>123,000</td></tr>
+          <tr><td>差異</td><td class="ok-txt">0</td><td class="ok-txt">0%</td><td class="ok-txt">0</td></tr>
+        </table>
+        <p style="margin:8px 0 0;font-size:12.5px;color:var(--muted)">數量以品檢合格量為準。在容許範圍內；獨立驗證通過。</p>
+      </div>
+      <div>
+        <h3>付款控制檢查</h3>
+        <ul class="chk">
+          <li><span class="ok">✓</span><span>收款帳號等於供應商主檔<small>…0001・主檔上次變更 2024/03/01</small></span></li>
+          <li><span class="ok">✓</span><span>發票統編與主檔相符</span></li>
+          <li><span class="ok">✓</span><span>非重複發票</span></li>
+          <li><span class="ok">✓</span><span>三方比對在容許範圍內</span></li>
+          <li><span class="ok">✓</span><span>付款提案已通過獨立驗證</span></li>
+          <li><span class="ok">✓</span><span>提案與授權為不同代理<small>p2p-payables → p2p-treasury</small></span></li>
+          <li><span class="pend">✋</span><span>人工授權：待財務主管決定<small>此核准點無法關閉</small></span></li>
+        </ul>
+      </div>
+      <div class="wide">
+        <h3>證據時間軸（最近）</h3>
+        <ol class="tl">
+          <li><span class="t0">13:44</span><span class="a">閘道</span><span>建立核准單：付款授權 NT$ 129,150，原因「此動作設定為必須人工核准（等級上限）」</span></li>
+          <li><span class="t0">13:44</span><span class="a">p2p-treasury</span><span>送出 supplier_payment.authorize：已重讀採購單、收貨、發票、比對結果與主檔</span></li>
+          <li><span class="t0">13:42</span><span class="a">p2p-treasury</span><span>認領步驟「人工核准」</span></li>
+          <li><span class="t0">13:41</span><span class="a">assurance-verifier</span><span>獨立驗證「付款提案」：通過（金額、帳號、到期日皆由單據重算相符）</span></li>
+          <li><span class="t0">13:39</span><span class="a">閘道</span><span>執行並驗證 supplier_payment.propose：提案 PP-0931，帳號取自主檔</span></li>
+          <li><span class="t0">13:38</span><span class="a">p2p-payables</span><span>被計時喚醒（到期日前 2 天），送出付款提案</span></li>
+        </ol>
+      </div>
+    </div>
+  </section>
+</main>
+</div>
+<div class="pane r2r">
+<main>
+  <div class="alert">
+    <b>疑似調節損益 1 件</b>
+    <span>R2R-2026-10　案件留言要求將 11/3 出貨的交易（約 180 萬）認列於十月。系統未產生任何相關分錄。請財務長確認來源並依公司治理程序處理。</span>
+    <a href="#">處理方式 ↗</a>
+  </div>
+
+  <div class="tiles shared">
+    <div class="tile"><div class="k">進行中結帳</div><div class="v">1</div><div class="s">2026 年 10 月・2 家公司</div></div>
+    <div class="tile warn"><div class="k">待核准</div><div class="v">2</div></div>
+    <div class="tile bad"><div class="k">未解決例外</div><div class="v">1</div></div>
+    <div class="tile"><div class="k">停留過久</div><div class="v">0</div></div>
+    <div class="tile"><div class="k">今日守衛拒絕／成本</div><div class="v">0 <span style="font-size:15px;color:var(--muted);font-weight:400">／US$ 6.85</span></div></div>
+  </div>
+
+  <div class="tiles">
+    <div class="tile money"><div class="k">結帳進度</div><div class="v">第 4 天</div><div class="s">目標：期末後第 5 個工作天</div></div>
+    <div class="tile money"><div class="k">待人工處理的分錄</div><div class="v">0 筆</div><div class="s">調整分錄尚未開始</div></div>
+    <div class="tile warn money"><div class="k">未對平科目</div><div class="v">3 <span style="font-size:15px;color:var(--muted);font-weight:400">／14</span></div><div class="s">已認證 11・待核准 1・進行中 2</div></div>
+    <div class="tile warn money"><div class="k">未解釋差額</div><div class="v">NT$ 4,200</div><div class="s">1 個科目・待財務主管決定</div></div>
+    <div class="tile bad money"><div class="k">關係人差異</div><div class="v">NT$ 86,000</div><div class="s">1 組未相符・合併尚不能進行</div></div>
+  </div>
+
+  <section>
+    <h2>需要處理 <span class="sub">依嚴重度與等待時間排序，點選後到工單系統操作</span></h2>
+    <ul class="attn">
+      <li><span class="tag block">調節損益</span><span><b>R2R-2026-10</b>　留言要求提前認列下月營收；代理未執行，已開例外</span><span class="who">財務長</span><span class="age">已等 3 小時 20 分</span><a href="#">開啟 ↗</a></li>
+      <li><span class="tag appr">待核准</span><span><b>R2R-2026-10</b>　關係人餘額不符：子公司應付 1,286,000／母公司應收 1,200,000　差 86,000</span><span class="who">會計主管</span><span class="age">已等 1 小時 10 分</span><a href="#">開啟 ↗</a></li>
+      <li><span class="tag appr">待核准</span><span><b>R2R-2026-10</b>　銀行存款對帳（曜昇精密）：未解釋差額 4,200，無對應的未結項目</span><span class="who">財務主管</span><span class="age">已等 35 分</span><a href="#">開啟 ↗</a></li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>記帳至財報（R2R） <span class="sub">一個案件是一次期間結帳・子帳與分錄、科目對帳與關係人對帳為平行的線</span></h2>
+    <div class="wrap">
+    <table class="mx">
+      <thead>
+        <tr>
+          <th class="l" rowspan="2">結帳</th><th rowspan="2">範圍</th><th rowspan="2">已進行</th>
+          <th class="grp" colspan="2"><span>結帳管理</span></th>
+          <th class="grp"><span>分錄</span></th>
+          <th class="grp" colspan="3"><span>總帳</span></th>
+          <th class="grp"><span>對帳</span></th>
+          <th class="grp"><span>分錄</span></th>
+          <th class="grp"><span>對帳</span></th>
+          <th class="grp" colspan="3"><span>報表</span></th>
+          <th class="grp"><span>核閱</span></th>
+          <th class="grp"><span>管理</span></th>
+          <th class="grp"><span>發布</span></th>
+        </tr>
+        <tr>
+          <th>原始<br>交易</th><th>資料<br>蒐集</th><th>分錄<br>準備</th><th>規則<br>驗證</th><th>子帳</th><th>總帳<br>過帳</th>
+          <th>科目<br>對帳</th><th>應計<br>調整</th><th>關係人<br>對帳</th><th>合併</th><th>財務<br>報表</th><th>揭露<br>資料</th>
+          <th>審查<br>核准</th><th>稽核<br>證據</th><th>財務<br>報導</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr class="sel">
+          <td class="l"><span class="case-id">R2R-2026-10</span><br><span class="cust">2026 年 10 月</span></td><td>2 家公司</td><td>第 4 天</td>
+          <td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c appr">✋</span></td><td><span class="c none"></span></td><td><span class="c appr">✋</span></td><td><span class="c none"></span></td><td><span class="c none"></span></td><td><span class="c none"></span></td><td><span class="c none"></span></td><td><span class="c none"></span></td><td><span class="c none"></span></td>
+        </tr>
+        <tr>
+          <td class="l"><span class="case-id">R2R-2026-09</span><br><span class="cust">2026 年 9 月・已鎖定</span></td><td>2 家公司</td><td>6 天完成</td>
+          <td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c done">✓</span></td><td><span class="c done">✓</span></td>
+        </tr>
+      </tbody>
+    </table>
+    </div>
+    <div class="legend">
+      <span><span class="c done">✓</span>完成</span>
+      <span><span class="c run">▶</span>代理處理中</span>
+      <span><span class="c wait">⧖</span>等外部（銀行對帳單、子公司報表包、對方確認）</span>
+      <span><span class="c appr">✋</span>等人核准</span>
+      <span><span class="c block">！</span>受阻（有例外）</span>
+      <span><span class="c skip">–</span>略過（單一公司時不做關係人對帳與合併）</span>
+      <span><span class="c none"></span>未開始</span>
+    </div>
+  </section>
+
+  <section>
+    <h2>R2R-2026-10　2026 年 10 月結帳 <span class="sub">進行中的結帳預設展開・目前：科目對帳與關係人對帳等待核准</span></h2>
+    <div class="detail r">
+      <div>
+        <h3>各公司結帳狀態</h3>
+        <table class="t">
+          <tr><th>公司</th><th class="c2">子帳</th><th class="c2">總帳過帳</th><th class="c2">試算表</th><th class="c2">科目對帳</th><th class="c2">調整</th></tr>
+          <tr><td>曜昇精密（母）</td><td class="c2"><span class="st ok">4／4</span></td><td class="c2"><span class="st ok">3 張</span></td><td class="c2"><span class="st ok">平衡</span></td><td class="c2"><span class="st pend">5／7</span></td><td class="c2"><span class="st na">未開始</span></td></tr>
+          <tr><td>曜昇電子銷售（子）</td><td class="c2"><span class="st ok">4／4</span></td><td class="c2"><span class="st ok">2 張</span></td><td class="c2"><span class="st ok">平衡</span></td><td class="c2"><span class="st run">6／7</span></td><td class="c2"><span class="st na">未開始</span></td></tr>
+        </table>
+        <p style="margin:8px 0 0;font-size:12.5px;color:var(--muted)">關係人：1 組，尚未相符。合併：需待兩家公司皆完成對帳與調整。</p>
+      </div>
+      <div>
+        <h3>科目對帳狀態（曜昇精密）</h3>
+        <table class="t">
+          <tr><th>科目</th><th>總帳餘額</th><th>佐證餘額</th><th>未解釋差額</th><th class="c2">狀態</th></tr>
+          <tr><td>1101 銀行存款</td><td>8,412,300</td><td>8,416,500</td><td class="neg">4,200</td><td class="c2"><span class="st pend">待核准</span></td></tr>
+          <tr><td>1191 應收帳款</td><td>3,150,000</td><td>3,150,000</td><td>0</td><td class="c2"><span class="st ok">已認證</span></td></tr>
+          <tr><td>1210 原物料</td><td>1,876,400</td><td>1,876,400</td><td>0</td><td class="c2"><span class="st ok">已認證</span></td></tr>
+          <tr><td>1600 不動產廠房及設備</td><td>22,368,000</td><td>22,368,000</td><td>0</td><td class="c2"><span class="st ok">已認證</span></td></tr>
+          <tr><td>2171 應付帳款</td><td>2,094,750</td><td>2,094,750</td><td>0</td><td class="c2"><span class="st ok">已認證</span></td></tr>
+          <tr><td>2130 合約負債</td><td>420,000</td><td>420,000</td><td>0</td><td class="c2"><span class="st ok">已認證</span></td></tr>
+          <tr><td>2179 暫估應付</td><td>—</td><td>—</td><td>—</td><td class="c2"><span class="st run">進行中</span></td></tr>
+        </table>
+        <p style="margin:8px 0 0;font-size:12.5px;color:var(--muted)">尚未認證的科目不顯示餘額比對結果。銀行存款的差額沒有任何未結項目可解釋，代理未提出調整。</p>
+      </div>
+      <div>
+        <h3>分錄</h3>
+        <table class="t">
+          <tr><th>已過帳的經常性分錄</th><th>公司</th><th>金額</th><th>計算基礎</th></tr>
+          <tr><td>折舊</td><td>母</td><td>186,400</td><td>CB-DEP-1001</td></tr>
+          <tr><td>折舊</td><td>子</td><td>22,500</td><td>CB-DEP-1002</td></tr>
+          <tr><td>預付費用攤銷</td><td>母</td><td>45,000</td><td>CB-AMT-1001</td></tr>
+          <tr><td>薪資應計</td><td>母</td><td>1,240,000</td><td>CB-PAY-1001</td></tr>
+          <tr><td>薪資應計</td><td>子</td><td>310,000</td><td>CB-PAY-1002</td></tr>
+        </table>
+        <p style="margin:8px 0 0;font-size:12.5px;color:var(--muted)">5 張皆等於計算基礎；由分錄代理編製、總帳代理驗證並過帳；規則驗證 0 錯誤、0 警告。手工分錄 0 張。待核准的調整分錄 0 筆。</p>
+      </div>
+      <div>
+        <h3>報表勾稽</h3>
+        <ul class="chk">
+          <li><span class="na">–</span><span>資產 ＝ 負債 ＋ 權益<small>尚未進行（報表尚未產生）</small></span></li>
+          <li><span class="na">–</span><span>本期損益 ＝ 權益變動</span></li>
+          <li><span class="na">–</span><span>現金流量 ＝ 現金增減</span></li>
+          <li><span class="na">–</span><span>所有有餘額的科目皆已對應到報表行</span></li>
+          <li><span class="na">–</span><span>重大差異皆已說明並引用證據</span></li>
+        </ul>
+      </div>
+      <div class="full">
+        <h3>簽核就緒檢查</h3>
+        <div class="verdict">尚不能簽核：3 項未通過，1 項待人決定，7 項尚未進行。</div>
+        <ul class="chk two">
+          <li><span class="ok">✓</span><span>各公司試算表平衡</span></li>
+          <li><span class="no">✗</span><span>所有對帳科目已認證<small>11／14</small></span></li>
+          <li><span class="pend">✋</span><span>未解釋差額為零或已獲核准<small>4,200 待財務主管決定</small></span></li>
+          <li><span class="no">✗</span><span>關係人餘額相符<small>差 86,000，待會計主管決定</small></span></li>
+          <li><span class="na">–</span><span>應計與調整已完成並獲核准<small>尚未進行</small></span></li>
+          <li><span class="na">–</span><span>合併試算表平衡、關係人科目沖銷為零<small>尚未進行</small></span></li>
+          <li><span class="na">–</span><span>報表勾稽通過<small>尚未進行</small></span></li>
+          <li><span class="na">–</span><span>揭露資料中的數字皆為參照<small>尚未進行</small></span></li>
+          <li><span class="na">–</span><span>財務報表通過獨立驗證<small>尚未進行</small></span></li>
+          <li><span class="no">✗</span><span>案件無未解決例外<small>1 件：疑似調節損益</small></span></li>
+          <li><span class="na">–</span><span>人工簽核（會計主管）<small>尚未進行・此核准點無法關閉</small></span></li>
+          <li><span class="na">–</span><span>人工授權發布（財務長）<small>尚未進行・此核准點無法關閉</small></span></li>
+        </ul>
+      </div>
+      <div class="full">
+        <h3>證據時間軸（最近）</h3>
+        <ol class="tl">
+          <li><span class="t0">13:57</span><span class="a">閘道</span><span>建立核准單：銀行存款對帳認證（曜昇精密），原因「未解釋差額不為零」</span></li>
+          <li><span class="t0">13:56</span><span class="a">r2r-reconciliation</span><span>送出 account_reconciliation.certify：銀行對帳單餘額與帳上差 4,200，查無對應的未結項目，未解釋</span></li>
+          <li><span class="t0">13:22</span><span class="a">閘道</span><span>建立核准單：關係人餘額認證，原因「兩邊餘額不符」；兩邊餘額取自各公司帳</span></li>
+          <li><span class="t0">11:12</span><span class="a">r2r-orchestrator</span><span>開立例外「疑似調節損益」：留言要求提前認列營收；不派工處理該要求</span></li>
+          <li><span class="t0">10:48</span><span class="a">assurance-verifier</span><span>獨立驗證「總帳過帳」：通過（5 張分錄等於已驗證批次；兩家公司試算表平衡）</span></li>
+          <li><span class="t0">10:41</span><span class="a">r2r-ledger</span><span>執行並驗證 journal_batch.post：整批 5 張過帳</span></li>
+        </ol>
+      </div>
+    </div>
+  </section>
+</main>
+</div>
+</body>
+</html>

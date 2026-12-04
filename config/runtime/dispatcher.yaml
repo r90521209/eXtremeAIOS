@@ -1,0 +1,114 @@
+# Dispatcher configuration. The dispatcher is the small always-on process that turns
+# "something changed" into "start one orchestrator run for that case".
+# Spec: docs/specs/dispatcher.md
+schema_version: 1
+
+poll:
+  tracker_interval_seconds: 30
+  erp_events_interval_seconds: 30
+  timer_interval_seconds: 60
+
+# A case is woken when ANY of these holds (evaluated from tracker + ERP events only):
+wake_rules:
+  - id: new_case
+    when: case is open and has no step items
+  - id: step_ready
+    when: a step is ready
+  - id: lease_expired
+    when: a step is in_progress and its lease has expired
+  - id: approval_decided
+    when: a step is awaiting_approval and its approval item is approved or rejected
+  - id: event_arrived
+    when: a step is waiting and an unconsumed ERP event matches its wake_on
+  - id: timer_due
+    when: a step is waiting and wake_at <= now
+  - id: exception_resolved
+    when: a step is blocked and its exception item is resolved
+
+# Which main agent runs a case of which process. Add a process = add a line.
+orchestrators:
+  o2c: o2c-orchestrator
+  p2p: p2p-orchestrator
+  r2r: r2r-orchestrator
+
+# Cases created by the dispatcher on a schedule (via the tracker service, as service:dispatcher).
+# Used by processes whose trigger is the calendar rather than an inbound request.
+# Idempotent: the idempotency key is <process_id>:<period>:<entities>.
+case_schedules:
+  - id: r2r_monthly_close
+    process_id: r2r
+    enabled: false                       # enable when R2R is the selected slice
+    when: first_day_after_period_end     # of the tenant close calendar (business-rules.yaml close.calendar)
+    initial_facts:
+      close.period: "{ended_period}"
+      close.entities: "{all_entities}"
+      close.is_group: "{entity_count_gt_1}"
+      close.requested_by: "service:dispatcher"
+
+concurrency:
+  one_run_per_case: true             # enforced with a lock file var/<tenant>/locks/<case_id>.lock
+  max_parallel_cases: 3
+  lock_stale_after_minutes: 45
+
+launch:
+  command: claude
+  args:
+    - "-p"
+    - "{prompt}"
+    - "--agent"
+    - "{orchestrator}"                  # looked up in `orchestrators` by the case's process_id
+    - "--model"
+    - "sonnet"
+    - "--output-format"
+    - "json"
+    - "--json-schema"
+    - "{run_result_schema_json}"        # dispatcher inlines config/runtime/run-result.schema.json
+    - "--settings"
+    - "config/runtime/settings.runtime.json"
+    - "--permission-mode"
+    - "dontAsk"
+    - "--permission-prompts"
+    - "none"
+    - "--max-turns"
+    - "80"
+    - "--max-budget-usd"
+    - "5"
+  env:
+    AIOS_MODE: runtime
+    AIOS_TENANT: "{tenant_id}"
+    AIOS_CASE_ID: "{case_id}"
+    AIOS_RUN_ID: "{run_id}"
+    CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH: "1"
+  prompt_template: |
+    case_id: {case_id}
+    run_id: {run_id}
+    wake_reason: {wake_reason}
+  wall_clock_timeout_minutes: 30
+
+# Preflight is run once at dispatcher start and after every Claude Code upgrade.
+# A failed preflight stops the dispatcher: an agent run without its controls must never start.
+preflight:
+  pinned_claude_code_version: null      # set by backlog task T03 after verification
+  checks:
+    - all four AIOS MCP servers report status connected in system/init
+    - PreToolUse guard denies a canary Bash call in runtime mode
+    - PreToolUse guard denies a canary gateway call with a mismatched actor
+    - PostToolUse trace writes a spool line for a canary erp read
+    - orchestrator session cannot spawn an agent outside its allowlist
+    - scripts/validate_config.py exits 0
+
+failure_handling:
+  run_error_retries: 1
+  after_retries: open exception (type other) on the case via tracker service and notify ops_duty
+  budget_or_turn_limit_hit: treat as run error; never mark anything done
+
+metrics:                                 # appended to var/<tenant>/runs/runs.jsonl per run
+  - run_id
+  - case_id
+  - wake_reason
+  - outcome
+  - duration_seconds
+  - total_cost_usd
+  - num_turns
+  - steps_touched
+  - guard_denials

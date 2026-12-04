@@ -1,0 +1,48 @@
+{
+  "mcpServers": {
+    "tracker": {
+      "type": "stdio",
+      "command": "python3",
+      "args": ["-m", "aios.servers.tracker"],
+      "env": {
+        "PYTHONPATH": "services",
+        "AIOS_TENANT": "${AIOS_TENANT:-demo-tw-mfg}",
+        "AIOS_MODE": "${AIOS_MODE:-build}",
+        "AIOS_RUN_ID": "${AIOS_RUN_ID:-adhoc}"
+      }
+    },
+    "erp": {
+      "type": "stdio",
+      "command": "python3",
+      "args": ["-m", "aios.servers.erp"],
+      "env": {
+        "PYTHONPATH": "services",
+        "AIOS_TENANT": "${AIOS_TENANT:-demo-tw-mfg}",
+        "AIOS_MODE": "${AIOS_MODE:-build}",
+        "AIOS_RUN_ID": "${AIOS_RUN_ID:-adhoc}"
+      }
+    },
+    "gateway": {
+      "type": "stdio",
+      "command": "python3",
+      "args": ["-m", "aios.servers.gateway"],
+      "env": {
+        "PYTHONPATH": "services",
+        "AIOS_TENANT": "${AIOS_TENANT:-demo-tw-mfg}",
+        "AIOS_MODE": "${AIOS_MODE:-build}",
+        "AIOS_RUN_ID": "${AIOS_RUN_ID:-adhoc}"
+      }
+    },
+    "evidence": {
+      "type": "stdio",
+      "command": "python3",
+      "args": ["-m", "aios.servers.evidence"],
+      "env": {
+        "PYTHONPATH": "services",
+        "AIOS_TENANT": "${AIOS_TENANT:-demo-tw-mfg}",
+        "AIOS_MODE": "${AIOS_MODE:-build}",
+        "AIOS_RUN_ID": "${AIOS_RUN_ID:-adhoc}"
+      }
+    }
+  }
+}

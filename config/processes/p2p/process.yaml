@@ -1,0 +1,257 @@
+# Procure-to-Pay process definition. Tenant-independent.
+#
+# Same rules as every process: steps form a dependency graph; the orchestrator opens step
+# work items from this file only; thresholds come from tenant business rules via value_from.
+#
+# P2P-specific design points (docs/13-p2p-process.md):
+#   - "Human approval" (step 13) is a step whose action `supplier_payment.authorize` carries an
+#     autonomy cap, so its approval gate can never be switched off.
+#   - The agent that proposes a payment is never the agent that authorizes or executes it.
+#   - Supplier bank details come only from the ERP vendor master. Agents never change them.
+schema_version: 1
+process_id: p2p
+name: Procure to Pay
+version: 0.1.0
+
+case:
+  key_prefix: P2P
+  trigger:
+    item_type: case
+    process_id: p2p
+  initial_facts_required: [requisition.raw_text, requisition.requester_id, requisition.channel]
+  close_when:
+    all_steps: [done, skipped]
+  facts_schema: config/processes/p2p/facts.schema.yaml
+
+events:
+  - {id: supplier.quote_received, source: erp}
+  - {id: supplier.po_confirmed, source: erp}
+  - {id: supplier.contract_signed, source: erp}
+  - {id: supplier.goods_delivered, source: erp}
+  - {id: quality.inspection_completed, source: erp}
+  - {id: supplier.invoice_received, source: erp}
+  - {id: bank.payment_confirmed, source: erp}
+  - {id: bank.payment_failed, source: erp}
+  - {id: approval.decided, source: tracker}
+  - {id: timer.due, source: timer}
+
+steps:
+  - id: requisition
+    seq: 1
+    name: Purchase requisition
+    role: requisition
+    depends_on: []
+    actions: [purchase_requisition.create]
+    verification: gateway
+    produces_facts: [requisition.id, requisition.items, requisition.needed_by, requisition.cost_center, requisition.estimated_amount_twd]
+    exit_criteria:
+      - Requested items mapped to ERP material ids with quantities and a needed-by date
+      - Requester and cost center identified in ERP
+      - Purchase requisition exists in ERP
+
+  - id: budget_check
+    seq: 2
+    name: Budget and authority
+    role: requisition
+    depends_on: [requisition]
+    actions: [budget.commit]
+    verification: gateway
+    produces_facts: [budget.commitment_id, budget.remaining_twd, budget.within_budget, budget.within_requester_limit]
+    exit_criteria:
+      - Budget commitment recorded against the cost center for the estimated amount
+      - Over-budget or over-authority requests were approved by the budget owner or stopped
+    on_outcome:
+      rejected: {case: on_hold, open_exception: budget_exceeded}
+
+  - id: supplier_selection
+    seq: 3
+    name: Supplier selection
+    role: sourcing
+    depends_on: [budget_check]
+    actions: [sourcing.shortlist]
+    verification: gateway
+    produces_facts: [sourcing.event_id, sourcing.candidate_supplier_ids, sourcing.single_source]
+    exit_criteria:
+      - Candidate suppliers are approved and active for the requested materials
+      - Number of candidates meets tenant policy, or a single-source justification was approved
+
+  - id: rfq
+    seq: 4
+    name: Request for quotation and quote evaluation
+    role: sourcing
+    depends_on: [supplier_selection]
+    actions: [rfq.issue, rfq.award, supplier_message.send]
+    waits_for: {events: [supplier.quote_received, timer.due], timeout_days: 14, on_timeout: exception}
+    verification: gateway
+    produces_facts: [rfq.id, rfq.quotes_received, rfq.awarded_quote_id, rfq.awarded_supplier_id, rfq.awarded_amount_twd]
+    exit_criteria:
+      - RFQ sent to every shortlisted supplier
+      - Quotes received by the deadline compared on total cost, delivery date and terms
+      - One quote awarded in ERP; rejected suppliers notified
+
+  - id: purchase_order
+    seq: 5
+    name: Purchase order
+    role: sourcing
+    depends_on: [rfq]
+    actions: [purchase_order.issue, supplier_message.send]
+    waits_for: {events: [supplier.po_confirmed], timeout_days: 7, on_timeout: exception}
+    verification: independent
+    produces_facts: [po.id, po.supplier_id, po.amount_twd, po.payment_terms, po.promised_date]
+    exit_criteria:
+      - Purchase order issued in ERP and equal to the awarded quote (items, prices, terms)
+      - Budget commitment covers the order amount
+      - Supplier confirmed the order
+
+  - id: contract
+    seq: 6
+    name: Purchase contract
+    role: sourcing
+    depends_on: [purchase_order]
+    actions: [purchase_contract.finalize, supplier_message.send]
+    skip_when:
+      all:
+        - {fact: case.po.amount_twd, op: lte, value_from: rules.procurement.contract_skip_when_amount_twd_lte}
+    waits_for: {events: [supplier.contract_signed], timeout_days: 14, on_timeout: exception}
+    verification: gateway
+    produces_facts: [contract.id, contract.signed_at]
+    exit_criteria:
+      - Contract terms equal the purchase order
+      - Signed contract recorded in ERP
+
+  - id: goods_receipt
+    seq: 7
+    name: Goods receipt
+    role: receiving
+    depends_on: [contract]
+    actions: [goods_receipt.post]
+    waits_for: {events: [supplier.goods_delivered], timeout_days: 60, on_timeout: exception}
+    verification: gateway
+    produces_facts: [receipt.id, receipt.received_qty, receipt.short_qty, receipt.received_at]
+    exit_criteria:
+      - Goods receipt posted for the quantity on the delivery note, not exceeding the open order quantity
+      - Short or over delivery raised as exception
+
+  - id: quality_inspection
+    seq: 8
+    name: Quality inspection
+    role: receiving
+    depends_on: [goods_receipt]
+    actions: [quality.record_result]
+    waits_for: {events: [quality.inspection_completed], timeout_days: 10, on_timeout: exception}
+    verification: gateway
+    produces_facts: [quality.result, quality.accepted_qty, quality.rejected_qty]
+    exit_criteria:
+      - Inspection result from the inspection report recorded in ERP
+      - Rejected quantity blocked from stock and raised as exception
+    on_outcome:
+      rejected: {case: on_hold, open_exception: quality_rejected}
+
+  - id: invoice_matching
+    seq: 9
+    name: Supplier invoice intake and validation
+    role: payables
+    depends_on: [contract]
+    actions: [supplier_invoice.register]
+    waits_for: {events: [supplier.invoice_received], timeout_days: 90, on_timeout: exception}
+    verification: gateway
+    produces_facts: [invoice.id, invoice.supplier_invoice_no, invoice.amount_twd, invoice.tax_twd, invoice.bank_account_matches_master]
+    exit_criteria:
+      - Supplier invoice registered in ERP, blocked for payment
+      - Supplier, tax id and bank details on the invoice equal the ERP vendor master
+      - Invoice is not a duplicate
+
+  - id: three_way_match
+    seq: 10
+    name: Three-way match
+    role: payables
+    depends_on: [quality_inspection, invoice_matching]
+    actions: [supplier_invoice.match]
+    verification: independent
+    produces_facts: [match.status, match.qty_variance, match.price_variance_pct, match.amount_variance_twd]
+    exit_criteria:
+      - Invoice compared with purchase order (price) and accepted goods receipt (quantity)
+      - Variances within tolerance, or approved by a human
+      - Invoice released from match block
+
+  - id: accounts_payable
+    seq: 11
+    name: Accounts payable
+    role: payables
+    depends_on: [three_way_match]
+    actions: [ap.post]
+    verification: gateway
+    produces_facts: [ap.item_id, ap.open_twd, ap.due_date]
+    exit_criteria:
+      - Liability posted; AP open item equals the matched invoice total
+      - Due date derived from the purchase order payment terms
+
+  - id: payment_proposal
+    seq: 12
+    name: Payment proposal
+    role: payables
+    depends_on: [accounts_payable]
+    actions: [supplier_payment.propose]
+    waits_for: {events: [timer.due], timeout_days: 120, on_timeout: exception}
+    verification: independent
+    produces_facts: [payment.proposal_id, payment.proposed_twd, payment.pay_date]
+    exit_criteria:
+      - Proposal created for the open AP item on its due date, to the bank account in the vendor master
+      - No payment block on supplier or invoice
+
+  - id: payment_approval
+    seq: 13
+    name: Human approval of payment
+    role: treasury
+    depends_on: [payment_proposal]
+    actions: [supplier_payment.authorize]
+    verification: gateway
+    produces_facts: [payment.authorized_by_role, payment.authorized_at]
+    exit_criteria:
+      - Payment proposal authorized by a human holding the approver role, who is not the proposer
+    on_outcome:
+      rejected: {case: on_hold, open_exception: approval_rejected}
+
+  - id: payment_execution
+    seq: 14
+    name: Payment execution
+    role: treasury
+    depends_on: [payment_approval]
+    actions: [supplier_payment.execute, supplier_message.send]
+    waits_for: {events: [bank.payment_confirmed, bank.payment_failed], timeout_days: 5, on_timeout: exception}
+    verification: gateway
+    produces_facts: [payment.bank_payment_id, payment.paid_twd, payment.confirmed_at]
+    exit_criteria:
+      - Payment instruction sent for exactly the authorized amount to the authorized bank account
+      - Bank confirmation received; AP item cleared
+
+  - id: bank_reconciliation
+    seq: 15
+    name: Bank reconciliation
+    role: treasury
+    depends_on: [payment_execution]
+    actions: [payment_reconciliation.close]
+    verification: gateway
+    produces_facts: [recon.status, recon.open_difference_twd]
+    exit_criteria:
+      - Bank statement debit equals the payment; purchase order, receipt, invoice, AP and bank amounts agree
+      - Reconciliation closed in ERP, or open difference raised as exception
+
+exception_types:
+  - {id: missing_information, default_owner_role: ops_duty}
+  - {id: master_data_missing, default_owner_role: procurement_manager}
+  - {id: invariant_rejected, default_owner_role: ops_duty}
+  - {id: approval_rejected, default_owner_role: ops_duty}
+  - {id: budget_exceeded, default_owner_role: budget_owner}
+  - {id: no_valid_quotes, default_owner_role: procurement_manager}
+  - {id: wait_timeout, default_owner_role: procurement_manager}
+  - {id: quantity_mismatch, default_owner_role: procurement_manager}
+  - {id: quality_rejected, default_owner_role: quality_manager}
+  - {id: invoice_mismatch, default_owner_role: finance_manager}
+  - {id: duplicate_invoice, default_owner_role: finance_manager}
+  - {id: suspected_fraud, default_owner_role: controller}
+  - {id: execution_failed, default_owner_role: ops_duty}
+  - {id: verification_failed, default_owner_role: ops_duty}
+  - {id: amount_mismatch, default_owner_role: finance_manager}
+  - {id: suspected_injection, default_owner_role: ops_duty}
+  - {id: other, default_owner_role: ops_duty}

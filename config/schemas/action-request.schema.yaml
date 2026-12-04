@@ -1,0 +1,58 @@
+$schema: "https://json-schema.org/draft/2020-12/schema"
+title: Action request
+description: The gateway's persistent record of one action from simulation to terminal state.
+type: object
+required: [action_id, tenant_id, case_id, step_item_id, action_type, actor, state, payload, payload_hash, created_at, policy_version]
+additionalProperties: false
+properties:
+  action_id: {type: string}
+  tenant_id: {type: string}
+  case_id: {type: string}
+  step_item_id: {type: string}
+  action_type: {type: string}
+  actor: {type: string}
+  run_id: {type: string}
+  state:
+    enum: [simulated, rejected, submitted, pending_approval, approved, denied, executing,
+           executed, verified, failed, compensated, expired]
+  payload: {type: object}
+  payload_hash: {type: string}
+  derived: {type: object}
+  invariant_results:
+    type: array
+    items:
+      type: object
+      required: [id, passed]
+      properties:
+        id: {type: string}
+        passed: {type: boolean}
+        detail: {type: string}
+  policy_version: {type: string}
+  gate:
+    type: object
+    properties:
+      mode: {enum: ["off", required, conditional]}
+      approval_required: {type: boolean}
+      matched_clauses: {type: array}
+      autonomy_level: {type: integer}
+  approval:
+    type: object
+    properties:
+      item_id: {type: [string, "null"]}
+      decided_by: {type: [string, "null"]}
+      decision: {enum: [approved, rejected, auto_by_policy, null]}
+      decided_at: {type: [string, "null"]}
+  execution:
+    type: object
+    properties:
+      erp_op: {type: string}
+      idempotency_key: {type: string}
+      erp_refs: {type: object}
+      attempts: {type: integer}
+  verification:
+    type: object
+    properties:
+      passed: {type: boolean}
+      detail: {type: string}
+  created_at: {type: string, format: date-time}
+  updated_at: {type: string, format: date-time}

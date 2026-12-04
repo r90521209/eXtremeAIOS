@@ -1,0 +1,44 @@
+{
+  "permissions": {
+    "defaultMode": "dontAsk",
+    "allow": [
+      "Read(./config/**)",
+      "Read(./contracts/**)",
+      "Read(./.claude/skills/**)",
+      "mcp__tracker__*",
+      "mcp__erp__*",
+      "mcp__gateway__*",
+      "mcp__evidence__*",
+      "Agent(o2c-sales)",
+      "Agent(o2c-credit)",
+      "Agent(o2c-fulfillment)",
+      "Agent(o2c-billing)",
+      "Agent(o2c-cash)",
+      "Agent(o2c-accounting)",
+      "Agent(p2p-requisition)",
+      "Agent(p2p-sourcing)",
+      "Agent(p2p-receiving)",
+      "Agent(p2p-payables)",
+      "Agent(p2p-treasury)",
+      "Agent(r2r-close)",
+      "Agent(r2r-journals)",
+      "Agent(r2r-ledger)",
+      "Agent(r2r-reconciliation)",
+      "Agent(r2r-reporting)",
+      "Agent(r2r-signoff)",
+      "Agent(assurance-verifier)"
+    ],
+    "deny": [
+      "Bash",
+      "Write",
+      "Edit",
+      "NotebookEdit",
+      "WebFetch",
+      "WebSearch",
+      "Read(./var/**)",
+      "Read(./.env)",
+      "Read(./.env.*)",
+      "Read(./secrets/**)"
+    ]
+  }
+}

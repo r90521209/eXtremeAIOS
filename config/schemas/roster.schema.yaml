@@ -1,0 +1,41 @@
+$schema: "https://json-schema.org/draft/2020-12/schema"
+title: Agent roster
+type: object
+required: [schema_version, orchestrators, agents, verifiers]
+additionalProperties: false
+$defs:
+  agent_id: {type: string, pattern: "^[a-z0-9]+(-[a-z0-9]+)*$"}
+properties:
+  schema_version: {const: 1}
+  orchestrators:
+    type: array
+    items:
+      type: object
+      required: [id, process_id, may_spawn, actions]
+      additionalProperties: false
+      properties:
+        id: {$ref: "#/$defs/agent_id"}
+        process_id: {type: string}
+        may_spawn: {type: array, items: {$ref: "#/$defs/agent_id"}}
+        actions: {type: array, maxItems: 0}
+  agents:
+    type: array
+    items:
+      type: object
+      required: [id, role, process_id, actions]
+      additionalProperties: false
+      properties:
+        id: {$ref: "#/$defs/agent_id"}
+        role: {type: string}
+        process_id: {type: string}
+        actions: {type: array, items: {type: string}}
+  verifiers:
+    type: array
+    items:
+      type: object
+      required: [id, role, actions]
+      additionalProperties: false
+      properties:
+        id: {$ref: "#/$defs/agent_id"}
+        role: {const: verifier}
+        actions: {type: array, maxItems: 0}

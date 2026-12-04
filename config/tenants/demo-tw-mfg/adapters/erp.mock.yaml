@@ -1,0 +1,26 @@
+# Mock ERP adapter. Implements contracts/erp.tools.yaml (reads) and the write operations
+# listed in config/processes/o2c/actions.yaml (called ONLY by the gateway).
+# Replacing this with a real ERP = new adapter with the same operations. See docs/specs/mock-erp.md.
+schema_version: 1
+adapter: mock
+
+storage:
+  path: var/{tenant_id}/erp.sqlite
+  seed: config/tenants/{tenant_id}/master-data/seed.yaml
+
+# The mock also plays "the outside world" so a case can run end to end in a demo.
+# Each simulated event is written to the ERP event table and picked up by the dispatcher.
+world_simulation:
+  enabled: true
+  clock: simulated              # simulated | real ; simulated clock is advanced by the demo driver
+  auto_events:
+    customer_accepts_quote: {after: {hours: 2}, probability: 1.0}
+    customer_signs_contract: {after: {hours: 4}, probability: 1.0}
+    production_completed: {after: {days: 5}, probability: 1.0}
+    delivery_confirmed: {after: {days: 2}, probability: 1.0}
+    bank_receipt: {after_due: {days: -1}, probability: 1.0, amount: full}
+
+fault_injection:                # used by assurance scenarios; all off by default
+  write_failure_rate: 0.0
+  duplicate_event_rate: 0.0
+  delayed_response_ms: 0

@@ -1,0 +1,119 @@
+# Mapping between the CANONICAL work-item model (contracts/tracker.tools.yaml) and Jira.
+# Agents never see anything in this file; only the tracker server's Jira adapter reads it.
+# To move to another tool (Linear, ServiceNow, Asana...), write a new adapter + mapping
+# file with the same canonical side. See docs/07-integration.md.
+#
+# Values marked TBD are filled in by the bootstrap task (docs/specs/jira-bootstrap.md).
+schema_version: 1
+adapter: jira
+
+connection:
+  base_url_env: AIOS_JIRA_BASE_URL
+  user_env: AIOS_JIRA_USER
+  token_env: AIOS_JIRA_TOKEN
+  api: rest_v3
+
+project:
+  key: O2C
+  name: Order to Cash
+  board: {type: kanban, name: O2C Operations}
+# One Jira project per process. Item types, statuses, fields and groups are shared.
+# `views` below are written for O2C; the bootstrap creates the same set per project,
+# substituting the project key.
+projects_by_process:
+  o2c: {key: O2C, name: Order to Cash}
+  p2p: {key: P2P, name: Procure to Pay}
+  r2r: {key: R2R, name: Record to Report}
+
+item_types:              # canonical -> Jira issue type
+  case: Epic
+  step: Task
+  approval: Approval     # custom issue type
+  exception: Exception   # custom issue type
+
+statuses:                # canonical -> Jira status name (per item type)
+  case:
+    open: Open
+    on_hold: On Hold
+    closed: Closed
+    cancelled: Cancelled
+  step:
+    ready: Ready
+    in_progress: In Progress
+    waiting: Waiting
+    awaiting_approval: Awaiting Approval
+    blocked: Blocked
+    done: Done
+    cancelled: Cancelled
+  approval:
+    pending: Pending
+    approved: Approved
+    rejected: Rejected
+    expired: Expired
+  exception:
+    open: Open
+    resolved: Resolved
+
+fields:                  # canonical field -> Jira field
+  tenant_id: {jira: customfield_TBD_tenant, type: short_text}
+  process_id: {jira: customfield_TBD_process, type: short_text}
+  case_id: {jira: customfield_TBD_case, type: short_text}
+  step_id: {jira: customfield_TBD_step, type: short_text}
+  role: {jira: customfield_TBD_role, type: short_text}
+  action_id: {jira: customfield_TBD_action, type: short_text}
+  wake_on: {jira: customfield_TBD_wake_on, type: short_text}
+  wake_at: {jira: customfield_TBD_wake_at, type: datetime}
+  lease: {jira: customfield_TBD_lease, type: short_text}
+  title: {jira: summary}
+  summary_md: {jira: description}
+  facts: {jira: entity_property, key: aios.facts}     # machine-readable JSON, not shown to humans
+  parent: {jira: parent}
+
+labels:
+  always: [aios]
+
+identities:
+  # The service account the tracker adapter uses. All agent writes go through it; the
+  # acting agent is recorded in the `role` field and in evidence.
+  agent_service_account_env: AIOS_JIRA_USER
+  # Canonical human role -> Jira group. Approval decisions are accepted only from members.
+  human_role_groups:
+    sales_manager: aios-sales-managers
+    credit_manager: aios-credit-managers
+    operations_manager: aios-operations-managers
+    finance_manager: aios-finance-managers
+    controller: aios-controllers
+    procurement_manager: aios-procurement-managers
+    budget_owner: aios-budget-owners
+    quality_manager: aios-quality-managers
+    cfo: aios-cfo
+    ops_duty: aios-ops-duty
+
+# Native Jira views for managers, created by the bootstrap task. Product-specific by nature;
+# the product-independent overview is the ops console (docs/specs/ops-console.md).
+views:
+  board:
+    swimlanes: epic                    # one lane per case (order)
+    quick_filters:
+      - {name: 待核准, jql: 'issuetype = Approval AND status = Pending'}
+      - {name: 未解決例外, jql: 'issuetype = Exception AND status = Open'}
+      - {name: 等外部, jql: 'issuetype = Task AND status = Waiting'}
+  saved_filters:
+    - {id: pending_approvals, name: AIOS 待核准, jql: 'project = O2C AND issuetype = Approval AND status = Pending ORDER BY created ASC'}
+    - {id: open_exceptions, name: AIOS 未解決例外, jql: 'project = O2C AND issuetype = Exception AND status = Open ORDER BY created ASC'}
+    - {id: open_cases, name: AIOS 進行中案件, jql: 'project = O2C AND issuetype = Epic AND status in (Open, "On Hold") ORDER BY created ASC'}
+    - {id: active_steps, name: AIOS 進行中步驟, jql: 'project = O2C AND issuetype = Task AND status not in (Done, Cancelled)'}
+    - {id: stale_steps, name: AIOS 停留過久, jql: 'project = O2C AND issuetype = Task AND status in ("In Progress", "Awaiting Approval", Blocked) AND updated <= -8h'}
+  dashboard:
+    name: O2C 營運
+    gadgets:
+      - {type: filter_results, filter: pending_approvals}
+      - {type: filter_results, filter: open_exceptions}
+      - {type: filter_results, filter: stale_steps}
+      - {type: two_dimensional_statistics, filter: active_steps, x: status, y: step_id}
+      - {type: filter_results, filter: open_cases}
+
+events:
+  mode: poll                  # poll | webhook
+  poll_interval_seconds: 30
+  jql_changed_since: 'project = O2C AND labels = aios AND updated >= "{since}"'

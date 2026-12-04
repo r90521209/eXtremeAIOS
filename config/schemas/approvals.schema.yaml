@@ -1,0 +1,47 @@
+$schema: "https://json-schema.org/draft/2020-12/schema"
+title: Approval gates
+type: object
+required: [schema_version, policy_version, defaults, gates]
+additionalProperties: false
+$defs:
+  clause:
+    type: object
+    required: [fact, op, value]
+    additionalProperties: false
+    properties:
+      fact: {type: string, pattern: "^(payload|derived|case)\\.[a-z0-9_.]+$"}
+      op: {enum: [eq, ne, gt, gte, lt, lte, in]}
+      value: {}
+  condition:
+    type: object
+    additionalProperties: false
+    minProperties: 1
+    maxProperties: 1
+    properties:
+      all: {type: array, minItems: 1, items: {$ref: "#/$defs/clause"}}
+      any: {type: array, minItems: 1, items: {$ref: "#/$defs/clause"}}
+properties:
+  schema_version: {const: 1}
+  policy_version: {type: string}
+  defaults:
+    type: object
+    required: [approver_sla_hours, on_timeout, self_approval]
+    additionalProperties: false
+    properties:
+      approver_sla_hours: {type: number, exclusiveMinimum: 0}
+      on_timeout: {enum: [escalate, reject]}
+      self_approval: {const: forbidden}
+  gates:
+    type: object
+    additionalProperties:
+      type: object
+      required: [mode, approver_role]
+      additionalProperties: false
+      properties:
+        mode: {enum: ["off", required, conditional]}
+        when: {$ref: "#/$defs/condition"}
+        approver_role: {type: string}
+        approver_sla_hours: {type: number, exclusiveMinimum: 0}
+      allOf:
+        - if: {properties: {mode: {const: conditional}}}
+          then: {required: [when]}

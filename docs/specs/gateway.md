@@ -1,0 +1,156 @@
+# 規格：動作閘道
+
+契約：`contracts/gateway.tools.yaml`。動作定義：`config/processes/<p>/actions.yaml`。概念說明：`docs/04-control-tower.md`。
+
+閘道是整個系統最關鍵的元件。它的正確性優先於一切。
+
+## 1. 啟動
+
+1. 載入並驗證：動作目錄、名冊、租戶的核准點、自主等級、業務規則。
+2. 檢查每個動作都有核准點與自主等級，核准點模式在等級允許的範圍內，等級不超過動作的 `autonomy_cap`，且名冊中沒有代理同時持有需職責分離的兩邊動作。不合規則拒絕啟動。
+3. 載入執行期的降級狀態 `var/<tenant>/gateway/autonomy_state.json`，與設定檔取較低者。
+4. 檢查暫停旗標 `var/<tenant>/gateway/suspended.json`。存在時所有寫入工具回傳 `SUSPENDED`。
+5. 取得 ERP 轉接器（讀寫憑證）與 tracker 規則層的內部介面。
+
+## 2. `simulate_action`
+
+1. 檢查：`actor` 在名冊且被授予此動作；步驟工單存在、屬於該案件、由此 `actor` 持有有效租約；此動作在該步驟的 `actions` 清單內。
+2. 以該動作的 payload 結構驗證輸入。
+3. 呼叫動作模組的 `derive(payload, erp, rules)`：從 ERP 與業務規則計算衍生事實。**代理提供的金額類欄位一律忽略或僅作比對用。**
+4. 呼叫 `check_invariants(payload, derived, erp, rules)`：回傳每條不變條件的結果。
+5. 評估核准點（第 5 節）。
+6. 呼叫 ERP 轉接器的 `preview(erp_op, payload, derived)` 取得效果預覽。
+7. 計算 `payload_hash`（payload 的標準化 JSON 的 SHA-256）。
+8. 儲存動作請求（狀態 `simulated` 或 `rejected`），寫 `simulation` 與 `policy_evaluation` 證據。
+9. 回傳結果。被拒時，`invariant_results` 中每條失敗都附一句人看得懂的說明。
+
+同一步驟、同一動作類型、同一 `payload_hash` 的重複模擬，回傳既有的動作請求。
+
+## 3. `submit_action`
+
+1. 動作請求為 `simulated`、未超過 60 分鐘、`actor` 相同。
+2. 自主等級為 L1 則回傳 `AUTONOMY_LEVEL`。
+3. **重新執行衍生與不變條件檢查**（ERP 的狀態可能在模擬後改變）。有變化則轉為 `expired`，要求重新模擬。
+4. 依核准點評估結果：
+   - 不需人工：狀態轉為 `approved`，寫 `approval` 證據（`decision: auto_by_policy`，含核准點模式、政策版本、自主等級）。
+   - 需人工：呼叫 tracker 規則層建立核准單（內容見 `04` 第 4 節），把步驟轉為 `awaiting_approval`，狀態轉為 `pending_approval`。
+5. 把 `action_id` 加到步驟工單的 `action_ids`。
+
+送出前另檢查職責分離：動作若宣告 `separation_of_duties`，查同一案件中列出的動作的動作請求，其 `actor` 不得與本次相同，否則回傳 `SEPARATION_OF_DUTIES`。
+
+## 4. `execute_action`
+
+1. `actor` 與送出者相同。
+2. 狀態為 `pending_approval` 時，向 tracker 查核准單：
+   - 仍待決 → 回傳 `pending_approval`，不改變任何東西。
+   - 已駁回 → 轉為 `denied`，寫證據，回傳。
+   - 已核准 → 檢查決定者具備 `approver_role`、不是送出者使用的身分、核准單上的 `payload_hash` 與動作請求相同。通過則轉為 `approved` 並寫 `approval` 證據；不通過則寫 `guard_denial`，回傳 `NOT_APPROVED`。
+3. 狀態為 `verified` → 直接回傳既有結果（冪等）。
+4. 狀態為 `approved`：
+   1. 再跑一次不變條件。失敗則轉為 `expired` 並回傳。
+   2. 轉為 `executing`。
+   3. 以 `action_id` 為冪等鍵呼叫 ERP 轉接器的 `erp_op`。可重試的錯誤依政策重試。
+   4. 轉為 `executed`，寫 `execution` 證據（含 ERP 回傳的單據編號）。
+   5. 呼叫動作模組的 `verify(payload, derived, erp_refs, erp)`：讀回比對。
+   6. 通過 → `verified`，寫 `verification` 證據。
+   7. 不通過 → `failed`；若有補償操作則執行並轉為 `compensated`，寫 `compensation` 證據；更新降級計數。
+5. 狀態為 `executing`（前一次執行中斷）：以相同冪等鍵重試 `erp_op`，然後接續。
+
+## 5. 核准點評估
+
+```
+gate   = approvals.gates[action_type]
+level  = min(autonomy.grants[action_type].level, runtime_downgrade.get(action_type))
+if gate.mode not in level_rules[level].allowed_gate_modes:
+    effective_mode = "required"           # 執行期降級後，設定檔的模式可能已不被允許
+else:
+    effective_mode = gate.mode
+
+approval_required =
+    effective_mode == "required"
+    or (effective_mode == "conditional" and evaluate(gate.when, {payload, derived, case}))
+```
+
+`evaluate` 在 `common/conditions.py`：只支援 `all`/`any` 與七個運算子，事實以點號路徑從三個來源取值，取不到的事實視為條件成立（**缺資料時傾向要求人工核准**）。
+
+評估結果連同成立的條件逐條寫入 `policy_evaluation` 證據。
+
+## 6. 動作模組
+
+每個動作一個檔案 `gateway/actions/<domain>_<verb>.py`，匯出三個純函式：
+
+```python
+def derive(payload, erp, rules) -> dict: ...
+def check_invariants(payload, derived, erp, rules) -> list[InvariantResult]: ...
+def verify(payload, derived, erp_refs, erp) -> VerificationResult: ...
+```
+
+`actions.yaml` 中宣告的每個 `derived` 欄位與每條 `invariants` 都必須在模組中有對應實作；閘道啟動時檢查兩者一致，不一致則拒絕啟動。
+
+實作要點（易錯之處）：
+
+| 動作 | 要點 |
+|---|---|
+| quote.issue | 單價取自 ERP 價目表的數量級距；折扣率 = 1 − 報價單價／牌價；毛利率用標準成本 |
+| sales_order.create | 逐行比對來源單據；`deviates_from_quote` 任何差異即為真 |
+| credit.decide | 曝險 = 未收應收 + 本單金額；`release` 需在額度內且無超過門檻的逾期 |
+| stock.reserve | 可用量 = 在庫 − 已保留（不含本單既有的保留） |
+| shipment.release | 出貨量不超過本單已保留量；地址比對 ERP 登記地址；執行前重查信用狀態 |
+| invoice.issue | 金額完全由閘道計算；一張出貨單只能開一次 |
+| payment.apply | 付款人、金額、參考號三者皆符合時信心為 1.0，否則依不符項目降低 |
+| revenue.recognize | 觸發條件依租戶規則從 ERP 單據判定；期間取觸發日所在期間；金額不含稅 |
+| message.send | 收件人必須是 ERP 客戶主檔的聯絡人；內容由範本與變數產生 |
+
+P2P 的實作要點：
+
+| 動作 | 要點 |
+|---|---|
+| purchase_requisition.create | 估計金額 = 數量 × 最近採購價（無則用標準成本） |
+| budget.commit | 剩餘 = 預算 − 已保留 − 已支出；`requester_limit_exceeded` 比對請購人的權限金額 |
+| sourcing.shortlist | 所需家數依估計金額與租戶規則；候選必須在該品項的合格名單且未凍結 |
+| rfq.issue | 內容由閘道以請購明細產生，不接受代理提供的自由文字；檢查不含預算與價格 |
+| rfq.award | 以完整數量的總成本比較所有有效報價；`price_vs_last_purchase_pct` 以最近採購價為基準 |
+| purchase_order.issue | 明細、價格、條件一律取自得標報價；交貨地址必須是公司登記的廠址 |
+| goods_receipt.post | 數量取自送貨單；短交與溢交各自計算 |
+| quality.record_result | 合格與不合格數量取自檢驗報告；決定必須與報告結果一致 |
+| supplier_invoice.register | 統編與銀行帳號逐字比對主檔；重複檢查兩種：同供應商同發票號碼、同供應商同金額同日期 |
+| supplier_invoice.match | 數量對品檢合格量、單價對採購單；容許差異取自租戶規則 |
+| ap.post | 到期日 = 發票日 + 採購單付款條件 |
+| supplier_payment.propose | 帳號取自主檔；`bank_account_changed_days_ago` 在帳號從未變更時回傳一個大數值，不可回傳空值（空值會被視為條件成立） |
+| supplier_payment.authorize | 不變條件之一：付款提案步驟有一筆結論為通過的獨立驗證；此動作的 ERP 寫入必須記錄核准的人 |
+| supplier_payment.execute | 執行前重讀主檔；金額與帳號必須等於已授權的提案；無補償，失敗即開例外 |
+| payment_reconciliation.close | 比對採購單、合格收貨、發票、應付沖銷、銀行扣款五個數字 |
+
+R2R 的實作要點：
+
+| 動作 | 要點 |
+|---|---|
+| close.initiate | 列出單據日期在期間內但未過帳的子帳單據；列出截止時未結的 O2C、P2P 案件（向 tracker 查詢） |
+| close_data.certify | 檢查項目取自租戶的結帳檢查清單，逐項判定 |
+| journal.park | 範本分錄的明細與金額完全由閘道依計算基礎產生，忽略代理提供的任何金額；手工分錄才採用代理提供的明細，並標示 `is_manual` |
+| journal_batch.validate | 規則集取自租戶設定，分為錯誤與警告；報告記錄每張分錄的內容雜湊 |
+| journal_batch.post | 逐張比對內容雜湊與驗證報告；整批在單一 ERP 交易中過帳；職責分離比對的是同一結帳執行中 `journal.park` 的行為者 |
+| account_reconciliation.certify | 未解釋差額 = 總帳餘額 − 佐證餘額 − 所選調節項目合計；調節項目必須是該科目該公司的未結項目 |
+| adjusting_journal.post | 金額取自計算基礎或已認證的調節項目；`shifts_revenue_or_expense_between_periods` 在分錄碰到損益科目且其基礎文件日期不在本期時為真；應計類型自動帶迴轉日 |
+| intercompany.certify | 兩邊餘額各自從該公司的帳讀取，不採用報表包或確認函中的數字作為餘額 |
+| financial_statements.generate | 差異說明中的文字要掃描是否含直接輸入的金額；每個說明必須引用至少一個存在的分錄、單據或案件 |
+| disclosure_package.prepare | 解析敘述中的每個 `{{ref:…}}`；無法解析的參照與直接輸入的金額皆不通過。金額的判定方式：連續數字（含千分位）搭配貨幣或百分比符號，或五位以上的數字；日期、期間、單據編號、條文編號不算 |
+| financial_statements.sign_off | 內容雜湊涵蓋報表版本與揭露資料；不變條件包含：財務報表步驟的獨立驗證通過、案件無未解決例外、無未說明的重大差異 |
+| financial_report.publish | 比對內容雜湊等於簽核紀錄；檢查簽核後無新過帳 |
+| period.lock | 之後閘道對該期間的所有寫入動作在模擬階段即回絕 |
+
+「直接輸入的金額」的判定規則會有誤判。規格要求偏向誤擋（寧可把非金額當成金額擋下，由代理改用參照或由人核准），不可漏放。判定規則要有獨立的測試資料集，含中文數字寫法與全形數字。
+
+## 7. 儲存
+
+SQLite `var/<tenant>/gateway/actions.sqlite`，一張表存動作請求（結構見 `config/schemas/action-request.schema.yaml`），另一張表存狀態變更歷史。每次狀態變更在同一個交易中寫入兩張表，之後寫證據。
+
+## 8. 驗收
+
+- `gateway.tools.yaml` 的 `state_rules` 每一條都有測試。
+- 以下各項各有一個整合測試證明被拒：未模擬就送出；未核准就執行；內容在核准後被改；自己核准自己；不具角色的人核准；冒用他人 `actor`；名冊外的動作；非自己持有的步驟；L1 動作送出；暫停期間送出。
+- 同一 `action_id` 併發執行兩次，ERP 只有一筆寫入。
+- 執行中斷後重試，結果與一次完成相同。
+- 驗證失敗會觸發補償與降級計數。
+- 所選流程的每個動作（O2C 13 個，P2P 17 個，R2R 16 個）各有：正常路徑測試、每條不變條件的違反測試。
+- `autonomy_cap`：等級超過上限時拒絕啟動。`separation_of_duties`：同一代理在同一案件執行兩邊動作時被拒（以直接呼叫服務的測試證明，不依賴名冊檢查）。

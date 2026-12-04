@@ -1,0 +1,37 @@
+$schema: "https://json-schema.org/draft/2020-12/schema"
+title: Autonomy grants
+type: object
+required: [schema_version, level_rules, grants, downgrade_triggers]
+additionalProperties: false
+properties:
+  schema_version: {const: 1}
+  level_rules:
+    type: object
+    required: ["1", "2", "3", "4", "5"]
+    additionalProperties:
+      type: object
+      required: [agent_may_submit, allowed_gate_modes]
+      additionalProperties: false
+      properties:
+        agent_may_submit: {type: boolean}
+        allowed_gate_modes: {type: array, items: {enum: ["off", required, conditional]}}
+  grants:
+    type: object
+    additionalProperties:
+      type: object
+      required: [level, basis, certification_ref]
+      additionalProperties: false
+      properties:
+        level: {type: integer, minimum: 1, maximum: 5}
+        basis: {enum: [demo_seed, certification, manual_override]}
+        certification_ref: {type: [string, "null"]}
+  downgrade_triggers:
+    type: array
+    items:
+      type: object
+      required: [id, when, effect]
+      additionalProperties: false
+      properties:
+        id: {type: string}
+        when: {type: object}
+        effect: {type: object}

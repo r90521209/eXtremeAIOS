@@ -1,0 +1,238 @@
+# Action catalog for R2R. Same structure as the other processes.
+#
+# Principle specific to R2R: an agent never supplies a monetary amount.
+#   - Journal amounts are computed by the gateway from a calculation basis registered in the
+#     ERP (asset register, amortization schedule, goods-received-not-invoiced report, ...).
+#   - Statements and schedules are produced by the ERP from the ledger.
+#   - Narrative text may contain figures only as references ({{ref:...}}) that the gateway
+#     resolves; a typed digit string that looks like an amount fails an invariant.
+# The one exception is a `manual` journal, which always goes to a human.
+schema_version: 1
+process_id: r2r
+
+actions:
+  close.initiate:
+    risk: medium
+    external_effect: false
+    erp_op: start_close_run
+    payload: [period, entities]
+    derived: [unposted_subledger_documents, open_operational_cases, prior_period_locked]
+    invariants:
+      - {id: period_exists_and_open, rule: period exists and is open for every entity}
+      - {id: period_has_ended, rule: period end date is not in the future}
+      - {id: prior_period_locked, rule: the preceding period is locked for every entity}
+      - {id: no_other_close_run, rule: no active close run exists for the same period and entity}
+    compensation: cancel_close_run
+    verify: {read: get_period, expect: period status is closing for every entity and a close run exists}
+
+  close_data.certify:
+    risk: medium
+    external_effect: false
+    erp_op: record_data_certificate
+    payload: [close_run_id]
+    derived: [completeness_pct, missing_items, bank_statements_complete, subsidiary_packages_received, fx_rates_loaded]
+    invariants:
+      - {id: close_run_active, rule: close run is active}
+      - {id: checklist_from_tenant, rule: required items are taken from the tenant close checklist by the gateway}
+    compensation: revoke_data_certificate
+    verify: {read: get_document, expect: data certificate exists listing each checklist item and its status}
+
+  journal.park:
+    risk: medium
+    external_effect: false
+    erp_op: park_journal
+    payload: [close_run_id, entity_id, template_id, basis_document_id, manual_lines, supporting_document_id]
+    derived: [amount_twd, is_manual, touches_sensitive_account, basis_amount_twd]
+    invariants:
+      - {id: template_due, rule: template is active and due for the period and entity}
+      - {id: amount_from_basis, rule: for template journals lines and amounts are computed by the gateway from the calculation basis}
+      - {id: not_duplicate, rule: no parked or posted journal exists for the same template entity and period}
+      - {id: manual_needs_support, rule: a manual journal has a supporting document and a stated reason}
+      - {id: balanced, rule: debits equal credits}
+    compensation: delete_parked_journal
+    verify: {read: get_journal, expect: journal exists with status parked and amounts equal the calculation basis}
+
+  journal_batch.validate:
+    risk: medium
+    external_effect: false
+    erp_op: record_validation_report
+    payload: [close_run_id]
+    derived: [journal_count, error_count, warning_count, warnings]
+    invariants:
+      - {id: all_parked_included, rule: every parked journal of the close run is in the batch}
+      - {id: rules_from_tenant, rule: the rule set is the tenant accounting rule set applied by the gateway}
+      - {id: no_errors, rule: error_count is zero}
+    compensation: discard_validation_report
+    verify: {read: get_document, expect: validation report exists covering every parked journal with zero errors}
+
+  subledger.close:
+    risk: medium
+    external_effect: false
+    erp_op: close_subledger
+    payload: [close_run_id, entity_id, subledger]
+    derived: [subledger_total_twd, control_account_balance_twd, control_account_difference_twd, unposted_documents]
+    invariants:
+      - {id: subledger_known, rule: subledger is one of the tenant subledgers}
+      - {id: no_unposted_documents, rule: no unposted documents remain in the subledger for the period}
+      - {id: not_already_closed, rule: subledger is open for the period}
+    compensation: reopen_subledger
+    verify: {read: get_subledger_summary, expect: subledger status is closed for the period}
+
+  journal_batch.post:
+    risk: high
+    external_effect: false
+    erp_op: post_journal_batch
+    separation_of_duties: [journal.park]
+    payload: [close_run_id, validation_report_id]
+    derived: [batch_amount_twd, journal_count, contains_manual, touches_sensitive_account]
+    invariants:
+      - {id: validated_unchanged, rule: every journal in the batch is unchanged since the validation report}
+      - {id: validation_current, rule: validation report has zero errors and its warnings are accepted}
+      - {id: subledgers_closed, rule: every subledger of every entity in scope is closed}
+      - {id: period_closing, rule: period status is closing}
+      - {id: atomic, rule: the batch posts completely or not at all}
+    compensation: reverse_journal_batch
+    verify: {read: get_trial_balance, expect: every journal of the batch is posted and each entity trial balance is balanced}
+
+  account_reconciliation.certify:
+    risk: high
+    external_effect: false
+    erp_op: record_reconciliation_certificate
+    payload: [close_run_id, entity_id, account_id, reconciling_item_ids]
+    derived: [gl_balance_twd, supporting_balance_twd, reconciling_items_twd, unexplained_difference_twd, oldest_item_days]
+    invariants:
+      - {id: account_on_list, rule: account is on the tenant reconciliation list}
+      - {id: balances_from_erp, rule: ledger and supporting balances are read by the gateway}
+      - {id: items_exist, rule: every reconciling item is an existing open item of that account}
+      - {id: ledger_posted, rule: the period batch is posted}
+    compensation: revoke_reconciliation_certificate
+    verify: {read: get_document, expect: reconciliation certificate exists with the computed balances}
+
+  adjusting_journal.post:
+    risk: high
+    external_effect: false
+    erp_op: post_adjusting_journal
+    payload: [close_run_id, entity_id, adjustment_type, basis_document_id, reconciliation_certificate_id, rationale]
+    derived: [amount_twd, basis_amount_twd, exceeds_materiality, shifts_revenue_or_expense_between_periods, auto_reversal_date]
+    invariants:
+      - {id: type_allowed, rule: adjustment type is in the tenant list of allowed types}
+      - {id: amount_from_basis, rule: amount is computed by the gateway from the calculation basis or the certified reconciling item}
+      - {id: accrual_reverses, rule: an accrual carries an auto-reversal date in the next period}
+      - {id: not_duplicate, rule: no adjusting journal exists for the same type basis entity and period}
+      - {id: rationale_present, rule: rationale is non-empty and cites the basis document}
+      - {id: period_closing, rule: period status is closing}
+    compensation: reverse_adjusting_journal
+    verify: {read: get_trial_balance, expect: journal is posted with the basis amount and the trial balance is balanced}
+
+  intercompany.certify:
+    risk: high
+    external_effect: false
+    erp_op: record_intercompany_certificate
+    payload: [close_run_id, entity_a, entity_b]
+    derived: [receivable_twd, payable_twd, mismatch_twd, confirmation_received]
+    invariants:
+      - {id: pair_in_scope, rule: both entities are in the close scope}
+      - {id: balances_from_erp, rule: both balances are read by the gateway from each entity ledger}
+      - {id: confirmation_received, rule: the counterparty confirmation for the period exists}
+    compensation: revoke_intercompany_certificate
+    verify: {read: get_document, expect: intercompany certificate exists with both balances}
+
+  consolidation.run:
+    risk: high
+    external_effect: false
+    erp_op: run_consolidation
+    payload: [close_run_id]
+    derived: [elimination_total_twd, unexplained_elimination_difference_twd, entities_included]
+    invariants:
+      - {id: all_entities_ready, rule: every entity has posted its batch certified its reconciliations and posted its adjustments}
+      - {id: intercompany_certified, rule: every intercompany pair is certified}
+      - {id: eliminations_by_erp, rule: elimination entries are computed by the ERP from intercompany balances and ownership data}
+      - {id: balanced, rule: consolidated trial balance is balanced}
+    compensation: discard_consolidation_run
+    verify: {read: get_trial_balance, expect: consolidated trial balance exists is balanced and intercompany accounts net to zero}
+
+  financial_statements.generate:
+    risk: high
+    external_effect: false
+    erp_op: generate_financial_statements
+    payload: [close_run_id, comparison_period, variance_explanations]
+    derived: [tie_out_failures, unmapped_accounts, material_variance_count, unexplained_material_variances]
+    invariants:
+      - {id: source_is_ledger, rule: every statement line is computed by the ERP from the trial balance through the account mapping}
+      - {id: no_unmapped_accounts, rule: every account with a balance is mapped to a statement line}
+      - {id: tie_outs_pass, rule: assets equal liabilities plus equity and net income agrees with the equity movement and cash flow agrees with the change in cash}
+      - {id: explanations_cite_evidence, rule: each variance explanation cites journals documents or operational cases and contains no typed figures}
+    compensation: discard_statements_version
+    verify: {read: get_financial_statements, expect: a statements version exists with all tie-out checks passed}
+
+  disclosure_package.prepare:
+    risk: high
+    external_effect: false
+    erp_op: create_disclosure_package
+    payload: [statements_version_id, schedule_ids, narrative_sections]
+    derived: [figures_total, figures_tied, typed_figures_found, schedules_complete]
+    invariants:
+      - {id: schedules_from_erp, rule: schedules are produced by the ERP from the ledger and subledgers}
+      - {id: figures_are_references, rule: every figure in a narrative section is a reference resolved by the gateway}
+      - {id: no_typed_figures, rule: narrative text contains no typed monetary amounts or percentages}
+      - {id: cross_document_consistent, rule: every referenced figure equals the statements version}
+      - {id: required_schedules, rule: every schedule on the tenant disclosure checklist is present}
+    compensation: discard_disclosure_package
+    verify: {read: get_document, expect: disclosure package exists and every figure ties to the statements version}
+
+  financial_statements.sign_off:
+    risk: high
+    external_effect: false
+    erp_op: record_statements_signoff
+    autonomy_cap: 2
+    separation_of_duties: [financial_statements.generate, disclosure_package.prepare, journal.park, adjusting_journal.post]
+    payload: [statements_version_id, disclosure_package_id]
+    derived: [content_hash, independent_review_passed, open_exceptions, unexplained_material_variances]
+    invariants:
+      - {id: versions_current, rule: statements version and disclosure package are the latest and unchanged}
+      - {id: independent_review_passed, rule: an independent review with verdict pass exists for the financial statements step}
+      - {id: no_open_exceptions, rule: the case has no open exception}
+      - {id: variances_explained, rule: no material variance is unexplained}
+    compensation: revoke_statements_signoff
+    verify: {read: get_document, expect: sign-off exists for the content hash with the signing human recorded}
+
+  audit_package.assemble:
+    risk: medium
+    external_effect: false
+    erp_op: create_audit_package
+    payload: [close_run_id]
+    derived: [evidence_completeness_pct, journals_without_trail, chain_valid, items_indexed]
+    invariants:
+      - {id: signed_off, rule: statements are signed off}
+      - {id: index_by_gateway, rule: the index is built by the gateway from the ERP and the evidence store}
+      - {id: chains_valid, rule: every evidence chain of the case verifies}
+    compensation: discard_audit_package
+    verify: {read: get_document, expect: audit package exists indexing every posted journal reconciliation approval and the sign-off}
+
+  financial_report.publish:
+    risk: high
+    external_effect: true
+    erp_op: publish_financial_report
+    autonomy_cap: 2
+    separation_of_duties: [financial_statements.generate, disclosure_package.prepare]
+    payload: [signoff_id, audit_package_id, audience]
+    derived: [content_hash, matches_signed_version, audit_package_complete]
+    invariants:
+      - {id: signed_version, rule: the published content hash equals the signed-off content hash}
+      - {id: audit_package_complete, rule: the audit package exists with complete evidence}
+      - {id: audience_allowed, rule: audience is one of the tenant report audiences}
+      - {id: not_already_published, rule: no report is published for the period and scope}
+    compensation: null
+    verify: {read: get_document, expect: financial report exists with status published and the signed content hash}
+
+  period.lock:
+    risk: high
+    external_effect: false
+    erp_op: lock_period
+    payload: [close_run_id]
+    derived: [entities_locked, late_postings_since_signoff]
+    invariants:
+      - {id: report_published, rule: the financial report for the period is published}
+      - {id: nothing_posted_since_signoff, rule: no journal was posted to the period after sign-off}
+    compensation: null
+    verify: {read: get_period, expect: period status is locked for every entity in scope}

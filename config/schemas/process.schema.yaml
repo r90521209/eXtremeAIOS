@@ -1,0 +1,85 @@
+$schema: "https://json-schema.org/draft/2020-12/schema"
+title: Process definition
+type: object
+required: [schema_version, process_id, name, version, case, events, steps, exception_types]
+additionalProperties: false
+$defs:
+  condition:
+    type: object
+    additionalProperties: false
+    minProperties: 1
+    maxProperties: 1
+    properties:
+      all: {type: array, minItems: 1, items: {$ref: "#/$defs/clause"}}
+      any: {type: array, minItems: 1, items: {$ref: "#/$defs/clause"}}
+  clause:
+    type: object
+    required: [fact, op]
+    additionalProperties: false
+    oneOf:
+      - required: [value]
+      - required: [value_from]
+    properties:
+      fact: {type: string, pattern: "^(payload|derived|case)\\.[a-z0-9_.]+$"}
+      op: {enum: [eq, ne, gt, gte, lt, lte, in]}
+      value: {}
+      value_from: {type: string, pattern: "^rules\\.[a-z0-9_.]+$"}
+properties:
+  schema_version: {const: 1}
+  process_id: {type: string, pattern: "^[a-z0-9_]+$"}
+  name: {type: string}
+  version: {type: string}
+  case:
+    type: object
+    required: [key_prefix, trigger, close_when, facts_schema]
+    properties:
+      key_prefix: {type: string}
+      trigger: {type: object}
+      initial_facts_required: {type: array, items: {type: string}}
+      close_when: {type: object}
+      facts_schema: {type: string}
+  events:
+    type: array
+    items:
+      type: object
+      required: [id, source]
+      additionalProperties: false
+      properties:
+        id: {type: string}
+        source: {enum: [erp, tracker, timer]}
+  steps:
+    type: array
+    minItems: 1
+    items:
+      type: object
+      required: [id, seq, name, role, depends_on, actions, verification, produces_facts, exit_criteria]
+      additionalProperties: false
+      properties:
+        id: {type: string, pattern: "^[a-z0-9_]+$"}
+        seq: {type: integer, minimum: 1}
+        name: {type: string}
+        role: {type: string}
+        depends_on: {type: array, items: {type: string}}
+        actions: {type: array, items: {type: string}}
+        skip_when: {$ref: "#/$defs/condition"}
+        waits_for:
+          type: object
+          required: [events, timeout_days, on_timeout]
+          additionalProperties: false
+          properties:
+            events: {type: array, minItems: 1, items: {type: string}}
+            timeout_days: {type: integer, minimum: 1}
+            on_timeout: {enum: [exception]}
+        verification: {enum: [gateway, independent]}
+        produces_facts: {type: array, items: {type: string}}
+        exit_criteria: {type: array, minItems: 1, items: {type: string}}
+        on_outcome: {type: object}
+  exception_types:
+    type: array
+    items:
+      type: object
+      required: [id, default_owner_role]
+      additionalProperties: false
+      properties:
+        id: {type: string}
+        default_owner_role: {type: string}

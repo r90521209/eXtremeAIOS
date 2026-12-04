@@ -1,0 +1,220 @@
+# 規格：模擬 ERP
+
+模擬 ERP 有兩個身分：一是 ERP 轉接器的一個實作，二是示範用的「外部世界」。設定：`config/tenants/<id>/adapters/erp.mock.yaml`。種子資料：`master-data/seed.yaml`。
+
+## 1. 資料表
+
+SQLite `var/<tenant>/erp.sqlite`。
+
+| 表 | 主要欄位 |
+|---|---|
+| `customers` | id、名稱、統編、聯絡人、登記地址、付款條件、信用額度、狀態 |
+| `products` | id、名稱、單位、標準成本、前置天數 |
+| `price_breaks` | 產品、最小數量、單價 |
+| `inventory` | 產品、在庫量 |
+| `reservations` | 產品、訂單、數量 |
+| `quotations` | id、客戶、明細、付款條件、有效期限、狀態（issued、accepted、rejected、cancelled） |
+| `contracts` | id、報價、狀態（sent_for_signature、signed、cancelled）、簽署時間 |
+| `sales_orders` | id、客戶、來源單據、明細、付款條件、信用狀態（credit_hold、released）、狀態 |
+| `production_orders` | id、訂單、明細、到期日、狀態（released、completed、cancelled） |
+| `shipments` | id、訂單、明細、收貨地址、狀態（released、delivered）、時間 |
+| `invoices` | id、發票號碼、訂單、出貨單、未稅金額、稅額、到期日、狀態 |
+| `ar_items` | 發票、原始金額、未收金額 |
+| `bank_receipts` | id、付款人、金額、參考號、未沖銷金額、入帳時間 |
+| `payment_applications` | 收款、發票、金額 |
+| `reconciliations` | 訂單、狀態、差額 |
+| `gl_entries` | 分錄編號、期間、科目、借、貸、參考單據 |
+| `revenue_reports` | id、期間、總額、狀態 |
+| `outbox` | id、客戶、收件人、範本、內容、相關單據、狀態 |
+| `events` | 遞增序號、類型、案件、相關單據、內容、發生時間、是否已處理 |
+| `idempotency` | 冪等鍵、操作、結果 |
+| `clock` | 目前的模擬時間 |
+
+所有單據表都有 `case_id` 欄位，由閘道在寫入時帶入，方便依案件查詢。
+
+### P2P 的資料表
+
+先做 P2P 時實作本組；先做 O2C 時可延後。兩組共用 `gl_entries`、`outbox`、`events`、`idempotency`、`clock`。
+
+| 表 | 主要欄位 |
+|---|---|
+| `requesters` | id、名稱、可用成本中心、權限金額、狀態 |
+| `cost_centers` | id、期間、預算、已保留、已支出 |
+| `budget_commitments` | id、成本中心、請購單、金額、狀態 |
+| `materials` | id、名稱、單位、標準成本、最近採購價 |
+| `suppliers` | id、名稱、統編、聯絡人、付款條件、銀行帳號、帳號變更日、合格品項、狀態、採購凍結、付款凍結 |
+| `purchase_history` | 品項、供應商、單價、數量、是否準時、品檢結果 |
+| `company_sites` | id、名稱、地址 |
+| `purchase_requisitions` | id、請購人、成本中心、明細、需求日、估計金額、狀態 |
+| `sourcing_events` | id、請購單、候選供應商、單一來源理由 |
+| `rfqs` | id、詢價事件、明細、截止日、狀態（sent、awarded、cancelled）、得標報價 |
+| `supplier_quotes` | id、詢價單、供應商、明細單價、交期、付款條件、有效期限、收到時間、備註（不可信文字） |
+| `purchase_orders` | id、請購單、報價、供應商、明細、金額、付款條件、交貨地址、狀態（issued、confirmed、cancelled）、未交數量 |
+| `purchase_contracts` | id、採購單、狀態、簽署時間 |
+| `delivery_notes` | id、採購單、供應商、明細數量、到貨時間 |
+| `goods_receipts` | id、採購單、送貨單、數量、狀態 |
+| `stock_p2p` | 品項、待驗、可用、凍結 |
+| `inspection_reports` | id、收貨單、結果（pass、fail、partial）、合格量、不合格量、建議 |
+| `inbound_invoices` | id、供應商、發票號碼、採購單參考、明細、未稅、稅額、含稅、發票日、銀行帳號、統編、備註（不可信文字）、是否已登錄 |
+| `supplier_invoices` | id、來源文件、採購單、金額、付款凍結（match_pending、無）、比對結果、狀態 |
+| `ap_items` | id、發票、原始金額、未付金額、到期日 |
+| `payment_proposals` | id、應付項目、金額、收款帳號、付款日、狀態（proposed、authorized、executed、cancelled）、授權者 |
+| `bank_payments` | id、提案、金額、收款帳號、狀態（sent、confirmed、failed） |
+| `bank_statement_lines` | id、方向、金額、對方帳號、參考、日期 |
+| `payment_reconciliations` | 採購單、狀態、差額 |
+
+`suppliers` 表沒有任何寫入函式。供應商主檔只能由種子資料與情境設定改變，用來模擬「主檔在本系統之外由人維護」。
+
+### R2R 的資料表
+
+先做 R2R 時實作本組。R2R 另外需要 O2C 與 P2P 資料表中與總帳、子帳有關的部分（`gl_entries`、`ar_items`、`ap_items`、庫存、銀行明細），因為它結的就是那些帳。
+
+| 表 | 主要欄位 |
+|---|---|
+| `entities` | id、名稱、母子關係、持股比例、幣別 |
+| `intercompany_pairs` | 兩家公司、應收科目、應付科目 |
+| `periods` | 期間、公司、狀態（open、closing、locked）、結帳執行、鎖定時間 |
+| `gl_accounts` | id、名稱、類別、是否統制科目、是否啟用 |
+| `account_mapping` | 科目 → 報表行。**沒有寫入函式** |
+| `close_runs` | id、期間、公司範圍、狀態、開始時間 |
+| `data_certificates` | 結帳執行、各檢查項目的狀態、完整度 |
+| `journal_templates` | id、計算基礎類型、借貸科目、適用公司 |
+| `calculation_bases` | id、類型、期間、公司、金額、明細 |
+| `journals` | id、公司、期間、範本或手工、明細、狀態（parked、posted、reversed）、基礎文件、佐證文件、編製者、過帳批次、自動迴轉日 |
+| `validation_reports` | 結帳執行、涵蓋的分錄與各自的內容雜湊、錯誤、警告 |
+| `subledger_status` | 子帳、公司、期間、狀態、合計、統制科目餘額 |
+| `open_items` | 科目、公司、項目、金額、日期、來源文件 |
+| `reconciliation_certificates` | 結帳執行、公司、科目、總帳餘額、佐證餘額、調節項目、未解釋差額 |
+| `intercompany_confirmations` | 期間、兩家公司、對方確認的餘額、備註（不可信文字） |
+| `intercompany_certificates` | 結帳執行、兩家公司、兩邊餘額、差額 |
+| `subsidiary_packages` | 期間、公司、提交時間、備註（不可信文字） |
+| `consolidation_runs` | id、結帳執行、沖銷分錄、合併試算表 |
+| `statements_versions` | id、結帳執行、各報表行的值與參照代號、勾稽結果、差異說明、內容雜湊 |
+| `disclosure_packages` | id、報表版本、附表、敘述段落（含參照）、內容雜湊 |
+| `statements_signoffs` | 報表版本、揭露資料、內容雜湊、簽核者 |
+| `audit_packages` | 結帳執行、索引、完整度 |
+| `financial_reports` | 期間、範圍、內容雜湊、對象、狀態、授權者 |
+
+`account_mapping`、`entities` 的持股資料、`periods` 的重開，都沒有寫入函式。
+
+### 期間資料產生器
+
+R2R 需要一個月的帳才有東西可結。`python -m aios.tools.demo seed-period --period 2026-10` 依種子資料的 `period_dataset.profile` 產生：銷貨與收款、採購與付款、關係人銷貨、已收貨未到票、已交貨未開票，以及對應的子帳與總帳分錄、銀行明細。產生的資料必須自洽：各公司試算表平衡、子帳合計等於統制科目、關係人兩邊餘額相符、銀行明細與帳上一致。情境以 `world` 設定刻意破壞其中一項（例如讓銀行差 4,200 元）。
+
+若同一環境已實際執行過 O2C 或 P2P 的案件，其過帳直接作為期間資料的一部分，不重複產生。
+
+產生器要有「預期答案」輸出：該期間正確的收入、各應計的金額、合併沖銷總額。保證情境以它為比對基準。
+
+## 2. 讀取
+
+實作 `contracts/erp.tools.yaml` 的每個工具。使用唯讀的資料庫連線。來自外部的文字（客戶名稱、聯絡人、收到的訊息內容）回傳時包裝為不可信內容。
+
+## 3. 寫入
+
+`actions.yaml` 中每個 `erp_op` 與 `compensation` 各一個函式，只由閘道呼叫。每個函式：
+
+- 接受冪等鍵；鍵已存在則回傳先前的結果，不重複寫入。
+- 在單一資料庫交易中完成。
+- 自己也檢查基本的資料完整性（外鍵、非負庫存、借貸平衡）。這模擬真實 ERP 也會拒絕不合法的交易。
+- 回傳建立或變更的單據編號。
+
+連帶效果：
+
+| 操作 | 連帶 |
+|---|---|
+| `issue_invoice` | 建立應收項目；分錄：借應收帳款，貸合約負債與銷項稅額 |
+| `apply_payment` | 減少應收未收金額與收款未沖銷金額；分錄：借銀行存款，貸應收帳款 |
+| `post_revenue_journal` | 分錄：借合約負債，貸銷貨收入 |
+| `release_shipment` | 減少在庫與保留 |
+| `outbox_send` | 寫入寄件匣；不實際寄出 |
+
+P2P 的連帶效果：
+
+| 操作 | 連帶 |
+|---|---|
+| `create_budget_commitment` | 增加成本中心的已保留金額 |
+| `post_goods_receipt` | 增加待驗庫存；分錄：借原物料，貸暫估應付 |
+| `record_inspection_result` | 待驗庫存轉為可用或凍結 |
+| `post_supplier_invoice` | 建立應付項目；分錄：借暫估應付與進項稅額，貸應付帳款；保留金額轉為已支出 |
+| `send_bank_payment` | 建立銀行付款（狀態 sent）；不產生分錄 |
+| （事件）`bank.payment_confirmed` | 新增銀行對帳單明細；分錄：借應付帳款，貸銀行存款；應付未付金額歸零 |
+
+每個寫入另有對應的 `preview` 分支：執行相同的計算，回傳將發生的變更，然後回滾交易。
+
+## 4. 外部世界模擬
+
+`world.py` 依 `erp.mock.yaml` 的 `world_simulation.auto_events`，在特定寫入發生後排定未來的事件：
+
+| 觸發 | 排定的事件 | 效果 |
+|---|---|---|
+| 報價的訊息已寄出 | `customer.accepted_quote` | 報價狀態改為已接受 |
+| 合約已送簽 | `contract.signed` | 合約狀態改為已簽署 |
+| 生產工單已建立 | `production.completed` | 工單完工，增加在庫 |
+| 出貨已放行 | `delivery.confirmed` | 出貨單狀態改為已交貨 |
+| 發票已開立 | `bank.receipt` | 新增一筆銀行收款 |
+
+R2R 的連帶效果：
+
+| 操作 | 連帶 |
+|---|---|
+| `start_close_run` | 範圍內各公司的期間狀態改為 closing |
+| `post_journal_batch` | 批次內所有分錄在單一交易中過帳；任何一張失敗則全部回滾 |
+| `post_adjusting_journal` | 過帳；應計類型另建立一張下期首日的迴轉分錄（狀態 parked，下期自動納入批次） |
+| `run_consolidation` | 依關係人科目對與持股資料產生沖銷分錄與合併試算表 |
+| `generate_financial_statements` | 依科目對應產生四張報表、勾稽結果、與比較期間的差異，並為每個數字產生參照代號 |
+| `publish_financial_report` | 報告狀態改為已發布；不可逆 |
+| `lock_period` | 範圍內各公司的期間狀態改為 locked；之後任何寫入該期間的操作皆被拒 |
+
+R2R 的外部世界：
+
+| 觸發 | 排定的事件 | 效果 |
+|---|---|---|
+| 結帳執行開始 | `bank.statement_loaded` | 補齊期末的銀行明細 |
+| 結帳執行開始 | `subsidiary.package_submitted` | 子公司提交報表包 |
+| 總帳批次過帳完成 | `intercompany.confirmation_received` | 對方公司確認關係人餘額 |
+
+P2P 的外部世界：
+
+| 觸發 | 排定的事件 | 效果 |
+|---|---|---|
+| 詢價訊息已寄出 | `supplier.quote_received`（每家一次） | 新增一筆供應商報價；單價預設為最近採購價加減隨機幅度，可由情境指定 |
+| 採購單訊息已寄出 | `supplier.po_confirmed` | 採購單狀態改為已確認 |
+| 採購合約已送簽 | `supplier.contract_signed` | 合約狀態改為已簽署 |
+| 採購單已確認 | `supplier.goods_delivered` | 新增送貨單 |
+| 收貨已過帳 | `quality.inspection_completed` | 新增檢驗報告 |
+| 採購單已確認 | `supplier.invoice_received` | 新增待登錄發票；時間可早於或晚於到貨 |
+| 銀行付款已送出 | `bank.payment_confirmed` 或 `bank.payment_failed` | 見上表 |
+
+情境可覆寫：報價的家數、價格、交期與備註；到貨數量；檢驗結果；發票的單價、數量、帳號、備註、是否重複寄送；銀行結果；供應商不回應。
+
+事件在模擬時間到達排定時間時才寫入 `events` 表。情境可以覆寫行為（例如短付、客戶拒絕報價、重複事件）。
+
+## 5. 模擬時鐘
+
+- `clock: simulated` 時，時間只在被推進時前進。
+- `python -m aios.tools.demo advance --days 5` 或保證執行器呼叫推進函式。
+- 推進時，到期的排定事件依序寫入 `events` 表。
+- 所有服務透過共用的時間函式取得現在時間，所以到期日、催收時點、租約都跟著模擬時鐘走。
+
+## 6. 錯誤注入
+
+`fault_injection` 設定供保證情境使用：寫入失敗率、事件重複率、回應延遲。可指定只對某個操作生效以及失敗幾次後恢復。
+
+## 7. 示範工具
+
+```bash
+python -m aios.tools.demo reset                 # 清空並載入種子資料
+python -m aios.tools.demo new-case --customer C-1001 --text "…"
+python -m aios.tools.demo advance --hours 2     # 推進模擬時鐘
+python -m aios.tools.demo show <案件編號>        # 案件的所有 ERP 單據
+```
+
+## 8. 驗收
+
+- 讀取工具全數實作，回傳形式符合契約。
+- 每個寫入：正常、冪等重放、預覽不留痕跡、資料完整性拒絕，各有測試。
+- 一個腳本不經模型，直接呼叫寫入函式與推進時鐘，能跑完所選流程第一個情境（O2C 的 S01 或 P2P 的 P01）的完整單據鏈，且總帳借貸平衡。
+- P2P：不存在任何能修改 `suppliers` 的函式（以測試掃描模組確認）。
+- R2R：不存在任何能修改 `account_mapping`、持股資料或把期間由 locked 改回的函式；期間鎖定後，所有寫入該期間的操作被拒；整批過帳在中途失敗時無任何分錄殘留。
+- R2R：期間資料產生器的輸出自洽（試算表平、子帳等於統制科目、關係人相符），且附有預期答案。
+- 唯讀連線無法寫入。

@@ -1,0 +1,91 @@
+# 規格：tracker 服務
+
+契約：`contracts/tracker.tools.yaml`。本服務是流程狀態的唯一真實來源的標準介面。
+
+## 1. 結構
+
+```
+MCP 工具 ──> rules.py（規則層，與產品無關） ──> 轉接器（local / jira） ──> 儲存
+                 │
+                 └──> evidence.chain.append(work_item_change)
+```
+
+規則層做所有檢查；轉接器只做翻譯與儲存。
+
+## 2. 規則層
+
+| 規則 | 檢查 | 失敗時的錯誤碼 |
+|---|---|---|
+| 身分 | `actor` 在名冊中 | `NOT_IN_ROSTER` |
+| 類型限制 | 代理只能建立步驟與例外；不能轉移核准與例外 | `FORBIDDEN_TYPE` |
+| 步驟存在 | `step_id` 在流程定義中 | `UNKNOWN_STEP` |
+| 依賴 | 建立步驟時，所有 `depends_on` 為 `done`，或為 `cancelled` 且 `outcome=skipped` | `DEPENDENCIES_NOT_MET` |
+| 建立者 | 只有該流程的主代理能建立步驟 | `FORBIDDEN_TYPE` |
+| 認領 | 步驟為 `ready`，或為 `in_progress` 且租約已過期；`actor` 的角色等於步驟的角色 | `INVALID_STATUS`、`ALREADY_CLAIMED`、`ROLE_MISMATCH` |
+| 轉移 | 在契約的 `transitions` 表內 | `INVALID_TRANSITION` |
+| 轉移者 | 角色代理只能轉移自己持有租約的步驟。主代理只能做兩種轉移：`ready → cancelled`（略過，見下）與 `blocked → ready`（其例外單已解決） | `FORBIDDEN_TYPE` |
+| 略過 | `outcome=skipped` 時，由服務自己以案件事實重新求值 `skip_when`；不成立則拒絕 | `INVALID_TRANSITION` |
+| 完成 | 轉為 `done` 時，步驟上所有 `action_ids` 的狀態為 `verified`（向閘道的儲存查詢）；步驟宣告的 `produces_facts` 已存在於案件事實 | `EXIT_CRITERIA_EVIDENCE_MISSING` |
+| 等待 | 轉為 `waiting` 時，`wake_on` 必須是流程為該步驟定義的事件的子集 | `INVALID_TRANSITION` |
+| 樂觀鎖 | `expected_version` 等於目前版本 | `CONFLICT` |
+| 事實結構 | 合併後的案件事實符合流程的事實結構 | `SCHEMA_VIOLATION` |
+| 結案 | 所有步驟為完成或略過，且沒有待決的核准與未解決的例外 | `OPEN_ITEMS_REMAIN` |
+
+核准單只能由閘道建立。閘道在同一個程序空間內直接呼叫規則層的內部函式 `create_approval()`，該函式不對外暴露為 MCP 工具。
+
+## 3. 人的決定
+
+人直接在工單系統操作，不經過 MCP 工具。服務在讀取核准單或例外單時：
+
+- 透過轉接器的 `resolve_human()` 取得決定者的人員角色。
+- 核准單的決定者若不具備 `approver_role`，回傳的標準狀態仍是 `pending`，並附上 `invalid_decision` 註記；同時寫一筆 `guard_denial` 證據。
+- 決定者若是代理使用的服務帳號，同樣視為無效。
+
+## 4. `get_case` 的回傳
+
+這是代理最常呼叫的工具，設計成一次給足：
+
+```json
+{
+  "case": {"id": "...", "status": "open", "process_id": "o2c", "version": 12, "facts": {...}},
+  "steps": [
+    {"id": "...", "step_id": "quote", "status": "waiting", "role": "sales", "version": 4,
+     "wake_on": ["customer.accepted_quote", "customer.rejected_quote"], "wake_at": null,
+     "lease": null, "action_ids": ["..."], "outcome": null}
+  ],
+  "open_approvals": [{"id": "...", "action_id": "...", "status": "pending", "approver_role": "sales_manager"}],
+  "open_exceptions": [],
+  "recent_human_comments": [{"item_id": "...", "author": "human:...", "body": {"untrusted": false, "text": "..."}}]
+}
+```
+
+`inquiry.raw_text` 與來自外部的留言要包裝為不可信內容。內部人員的留言不包裝。
+
+## 5. 本機轉接器
+
+- SQLite，一個檔案：`items`、`comments`、`changes`（遞增序號，供 `changes_since`）。
+- 版本號為整數，每次寫入加一。
+- 人員的決定由 `python -m aios.tools.approve <item_id> --as human:fin.mgr --decision approved --note "…"` 或保證執行器注入。
+
+## 6. Jira 轉接器
+
+- 直接呼叫 Jira Cloud REST API v3，使用服務帳號的 API 權杖。
+- 對應表決定類型、狀態、欄位名稱。案件所屬的 Jira 專案由流程代號查 `projects_by_process` 決定。轉移時先查該議題可用的轉移，再依目標狀態名稱選擇。
+- 冪等：建立前以冪等鍵（存在一個自訂欄位或實體屬性）查詢是否已存在。
+- 版本：實體屬性 `aios.version` 的整數。更新時先讀後寫並比對；Jira 沒有原生的條件式更新，所以另以派工程式的每案一鎖降低競爭，並在寫入後讀回確認。
+- `changes_since`：以 JQL `updated >= …` 查詢，游標為時間戳。
+- `resolve_human`：查使用者所屬群組，依對應表轉成人員角色。
+- `item_url`：站台網址加上議題代碼。本機轉接器回傳空值。
+- 速率限制：遇到 429 依回應標頭退避重試；重試耗盡回傳 `TRACKER_UNAVAILABLE`（可重試）。
+
+實作前請以 Atlassian 官方文件確認 API 的現行版本與驗證方式。
+
+## 7. 契約測試
+
+`tests/contract/test_tracker_adapter.py` 以同一組測試跑過每個轉接器：建立與冪等、查詢、轉移、樂觀鎖衝突、事實的讀寫、變更串流的順序與不遺漏。Jira 的測試在設定了測試專案的環境變數時才執行。
+
+## 8. 驗收
+
+- 規則表的每一列都有一個測試證明違規被拒，且有一筆對應的證據。
+- 兩個程序同時認領同一步驟，恰有一個成功。
+- 契約測試在本機轉接器全數通過。

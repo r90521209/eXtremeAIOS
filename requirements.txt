@@ -1,0 +1,10 @@
+# Needed now (config validation)
+pyyaml>=6.0
+jsonschema>=4.20
+
+# Needed from backlog task T01 onward. Pin exact versions when first installed and
+# confirm current usage against the official MCP Python SDK documentation.
+# mcp
+# pytest
+# requests
+# python-ulid

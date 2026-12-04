@@ -1,0 +1,175 @@
+# Action catalog for O2C: every state-changing operation an agent can request.
+# The gateway is the ONLY component that performs these; agents call
+# simulate_action -> submit_action -> execute_action (contracts/gateway.tools.yaml).
+#
+# Per action:
+#   erp_op        write operation on the ERP adapter (docs/specs/mock-erp.md)
+#   payload       required fields; full JSON Schema lives with the gateway implementation
+#   derived       facts the gateway computes itself from ERP + policy (never trusted from the agent)
+#   invariants    deterministic checks; any failure => simulation result `rejected`
+#   compensation  erp_op that undoes the action, or null if not reversible
+#   verify        post-execution read-back that must hold
+schema_version: 1
+process_id: o2c
+
+actions:
+  message.send:
+    risk: low
+    external_effect: true
+    erp_op: outbox_send
+    payload: [to_customer_id, template, variables, related_document_id]
+    derived: [recipient_matches_customer_contact]
+    invariants:
+      - {id: recipient_is_registered_contact, rule: recipient address equals the ERP customer contact}
+      - {id: template_exists, rule: template is one of the tenant message templates or free_text}
+    compensation: null
+    verify: {read: get_document, expect: outbox message exists with status sent}
+
+  quote.issue:
+    risk: medium
+    external_effect: true
+    erp_op: create_quotation
+    payload: [customer_id, lines, payment_terms, valid_until]
+    derived: [amount_twd, discount_pct, margin_pct]
+    invariants:
+      - {id: customer_active, rule: customer exists and status is active}
+      - {id: products_exist, rule: every line product_id exists in ERP}
+      - {id: list_price_basis, rule: discount is computed by the gateway against the ERP price list for the quantity}
+      - {id: payment_terms_allowed, rule: payment_terms is in tenant allowed list}
+      - {id: validity_window, rule: valid_until is within tenant quote_validity_days}
+    compensation: cancel_quotation
+    verify: {read: get_document, expect: quotation exists with status issued and same line totals}
+
+  contract.finalize:
+    risk: high
+    external_effect: true
+    erp_op: create_contract
+    payload: [quote_id, customer_id, terms]
+    derived: [deviates_from_quote]
+    invariants:
+      - {id: quote_accepted, rule: referenced quotation has outcome accepted}
+      - {id: terms_match_quote, rule: items prices and payment terms equal the quotation}
+    compensation: cancel_contract
+    verify: {read: get_document, expect: contract exists with status sent_for_signature}
+
+  sales_order.create:
+    risk: medium
+    external_effect: false
+    erp_op: create_sales_order
+    payload: [customer_id, source_document_id, lines, payment_terms, requested_date]
+    derived: [amount_twd, deviates_from_quote]
+    invariants:
+      - {id: source_document_valid, rule: source is an accepted quotation or signed contract of the same customer}
+      - {id: no_duplicate_order, rule: no other open order references the same source document}
+    compensation: cancel_sales_order
+    verify: {read: get_document, expect: sales order exists with status credit_hold}
+
+  credit.decide:
+    risk: high
+    external_effect: false
+    erp_op: set_order_credit_status
+    payload: [order_id, decision, rationale]      # decision: release | hold | release_over_limit
+    derived: [exposure_twd, limit_twd, overdue_amount_twd, overdue_days_max]
+    invariants:
+      - {id: release_within_limit, rule: decision release requires exposure_twd <= limit_twd and no overdue beyond tenant threshold}
+      - {id: rationale_present, rule: rationale is non-empty}
+    compensation: set_order_credit_status_hold
+    verify: {read: get_document, expect: order credit status equals decision outcome}
+
+  stock.reserve:
+    risk: low
+    external_effect: false
+    erp_op: reserve_stock
+    payload: [order_id, lines]
+    derived: [available_qty, shortage_qty]
+    invariants:
+      - {id: order_released, rule: order credit status is released}
+      - {id: not_over_reserve, rule: reserved quantity <= available quantity and <= ordered quantity}
+    compensation: release_reservation
+    verify: {read: get_stock, expect: reservation exists for the order with the requested quantities}
+
+  production_order.create:
+    risk: medium
+    external_effect: false
+    erp_op: create_production_order
+    payload: [order_id, lines, due_date]
+    derived: [estimated_cost_twd, shortage_qty]
+    invariants:
+      - {id: quantity_equals_shortage, rule: production quantity equals the computed shortage}
+      - {id: no_duplicate_production, rule: no open production order exists for the same order line}
+    compensation: cancel_production_order
+    verify: {read: get_document, expect: production order exists with status released}
+
+  shipment.release:
+    risk: high
+    external_effect: true
+    erp_op: release_shipment
+    payload: [order_id, lines, partial, ship_to]
+    derived: [credit_status, reserved_qty]
+    invariants:
+      - {id: stock_reserved, rule: shipped quantity <= quantity reserved for this order}
+      - {id: ship_to_is_customer_address, rule: ship_to equals a registered address of the customer}
+      - {id: partial_policy, rule: partial shipment only if tenant allows it}
+    compensation: null
+    verify: {read: get_document, expect: shipment exists with status released and stock decreased}
+
+  invoice.issue:
+    risk: high
+    external_effect: true
+    erp_op: issue_invoice
+    payload: [order_id, shipment_id]
+    derived: [amount_twd, tax_twd, due_date]
+    invariants:
+      - {id: shipment_released, rule: referenced shipment is released and not yet invoiced}
+      - {id: amounts_computed_by_gateway, rule: invoice amounts are computed from shipped qty x order price plus tenant VAT}
+    compensation: issue_credit_note
+    verify: {read: get_document, expect: invoice exists and an AR open item of equal total exists}
+
+  payment.apply:
+    risk: high
+    external_effect: false
+    erp_op: apply_payment
+    payload: [receipt_id, invoice_id, amount_twd]
+    derived: [match_confidence, difference_twd]
+    invariants:
+      - {id: receipt_unapplied, rule: bank receipt exists and unapplied amount >= amount_twd}
+      - {id: same_customer, rule: receipt payer and invoice customer are the same}
+      - {id: not_over_apply, rule: amount_twd <= invoice open amount}
+    compensation: reverse_payment_application
+    verify: {read: get_document, expect: invoice open amount decreased by amount_twd}
+
+  reconciliation.close:
+    risk: medium
+    external_effect: false
+    erp_op: close_reconciliation
+    payload: [order_id]
+    derived: [open_difference_twd]
+    invariants:
+      - {id: chain_complete, rule: order shipment invoice and payment documents all exist for the case}
+    compensation: reopen_reconciliation
+    verify: {read: get_document, expect: reconciliation record exists with status closed}
+
+  revenue.recognize:
+    risk: high
+    external_effect: false
+    erp_op: post_revenue_journal
+    payload: [invoice_id, period]
+    derived: [recognized_twd, trigger_met]
+    invariants:
+      - {id: trigger_met, rule: tenant revenue recognition trigger has occurred for this order}
+      - {id: not_already_recognized, rule: no revenue journal exists for this invoice}
+      - {id: amount_ex_vat, rule: recognized amount equals invoice amount excluding VAT}
+      - {id: period_open, rule: accounting period is open}
+    compensation: reverse_revenue_journal
+    verify: {read: get_gl_entries, expect: balanced journal exists crediting revenue for recognized_twd}
+
+  report.publish:
+    risk: medium
+    external_effect: false
+    erp_op: publish_revenue_report
+    payload: [period, case_id]
+    derived: [report_total_twd, gl_total_twd]
+    invariants:
+      - {id: ties_to_gl, rule: report total equals GL revenue total for the period}
+    compensation: withdraw_revenue_report
+    verify: {read: get_document, expect: report exists with status published}

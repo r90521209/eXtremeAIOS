@@ -1,0 +1,17 @@
+# Runtime data: evidence, tracker and ERP databases, spool, locks, run logs
+var/
+
+# Secrets
+.env
+.env.*
+!.env.example
+secrets/
+
+# Python
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+
+# Claude Code local settings
+.claude/settings.local.json

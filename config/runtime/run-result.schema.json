@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Orchestrator run result",
+  "type": "object",
+  "required": ["case_id", "run_id", "outcome", "steps_touched", "note"],
+  "additionalProperties": false,
+  "properties": {
+    "case_id": {"type": "string"},
+    "run_id": {"type": "string"},
+    "outcome": {"enum": ["progressed", "waiting", "blocked", "closed", "error"]},
+    "steps_touched": {"type": "array", "items": {"type": "string"}},
+    "waiting_on": {
+      "type": "object",
+      "properties": {
+        "events": {"type": "array", "items": {"type": "string"}},
+        "wake_at": {"type": ["string", "null"]}
+      }
+    },
+    "open_exceptions": {"type": "array", "items": {"type": "string"}},
+    "note": {"type": "string"}
+  }
+}

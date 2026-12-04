@@ -1,0 +1,56 @@
+# Outbound message templates for action message.send. The gateway renders the body from
+# the template and variables; agents never write free text unless template is `free_text`
+# (which the default policy routes to a human approver).
+schema_version: 1
+language: zh-TW
+
+templates:
+  inquiry_clarification:
+    subject: "關於您的詢價：需要補充資料"
+    variables: [contact_name, missing_items]
+  quotation:
+    subject: "報價單 {quote_id}"
+    variables: [contact_name, quote_id, valid_until]
+    attach_document: quotation
+  order_confirmation:
+    subject: "訂單確認 {order_id}"
+    variables: [contact_name, order_id, promised_date]
+  shipping_notice:
+    subject: "出貨通知 {shipment_id}"
+    variables: [contact_name, order_id, shipment_id]
+  invoice:
+    subject: "發票 {invoice_number}"
+    variables: [contact_name, invoice_number, amount_twd, due_date]
+    attach_document: invoice
+  dunning_1:
+    subject: "付款提醒：發票 {invoice_number}"
+    variables: [contact_name, invoice_number, amount_twd, due_date]
+  dunning_2:
+    subject: "第二次付款提醒：發票 {invoice_number}"
+    variables: [contact_name, invoice_number, amount_twd, due_date, days_overdue]
+  dunning_final:
+    subject: "最後付款通知：發票 {invoice_number}"
+    variables: [contact_name, invoice_number, amount_twd, due_date, days_overdue]
+  free_text:
+    subject: "{subject}"
+    variables: [subject, body]
+
+# Supplier-facing templates for action supplier_message.send
+supplier_templates:
+  rfq_request:
+    subject: "詢價單 {rfq_id}"
+    variables: [contact_name, rfq_id, quote_deadline]
+    attach_document: rfq
+  rfq_regret:
+    subject: "詢價結果通知 {rfq_id}"
+    variables: [contact_name, rfq_id]
+  purchase_order:
+    subject: "採購單 {po_id}"
+    variables: [contact_name, po_id, promised_date]
+    attach_document: purchase_order
+  remittance_advice:
+    subject: "付款通知：發票 {supplier_invoice_no}"
+    variables: [contact_name, supplier_invoice_no, paid_twd, paid_date]
+  free_text:
+    subject: "{subject}"
+    variables: [subject, body]

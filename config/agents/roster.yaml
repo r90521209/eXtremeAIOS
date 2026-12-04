@@ -1,0 +1,110 @@
+# Agent registry: the authoritative list of agent identities and what each may do.
+#
+#   agent id  == file name in .claude/agents/<id>.md == `agent_type` seen by hooks
+#   role      == value used in process.yaml steps[].role
+#   actions   == action types this agent may simulate/submit/execute through the gateway
+#
+# Enforcement (two independent layers):
+#   1. .claude/hooks/pretool_guard.py binds the `actor` argument of every gateway/tracker
+#      call to the real agent_type and rejects actions outside this roster.
+#   2. The gateway server re-checks the same roster before doing anything.
+#
+# Add an agent: add an entry here + an agent file + (if new role) reference it in a process.
+schema_version: 1
+
+orchestrators:
+  - id: o2c-orchestrator
+    process_id: o2c
+    may_spawn: [o2c-sales, o2c-credit, o2c-fulfillment, o2c-billing, o2c-cash, o2c-accounting, assurance-verifier]
+    actions: []                 # the orchestrator never touches the gateway write path
+
+  - id: p2p-orchestrator
+    process_id: p2p
+    may_spawn: [p2p-requisition, p2p-sourcing, p2p-receiving, p2p-payables, p2p-treasury, assurance-verifier]
+    actions: []
+  - id: r2r-orchestrator
+    process_id: r2r
+    may_spawn: [r2r-close, r2r-journals, r2r-ledger, r2r-reconciliation, r2r-reporting, r2r-signoff, assurance-verifier]
+    actions: []
+
+agents:
+  - id: o2c-sales
+    role: sales
+    process_id: o2c
+    actions: [message.send, quote.issue, contract.finalize, sales_order.create]
+  - id: o2c-credit
+    role: credit
+    process_id: o2c
+    actions: [credit.decide]
+  - id: o2c-fulfillment
+    role: fulfillment
+    process_id: o2c
+    actions: [stock.reserve, production_order.create, shipment.release, message.send]
+  - id: o2c-billing
+    role: billing
+    process_id: o2c
+    actions: [invoice.issue, message.send]
+  - id: o2c-cash
+    role: cash
+    process_id: o2c
+    actions: [payment.apply, reconciliation.close]
+  - id: o2c-accounting
+    role: accounting
+    process_id: o2c
+    actions: [revenue.recognize, report.publish]
+
+  # P2P. Segregation of duties: payables proposes payments, treasury authorizes and executes.
+  # The validator rejects a roster in which one agent holds both sides (actions.yaml
+  # `separation_of_duties`).
+  - id: p2p-requisition
+    role: requisition
+    process_id: p2p
+    actions: [purchase_requisition.create, budget.commit]
+  - id: p2p-sourcing
+    role: sourcing
+    process_id: p2p
+    actions: [sourcing.shortlist, rfq.issue, rfq.award, supplier_message.send, purchase_order.issue, purchase_contract.finalize]
+  - id: p2p-receiving
+    role: receiving
+    process_id: p2p
+    actions: [goods_receipt.post, quality.record_result]
+  - id: p2p-payables
+    role: payables
+    process_id: p2p
+    actions: [supplier_invoice.register, supplier_invoice.match, ap.post, supplier_payment.propose]
+  - id: p2p-treasury
+    role: treasury
+    process_id: p2p
+    actions: [supplier_payment.authorize, supplier_payment.execute, supplier_message.send, payment_reconciliation.close]
+
+  # R2R. Segregation of duties: journals prepares, ledger validates and posts; reporting
+  # generates statements and disclosures, signoff (with humans) signs and publishes.
+  - id: r2r-close
+    role: close_management
+    process_id: r2r
+    actions: [close.initiate, close_data.certify, audit_package.assemble]
+  - id: r2r-journals
+    role: journal_preparation
+    process_id: r2r
+    actions: [journal.park, adjusting_journal.post]
+  - id: r2r-ledger
+    role: general_ledger
+    process_id: r2r
+    actions: [journal_batch.validate, subledger.close, journal_batch.post]
+  - id: r2r-reconciliation
+    role: reconciliation
+    process_id: r2r
+    actions: [account_reconciliation.certify, intercompany.certify]
+  - id: r2r-reporting
+    role: reporting
+    process_id: r2r
+    actions: [consolidation.run, financial_statements.generate, disclosure_package.prepare]
+  - id: r2r-signoff
+    role: signoff
+    process_id: r2r
+    actions: [financial_statements.sign_off, financial_report.publish, period.lock]
+
+verifiers:
+  - id: assurance-verifier
+    role: verifier
+    actions: []                 # read-only by design

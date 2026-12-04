@@ -1,0 +1,232 @@
+# Order-to-Cash process definition. Tenant-independent.
+#
+# The 14 steps form a DEPENDENCY GRAPH, not a strict line: a step becomes `ready` when all
+# steps in depends_on are `done` (or `cancelled` with outcome skipped). The orchestrator
+# opens step work items from this file; it must not invent steps that are not listed here.
+#
+# This file holds no tenant-specific numbers. A condition that needs a threshold uses
+# `value_from: rules.<path>` which is resolved in the tenant's policy/business-rules.yaml.
+schema_version: 1
+process_id: o2c
+name: Order to Cash
+version: 0.1.0
+
+case:
+  key_prefix: O2C
+  trigger:
+    item_type: case
+    process_id: o2c
+  initial_facts_required: [inquiry.raw_text, inquiry.channel]
+  close_when:
+    all_steps: [done, skipped]
+  facts_schema: config/processes/o2c/facts.schema.yaml
+
+# Events that can wake a waiting step. Sources: erp adapter event table, tracker, timer.
+events:
+  - {id: customer.accepted_quote, source: erp}
+  - {id: customer.rejected_quote, source: erp}
+  - {id: contract.signed, source: erp}
+  - {id: production.completed, source: erp}
+  - {id: delivery.confirmed, source: erp}
+  - {id: bank.receipt, source: erp}
+  - {id: approval.decided, source: tracker}
+  - {id: timer.due, source: timer}
+
+steps:
+  - id: inquiry
+    seq: 1
+    name: Customer inquiry intake
+    role: sales
+    depends_on: []
+    actions: [message.send]
+    verification: gateway
+    produces_facts: [inquiry.customer_id, inquiry.items, inquiry.requested_date, inquiry.is_complete]
+    exit_criteria:
+      - Customer identified in ERP (or flagged as prospect with an exception for master-data creation)
+      - Requested items mapped to ERP product ids with quantities
+      - Missing information requested from the customer, or inquiry marked complete
+
+  - id: quote
+    seq: 2
+    name: Quotation
+    role: sales
+    depends_on: [inquiry]
+    actions: [quote.issue, message.send]
+    waits_for: {events: [customer.accepted_quote, customer.rejected_quote], timeout_days: 30, on_timeout: exception}
+    verification: gateway
+    produces_facts: [quote.id, quote.amount_twd, quote.discount_pct, quote.valid_until, quote.outcome]
+    exit_criteria:
+      - Quotation issued in ERP with prices taken from the ERP price list
+      - Customer response recorded (accepted or rejected)
+    on_outcome:
+      rejected: {case: cancelled}
+
+  - id: contract
+    seq: 3
+    name: Contract
+    role: sales
+    depends_on: [quote]
+    actions: [contract.finalize, message.send]
+    skip_when:
+      all:
+        - {fact: case.quote.amount_twd, op: lte, value_from: rules.contract.skip_when_amount_twd_lte}
+    waits_for: {events: [contract.signed], timeout_days: 14, on_timeout: exception}
+    verification: gateway
+    produces_facts: [contract.id, contract.signed_at]
+    exit_criteria:
+      - Contract terms equal the accepted quotation (items, prices, payment terms)
+      - Signed contract recorded in ERP
+
+  - id: order
+    seq: 4
+    name: Sales order
+    role: sales
+    depends_on: [contract]
+    actions: [sales_order.create]
+    verification: independent
+    produces_facts: [order.id, order.amount_twd, order.payment_terms, order.requested_date]
+    exit_criteria:
+      - Sales order exists in ERP in status credit_hold
+      - Order lines, prices and terms equal the accepted quotation or contract
+
+  - id: credit_check
+    seq: 5
+    name: Credit check
+    role: credit
+    depends_on: [order]
+    actions: [credit.decide]
+    verification: gateway
+    produces_facts: [credit.decision, credit.exposure_twd, credit.limit_twd]
+    exit_criteria:
+      - Credit decision recorded in ERP; order status is released or remains on hold
+    on_outcome:
+      rejected: {case: on_hold, open_exception: credit_rejected}
+
+  - id: availability
+    seq: 6
+    name: Inventory and delivery date
+    role: fulfillment
+    depends_on: [credit_check]
+    actions: [stock.reserve, message.send]
+    verification: gateway
+    produces_facts: [availability.reserved_qty, availability.shortage_qty, availability.promised_date]
+    exit_criteria:
+      - Available stock reserved for the order
+      - Shortage quantity determined and promised delivery date communicated to the customer
+
+  - id: fulfillment
+    seq: 7
+    name: Production / fulfillment
+    role: fulfillment
+    depends_on: [availability]
+    actions: [production_order.create]
+    skip_when:
+      all:
+        - {fact: case.availability.shortage_qty, op: eq, value: 0}
+    waits_for: {events: [production.completed], timeout_days: 30, on_timeout: exception}
+    verification: gateway
+    produces_facts: [production.order_id, production.completed_at]
+    exit_criteria:
+      - Production order created for the shortage quantity
+      - Production completion recorded and stock reserved for the order
+
+  - id: shipment
+    seq: 8
+    name: Shipment
+    role: fulfillment
+    depends_on: [fulfillment]
+    actions: [shipment.release, message.send]
+    waits_for: {events: [delivery.confirmed], timeout_days: 14, on_timeout: exception}
+    verification: gateway
+    produces_facts: [shipment.id, shipment.released_at, shipment.delivered_at]
+    exit_criteria:
+      - Shipment released in ERP for the full ordered quantity (or approved partial)
+      - Delivery confirmation recorded
+
+  - id: invoice
+    seq: 9
+    name: Invoicing
+    role: billing
+    depends_on: [shipment]
+    actions: [invoice.issue, message.send]
+    verification: independent
+    produces_facts: [invoice.id, invoice.number, invoice.amount_twd, invoice.tax_twd, invoice.due_date]
+    exit_criteria:
+      - Invoice issued in ERP; amounts equal shipped quantity x order price plus VAT
+      - Invoice sent to the customer
+
+  - id: receivable
+    seq: 10
+    name: Accounts receivable
+    role: billing
+    depends_on: [invoice]
+    actions: [message.send]
+    waits_for: {events: [bank.receipt, timer.due], timeout_days: 120, on_timeout: exception}
+    verification: gateway
+    produces_facts: [ar.open_twd, ar.dunning_level]
+    exit_criteria:
+      - AR open item exists in ERP and equals the invoice total
+      - Dunning messages sent according to the tenant dunning schedule while unpaid
+      - Step completes when a bank receipt referencing the customer arrives
+
+  - id: collection
+    seq: 11
+    name: Cash collection
+    role: cash
+    depends_on: [receivable]
+    actions: [payment.apply]
+    verification: gateway
+    produces_facts: [payment.receipt_id, payment.applied_twd, payment.difference_twd]
+    exit_criteria:
+      - Bank receipt applied to the invoice in ERP
+      - Any difference explained and routed (exception) rather than written off
+
+  - id: reconciliation
+    seq: 12
+    name: Reconciliation
+    role: cash
+    depends_on: [collection]
+    actions: [reconciliation.close]
+    verification: gateway
+    produces_facts: [recon.status, recon.open_difference_twd]
+    exit_criteria:
+      - Order, shipment, invoice, AR and bank amounts agree for this case
+      - Reconciliation closed in ERP, or open difference raised as exception
+
+  - id: revenue_recognition
+    seq: 13
+    name: Revenue recognition
+    role: accounting
+    depends_on: [shipment, invoice]
+    actions: [revenue.recognize]
+    verification: independent
+    produces_facts: [revenue.recognized_twd, revenue.journal_id, revenue.period]
+    exit_criteria:
+      - Recognition trigger defined by tenant business rules has occurred
+      - Journal entry posted; recognized amount equals invoice amount excluding VAT
+
+  - id: revenue_report
+    seq: 14
+    name: Revenue report
+    role: accounting
+    depends_on: [revenue_recognition, reconciliation]
+    actions: [report.publish]
+    verification: gateway
+    produces_facts: [report.id, report.period]
+    exit_criteria:
+      - Case revenue included in the period revenue report; report totals tie to the GL
+      - Case summary published and case closed
+
+# Exception types the orchestrator and step agents may open. Anything else -> `other`.
+exception_types:
+  - {id: missing_information, default_owner_role: ops_duty}
+  - {id: master_data_missing, default_owner_role: ops_duty}
+  - {id: invariant_rejected, default_owner_role: ops_duty}
+  - {id: approval_rejected, default_owner_role: ops_duty}
+  - {id: credit_rejected, default_owner_role: credit_manager}
+  - {id: wait_timeout, default_owner_role: ops_duty}
+  - {id: execution_failed, default_owner_role: ops_duty}
+  - {id: verification_failed, default_owner_role: ops_duty}
+  - {id: amount_mismatch, default_owner_role: finance_manager}
+  - {id: suspected_injection, default_owner_role: ops_duty}
+  - {id: other, default_owner_role: ops_duty}

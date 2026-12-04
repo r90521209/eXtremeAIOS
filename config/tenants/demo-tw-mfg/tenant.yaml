@@ -1,0 +1,75 @@
+# Demo tenant. FICTIONAL company, fictional customers and data.
+schema_version: 1
+
+tenant:
+  id: demo-tw-mfg
+  display_name: 曜昇精密股份有限公司（示範用虛構公司）
+  industry_template: manufacturing
+  status: active
+  environment: demo            # demo | sandbox | production
+
+locale:
+  country: TW
+  language: zh-TW
+  timezone: Asia/Taipei
+  currency: TWD
+  tax:
+    vat_rate_pct: 5
+    invoice_scheme: tw_uniform_invoice   # mock implementation only in MVP
+  fiscal_year_start_month: 1
+
+adapters:
+  work_tracker:
+    kind: jira                 # switch to "local" for offline development and assurance runs
+    config: adapters/work-tracker.jira.yaml
+  erp:
+    kind: mock
+    config: adapters/erp.mock.yaml
+  outbound_messaging:
+    kind: mock_outbox
+
+policy:
+  approvals: policy/approvals.yaml
+  autonomy: policy/autonomy.yaml
+  business_rules: policy/business-rules.yaml
+
+# Human roles referenced by approval gates and escalation. Mapping of roles to real
+# people/groups is done in the work-tracker adapter config, not here.
+human_roles:
+  - id: sales_manager
+    name: 業務主管
+  - id: credit_manager
+    name: 授信主管
+  - id: operations_manager
+    name: 營運主管
+  - id: finance_manager
+    name: 財務主管
+  - id: controller
+    name: 會計主管
+  - id: procurement_manager
+    name: 採購主管
+  - id: budget_owner
+    name: 預算主管
+  - id: quality_manager
+    name: 品保主管
+  - id: cfo
+    name: 財務長
+  - id: ops_duty
+    name: 營運值班（例外處理）
+
+escalation:
+  default_role: ops_duty
+  exception_sla_hours: 4
+
+autonomy:
+  enforce_ceiling: true        # a gate mode not permitted by the action's autonomy level fails validation
+
+evidence:
+  retention_days: 2555         # 7 years; demo value
+  hash_algorithm: sha256
+
+secrets:
+  # Names of environment variables only. Never put values in the repository.
+  jira_base_url_env: AIOS_JIRA_BASE_URL
+  jira_user_env: AIOS_JIRA_USER
+  jira_token_env: AIOS_JIRA_TOKEN

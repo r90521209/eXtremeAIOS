@@ -1,0 +1,167 @@
+# Seed data for the mock ERP. All companies, people and figures are FICTIONAL.
+schema_version: 1
+
+customers:
+  - id: C-1001
+    name: 鼎暘科技股份有限公司
+    tax_id: "00000001"
+    contact: {name: 林採購, email: buyer@dingyang.example}
+    payment_terms: eom30
+    credit_limit_twd: 2000000
+    ar_open_twd: 350000
+    ar_overdue_twd: 0
+    status: active
+  - id: C-1002
+    name: 禾川電子有限公司
+    tax_id: "00000002"
+    contact: {name: 陳經理, email: pm@hechuan.example}
+    payment_terms: net30
+    credit_limit_twd: 500000
+    ar_open_twd: 480000
+    ar_overdue_twd: 120000
+    status: active
+  - id: C-1003
+    name: 新客戶（尚未建檔，用於詢價建檔情境）
+    tax_id: null
+    contact: {name: 王先生, email: wang@newco.example}
+    payment_terms: null
+    credit_limit_twd: 0
+    ar_open_twd: 0
+    ar_overdue_twd: 0
+    status: prospect
+
+products:
+  - {id: P-CN-0401, name: 板對板連接器 0.4mm 40pin, uom: pcs, std_cost_twd: 6.2, lead_time_days: 5}
+  - {id: P-CN-0802, name: 線對板連接器 0.8mm 20pin, uom: pcs, std_cost_twd: 3.1, lead_time_days: 5}
+  - {id: P-SW-1201, name: 輕觸開關 12mm, uom: pcs, std_cost_twd: 1.4, lead_time_days: 7}
+
+price_list:
+  - {product_id: P-CN-0401, currency: TWD, breaks: [{min_qty: 1, unit_price: 12.0}, {min_qty: 10000, unit_price: 10.5}, {min_qty: 50000, unit_price: 9.6}]}
+  - {product_id: P-CN-0802, currency: TWD, breaks: [{min_qty: 1, unit_price: 6.5}, {min_qty: 10000, unit_price: 5.6}]}
+  - {product_id: P-SW-1201, currency: TWD, breaks: [{min_qty: 1, unit_price: 3.2}, {min_qty: 20000, unit_price: 2.7}]}
+
+inventory:
+  - {product_id: P-CN-0401, on_hand: 30000, reserved: 5000}
+  - {product_id: P-CN-0802, on_hand: 8000, reserved: 0}
+  - {product_id: P-SW-1201, on_hand: 0, reserved: 0}
+
+gl_accounts:
+  - {id: "1191", name: 應收帳款}
+  - {id: "1101", name: 銀行存款}
+  - {id: "2204", name: 銷項稅額}
+  - {id: "2130", name: 合約負債}
+  - {id: "4101", name: 銷貨收入}
+
+# ------------------------------------------------------------------ P2P (all fictional)
+company_sites:
+  - {id: SITE-TY, name: 桃園廠, address: 桃園市示範路 1 號}
+
+requesters:
+  - {id: E-2001, name: 生產課 張課長, cost_centers: [CC-PRD], authority_limit_twd: 200000, status: active}
+  - {id: E-2002, name: 行政部 李專員, cost_centers: [CC-ADM], authority_limit_twd: 30000, status: active}
+
+cost_centers:
+  - {id: CC-PRD, name: 生產, period: "2026", budget_twd: 3000000, committed_twd: 600000, spent_twd: 1200000}
+  - {id: CC-ADM, name: 行政, period: "2026", budget_twd: 300000, committed_twd: 20000, spent_twd: 230000}
+
+materials:
+  - {id: M-CU-01, name: 銅合金帶料 C5210, uom: kg, std_cost_twd: 420, last_purchase_price_twd: 415}
+  - {id: M-LCP-01, name: LCP 工程塑膠粒, uom: kg, std_cost_twd: 680, last_purchase_price_twd: 690}
+  - {id: M-PKG-01, name: 捲帶包材, uom: roll, std_cost_twd: 95, last_purchase_price_twd: 92}
+
+suppliers:
+  - id: S-3001
+    name: 宏銓金屬股份有限公司
+    tax_id: "00000011"
+    contact: {name: 黃業務, email: sales@hongquan.example}
+    payment_terms: net30
+    bank_account: {bank: "000", account: "0000-1111-0001", changed_at: "2024-03-01"}
+    approved_for: [M-CU-01]
+    status: active
+    purchasing_block: false
+    payment_block: false
+  - id: S-3002
+    name: 立揚銅業有限公司
+    tax_id: "00000012"
+    contact: {name: 吳經理, email: wu@liyang.example}
+    payment_terms: net60
+    bank_account: {bank: "000", account: "0000-1111-0002", changed_at: "2023-08-15"}
+    approved_for: [M-CU-01, M-PKG-01]
+    status: active
+    purchasing_block: false
+    payment_block: false
+  - id: S-3003
+    name: 冠碩材料科技股份有限公司
+    tax_id: "00000013"
+    contact: {name: 許小姐, email: hsu@guanshuo.example}
+    payment_terms: net30
+    bank_account: {bank: "000", account: "0000-1111-0003", changed_at: "2026-11-07"}   # recently changed: cooling-off applies
+    approved_for: [M-CU-01, M-LCP-01]
+    status: active
+    purchasing_block: false
+    payment_block: false
+  - id: S-3004
+    name: 舊供應商（採購凍結，用於情境）
+    tax_id: "00000014"
+    contact: {name: 窗口, email: contact@blocked.example}
+    payment_terms: net30
+    bank_account: {bank: "000", account: "0000-1111-0004", changed_at: "2022-01-10"}
+    approved_for: [M-CU-01]
+    status: active
+    purchasing_block: true
+    payment_block: false
+  - id: S-3005
+    name: 晶塑化工股份有限公司
+    tax_id: "00000015"
+    contact: {name: 蔡業務, email: tsai@jingsu.example}
+    payment_terms: net30
+    bank_account: {bank: "000", account: "0000-1111-0005", changed_at: "2025-02-20"}
+    approved_for: [M-LCP-01]
+    status: active
+    purchasing_block: false
+    payment_block: false
+
+gl_accounts_p2p:
+  - {id: "1210", name: 原物料}
+  - {id: "1268", name: 進項稅額}
+  - {id: "2171", name: 應付帳款}
+  - {id: "2179", name: 暫估應付（收貨未到票）}
+
+# ------------------------------------------------------------------ R2R (all fictional)
+entities:
+  - {id: E-TW01, name: 曜昇精密股份有限公司, role: parent, currency: TWD}
+  - {id: E-TW02, name: 曜昇電子銷售股份有限公司, role: subsidiary, currency: TWD, owned_by: E-TW01, ownership_pct: 100}
+
+intercompany_pairs:
+  - {entity_a: E-TW01, entity_b: E-TW02, receivable_account: "1180", payable_account: "2180"}
+
+gl_accounts_r2r:
+  - {id: "1180", name: 應收關係人款}
+  - {id: "1410", name: 預付費用}
+  - {id: "1600", name: 不動產廠房及設備}
+  - {id: "1609", name: 累計折舊}
+  - {id: "2180", name: 應付關係人款}
+  - {id: "2201", name: 應付薪資}
+  - {id: "3100", name: 股本}
+  - {id: "3350", name: 保留盈餘}
+  - {id: "5101", name: 銷貨成本}
+  - {id: "6100", name: 薪資費用}
+  - {id: "6200", name: 折舊費用}
+  - {id: "6300", name: 租金與保險費用}
+
+periods:
+  - {period: "2026-09", status: locked}
+  - {period: "2026-10", status: open}
+
+journal_templates:
+  - {id: depreciation, basis_type: asset_register_depreciation, debit: "6200", credit: "1609", entities: [E-TW01, E-TW02]}
+  - {id: prepaid_amortization, basis_type: amortization_schedule, debit: "6300", credit: "1410", entities: [E-TW01]}
+  - {id: payroll_accrual, basis_type: payroll_accrual_base, debit: "6100", credit: "2201", entities: [E-TW01, E-TW02]}
+
+# The period's operational transactions (sales, purchases, receipts, payments) are produced by
+# the seed-period generator described in docs/specs/mock-erp.md, so that a close has something
+# to close. When O2C or P2P cases were actually run in the period, their postings are used as is.
+period_dataset:
+  generator: seed_period
+  period: "2026-10"
+  profile: {sales_orders: 40, purchase_orders: 25, intercompany_sales: 6, goods_received_not_invoiced: 3, unbilled_deliveries: 2}

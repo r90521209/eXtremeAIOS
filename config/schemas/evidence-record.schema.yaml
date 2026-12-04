@@ -1,0 +1,39 @@
+$schema: "https://json-schema.org/draft/2020-12/schema"
+title: Evidence record
+description: One line of var/<tenant_id>/evidence/<case_id>.jsonl
+type: object
+required: [record_id, ts, tenant_id, case_id, run_id, actor, kind, summary, prev_hash, hash]
+additionalProperties: false
+properties:
+  record_id: {type: string, description: "ULID"}
+  ts: {type: string, format: date-time}
+  tenant_id: {type: string}
+  case_id: {type: string, description: "Case id, or _platform for records not tied to a case"}
+  step_id: {type: [string, "null"]}
+  run_id: {type: string}
+  actor:
+    type: object
+    required: [type, id]
+    additionalProperties: false
+    properties:
+      type: {enum: [agent, human, service]}
+      id: {type: string}
+      session_id: {type: [string, "null"]}
+  kind:
+    enum: [run_started, run_finished, tool_call, work_item_change, decision, simulation,
+           policy_evaluation, approval, execution, verification, compensation, exception,
+           independent_review, config_change, guard_denial]
+  action_id: {type: [string, "null"]}
+  summary: {type: string, maxLength: 500}
+  data: {type: object, description: "Kind-specific structured content; no secrets"}
+  refs:
+    type: array
+    items:
+      type: object
+      required: [type, id]
+      properties:
+        type: {enum: [erp_document, work_item, file, policy_version, config_commit]}
+        id: {type: string}
+        sha256: {type: string}
+  prev_hash: {type: string}
+  hash: {type: string, description: "sha256 of canonical JSON of all other fields"}

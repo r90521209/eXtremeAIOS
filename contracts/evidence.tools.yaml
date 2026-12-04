@@ -1,0 +1,56 @@
+# EVIDENCE CONTRACT  (MCP server name: evidence)
+# Append-only, hash-chained record of everything that happened in a case.
+# System components (gateway, tracker, hooks, dispatcher) write through the shared
+# library aios.evidence; agents get the limited tools below.
+schema_version: 1
+server: evidence
+
+record_schema: config/schemas/evidence-record.schema.yaml
+
+kinds:
+  - run_started
+  - run_finished
+  - tool_call            # written by the PostToolUse hook for every MCP tool call
+  - work_item_change     # written by the tracker server
+  - decision             # agent's stated reasoning for a choice (append_decision)
+  - simulation
+  - policy_evaluation
+  - approval             # human decision or auto-approval by policy (with gate mode)
+  - execution
+  - verification
+  - compensation
+  - exception
+  - independent_review   # written by assurance-verifier
+  - config_change        # policy / autonomy / roster change by a human
+  - guard_denial         # a hook or server refused something
+
+rules:
+  - Records are immutable. There is no update or delete tool.
+  - Each record carries prev_hash and hash; chain is per tenant per case.
+  - Large payloads are stored as files and referenced by hash.
+  - Evidence never contains secrets. Personal data is limited to what the ERP document already holds.
+
+tools:
+  append_decision:
+    access: write
+    input: {actor: string, run_id: string, case_id: string, step_id: string, summary: string, alternatives_considered: "array?", data_refs: "array?"}
+    output: {record_id: string}
+    notes: Call before submit_action to record WHY, in two or three sentences, citing ERP document ids.
+  append_review:
+    access: write
+    input: {actor: string, run_id: string, case_id: string, step_id: string, verdict: "pass | fail", findings: array}
+    output: {record_id: string}
+    notes: assurance-verifier only.
+  get_case_evidence:
+    access: read
+    input: {case_id: string, kinds: "array?", step_id: "string?", limit: "integer?"}
+    output: {records: array}
+  verify_chain:
+    access: read
+    input: {case_id: string}
+    output: {ok: boolean, records: integer, first_break_at: "string?"}
+  check_step_completeness:
+    access: read
+    input: {case_id: string, step_id: string}
+    output: {complete: boolean, missing: array}
+    notes: Compares evidence against the evidence requirements in docs/04-control-tower.md section 6.

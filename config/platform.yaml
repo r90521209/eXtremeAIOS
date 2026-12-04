@@ -1,0 +1,59 @@
+# Platform-level configuration (shared by all tenants).
+# Tenant-specific values live under config/tenants/<tenant_id>/.
+schema_version: 1
+
+platform:
+  name: x3-aios
+  version: 0.1.0
+
+# MVP isolation model: ONE runtime deployment per tenant.
+# A deployment = its own OS user, working copy, var/ directory, credentials and dispatcher.
+# The active tenant is selected by the AIOS_TENANT environment variable; nothing in a
+# deployment may read another tenant's directory. See docs/06-foundation.md.
+tenancy:
+  model: isolated_runtime_per_tenant
+  tenant_env_var: AIOS_TENANT
+  tenants_dir: config/tenants
+  data_dir: var            # var/<tenant_id>/... (git-ignored)
+
+# Registered processes. Add a process = add a directory + one line here.
+processes:
+  - id: o2c
+    path: config/processes/o2c
+    enabled: true
+  - id: p2p
+    path: config/processes/p2p
+    enabled: true
+  - id: r2r
+    path: config/processes/r2r
+    enabled: true
+
+# Adapter kinds known to the platform. A tenant picks one adapter per port.
+ports:
+  work_tracker:
+    contract: contracts/tracker.tools.yaml
+    adapters: [local, jira]
+  erp:
+    contract: contracts/erp.tools.yaml
+    adapters: [mock]
+  outbound_messaging:
+    contract: contracts/gateway.tools.yaml   # delivered via action message.send
+    adapters: [mock_outbox]
+
+# MCP server names are part of the public contract: agent tool allowlists and hooks
+# reference mcp__<server>__<tool>. Do not rename without updating .claude/ and contracts/.
+mcp_servers:
+  tracker: {module: aios.servers.tracker}
+  erp: {module: aios.servers.erp}
+  gateway: {module: aios.servers.gateway}
+  evidence: {module: aios.servers.evidence}
+
+runtime:
+  modes: [build, runtime, assurance]     # value of AIOS_MODE
+  default_mode: build
+  max_subagent_spawn_depth: 1            # exported as CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH
+  # Which orchestrator runs which process is set in config/runtime/dispatcher.yaml.
+  run_limits:
+    max_turns: 80
+    max_budget_usd: 5
+    wall_clock_minutes: 30

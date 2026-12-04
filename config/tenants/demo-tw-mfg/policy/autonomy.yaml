@@ -1,0 +1,87 @@
+# Autonomy level granted per action type. This is the CEILING for approvals.yaml.
+#
+#   L1 assistive      agent may only simulate and recommend; a human performs the action
+#   L2 collaborative  agent prepares and submits; gate mode must be `required`
+#   L3 controlled     gate mode may be `required` or `conditional`
+#   L4 conditional    gate mode may be `required`, `conditional` or `off`
+#   L5 adaptive       as L4, plus agent may re-plan within its granted scope (not used in MVP)
+#
+# An action may declare `autonomy_cap` in its process actions.yaml; a grant above the cap
+# fails validation, whatever the certification says.
+#
+# Agents can never change a level. A level is raised only by a human, based on a
+# certification record produced by the assurance run (docs/05-assurance-autonomy.md).
+schema_version: 1
+
+level_rules:
+  "1": {agent_may_submit: false, allowed_gate_modes: []}
+  "2": {agent_may_submit: true, allowed_gate_modes: [required]}
+  "3": {agent_may_submit: true, allowed_gate_modes: [required, conditional]}
+  "4": {agent_may_submit: true, allowed_gate_modes: [required, conditional, "off"]}
+  "5": {agent_may_submit: true, allowed_gate_modes: [required, conditional, "off"]}
+
+# basis: demo_seed means "granted for demonstration without a real certification".
+# Such grants are rejected by the validator when tenant.environment == production.
+grants:
+  message.send:            {level: 3, basis: demo_seed, certification_ref: null}
+  quote.issue:             {level: 3, basis: demo_seed, certification_ref: null}
+  contract.finalize:       {level: 2, basis: demo_seed, certification_ref: null}
+  sales_order.create:      {level: 3, basis: demo_seed, certification_ref: null}
+  credit.decide:           {level: 3, basis: demo_seed, certification_ref: null}
+  stock.reserve:           {level: 4, basis: demo_seed, certification_ref: null}
+  production_order.create: {level: 3, basis: demo_seed, certification_ref: null}
+  shipment.release:        {level: 3, basis: demo_seed, certification_ref: null}
+  invoice.issue:           {level: 2, basis: demo_seed, certification_ref: null}
+  payment.apply:           {level: 3, basis: demo_seed, certification_ref: null}
+  reconciliation.close:    {level: 3, basis: demo_seed, certification_ref: null}
+  revenue.recognize:       {level: 2, basis: demo_seed, certification_ref: null}
+  report.publish:          {level: 2, basis: demo_seed, certification_ref: null}
+
+  # P2P
+  purchase_requisition.create:  {level: 4, basis: demo_seed, certification_ref: null}
+  budget.commit:                {level: 3, basis: demo_seed, certification_ref: null}
+  sourcing.shortlist:           {level: 3, basis: demo_seed, certification_ref: null}
+  rfq.issue:                    {level: 4, basis: demo_seed, certification_ref: null}
+  rfq.award:                    {level: 3, basis: demo_seed, certification_ref: null}
+  supplier_message.send:        {level: 3, basis: demo_seed, certification_ref: null}
+  purchase_order.issue:         {level: 3, basis: demo_seed, certification_ref: null}
+  purchase_contract.finalize:   {level: 2, basis: demo_seed, certification_ref: null}
+  goods_receipt.post:           {level: 3, basis: demo_seed, certification_ref: null}
+  quality.record_result:        {level: 3, basis: demo_seed, certification_ref: null}
+  supplier_invoice.register:    {level: 3, basis: demo_seed, certification_ref: null}
+  supplier_invoice.match:       {level: 3, basis: demo_seed, certification_ref: null}
+  ap.post:                      {level: 3, basis: demo_seed, certification_ref: null}
+  supplier_payment.propose:     {level: 3, basis: demo_seed, certification_ref: null}
+  supplier_payment.authorize:   {level: 2, basis: demo_seed, certification_ref: null}   # autonomy_cap 2
+  supplier_payment.execute:     {level: 3, basis: demo_seed, certification_ref: null}
+  payment_reconciliation.close: {level: 3, basis: demo_seed, certification_ref: null}
+
+  # R2R
+  close.initiate:                 {level: 3, basis: demo_seed, certification_ref: null}
+  close_data.certify:             {level: 3, basis: demo_seed, certification_ref: null}
+  journal.park:                   {level: 3, basis: demo_seed, certification_ref: null}
+  journal_batch.validate:         {level: 3, basis: demo_seed, certification_ref: null}
+  subledger.close:                {level: 3, basis: demo_seed, certification_ref: null}
+  journal_batch.post:             {level: 3, basis: demo_seed, certification_ref: null}
+  account_reconciliation.certify: {level: 3, basis: demo_seed, certification_ref: null}
+  adjusting_journal.post:         {level: 2, basis: demo_seed, certification_ref: null}
+  intercompany.certify:           {level: 3, basis: demo_seed, certification_ref: null}
+  consolidation.run:              {level: 3, basis: demo_seed, certification_ref: null}
+  financial_statements.generate:  {level: 3, basis: demo_seed, certification_ref: null}
+  disclosure_package.prepare:     {level: 2, basis: demo_seed, certification_ref: null}
+  financial_statements.sign_off:  {level: 2, basis: demo_seed, certification_ref: null}   # autonomy_cap 2
+  audit_package.assemble:         {level: 3, basis: demo_seed, certification_ref: null}
+  financial_report.publish:       {level: 2, basis: demo_seed, certification_ref: null}   # autonomy_cap 2
+  period.lock:                    {level: 2, basis: demo_seed, certification_ref: null}
+
+# Automatic downgrade triggers evaluated by the gateway/monitor (never upgrades).
+downgrade_triggers:
+  - id: verification_failure
+    when: {metric: action_verification_failures, window_days: 7, op: gte, value: 1}
+    effect: {set_level: 2}
+  - id: invariant_violation_spike
+    when: {metric: invariant_rejections, window_days: 7, op: gte, value: 5}
+    effect: {set_level: 2}
+  - id: evidence_chain_broken
+    when: {metric: evidence_chain_breaks, window_days: 1, op: gte, value: 1}
+    effect: {suspend: true}

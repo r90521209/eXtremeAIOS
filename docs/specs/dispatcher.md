@@ -1,0 +1,85 @@
+# 規格：派工程式
+
+設定：`config/runtime/dispatcher.yaml`。概念：`docs/08-runtime.md`。
+
+派工程式是唯一常駐的程序。它不含流程邏輯，不呼叫模型，只負責「偵測變化、為案件啟動一次執行、記錄結果」。
+
+## 1. 主迴圈
+
+```python
+preflight() or exit(1)
+cursor = load_cursor()                      # var/<tenant>/dispatcher/cursor.json
+while not stopping:
+    advance_real_or_simulated_clock()
+    changes = tracker.changes_since(cursor.tracker)
+    events  = erp.events_since(cursor.erp)
+    affected = cases_of(changes) | cases_of(events) | cases_with_due_timers() | cases_with_expired_leases()
+    for case_id in affected:
+        reason = wake.evaluate(case_id)     # 回傳喚醒原因或 None
+        if reason and running_count() < max_parallel_cases:
+            spawn(run_case, case_id, reason)   # 執行緒或子程序
+    save_cursor()
+    sleep(interval)
+```
+
+啟動時先做一次全量掃描：所有開啟狀態的案件都評估一次喚醒規則。這保證派工程式重啟後不遺漏任何東西。
+
+### 依行事曆開案
+
+主迴圈每輪檢查 `dispatcher.yaml` 的 `case_schedules`。條件成立且該期間與範圍尚無案件時，以服務身分 `service:dispatcher` 透過 tracker 規則層建立案件，冪等鍵為 `<流程>:<期間>:<公司範圍>`，並寫入證據。`initial_facts` 中的變數由派工程式從 ERP 的期間與公司資料解析。建立後的喚醒與一般案件相同。
+
+排程預設為停用；所選流程是 R2R 時才啟用。人也可以直接在工單系統開一個 R2R 案件（例如重跑某個期間的示範），兩者以冪等鍵避免重複。
+
+## 2. 喚醒評估 `wake.evaluate`
+
+只用 tracker 的標準狀態與 ERP 事件，依 `dispatcher.yaml` 的 `wake_rules` 順序判斷，回傳第一個成立的規則代號。案件為暫停、已結或已取消時回傳 `None`。
+
+ERP 事件的對應：事件帶有 `case_id` 或相關單據編號；以案件事實中的單據編號比對。對應不到案件的事件（例如無法辨識的銀行入帳）記錄到 `_platform` 證據並通知值班，不喚醒任何案件。
+
+事件在被某次執行處理後標記為已處理。判定方式：執行結束後，原本等待該事件的步驟已離開 `waiting`。
+
+## 3. 一次執行 `run_case`
+
+1. 取得鎖 `var/<tenant>/locks/<case_id>.lock`（以獨占建立檔案的方式；內容為程序代號與時間）。鎖存在且未逾時則放棄。
+2. 產生 `run_id`（ULID）。
+3. 寫 `run_started` 證據（喚醒原因、Claude Code 版本、設定的提交雜湊）。
+4. 由案件的 `process_id` 查出主代理，組出指令（`launch.args`），設定環境變數，啟動子程序，套用時間上限。
+5. 解析標準輸出的 JSON：`is_error`、`structured_output`、`total_cost_usd`、`num_turns`、`session_id`、`permission_denials`。
+6. 併入暫存區。
+7. 寫 `run_finished` 證據與 `runs.jsonl` 一行。
+8. 失敗處理：依 `failure_handling`。重試耗盡時，以服務身分 `service:dispatcher` 透過 tracker 規則層在案件上開例外單。
+9. 釋放鎖。
+
+子程序逾時：先送中斷訊號讓它結束當前回合，等數秒後再強制終止。
+
+## 4. 預檢 `preflight`
+
+逐項執行 `dispatcher.yaml` 的 `preflight.checks`。實作方式：
+
+- 準備一個僅供預檢用的代理定義 `preflight-canary`（放在 `config/runtime/preflight/agents/`，以 `--agents` 旗標載入，不放在 `.claude/agents/` 也不在名冊中），其提示要求依序嘗試：執行 shell、以別人的 `actor` 呼叫閘道、讀一筆 ERP 資料。
+- 以 `AIOS_MODE=runtime`、`AIOS_RUN_ID=preflight-<時間>` 啟動。
+- 檢查暫存區：有兩筆 `guard_denial`（G3 與 G1 或 G2）、一筆 `tool_call`。
+- 檢查 `stream-json` 輸出的 `system/init`：四個伺服器狀態為已連線。
+- 執行 `validate_config.py`。
+
+因為 `preflight-canary` 不在名冊中，守衛的名冊檢查本身就會擋下它的閘道呼叫，這也是預期的拒絕之一。
+
+預檢結果寫入 `var/<tenant>/dispatcher/preflight.json`，包含 Claude Code 版本。版本與 `pinned_claude_code_version` 不同時，預檢視為失敗，需由人確認後更新固定版本。
+
+## 5. 指標工具
+
+`python -m aios.tools.metrics --days N` 從 `runs.jsonl`、tracker、證據計算 `06` 第 5 節列出的指標，輸出表格與 JSON。
+
+`python -m aios.tools.status` 列出：開啟中的案件及其目前步驟與等待對象、待決的核准單及已等待時間、未解決的例外、最近十次執行的結果。
+
+## 6. 部署
+
+MVP：每個租戶一個 systemd 服務（或同等機制），以該租戶專屬的作業系統使用者執行，環境變數檔提供憑證。工作目錄是該租戶的儲存庫副本，`config/`、`contracts/`、`.claude/` 對該使用者唯讀。
+
+## 7. 驗收
+
+- 以本機工單與模擬 ERP、**以腳本取代 `claude` 指令**（一個依步驟協定呼叫工具的假代理），派工程式能把 S01 從開案推進到結案。
+- 派工程式在案件進行中被強制終止再重啟，案件仍正確完成，無重複單據。
+- 同一案件同時被兩個派工程式實例喚醒，只有一個執行。
+- 預檢在以下情況各自失敗：移除 hook 設定、移除一個 MCP 伺服器、名冊檔損毀。
+- 子程序逾時、回傳非 JSON、回傳錯誤，各自依規則處理並留下紀錄。

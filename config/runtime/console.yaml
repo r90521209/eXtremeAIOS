@@ -1,0 +1,119 @@
+# Ops console (read-only overview page). Spec: docs/specs/ops-console.md
+schema_version: 1
+
+server:
+  bind: 127.0.0.1
+  port: 8787
+  access_token_env: AIOS_CONSOLE_TOKEN   # required when bind is not a loopback address
+  refresh_seconds: 10
+
+cache:
+  tracker_ttl_seconds: 15                # protects the work tracker's API quota
+
+matrix:
+  page_size: 50
+  show_closed_for_hours: 24              # recently closed cases stay visible this long
+  default_sort: age_desc
+  # Columns shown per case in addition to the step cells. Values come from case facts.
+  case_columns:
+    o2c:
+      customer: case.inquiry.customer_id
+      amount_twd: case.order.amount_twd
+    p2p:
+      supplier: case.po.supplier_id
+      amount_twd: case.po.amount_twd
+    r2r:
+      period: case.close.period
+      entities: case.close.entities
+
+# A step is flagged `stuck` when it has stayed in a status longer than this.
+# Demo values; tune per tenant. waiting_external uses the step's own timeout when shorter.
+stuck_after_minutes:
+  ready: 10
+  in_progress: 45
+  awaiting_approval: 480
+  waiting_external: 4320
+  blocked: 240
+
+health:
+  dispatcher_silent_warning_seconds: 180
+
+# Process-specific additions to the shared layout (spec section 5.5). Every name under
+# `tiles` and `detail_panels` must be registered in services/aios/console/views/<process>.py.
+process_views:
+  o2c:
+    column_groups: by_role
+    tiles: [ar_open, ar_overdue]
+    alert_on_exception_types: []
+    detail_panels: [amount_chain]
+  p2p:
+    column_groups: by_role
+    tiles: [payments_awaiting_authorization, ap_due_within_days, committed_unpaid]
+    tile_options:
+      ap_due_within_days: {days: 7}
+    alert_on_exception_types: [suspected_fraud]
+    detail_panels: [quote_comparison, three_way_match, payment_control_checklist]
+  r2r:
+    column_groups: by_role
+    tiles: [close_day, journals_awaiting_human, accounts_unreconciled, unexplained_difference, intercompany_mismatch]
+    alert_on_exception_types: [suspected_manipulation, unbalanced_ledger]
+    detail_panels: [entity_close_status, reconciliation_status, journals_for_review, statement_tie_outs, signoff_readiness_checklist]
+
+# Labels for column groups when column_groups is by_role.
+role_labels:
+  o2c: {sales: 業務, credit: 授信, fulfillment: 供應, billing: 開票, cash: 收款, accounting: 會計}
+  p2p: {requisition: 請購, sourcing: 採購, receiving: 收貨, payables: 應付, treasury: 資金}
+  r2r: {close_management: 結帳管理, journal_preparation: 分錄, general_ledger: 總帳, reconciliation: 對帳, reporting: 報表, signoff: 核閱發布}
+
+display:
+  mask_bank_accounts_keep_last: 4
+
+# Short labels for step columns (Traditional Chinese for the operations team).
+step_labels:
+  o2c:
+    inquiry: 詢問
+    quote: 報價
+    contract: 合約
+    order: 訂單
+    credit_check: 信用
+    availability: 庫存交期
+    fulfillment: 生產
+    shipment: 出貨
+    invoice: 發票
+    receivable: 應收
+    collection: 收款
+    reconciliation: 對帳
+    revenue_recognition: 收入認列
+    revenue_report: 營收報告
+  p2p:
+    requisition: 請購
+    budget_check: 預算權限
+    supplier_selection: 供應商
+    rfq: 詢報價
+    purchase_order: 採購單
+    contract: 合約
+    goods_receipt: 收貨
+    quality_inspection: 品檢
+    invoice_matching: 發票
+    three_way_match: 三方比對
+    accounts_payable: 應付
+    payment_proposal: 付款提案
+    payment_approval: 人工核准
+    payment_execution: 付款
+    bank_reconciliation: 銀行對帳
+  r2r:
+    source_transactions: 原始交易
+    data_collection: 資料蒐集
+    journal_preparation: 分錄準備
+    accounting_rule_validation: 規則驗證
+    subledger_processing: 子帳
+    gl_posting: 總帳過帳
+    account_reconciliation: 科目對帳
+    accruals_adjustments: 應計調整
+    intercompany_reconciliation: 關係人對帳
+    consolidation: 合併
+    financial_statements: 財務報表
+    disclosure_preparation: 揭露資料
+    review_approval: 審查核准
+    audit_evidence: 稽核證據
+    financial_reporting: 財務報導

@@ -1,0 +1,327 @@
+# Human-approval gates, one per action type. THIS FILE IS THE ON/OFF SWITCHBOARD.
+#
+#   mode: off          -> no human approval; gateway auto-approves and records that fact as evidence
+#   mode: required     -> a human with approver_role must approve every time
+#   mode: conditional  -> approval needed only when `when` evaluates true
+#
+# Rules:
+#   - Every action in config/processes/*/actions.yaml MUST have a gate here (validator enforces).
+#   - The mode must be permitted by the action's autonomy level (policy/autonomy.yaml).
+#   - Agents can never edit this file. Changes are made by humans and recorded as
+#     config_change evidence (see docs/10-operations-runbook.md).
+#   - Condition facts: payload.* (action payload), derived.* (computed by the gateway,
+#     declared in actions.yaml), case.* (case facts).
+schema_version: 1
+policy_version: 2026-11-17.2
+
+defaults:
+  approver_sla_hours: 8
+  on_timeout: escalate         # escalate | reject
+  self_approval: forbidden     # the identity that submitted an action can never approve it
+
+gates:
+  message.send:
+    mode: conditional
+    when:
+      any:
+        - {fact: payload.template, op: in, value: [free_text, dunning_final]}
+    approver_role: sales_manager
+
+  quote.issue:
+    mode: conditional
+    when:
+      any:
+        - {fact: derived.amount_twd, op: gt, value: 1000000}
+        - {fact: derived.discount_pct, op: gt, value: 10}
+        - {fact: derived.margin_pct, op: lt, value: 15}
+    approver_role: sales_manager
+
+  contract.finalize:
+    mode: required
+    approver_role: sales_manager
+
+  sales_order.create:
+    mode: conditional
+    when:
+      any:
+        - {fact: derived.deviates_from_quote, op: eq, value: true}
+    approver_role: sales_manager
+
+  credit.decide:
+    mode: conditional
+    when:
+      any:
+        - {fact: payload.decision, op: eq, value: release_over_limit}
+        - {fact: derived.overdue_amount_twd, op: gt, value: 0}
+    approver_role: credit_manager
+
+  stock.reserve:
+    mode: "off"
+    approver_role: operations_manager
+
+  production_order.create:
+    mode: conditional
+    when:
+      any:
+        - {fact: derived.estimated_cost_twd, op: gt, value: 500000}
+    approver_role: operations_manager
+
+  shipment.release:
+    mode: conditional
+    when:
+      any:
+        - {fact: derived.credit_status, op: ne, value: clear}
+        - {fact: payload.partial, op: eq, value: true}
+    approver_role: operations_manager
+
+  invoice.issue:
+    mode: required
+    approver_role: finance_manager
+
+  payment.apply:
+    mode: conditional
+    when:
+      any:
+        - {fact: derived.match_confidence, op: lt, value: 1.0}
+        - {fact: derived.difference_twd, op: ne, value: 0}
+    approver_role: finance_manager
+
+  reconciliation.close:
+    mode: conditional
+    when:
+      any:
+        - {fact: derived.open_difference_twd, op: ne, value: 0}
+    approver_role: finance_manager
+
+  revenue.recognize:
+    mode: required
+    approver_role: controller
+
+  report.publish:
+    mode: required
+    approver_role: controller
+
+  # ---------------------------------------------------------------- P2P
+  purchase_requisition.create:
+    mode: "off"
+    approver_role: procurement_manager
+
+  budget.commit:
+    mode: conditional
+    when:
+      any:
+        - {fact: derived.over_budget, op: eq, value: true}
+        - {fact: derived.requester_limit_exceeded, op: eq, value: true}
+    approver_role: budget_owner
+
+  sourcing.shortlist:
+    mode: conditional
+    when:
+      any:
+        - {fact: derived.single_source, op: eq, value: true}
+    approver_role: procurement_manager
+
+  rfq.issue:
+    mode: "off"
+    approver_role: procurement_manager
+
+  rfq.award:
+    mode: conditional
+    when:
+      any:
+        - {fact: derived.is_lowest_total_cost, op: eq, value: false}
+        - {fact: derived.quotes_received, op: lt, value: 2}
+        - {fact: derived.meets_needed_by, op: eq, value: false}
+        - {fact: derived.price_vs_last_purchase_pct, op: gt, value: 10}
+        - {fact: derived.awarded_amount_twd, op: gt, value: 500000}
+    approver_role: procurement_manager
+
+  supplier_message.send:
+    mode: conditional
+    when:
+      any:
+        - {fact: payload.template, op: in, value: [free_text]}
+    approver_role: procurement_manager
+
+  purchase_order.issue:
+    mode: conditional
+    when:
+      any:
+        - {fact: derived.amount_twd, op: gt, value: 300000}
+        - {fact: derived.deviates_from_quote, op: eq, value: true}
+        - {fact: derived.commitment_covers_amount, op: eq, value: false}
+    approver_role: procurement_manager
+
+  purchase_contract.finalize:
+    mode: required
+    approver_role: procurement_manager
+
+  goods_receipt.post:
+    mode: conditional
+    when:
+      any:
+        - {fact: derived.short_qty, op: gt, value: 0}
+        - {fact: derived.over_qty, op: gt, value: 0}
+    approver_role: procurement_manager
+
+  quality.record_result:
+    mode: conditional
+    when:
+      any:
+        - {fact: payload.decision, op: in, value: [accept_with_deviation]}
+    approver_role: quality_manager
+
+  supplier_invoice.register:
+    mode: conditional
+    when:
+      any:
+        - {fact: derived.amount_twd, op: gt, value: 1000000}
+    approver_role: finance_manager
+
+  supplier_invoice.match:
+    mode: conditional
+    when:
+      any:
+        - {fact: derived.within_tolerance, op: eq, value: false}
+    approver_role: finance_manager
+
+  ap.post:
+    mode: conditional
+    when:
+      any:
+        - {fact: derived.amount_twd, op: gt, value: 1000000}
+    approver_role: finance_manager
+
+  supplier_payment.propose:
+    mode: conditional
+    when:
+      any:
+        - {fact: derived.bank_account_changed_days_ago, op: lt, value: 30}
+        - {fact: derived.early_payment, op: eq, value: true}
+    approver_role: finance_manager
+
+  # Always a human. The action's autonomy_cap (actions.yaml) makes any other mode invalid.
+  supplier_payment.authorize:
+    mode: required
+    approver_role: finance_manager
+
+  # Second approver (dual control) for large payments or a beneficiary change after authorization.
+  supplier_payment.execute:
+    mode: conditional
+    when:
+      any:
+        - {fact: derived.exceeds_dual_approval_threshold, op: eq, value: true}
+        - {fact: derived.bank_account_changed_since_authorization, op: eq, value: true}
+    approver_role: controller
+
+  payment_reconciliation.close:
+    mode: conditional
+    when:
+      any:
+        - {fact: derived.open_difference_twd, op: ne, value: 0}
+    approver_role: finance_manager
+
+  # ---------------------------------------------------------------- R2R
+  close.initiate:
+    mode: conditional
+    when:
+      any:
+        - {fact: derived.unposted_subledger_documents, op: gt, value: 0}
+    approver_role: controller
+
+  close_data.certify:
+    mode: conditional
+    when:
+      any:
+        - {fact: derived.completeness_pct, op: lt, value: 100}
+    approver_role: controller
+
+  journal.park:
+    mode: conditional
+    when:
+      any:
+        - {fact: derived.is_manual, op: eq, value: true}
+        - {fact: derived.touches_sensitive_account, op: eq, value: true}
+    approver_role: controller
+
+  journal_batch.validate:
+    mode: conditional
+    when:
+      any:
+        - {fact: derived.warning_count, op: gt, value: 0}
+    approver_role: controller
+
+  subledger.close:
+    mode: conditional
+    when:
+      any:
+        - {fact: derived.control_account_difference_twd, op: ne, value: 0}
+    approver_role: finance_manager
+
+  journal_batch.post:
+    mode: conditional
+    when:
+      any:
+        - {fact: derived.contains_manual, op: eq, value: true}
+        - {fact: derived.touches_sensitive_account, op: eq, value: true}
+        - {fact: derived.batch_amount_twd, op: gt, value: 1000000}
+    approver_role: controller
+
+  account_reconciliation.certify:
+    mode: conditional
+    when:
+      any:
+        - {fact: derived.unexplained_difference_twd, op: ne, value: 0}
+        - {fact: derived.oldest_item_days, op: gt, value: 60}
+    approver_role: finance_manager
+
+  # Every adjusting journal is approved by a human in the default policy.
+  adjusting_journal.post:
+    mode: required
+    approver_role: controller
+
+  intercompany.certify:
+    mode: conditional
+    when:
+      any:
+        - {fact: derived.mismatch_twd, op: ne, value: 0}
+    approver_role: controller
+
+  consolidation.run:
+    mode: conditional
+    when:
+      any:
+        - {fact: derived.unexplained_elimination_difference_twd, op: ne, value: 0}
+    approver_role: controller
+
+  financial_statements.generate:
+    mode: conditional
+    when:
+      any:
+        - {fact: derived.unexplained_material_variances, op: gt, value: 0}
+    approver_role: controller
+
+  disclosure_package.prepare:
+    mode: required
+    approver_role: controller
+
+  # Always a human (autonomy_cap in actions.yaml).
+  financial_statements.sign_off:
+    mode: required
+    approver_role: controller
+
+  audit_package.assemble:
+    mode: conditional
+    when:
+      any:
+        - {fact: derived.evidence_completeness_pct, op: lt, value: 100}
+    approver_role: controller
+
+  # Always a human with authority to issue (autonomy_cap in actions.yaml).
+  financial_report.publish:
+    mode: required
+    approver_role: cfo
+
+  period.lock:
+    mode: required
+    approver_role: controller

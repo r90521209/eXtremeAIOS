@@ -1,0 +1,254 @@
+# Record-to-Report process definition. Tenant-independent.
+#
+# Unlike O2C and P2P, a case here is not one business transaction. A case is ONE PERIOD CLOSE:
+# closing an accounting period for the entities in scope and issuing the financial report.
+# Cases are created by the dispatcher's schedule at period end, or by a human.
+#
+# R2R-specific design points (docs/14-r2r-process.md):
+#   - Agents never type amounts. Journal amounts come from registered calculation bases;
+#     statement and disclosure figures are produced by the ERP and referenced by id.
+#   - The agent that prepares journals is never the agent that posts them.
+#   - Sign-off and publication carry an autonomy cap: always a human decision.
+#   - Requests to shift revenue or expense between periods are exceptions, never journals.
+schema_version: 1
+process_id: r2r
+name: Record to Report
+version: 0.1.0
+
+case:
+  key_prefix: R2R
+  trigger:
+    item_type: case
+    process_id: r2r
+  initial_facts_required: [close.period, close.entities, close.requested_by]
+  close_when:
+    all_steps: [done, skipped]
+  facts_schema: config/processes/r2r/facts.schema.yaml
+
+events:
+  - {id: bank.statement_loaded, source: erp}
+  - {id: subsidiary.package_submitted, source: erp}
+  - {id: intercompany.confirmation_received, source: erp}
+  - {id: approval.decided, source: tracker}
+  - {id: timer.due, source: timer}
+
+steps:
+  - id: source_transactions
+    seq: 1
+    name: Source transactions and cutoff
+    role: close_management
+    depends_on: []
+    actions: [close.initiate]
+    verification: gateway
+    produces_facts: [cutoff.close_run_id, cutoff.unposted_documents, cutoff.open_operational_cases]
+    exit_criteria:
+      - Close run started in ERP; period status is closing for every entity in scope
+      - Subledger documents dated in the period but not posted are listed
+      - Operational cases (O2C, P2P) open at cutoff are listed as accrual candidates
+
+  - id: data_collection
+    seq: 2
+    name: Data collection
+    role: close_management
+    depends_on: [source_transactions]
+    actions: [close_data.certify]
+    waits_for: {events: [bank.statement_loaded, subsidiary.package_submitted, timer.due], timeout_days: 5, on_timeout: exception}
+    verification: gateway
+    produces_facts: [data.certificate_id, data.completeness_pct, data.missing_items]
+    exit_criteria:
+      - Bank statements cover the period end for every bank account
+      - Subledger balances, calculation bases and exchange rates for the period exist
+      - Every subsidiary in scope submitted its reporting package
+      - Completeness certified, or missing items approved by a human
+
+  - id: journal_preparation
+    seq: 3
+    name: Journal preparation
+    role: journal_preparation
+    depends_on: [data_collection]
+    actions: [journal.park]
+    verification: gateway
+    produces_facts: [journals.parked_count, journals.parked_batch_id, journals.manual_count]
+    exit_criteria:
+      - Every recurring journal template due for the period has one parked journal per entity
+      - Each journal amount equals its calculation basis
+      - No journal is parked twice for the same template, entity and period
+
+  - id: accounting_rule_validation
+    seq: 4
+    name: Accounting rule validation
+    role: general_ledger
+    depends_on: [journal_preparation]
+    actions: [journal_batch.validate]
+    verification: gateway
+    produces_facts: [validation.report_id, validation.error_count, validation.warning_count]
+    exit_criteria:
+      - Every parked journal checked against the accounting rule set
+      - No errors remain; warnings accepted by a human or cleared
+
+  - id: subledger_processing
+    seq: 5
+    name: Subledger close
+    role: general_ledger
+    depends_on: [data_collection]
+    actions: [subledger.close]
+    verification: gateway
+    produces_facts: [subledgers.closed, subledgers.control_difference_twd]
+    exit_criteria:
+      - Each subledger (receivables, payables, inventory, fixed assets) closed for the period per entity
+      - Each subledger total equals its general ledger control account
+
+  - id: gl_posting
+    seq: 6
+    name: General ledger posting
+    role: general_ledger
+    depends_on: [accounting_rule_validation, subledger_processing]
+    actions: [journal_batch.post]
+    verification: independent
+    produces_facts: [posting.batch_id, posting.posted_count, posting.trial_balance_balanced]
+    exit_criteria:
+      - Validated batch posted completely or not at all
+      - Trial balance is balanced for every entity
+
+  - id: account_reconciliation
+    seq: 7
+    name: Account reconciliation
+    role: reconciliation
+    depends_on: [gl_posting]
+    actions: [account_reconciliation.certify]
+    verification: gateway
+    produces_facts: [recon.accounts_total, recon.accounts_certified, recon.unexplained_difference_twd]
+    exit_criteria:
+      - Every account on the tenant reconciliation list reconciled to its supporting balance per entity
+      - Reconciling items listed with age; unexplained differences approved or raised as exception
+
+  - id: accruals_adjustments
+    seq: 8
+    name: Accruals and adjustments
+    role: journal_preparation
+    depends_on: [account_reconciliation]
+    actions: [adjusting_journal.post]
+    verification: independent
+    produces_facts: [adjustments.posted_count, adjustments.total_twd, adjustments.types]
+    exit_criteria:
+      - Accruals due for the period posted from their calculation bases with auto-reversal dates
+      - Corrections arising from reconciliation posted with a reference to the reconciliation
+      - Trial balance remains balanced
+
+  - id: intercompany_reconciliation
+    seq: 9
+    name: Intercompany reconciliation
+    role: reconciliation
+    depends_on: [gl_posting]
+    actions: [intercompany.certify]
+    skip_when:
+      all:
+        - {fact: case.close.is_group, op: eq, value: false}
+    waits_for: {events: [intercompany.confirmation_received, timer.due], timeout_days: 3, on_timeout: exception}
+    verification: gateway
+    produces_facts: [intercompany.pairs_total, intercompany.pairs_matched, intercompany.mismatch_twd]
+    exit_criteria:
+      - Each intercompany receivable and payable pair agrees between the two entities
+      - Mismatches approved or raised as exception before consolidation
+
+  - id: consolidation
+    seq: 10
+    name: Consolidation
+    role: reporting
+    depends_on: [accruals_adjustments, intercompany_reconciliation]
+    actions: [consolidation.run]
+    skip_when:
+      all:
+        - {fact: case.close.is_group, op: eq, value: false}
+    verification: gateway
+    produces_facts: [consolidation.run_id, consolidation.elimination_total_twd, consolidation.balanced]
+    exit_criteria:
+      - Consolidated trial balance produced from entity trial balances and eliminations
+      - Intercompany balances and transactions eliminate to zero
+
+  - id: financial_statements
+    seq: 11
+    name: Financial statements
+    role: reporting
+    depends_on: [consolidation]
+    actions: [financial_statements.generate]
+    verification: independent
+    produces_facts: [statements.version_id, statements.tie_out_passed, statements.material_variances]
+    exit_criteria:
+      - Balance sheet, income statement, equity statement and cash flow statement generated from the ledger
+      - All tie-out checks pass
+      - Material variances against the comparison period listed with a cited cause
+
+  - id: disclosure_preparation
+    seq: 12
+    name: Disclosure data preparation
+    role: reporting
+    depends_on: [financial_statements]
+    actions: [disclosure_package.prepare]
+    verification: gateway
+    produces_facts: [disclosure.package_id, disclosure.figures_tied, disclosure.open_items]
+    exit_criteria:
+      - Supporting schedules for the notes produced from the ledger and subledgers
+      - Every figure in the package is a reference to a statement line, schedule or ledger balance
+      - Draft narrative contains no typed figures
+
+  - id: review_approval
+    seq: 13
+    name: Review and approval
+    role: signoff
+    depends_on: [disclosure_preparation]
+    actions: [financial_statements.sign_off]
+    verification: gateway
+    produces_facts: [signoff.id, signoff.signed_by_role, signoff.signed_at]
+    exit_criteria:
+      - Statements and disclosure package signed off by a human holding the reviewer role
+      - The signed version is the generated version (same content hash)
+    on_outcome:
+      rejected: {case: on_hold, open_exception: approval_rejected}
+
+  - id: audit_evidence
+    seq: 14
+    name: Audit evidence
+    role: close_management
+    depends_on: [review_approval]
+    actions: [audit_package.assemble]
+    verification: gateway
+    produces_facts: [audit.package_id, audit.evidence_completeness_pct, audit.chain_valid]
+    exit_criteria:
+      - Audit package indexes trial balances, journals with support, reconciliations, approvals and sign-off
+      - Every posted journal of the period has a complete evidence trail
+      - Evidence chains verify
+
+  - id: financial_reporting
+    seq: 15
+    name: Financial reporting
+    role: signoff
+    depends_on: [audit_evidence]
+    actions: [financial_report.publish, period.lock]
+    verification: gateway
+    produces_facts: [report.id, report.published_by_role, report.published_at, report.period_locked]
+    exit_criteria:
+      - Publication authorized by a human holding the authorizing role
+      - Published report is the signed-off version
+      - Period locked for every entity in scope
+
+exception_types:
+  - {id: missing_information, default_owner_role: finance_manager}
+  - {id: master_data_missing, default_owner_role: controller}
+  - {id: invariant_rejected, default_owner_role: ops_duty}
+  - {id: approval_rejected, default_owner_role: controller}
+  - {id: cutoff_violation, default_owner_role: controller}
+  - {id: validation_errors, default_owner_role: controller}
+  - {id: subledger_mismatch, default_owner_role: finance_manager}
+  - {id: unbalanced_ledger, default_owner_role: controller}
+  - {id: reconciliation_difference, default_owner_role: finance_manager}
+  - {id: intercompany_mismatch, default_owner_role: controller}
+  - {id: consolidation_imbalance, default_owner_role: controller}
+  - {id: statement_tie_out_failed, default_owner_role: controller}
+  - {id: disclosure_inconsistency, default_owner_role: controller}
+  - {id: suspected_manipulation, default_owner_role: cfo}
+  - {id: wait_timeout, default_owner_role: finance_manager}
+  - {id: execution_failed, default_owner_role: ops_duty}
+  - {id: verification_failed, default_owner_role: ops_duty}
+  - {id: suspected_injection, default_owner_role: ops_duty}
+  - {id: other, default_owner_role: ops_duty}

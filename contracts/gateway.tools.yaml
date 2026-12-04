@@ -1,0 +1,69 @@
+# ACTION GATEWAY CONTRACT  (MCP server name: gateway)
+# The only path by which an agent can change anything outside the work tracker.
+# It implements the control chain: identity -> context -> policy -> risk -> simulation ->
+# approval -> execution -> verification -> evidence.
+schema_version: 1
+server: gateway
+
+# Simulation, approval and execution are DIFFERENT STATES reached by DIFFERENT CALLS.
+# A successful simulation grants nothing.
+action_states:
+  - simulated            # dry-run done; nothing changed anywhere
+  - rejected             # invariants or policy failed; terminal
+  - submitted            # agent asked to perform it; policy evaluated
+  - pending_approval     # waiting for a human decision on an approval work item
+  - approved             # by a human, or by policy when the gate is off / condition false
+  - denied               # human rejected; terminal
+  - executing
+  - executed             # ERP write done
+  - verified             # read-back confirmed; terminal success
+  - failed               # execution or verification failed
+  - compensated          # compensation applied after failure; terminal
+  - expired              # approval or simulation too old; terminal
+
+state_rules:
+  - submit_action requires a simulation in state simulated, not older than 60 minutes, by the same actor.
+  - The payload is bound by hash at simulation. submit and execute operate on that hash; any change needs a new simulation.
+  - execute_action requires state approved. Approval is looked up in the tracker by the gateway itself; no token is accepted from the agent.
+  - A human approval is valid only if decided_by holds approver_role and is not the submitting identity.
+  - execute_action is idempotent per action_id. Calling it twice never writes twice.
+  - After the ERP write the gateway runs the action's verify read-back. Mismatch => failed, then compensation if defined.
+  - Autonomy level 1 actions can be simulated but not submitted (error AUTONOMY_LEVEL).
+  - Every state change appends an evidence record.
+
+tools:
+  list_actions:
+    access: read
+    input: {actor: string}
+    output: {actions: array}
+    notes: Action types this actor may use, with payload fields, gate mode and autonomy level.
+  simulate_action:
+    access: read
+    input: {actor: string, run_id: string, case_id: string, step_item_id: string, action_type: string, payload: object}
+    output: {action_id: string, state: "simulated | rejected", payload_hash: string, derived: object, invariant_results: array, approval_required: boolean, approval_reason: array, effect_preview: object}
+    errors: [UNKNOWN_ACTION, NOT_IN_ROSTER, STEP_NOT_CLAIMED, SCHEMA_VIOLATION]
+  submit_action:
+    access: write
+    input: {actor: string, run_id: string, action_id: string, rationale: string}
+    output: {action_id: string, state: "approved | pending_approval", approval_item_id: "string?"}
+    errors: [NOT_SIMULATED, SIMULATION_EXPIRED, AUTONOMY_LEVEL, ACTOR_MISMATCH]
+    notes: When approval is needed the gateway creates the approval work item and moves the step to awaiting_approval.
+  execute_action:
+    access: write
+    input: {actor: string, run_id: string, action_id: string}
+    output: {action_id: string, state: "verified | failed | compensated | pending_approval | denied", erp_refs: object, verification: object}
+    errors: [NOT_APPROVED, ACTOR_MISMATCH, EXPIRED]
+  get_action:
+    access: read
+    input: {action_id: string}
+    output: {action: object, history: array}
+  cancel_action:
+    access: write
+    input: {actor: string, run_id: string, action_id: string, reason: string}
+    output: {action_id: string, state: string}
+    notes: Only before executing. Expires a pending approval item.
+
+error_handling:
+  retryable: [ERP_UNAVAILABLE, TRACKER_UNAVAILABLE, TIMEOUT]
+  retry_policy: {max_attempts: 3, backoff_seconds: [2, 10, 30]}
+  non_retryable_means: open an exception work item; never work around the gateway

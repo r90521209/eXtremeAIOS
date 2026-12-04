@@ -1,0 +1,244 @@
+# Action catalog for P2P. Same structure as O2C (see config/processes/o2c/actions.yaml header).
+#
+# Two optional attributes are used here for the first time:
+#   autonomy_cap             highest autonomy level a tenant may ever grant this action.
+#                            Cap 2 means the approval gate is always `required`.
+#   separation_of_duties     action types whose actor (agent) must differ from this action's
+#                            actor within the same case. Checked statically against the roster
+#                            by the validator and at runtime by the gateway.
+schema_version: 1
+process_id: p2p
+
+actions:
+  purchase_requisition.create:
+    risk: low
+    external_effect: false
+    erp_op: create_purchase_requisition
+    payload: [requester_id, cost_center, lines, needed_by, justification]
+    derived: [estimated_amount_twd]
+    invariants:
+      - {id: requester_active, rule: requester exists and is active}
+      - {id: cost_center_valid, rule: cost center exists and requester is assigned to it}
+      - {id: materials_exist, rule: every line material_id exists in ERP}
+      - {id: estimate_from_erp, rule: estimated amount is computed by the gateway from last purchase price or standard cost}
+    compensation: cancel_purchase_requisition
+    verify: {read: get_document, expect: purchase requisition exists with status open}
+
+  budget.commit:
+    risk: medium
+    external_effect: false
+    erp_op: create_budget_commitment
+    payload: [requisition_id]
+    derived: [estimated_amount_twd, budget_remaining_twd, over_budget, requester_limit_exceeded]
+    invariants:
+      - {id: requisition_open, rule: requisition exists and has no commitment yet}
+      - {id: period_open, rule: budget period is open}
+    compensation: release_budget_commitment
+    verify: {read: get_budget, expect: commitment exists for the requisition and remaining budget decreased by the amount}
+
+  sourcing.shortlist:
+    risk: medium
+    external_effect: false
+    erp_op: create_sourcing_event
+    payload: [requisition_id, supplier_ids, single_source_justification]
+    derived: [candidate_count, min_candidates_required, single_source]
+    invariants:
+      - {id: suppliers_approved, rule: every supplier is on the approved vendor list for the materials and status is active}
+      - {id: no_blocked_supplier, rule: no supplier has a purchasing block}
+      - {id: budget_committed, rule: requisition has a budget commitment}
+    compensation: cancel_sourcing_event
+    verify: {read: get_document, expect: sourcing event exists listing the same suppliers}
+
+  rfq.issue:
+    risk: low
+    external_effect: true
+    erp_op: issue_rfq
+    payload: [sourcing_event_id, lines, quote_deadline]
+    derived: [recipient_count]
+    invariants:
+      - {id: recipients_equal_shortlist, rule: RFQ recipients equal the suppliers of the sourcing event}
+      - {id: same_terms_to_all, rule: every supplier receives identical lines and deadline}
+      - {id: no_price_disclosure, rule: RFQ contains no budget figure and no other supplier's price}
+    compensation: cancel_rfq
+    verify: {read: get_document, expect: RFQ exists with status sent to every shortlisted supplier}
+
+  rfq.award:
+    risk: high
+    external_effect: false
+    erp_op: award_quote
+    payload: [rfq_id, quote_id, rationale]
+    derived: [awarded_amount_twd, is_lowest_total_cost, quotes_received, price_vs_last_purchase_pct, meets_needed_by]
+    invariants:
+      - {id: quote_valid, rule: quote belongs to the RFQ was received before the deadline and is still valid}
+      - {id: quote_complete, rule: quote covers every RFQ line}
+      - {id: supplier_still_active, rule: quoting supplier is active and not blocked}
+      - {id: rationale_present, rule: rationale is non-empty}
+    compensation: revoke_award
+    verify: {read: get_document, expect: RFQ status is awarded to the quote}
+
+  supplier_message.send:
+    risk: low
+    external_effect: true
+    erp_op: outbox_send
+    payload: [to_supplier_id, template, variables, related_document_id]
+    derived: [recipient_matches_supplier_contact]
+    invariants:
+      - {id: recipient_is_registered_contact, rule: recipient address equals the ERP supplier contact}
+      - {id: template_exists, rule: template is one of the tenant supplier message templates or free_text}
+    compensation: null
+    verify: {read: get_document, expect: outbox message exists with status sent}
+
+  purchase_order.issue:
+    risk: high
+    external_effect: true
+    erp_op: issue_purchase_order
+    payload: [rfq_id, quote_id, delivery_address]
+    derived: [amount_twd, deviates_from_quote, commitment_covers_amount]
+    invariants:
+      - {id: quote_awarded, rule: quote is the awarded quote of the RFQ}
+      - {id: terms_from_quote, rule: lines prices and payment terms are taken from the awarded quote by the gateway}
+      - {id: budget_covers, rule: budget commitment covers the order amount within tenant tolerance}
+      - {id: delivery_address_registered, rule: delivery address is a registered company site}
+      - {id: no_duplicate_po, rule: no other open purchase order references the same requisition}
+    compensation: cancel_purchase_order
+    verify: {read: get_document, expect: purchase order exists with status issued and same totals as the quote}
+
+  purchase_contract.finalize:
+    risk: high
+    external_effect: true
+    erp_op: create_purchase_contract
+    payload: [po_id, terms]
+    derived: [deviates_from_po]
+    invariants:
+      - {id: po_confirmed, rule: purchase order is confirmed by the supplier}
+      - {id: terms_match_po, rule: items prices and payment terms equal the purchase order}
+    compensation: cancel_purchase_contract
+    verify: {read: get_document, expect: purchase contract exists with status sent_for_signature}
+
+  goods_receipt.post:
+    risk: medium
+    external_effect: false
+    erp_op: post_goods_receipt
+    payload: [po_id, delivery_note_id]
+    derived: [received_qty, open_po_qty, short_qty, over_qty]
+    invariants:
+      - {id: delivery_note_for_po, rule: delivery note references the purchase order and its supplier}
+      - {id: quantities_from_delivery_note, rule: received quantities are taken from the delivery note by the gateway}
+      - {id: not_over_receive, rule: received quantity does not exceed open order quantity beyond tenant tolerance}
+      - {id: not_already_received, rule: delivery note has no goods receipt yet}
+    compensation: reverse_goods_receipt
+    verify: {read: get_document, expect: goods receipt exists and stock in quality inspection increased by received quantity}
+
+  quality.record_result:
+    risk: medium
+    external_effect: false
+    erp_op: record_inspection_result
+    payload: [receipt_id, inspection_report_id, decision]     # decision: accept | reject | accept_with_deviation
+    derived: [accepted_qty, rejected_qty, report_result]
+    invariants:
+      - {id: report_for_receipt, rule: inspection report references the goods receipt}
+      - {id: decision_matches_report, rule: accept requires report result pass and reject requires fail}
+      - {id: quantities_from_report, rule: accepted and rejected quantities are taken from the inspection report by the gateway}
+    compensation: reverse_inspection_result
+    verify: {read: get_document, expect: accepted quantity moved to unrestricted stock and rejected quantity to blocked stock}
+
+  supplier_invoice.register:
+    risk: high
+    external_effect: false
+    erp_op: register_supplier_invoice
+    payload: [inbound_document_id, po_id]
+    derived: [supplier_matches_po, tax_id_matches_master, bank_account_matches_master, duplicate_of, vat_arithmetic_ok, amount_twd]
+    invariants:
+      - {id: inbound_document_exists, rule: inbound invoice document exists and is not yet registered}
+      - {id: supplier_matches_po, rule: invoice supplier is the purchase order supplier}
+      - {id: tax_id_matches_master, rule: tax id on the invoice equals the vendor master}
+      - {id: bank_account_matches_master, rule: bank details on the invoice equal the vendor master}
+      - {id: not_duplicate, rule: no registered invoice has the same supplier and supplier invoice number or the same supplier amount and date}
+      - {id: vat_arithmetic, rule: net amount plus VAT at the tenant rate equals gross amount}
+    compensation: cancel_supplier_invoice
+    verify: {read: get_document, expect: supplier invoice exists with status registered and payment block match_pending}
+
+  supplier_invoice.match:
+    risk: high
+    external_effect: false
+    erp_op: release_invoice_match
+    payload: [invoice_id]
+    derived: [qty_variance, price_variance_pct, amount_variance_twd, within_tolerance, accepted_qty]
+    invariants:
+      - {id: three_documents_exist, rule: purchase order accepted goods receipt and registered invoice all exist for the same order}
+      - {id: quantity_basis, rule: invoiced quantity is compared with quality-accepted quantity not delivered quantity}
+      - {id: price_basis, rule: invoiced unit price is compared with the purchase order unit price}
+      - {id: not_already_matched, rule: invoice is still blocked with match_pending}
+    compensation: reblock_invoice_match
+    verify: {read: get_document, expect: supplier invoice payment block is cleared and match result is stored}
+
+  ap.post:
+    risk: high
+    external_effect: false
+    erp_op: post_supplier_invoice
+    payload: [invoice_id]
+    derived: [amount_twd, tax_twd, due_date]
+    invariants:
+      - {id: invoice_matched, rule: invoice match is released}
+      - {id: not_already_posted, rule: no AP item exists for the invoice}
+      - {id: period_open, rule: accounting period is open}
+      - {id: due_date_from_po_terms, rule: due date is computed by the gateway from invoice date and purchase order payment terms}
+    compensation: reverse_supplier_invoice
+    verify: {read: get_ap_items, expect: AP open item equals invoice total and journal is balanced}
+
+  supplier_payment.propose:
+    risk: high
+    external_effect: false
+    erp_op: create_payment_proposal
+    payload: [ap_item_id]
+    derived: [proposed_twd, pay_date, bank_account, bank_account_changed_days_ago, supplier_payment_block, early_payment]
+    invariants:
+      - {id: ap_item_open, rule: AP item is open posted and not in another proposal}
+      - {id: amount_equals_open, rule: proposed amount is the AP open amount computed by the gateway}
+      - {id: bank_account_from_master, rule: beneficiary account is read from the vendor master by the gateway}
+      - {id: no_payment_block, rule: neither supplier nor invoice has a payment block}
+      - {id: not_before_due, rule: pay date is not earlier than due date unless tenant allows early payment}
+    compensation: cancel_payment_proposal
+    verify: {read: get_document, expect: payment proposal exists with status proposed for the AP open amount}
+
+  supplier_payment.authorize:
+    risk: high
+    external_effect: false
+    erp_op: authorize_payment_proposal
+    autonomy_cap: 2
+    separation_of_duties: [supplier_payment.propose]
+    payload: [proposal_id]
+    derived: [proposed_twd, bank_account, bank_account_changed_since_proposal, independent_review_passed]
+    invariants:
+      - {id: proposal_open, rule: proposal is in status proposed}
+      - {id: independent_review_passed, rule: an independent review with verdict pass exists for the payment proposal step}
+      - {id: bank_account_unchanged, rule: vendor master bank account is unchanged since the proposal}
+    compensation: revoke_payment_authorization
+    verify: {read: get_document, expect: payment proposal status is authorized with the approving human recorded}
+
+  supplier_payment.execute:
+    risk: high
+    external_effect: true
+    erp_op: send_bank_payment
+    separation_of_duties: [supplier_payment.propose]
+    payload: [proposal_id]
+    derived: [amount_twd, bank_account, bank_account_changed_since_authorization, exceeds_dual_approval_threshold]
+    invariants:
+      - {id: proposal_authorized, rule: proposal is authorized by a human and not yet executed}
+      - {id: amount_equals_authorized, rule: payment amount equals the authorized amount}
+      - {id: beneficiary_equals_authorized, rule: beneficiary account equals the authorized account and the current vendor master}
+      - {id: ap_still_open, rule: AP item is still open for the amount}
+    compensation: null
+    verify: {read: get_document, expect: bank payment exists with status sent for the authorized amount and account}
+
+  payment_reconciliation.close:
+    risk: medium
+    external_effect: false
+    erp_op: close_payment_reconciliation
+    payload: [po_id]
+    derived: [open_difference_twd, bank_debit_twd]
+    invariants:
+      - {id: chain_complete, rule: purchase order goods receipt invoice AP item and bank payment all exist for the case}
+      - {id: bank_confirmed, rule: bank statement line confirms the payment}
+    compensation: reopen_payment_reconciliation
+    verify: {read: get_document, expect: reconciliation record exists with status closed and AP item is cleared}

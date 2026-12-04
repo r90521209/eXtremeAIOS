@@ -1,0 +1,102 @@
+# Tenant business rules read by the gateway (for invariants and derived facts) and by
+# agents (as guidance). Numbers here are demo values for a fictional company.
+schema_version: 1
+
+pricing:
+  source: erp_price_list            # the only valid source of unit prices
+  max_discount_pct_without_approval: 10
+  min_margin_pct: 15
+  quote_validity_days: 30
+
+payment_terms:
+  allowed: [prepaid, net30, net60, eom30]   # eom30 = 月結 30 天
+  default: eom30
+
+credit:
+  check_at: order                   # order is created in status credit_hold until credit.decide
+  block_when_overdue_days_gt: 30
+  new_customer_default_limit_twd: 300000
+
+contract:
+  skip_when_amount_twd_lte: 200000  # referenced by process o2c step `contract` skip_when (value_from)
+
+fulfillment:
+  partial_shipment_allowed: false
+  delivery_confirmation_required: true
+
+invoicing:
+  trigger: shipment_released
+  vat_rate_pct: 5
+
+collection:
+  dunning_schedule_days_after_due: [3, 10, 20]   # templates: dunning_1, dunning_2, dunning_final
+  bank_match_tolerance_twd: 0
+
+revenue:
+  standard: IFRS15
+  recognition_trigger: delivery_confirmed
+
+reporting:
+  revenue_report_period: monthly
+
+# ------------------------------------------------------------------ P2P
+procurement:
+  min_candidates: 3                         # suppliers to shortlist ...
+  min_candidates_applies_above_twd: 100000  # ... when the estimate exceeds this; below it, 1 is enough
+  quote_deadline_days: 5
+  contract_skip_when_amount_twd_lte: 300000 # referenced by process p2p step `contract` skip_when (value_from)
+  po_over_commitment_tolerance_pct: 5
+  default_requester_limit_twd: 200000
+
+receiving:
+  over_delivery_tolerance_pct: 0
+  delivery_grace_days: 3
+
+invoice_matching:
+  qty_tolerance_pct: 0
+  price_tolerance_pct: 1
+  amount_tolerance_twd: 100
+  duplicate_check: [supplier_and_invoice_no, supplier_amount_and_date]
+
+supplier_payment:
+  lead_days_before_due: 2
+  early_payment_allowed: false
+  bank_account_cooling_off_days: 30         # proposals to a recently changed account go to a human
+  dual_approval_threshold_twd: 1000000
+
+# ------------------------------------------------------------------ R2R
+close:
+  calendar:
+    frequency: monthly
+    target_working_days_after_period_end: 5      # information for humans; never a reason to skip a control
+  cutoff:
+    basis: document_date
+  checklist:                                     # items data_collection must find
+    - bank_statements_through_period_end
+    - subledger_summaries
+    - calculation_bases
+    - fx_rates
+    - subsidiary_packages
+  subledgers: [receivables, payables, inventory, fixed_assets]
+  reconciliation_list:                           # GL accounts reconciled every period, per entity
+    - {account: "1101", against: bank_statement}
+    - {account: "1191", against: receivables_subledger}
+    - {account: "1210", against: inventory_subledger}
+    - {account: "1600", against: fixed_asset_register}
+    - {account: "2171", against: payables_subledger}
+    - {account: "2179", against: goods_received_not_invoiced_report}
+    - {account: "2130", against: contract_liability_schedule}
+  reconciling_item_age_warning_days: 60
+  recurring_templates: [depreciation, prepaid_amortization, payroll_accrual]
+  adjustment_types_allowed: [goods_received_not_invoiced, unbilled_revenue, expense_accrual, correction_from_reconciliation]
+  sensitive_accounts: ["4101", "2130", "1191"]   # revenue, contract liability, receivables
+  materiality_twd: 50000
+  variance_threshold_pct: 10                     # statement line change needing an explanation ...
+  variance_threshold_twd: 50000                  # ... when also above this amount
+  journal_batch_approval_threshold_twd: 1000000
+  intercompany_tolerance_twd: 0
+  rule_set:
+    errors: [unbalanced, invalid_or_closed_account, wrong_period, missing_dimension, direct_posting_to_control_account, duplicate_journal]
+    warnings: [round_amount_above_materiality, touches_sensitive_account, manual_journal, posted_outside_business_days, reverses_prior_period_adjustment]
+  disclosure_checklist: [receivables_aging, payables_aging, fixed_asset_movement, related_party_balances_and_transactions, revenue_by_product]
+  report_audiences: [management, board]

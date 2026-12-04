@@ -1,0 +1,27 @@
+# Local work-tracker adapter: SQLite-backed, no external dependency.
+# Used for offline development, automated tests and assurance scenario runs.
+# It implements exactly the same canonical contract as the Jira adapter.
+schema_version: 1
+adapter: local
+
+storage:
+  path: var/{tenant_id}/tracker.sqlite
+
+identities:
+  # In local mode, human decisions are injected by the scenario runner or by the
+  # CLI `python -m aios.tools.approve` using one of these simulated users.
+  human_users:
+    - {id: human:sales.mgr, roles: [sales_manager]}
+    - {id: human:credit.mgr, roles: [credit_manager]}
+    - {id: human:ops.mgr, roles: [operations_manager]}
+    - {id: human:fin.mgr, roles: [finance_manager]}
+    - {id: human:controller, roles: [controller]}
+    - {id: human:proc.mgr, roles: [procurement_manager]}
+    - {id: human:budget.owner, roles: [budget_owner]}
+    - {id: human:qa.mgr, roles: [quality_manager]}
+    - {id: human:cfo, roles: [cfo]}
+    - {id: human:ops.duty, roles: [ops_duty]}
+
+events:
+  mode: poll
+  poll_interval_seconds: 2

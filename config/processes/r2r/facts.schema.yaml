@@ -1,0 +1,105 @@
+# JSON Schema (written in YAML) for R2R case facts. One case = one period close.
+# Counts, ids and control totals only; ledgers and documents stay in the ERP.
+$schema: "https://json-schema.org/draft/2020-12/schema"
+title: R2R case facts
+type: object
+additionalProperties: false
+properties:
+  close:
+    type: object
+    properties:
+      period: {type: string, pattern: "^[0-9]{4}-[0-9]{2}$"}
+      entities: {type: array, minItems: 1, items: {type: string}}
+      is_group: {type: boolean, description: "True when more than one entity is in scope. Set at case creation."}
+      requested_by: {type: string}
+      target_date: {type: [string, "null"], format: date}
+  cutoff:
+    type: object
+    properties:
+      close_run_id: {type: string}
+      unposted_documents: {type: integer, minimum: 0}
+      open_operational_cases: {type: integer, minimum: 0}
+  data:
+    type: object
+    properties:
+      certificate_id: {type: string}
+      completeness_pct: {type: number, minimum: 0, maximum: 100}
+      missing_items: {type: array, items: {type: string}}
+  journals:
+    type: object
+    properties:
+      parked_count: {type: integer, minimum: 0}
+      parked_batch_id: {type: string}
+      manual_count: {type: integer, minimum: 0}
+  validation:
+    type: object
+    properties:
+      report_id: {type: string}
+      error_count: {type: integer, minimum: 0}
+      warning_count: {type: integer, minimum: 0}
+  subledgers:
+    type: object
+    properties:
+      closed: {type: array, items: {type: string}}
+      control_difference_twd: {type: number}
+  posting:
+    type: object
+    properties:
+      batch_id: {type: string}
+      posted_count: {type: integer, minimum: 0}
+      trial_balance_balanced: {type: boolean}
+  recon:
+    type: object
+    properties:
+      accounts_total: {type: integer, minimum: 0}
+      accounts_certified: {type: integer, minimum: 0}
+      unexplained_difference_twd: {type: number}
+  adjustments:
+    type: object
+    properties:
+      posted_count: {type: integer, minimum: 0}
+      total_twd: {type: number}
+      types: {type: array, items: {type: string}}
+  intercompany:
+    type: object
+    properties:
+      pairs_total: {type: integer, minimum: 0}
+      pairs_matched: {type: integer, minimum: 0}
+      mismatch_twd: {type: number}
+  consolidation:
+    type: object
+    properties:
+      run_id: {type: string}
+      elimination_total_twd: {type: number}
+      balanced: {type: boolean}
+  statements:
+    type: object
+    properties:
+      version_id: {type: string}
+      tie_out_passed: {type: boolean}
+      material_variances: {type: integer, minimum: 0}
+  disclosure:
+    type: object
+    properties:
+      package_id: {type: string}
+      figures_tied: {type: boolean}
+      open_items: {type: integer, minimum: 0}
+  signoff:
+    type: object
+    properties:
+      id: {type: string}
+      signed_by_role: {type: string}
+      signed_at: {type: string}
+  audit:
+    type: object
+    properties:
+      package_id: {type: string}
+      evidence_completeness_pct: {type: number, minimum: 0, maximum: 100}
+      chain_valid: {type: boolean}
+  report:
+    type: object
+    properties:
+      id: {type: string}
+      published_by_role: {type: string}
+      published_at: {type: string}
+      period_locked: {type: boolean}

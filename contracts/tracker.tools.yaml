@@ -1,0 +1,90 @@
+# CANONICAL WORK-TRACKER CONTRACT  (MCP server name: tracker)
+# The single source of truth for process state. Implemented by adapters (local, jira, ...).
+# Agents speak only this vocabulary; they never learn which product is behind it.
+schema_version: 1
+server: tracker
+
+model:
+  item_types: [case, step, approval, exception]
+  statuses:
+    case: [open, on_hold, closed, cancelled]
+    step: [ready, in_progress, waiting, awaiting_approval, blocked, done, cancelled]
+    approval: [pending, approved, rejected, expired]
+    exception: [open, resolved]
+  transitions:
+    case:
+      open: [on_hold, closed, cancelled]
+      on_hold: [open, cancelled]
+    step:
+      ready: [in_progress, cancelled]
+      in_progress: [waiting, awaiting_approval, blocked, done, ready, cancelled]
+      waiting: [in_progress, blocked, cancelled]
+      awaiting_approval: [in_progress, blocked, cancelled]
+      blocked: [ready, cancelled]
+    approval:
+      pending: [approved, rejected, expired]     # HUMANS ONLY, never via agent tools
+    exception:
+      open: [resolved]                            # HUMANS ONLY
+  common_fields: [id, type, status, tenant_id, process_id, case_id, title, summary_md, created_at, updated_at, version]
+  step_fields: [step_id, role, outcome, wake_on, wake_at, lease, action_ids]
+  approval_fields: [action_id, approver_role, decided_by, decided_at, decision_note, payload_hash]
+  exception_fields: [exception_type, owner_role, step_id, resolution]
+  case_fields: [facts]
+
+rules:
+  - Every write requires `actor` (agent id from config/agents/roster.yaml) and `run_id`.
+  - Every write is tenant-scoped by the server process; a tenant_id argument is never accepted from callers.
+  - Optimistic concurrency. Writes carry `expected_version`; a stale version returns error CONFLICT.
+  - Idempotency. create_item accepts `idempotency_key`; repeating it returns the existing item.
+  - Agents cannot transition approval or exception items and cannot create approval items (only the gateway creates approvals).
+  - A step can be claimed only by an agent whose roster role equals the step role.
+  - All writes are mirrored to evidence (kind work_item_change).
+
+tools:
+  get_case:
+    access: read
+    input: {case_id: string}
+    output: {case: object, steps: array, open_approvals: array, open_exceptions: array}
+    notes: One call returns everything needed to understand where a case stands.
+  get_item:
+    access: read
+    input: {item_id: string}
+    output: {item: object, comments: array}
+  search_items:
+    access: read
+    input: {type: string, status: array, case_id: "string?", role: "string?", limit: "integer?"}
+    output: {items: array}
+  create_item:
+    access: write
+    input: {actor: string, run_id: string, type: "step | exception", case_id: string, fields: object, idempotency_key: string}
+    output: {item: object, created: boolean}
+    errors: [FORBIDDEN_TYPE, UNKNOWN_STEP, DEPENDENCIES_NOT_MET, CONFLICT]
+    notes: For type=step the server checks step_id against the process definition and its depends_on.
+  claim_item:
+    access: write
+    input: {actor: string, run_id: string, item_id: string, lease_minutes: integer}
+    output: {item: object}
+    errors: [ROLE_MISMATCH, ALREADY_CLAIMED, INVALID_STATUS]
+    notes: Atomically sets lease and moves ready -> in_progress. Expired leases can be re-claimed.
+  transition_item:
+    access: write
+    input: {actor: string, run_id: string, item_id: string, to_status: string, expected_version: integer, outcome: "string?", wake_on: "array?", wake_at: "string?", note: string}
+    output: {item: object}
+    errors: [INVALID_TRANSITION, FORBIDDEN_TYPE, CONFLICT, EXIT_CRITERIA_EVIDENCE_MISSING]
+    notes: Moving a step to done requires that every action_id on the step is in state verified.
+  patch_case_facts:
+    access: write
+    input: {actor: string, run_id: string, case_id: string, patch: object, expected_version: integer}
+    output: {case: object}
+    errors: [SCHEMA_VIOLATION, CONFLICT]
+    notes: JSON merge patch validated against the process facts schema.
+  add_comment:
+    access: write
+    input: {actor: string, run_id: string, item_id: string, body_md: string}
+    output: {comment_id: string}
+  set_case_status:
+    access: write
+    input: {actor: string, run_id: string, case_id: string, to_status: string, expected_version: integer, note: string}
+    output: {case: object}
+    errors: [INVALID_TRANSITION, OPEN_ITEMS_REMAIN, CONFLICT]
+    notes: Orchestrator only.
