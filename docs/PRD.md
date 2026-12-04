@@ -26,7 +26,7 @@ Scenario: 設定驗證不受影響
   Then 回報 0 errors
 ```
 
-## XAIOS-3 [M1] T00-1 實驗骨架
+## XAIOS-3 [M1] T00-1 實驗骨架 (implemented)
 
 As a 執行 T00 假設驗證的開發者(XAIOS-4..9 共用), I want 一組放在 experiments/m1/、只用 Python 標準函式庫的實驗骨架(假 MCP 伺服器、兩個玩具代理、隔離專案啟動腳本、指令輸出記錄工具), so that 每個實驗都能在臨時目錄以一個指令重現,不動 repo 的 var/、config/、.claude/,也不花任何模型呼叫。
 
