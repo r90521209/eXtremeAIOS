@@ -2,7 +2,7 @@
 
 本文件列出 X3 AI Operating System 中通過 G1 閘門核准的故事。XAIOS-1 是 M0 冒煙測試故事，不屬於任何產品任務 T##。
 
-## XAIOS-1 [M0 冒煙] README 加一行開發入口說明
+## XAIOS-1 [M0 冒煙] README 加一行開發入口說明 (implemented)
 
 As a 新加入的開發者, I want 在 README.md 看到一行開發入口說明, so that 我知道開發透過 SDLC 框架進行、以 /sdlc-start 啟動 session、並能在 Jira 專案 XAIOS 查任務進度。
 
