@@ -1,0 +1,82 @@
+# ============================================================
+# PROJECT PROFILE — the ONLY place project-specific facts live.
+# Agents read this before running any build/test/lint command. (docs/04)
+#
+# This is a filled EXAMPLE kept as a starting point (not a blank form) —
+# config/project-profile.template.yaml is the bare version. Values marked
+# TODO / <...> MUST be replaced; the other sections show HOW to write that
+# section (shape/format) for a Python/FastAPI + React stack — replace the
+# concrete values with your own stack's equivalents.
+# Your Jira site, GitHub account and people live HERE (and in
+# config/agents.yaml) and nowhere else in the framework.
+# ============================================================
+
+project:
+  name: "TODO"                         # TODO: your project name
+  jira_key: "TODO"                     # TODO: your Jira project key
+  repo: "TODO"                         # TODO: github.com/<org>/<repo>
+  default_branch: main
+  description: >
+    TODO: 1-2 句話描述這個專案在做什麼、給誰用。
+
+jira:                                  # always reached via jira-skill >= 1.2 (never an MCP)
+  site: "https://<your-site>.atlassian.net"   # TODO must equal the site jira-skill is configured for
+  issue_types: {}                      # localized names, e.g. {Story: 故事, Task: 任務, BUG: 漏洞}
+  states: {}                           # localized states, e.g. {Done: 完成}
+
+github:
+  account: ""                          # TODO the GitHub login all machines push with; empty = not verified
+
+supervisors: []                        # TODO Jira accountIds of the humans who may approve gates;
+                                       # agent accounts (config/agents.yaml) must NOT be listed
+
+stack:
+  language: "TODO"                     # TODO e.g. "python 3.12", "node 20"
+  frameworks: []                       # TODO e.g. [fastapi, react, vite]
+  database: "TODO"                     # TODO or "none"
+  notes: >
+    TODO: 架構補充（部署目標、前後端關係、任何後續 Story 該知道的既有
+    骨架決策），沒有就寫「無」。
+
+# Example shape (Python/FastAPI + React project) — replace commands
+# with your own stack's actual build/test/lint invocations.
+commands:
+  setup: "pip install -r requirements.txt"   # TODO the exact command; agents never improvise another
+  build: ""
+  test: "pytest -q"
+  lint: "ruff check ."
+  coverage: "pytest --cov=src --cov-report=term-missing -q"
+  frontend_setup: "cd frontend && npm install"
+  frontend_build: "cd frontend && npm run build"
+  frontend_test: "cd frontend && npm run test"
+  frontend_lint: "cd frontend && npm run lint"
+
+quality:
+  coverage_threshold: 70               # TODO: tune per project
+  lint_zero_tolerance: true
+
+# Example shape — adjust to your actual conventions.
+conventions:
+  code_style: "TODO e.g. PEP8 via ruff, or your linter's config file"
+  commit_format: "<type>(<JIRA-KEY>): <summary>"
+  branch_format: "story/<JIRA-KEY>-<slug>"
+  test_layout: "TODO e.g. tests/ mirrors src/ structure; tests/e2e/ for e2e"
+  notes: >
+    TODO: e2e 測試工具與慣例（若有涉及畫面的 Story）。若專案有 UI，
+    建議比照這個範例的做法：CI 對 e2e 測試全程截圖（不只失敗時，例如
+    pytest-playwright `--screenshot=on`）並把結果當 CI artifact 上傳
+    （例如命名 `<project>-e2e-artifacts`），失敗時額外存錄影
+    （`--video=retain-on-failure`）——這樣任何一次 CI run 都留有畫面的
+    永久記錄，不用只靠文字結果推測畫面長什麼樣，之後除錯或驗收都能直接
+    調當時的截圖看，不用重跑。
+
+# Example shape — replace paths with your actual repo layout.
+structure:
+  src: "TODO"
+  frontend: "TODO or delete this line if no separate frontend"
+  tests: "TODO"
+  docs: "docs/ (framework docs, not product docs)"
+
+deployment:
+  environments: []
+  notes: "TODO：部署目標與現況（例如尚未啟用 deployment 模組、v1 手動部署）。"

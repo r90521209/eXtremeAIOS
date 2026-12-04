@@ -1,0 +1,78 @@
+# ============================================================
+# Jira project configuration spec. Used during instantiation
+# (docs/04 Phase A2) — apply manually in Jira admin.
+# All Jira access from agents goes through jira-skill (>= 1.2):
+#   python ~/.ai-skills/jira/scripts/jira.py <command>
+# No Atlassian MCP server is used or required.
+# ============================================================
+
+issue_types:
+  - name: Epic
+  - name: Story
+  - name: Sub-task
+  - name: HUMAN-INPUT      # fallback: Task + label "human-input"
+  - name: BUG              # fallback: Bug (built-in)
+  # Issue type names are per-project and may be localized (e.g. 任務/故事/漏洞).
+  # jira.py create --type <name> prints the valid list when the name is wrong; record the
+  # real names of your project in project-profile.yaml `jira.issue_types`.
+
+workflow:
+  states:
+    - Backlog
+    - Refining
+    - Designing            # only when the architecture module is enabled (G1 -> Designing -> G1b -> Ready)
+    - Awaiting Gate        # parked here while a manual gate waits for a human
+    - Ready
+    - In Progress
+    - Testing
+    - In Review
+    - Done
+    - Blocked
+    # State names may be localized too; map them in project-profile.yaml `jira.states` and use the mapped
+    # names with `jira.py transition KEY "<name>"`.
+  transitions_note: |
+    Core flow (docs/02 §2):
+      Backlog -> Refining -> Awaiting Gate [G1] -> Ready -> In Progress -> Testing -> In Review
+        -> Awaiting Gate [G2] -> Done
+    With the architecture module (modules/architecture):
+      Refining -> Awaiting Gate [G1] -> Designing -> Awaiting Gate [G1b] -> Ready
+    RECOMMENDED direct "reopen" transitions (needed because docs/02 sends failed tests, REQUEST_CHANGES and a
+    rejected G2 back to In Progress): Testing -> In Progress, In Review -> In Progress, Awaiting Gate -> In Progress.
+    If your workflow lacks them, reopen in two steps instead: ticket -> Blocked -> the "Back to In Progress"
+    transition, and record it with a `reopen` event (NOT `blocked`/`unblocked`).
+    Gate rejected -> back to the stage's start. Any state -> Blocked; Blocked -> the state it came from
+    (incl. Designing). Transition ids are scoped to the CURRENT status: always list them first with
+    `jira.py transition KEY` (no status argument) and use the names it prints.
+
+# v3: these fields are DISPLAY-ONLY conveniences for humans looking at the board. Nothing depends on them:
+# the authoritative claim/lock is the git branch claim/<KEY> (docs/09). If a field does not exist or is not
+# on the project's screens, agents simply skip writing it — no fallback comment encoding is needed any more.
+# Status NAMES and status CATEGORIES are per project (and may be localized): trust `jira.py transition KEY` and the
+# profile's jira.states mapping, never the category. Address fields by NAME with jira.py (`--field "Agent Lock=m1/orch-..."`), never by customfield id.
+custom_fields:
+  - name: Agent Lock          # display: "<machine>/<session>" currently holding the claim
+    type: text
+  - name: Lock Timestamp      # display: last heartbeat time
+    type: datetime
+  - name: Reopen Count
+    type: number
+  - name: Human Touch Count
+    type: number
+  - name: Stage Entered At
+    type: datetime
+
+useful_commands:             # {KEY} = your Jira project key; quote JQL as one argument. Status names below are the
+                             # framework's names — on a localized project substitute the real ones from the profile's
+                             # jira.states (e.g. Ready -> your "Ready" status name), or JQL finds nothing.
+  ready_work:        'jira.py search "project = {KEY} AND status = Ready ORDER BY priority DESC, created ASC" --all --ids'
+  awaiting_gates:    'jira.py search "project = {KEY} AND status = \"Awaiting Gate\"" --all'
+  blocked:           'jira.py search "project = {KEY} AND status = Blocked" --all'
+  all_open:          'jira.py search "project = {KEY} AND status != \"{Done}\"" --all --fields "Agent Lock"'   # {Done} = your Done status name (profile jira.states). Do NOT use statusCategory: a project may put Testing in category Done
+  human_inputs_open: 'jira.py search "project = {KEY} AND issuetype = HUMAN-INPUT AND resolution IS EMPTY" --all'
+  one_ticket:        'jira.py get {KEY}-1 --comments --ids --times --links'
+  gate_decision:     'jira.py get {KEY}-1 --comments --ids --times | python scripts/gate_decision.py G1'
+  # Who holds work right now comes from git, not Jira:  python scripts/claim.py list
+
+automation_suggestions:      # optional Jira Automation rules
+  - "When issue enters Awaiting Gate -> notify the approvers (email/Slack)"
+  - "When HUMAN-INPUT created -> notify the supervisors"

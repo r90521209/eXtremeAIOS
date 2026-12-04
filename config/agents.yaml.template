@@ -1,0 +1,38 @@
+# ============================================================
+# agents.yaml — registry of the machines that run SDLC sessions (framework v3).
+# Copy to config/agents.yaml in the PROJECT repo and commit it.
+#
+# No config/agents.yaml  =>  SOLO mode: one session, v2-equivalent behaviour,
+#                            identity checks skipped (machine id defaults to "solo").
+# config/agents.yaml     =>  MULTI mode: scripts/identity_check.py runs at bootstrap
+#                            and the session refuses to start on any mismatch.
+#
+# One entry per machine. Account ids are NOT secrets; tokens are (never put them here).
+#   id                 short stable name of the machine: m1, m2, ... (letters, digits . _ -)
+#   jira_account_id    the Atlassian accountId of the Jira account that machine's
+#                      jira-skill is logged in as. Get it ON THAT MACHINE with:
+#                        python ~/.ai-skills/jira/scripts/jira.py whoami
+#   claude_account     free-text label of the Claude account used there (Opus quota
+#                      is counted per machine id, see config/models.yaml)
+#   shared_jira_account  set true on EVERY machine that deliberately uses the same Jira
+#                      account as another machine. Allowed, but comments of those
+#                      machines are then told apart only by the "[<machine>/<session>]"
+#                      prefix, so prefer one account (or at least one API token) per
+#                      machine. Sharing WITHOUT this flag on all of them is refused.
+#
+# The agent accounts must never appear in `supervisors` (project-profile.yaml):
+# an agent must not be able to approve its own gate.
+#
+# The machine id of a running session comes from --machine or $SDLC_MACHINE_ID.
+# ============================================================
+agents:
+  - id: m1
+    jira_account_id: "<accountId from `jira.py whoami` on m1>"
+    claude_account: "<label>"
+  - id: m2
+    jira_account_id: "<accountId from `jira.py whoami` on m2>"
+    claude_account: "<label>"
+  # - id: m3
+  #   jira_account_id: "<...>"
+  #   claude_account: "<label>"
+  #   shared_jira_account: true      # only if another machine uses the same account

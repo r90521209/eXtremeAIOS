@@ -1,0 +1,19 @@
+# ============================================================
+# topology.yaml — multi-session coordination parameters (framework v3, docs/09).
+# FLAT key: value on purpose: scripts/claim.py reads this file directly with a
+# tiny parser. Human-editable; agents must not change it.
+# Values here are defaults for BOTH solo and multi mode; solo simply never
+# competes with anyone.
+# ============================================================
+
+# --- claims (git branches claim/<KEY>) ---------------------------------------
+claim_stale_minutes: 60      # a claim whose last heartbeat is older is considered dead and may be taken over
+lead_stale_minutes: 15       # same for the lead lease (_lead); the lead heartbeats at least every 5 minutes
+claim_settle_seconds: 3      # wait before the global-WIP recount after acquiring (see docs/09 §5)
+heartbeat_minutes: 10        # workers heartbeat after every sub-step and at least this often
+
+# --- WIP ---------------------------------------------------------------------
+wip_per_session: 2           # max claims held by one machine at the same time
+# wip_global: 0              # max claims across ALL machines. 0 / unset = unlimited.
+                             # Rule of thumb: (number of machines in agents.yaml) x wip_per_session.
+                             # In solo mode leave unset (one machine => wip_per_session already caps it).

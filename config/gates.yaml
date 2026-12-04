@@ -1,0 +1,109 @@
+# ============================================================
+# Gate configuration — HUMAN-EDITABLE ONLY.
+# Agents MUST NOT modify this file. Orchestrator reads it at bootstrap.
+#
+# mode: manual  -> orchestrator posts a gate report (templates/gate-report.md,
+#                  first line "[GATE REPORT <gate>] <KEY>") and moves the ticket to
+#                  Awaiting Gate. An APPROVER then comments, on the first line,
+#                  "GATE APPROVED" or "GATE REJECTED: <reason>".
+# mode: auto    -> orchestrator verifies all criteria itself, passes the gate and logs
+#                  the evidence. Every criterion of an auto gate MUST be machine-
+#                  verifiable (CI status, a file/section exists, a number vs a
+#                  threshold). A criterion that is really a judgement ("reviewer
+#                  verdict is APPROVE") only counts when that comment was written by
+#                  a registered agent account (config/agents.yaml) — never by an
+#                  unknown author.
+#
+# Who may decide (v3, docs/02 §4) — evaluated by scripts/gate_decision.py:
+#   approvers      list of Jira accountIds allowed to decide this gate. Empty or
+#                  omitted = the project-wide `supervisors` list in
+#                  project-profile.yaml. Override per gate below when a gate needs
+#                  different people (e.g. architecture review).
+#   min_approvals  how many DISTINCT approvers must say GATE APPROVED. Default 1.
+#                  Must be <= number of approvers, else bootstrap refuses to start
+#                  (scripts/identity_check.py) — it never silently lowers the bar.
+#   Veto           any approver's GATE REJECTED rejects the gate, whatever the
+#                  number of approvals. Only comments posted AFTER the latest gate
+#                  report count; comments by non-approvers are ignored (and listed).
+#   hold_minutes   (auto gates only, default 0 = off) after the report is posted the
+#                  gate waits this long before auto-passing; an approver's
+#                  "GATE HOLD" comment inside the window turns this ticket's gate
+#                  into manual. Use it if you want a "last chance to object" window.
+# ============================================================
+
+defaults:
+  approvers: []             # [] = use project-profile.yaml `supervisors`
+  min_approvals: 1
+  hold_minutes: 0
+
+gates:
+  G1:
+    name: requirements-approved
+    transition: "Refining -> Designing"   # architecture module enabled: G1 now
+                                           # leads into Designing, not directly to
+                                           # Ready — see G1b and modules/architecture
+    mode: manual              # manual | auto
+    criteria:                 # ALL must pass (checked in both modes; in manual
+                              # mode they gate the report, human is final say)
+      - id: gherkin_present
+        check: "Requirement spec contains >= 1 Gherkin acceptance criterion"
+      - id: out_of_scope_declared
+        check: "Out-of-scope section is present and non-empty"
+      - id: no_open_questions
+        check: "Open-questions section is empty"
+      - id: size_ok
+        check: "Estimated size <= 1 dev-day, otherwise story must be split first"
+
+  G2:
+    name: merge-to-main
+    transition: "In Review -> Done (PR merge)"
+    mode: manual
+    criteria:
+      - id: pr_exists
+        check: "PR exists and targets main"
+      - id: ci_green
+        check: "All GitHub Actions status checks pass"
+      - id: reviewer_approve
+        check: "Reviewer verdict comment is APPROVE"
+      - id: checklist_complete
+        check: "Every item in review checklist has an explicit result"
+      - id: coverage_met
+        check: "Coverage >= profile.quality.coverage_threshold"
+      - id: e2e_declared_and_honored
+        check: |
+          Testing stage's e2e declaration (docs/02 §3.3) is present in
+          ticket comments. If declared "needs e2e": at least one
+          non-skipped Playwright test under tests/e2e/ was added/changed
+          in this PR's diff and is passing in CI. A skip-only placeholder
+          does not satisfy this — reject and send back to Testing.
+
+  G1b:
+    name: design-approved
+    module: architecture
+    transition: "Designing -> Ready"
+    mode: manual              # start manual; see docs/06 §5 for the graduation path
+    criteria:
+      - id: design_doc_exists
+        check: "docs/design/<JIRA-KEY>.md exists, following templates/design-spec.md"
+      - id: interface_declared
+        check: "Interface/API contract section is non-empty (or explicitly 'N/A' with reason)"
+      - id: data_model_declared
+        check: "Data model section is non-empty (or explicitly 'no new data model')"
+      - id: no_open_design_questions
+        check: "Open design questions section is empty"
+      - id: ui_prototype_present
+        check: |
+          If the story adds or changes frontend UI, the design doc's
+          "UI 原型" section references a static, browser-openable
+          prototype file (e.g. docs/design/<JIRA-KEY>-prototype.html)
+          that exists in the PR/branch. If the story does not touch
+          frontend UI, this section explicitly states so with a reason
+          instead.
+
+# Module-provided gates are appended below by the module enablement
+# procedure (docs/05 §3). Example:
+# G3:
+#   name: deploy-to-production
+#   module: deployment
+#   mode: manual
+#   criteria: [...]

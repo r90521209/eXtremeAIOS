@@ -1,0 +1,63 @@
+# ============================================================
+# PROJECT PROFILE — copy to project repo root as project-profile.yaml
+# This is the ONLY place project-specific facts live. Agents read this
+# before running any build/test/lint command. (docs/04)
+# Nothing about YOUR Jira site, GitHub account or people may appear anywhere
+# else in the framework: those values live here (and in config/agents.yaml).
+# ============================================================
+
+project:
+  name: ""                    # human-readable project name
+  jira_key: ""                # e.g. PROJ
+  repo: ""                    # e.g. github.com/you/project
+  default_branch: main
+  description: ""             # 2-3 sentences: what this system is
+
+jira:                         # how agents reach Jira (always via jira-skill >= 1.2, never an MCP)
+  site: "https://<your-site>.atlassian.net"   # must equal the site jira-skill is configured for
+                                              # (checked at bootstrap by scripts/identity_check.py)
+  issue_types: {}             # map framework name -> your project's real name if localized,
+                              # e.g. {Story: 故事, Task: 任務, BUG: 漏洞}
+  states: {}                  # same for workflow states if localized, e.g. {Done: 完成}
+
+github:
+  account: ""                 # the GitHub login every machine pushes with (checked at bootstrap
+                              # with `gh api user`); empty = not verified
+
+# Humans who may approve gates. Jira accountIds (jira.py whoami / user search).
+# Per-gate overrides: config/gates.yaml. Agent accounts (config/agents.yaml) must NOT be listed here.
+supervisors: []               # e.g. ["70121:aaaa-...", "5b10a...-..."]
+
+stack:                        # declaration only — commands below are the truth
+  language: ""                # e.g. python 3.12 / node 22
+  frameworks: []              # e.g. [fastapi, react]
+  database: ""
+  notes: ""
+
+commands:                     # MUST be verified runnable during Phase B2
+  setup: ""                   # the EXACT install command, e.g. "pip install -r requirements.txt"
+                              # (agents never improvise another one; any install error is blocking)
+  build: ""                   # empty string if N/A
+  test: ""                    # e.g. "pytest -q"
+  lint: ""                    # e.g. "ruff check ."
+  coverage: ""                # command that prints coverage %, e.g. "pytest --cov"
+
+quality:
+  coverage_threshold: 70      # percent; CI enforces this
+  lint_zero_tolerance: true
+
+conventions:
+  code_style: ""              # e.g. "PEP8 via ruff config in repo"
+  commit_format: "<type>(<JIRA-KEY>): <summary>"   # e.g. feat(PROJ-42): add health endpoint
+  branch_format: "story/<JIRA-KEY>-<slug>"
+  test_layout: ""             # e.g. "tests/ mirrors src/ structure"
+  notes: ""                   # anything an agent must know before touching code
+
+structure:                    # brief directory map so agents orient fast
+  src: ""
+  tests: ""
+  docs: ""
+
+deployment:                   # used by deployment module only; leave empty otherwise
+  environments: []
+  notes: ""
