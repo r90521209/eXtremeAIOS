@@ -1,2 +1,5 @@
 {"ts":"2026-12-04T16:34:53Z","event":"session_start","ticket":null,"agent":"m2/orch-20261205-po52","machine":"m2","session":"orch-20261205-po52","data":{"role":"worker"}}
 {"ts":"2026-12-05T14:38:36Z","event":"session_end","ticket":null,"agent":"m2/orch-20261205-po52","machine":"m2","session":"orch-20261205-po52","data":{"reason":"restart_required_hooks_changed"}}
+{"ts":"2026-12-05T15:44:22Z","event":"session_start","ticket":null,"agent":"m2/orch-20261205-vje0","machine":"m2","session":"orch-20261205-vje0","data":{"role":"lead","took_over_from":"m1"}}
+{"ts":"2026-12-05T15:44:22Z","event":"lead_takeover","ticket":null,"agent":"m2/orch-20261205-vje0","machine":"m2","session":"orch-20261205-vje0","data":{"previous":"m1/orch-20261205-tqcp","age_min":559}}
+{"ts":"2026-12-05T15:44:36Z","event":"claim_reaped","ticket":null,"agent":"m2/orch-20261205-vje0","machine":"m2","session":"orch-20261205-vje0","data":{"key":"_session-m1","previous":"m1/orch-20261205-tqcp"}}
