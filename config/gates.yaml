@@ -43,7 +43,11 @@ gates:
                                            # so G1 leads directly to Ready. Approve it with the Jira
                                            # transition "G1b Verified to" (never "G1 Verified to",
                                            # which would move the ticket to Designing).
-    mode: manual              # manual | auto
+    mode: auto                # manual | auto. eXtremeAIOS: G1 is auto with a 20-minute hold window (decided
+                              # 2026-12-05); G2 stays manual. A supervisor who wants to stop a
+                              # ticket comments "GATE HOLD" inside the window; open questions
+                              # still go to a HUMAN-INPUT ticket (criterion no_open_questions).
+    hold_minutes: 20
     criteria:                 # ALL must pass (checked in both modes; in manual
                               # mode they gate the report, human is final say)
       - id: gherkin_present
