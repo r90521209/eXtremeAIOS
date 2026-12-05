@@ -2,6 +2,7 @@
 
 Hooks are the deterministic layer around the agents: they run on every tool call,
 cannot be talked out of anything, and write to a spool that the evidence service ingests.
+In build mode (AIOS_MODE not runtime/assurance) nothing is spooled (XAIOS-15, XAIOS-12).
 """
 from __future__ import annotations
 
@@ -80,7 +81,13 @@ def digest(obj) -> str:
 
 def spool(kind: str, hook_input: dict, summary: str, data: dict) -> None:
     """Append one record to the per-run spool file. The evidence service turns spool
-    lines into hash-chained evidence records (docs/specs/evidence-service.md)."""
+    lines into hash-chained evidence records (docs/specs/evidence-service.md).
+
+    Only in runtime and assurance mode. In build mode (unset, empty or any other
+    AIOS_MODE value) this is a no-op, so parallel worktrees never share a spool.
+    """
+    if MODE not in ("runtime", "assurance"):
+        return
     agent = hook_input.get("agent_type")
     record = {
         "ts": now(),
