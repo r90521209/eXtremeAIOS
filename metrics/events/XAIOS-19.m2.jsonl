@@ -1,0 +1,2 @@
+{"ts":"2026-12-05T17:36:09Z","event":"stage_transition","ticket":"XAIOS-19","agent":"m2/orch-20261206-iqsl","machine":"m2","session":"orch-20261206-iqsl","data":{"from":"Backlog","to":"AwaitingGate"}}
+{"ts":"2026-12-05T17:36:09Z","event":"gate_report_posted","ticket":"XAIOS-19","agent":"m2/orch-20261206-iqsl","machine":"m2","session":"orch-20261206-iqsl","data":{"gate":"G1"}}
