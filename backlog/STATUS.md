@@ -20,9 +20,9 @@
 | A6 | 未驗證 | | |
 | A7 | 未驗證 | | |
 | A8 | 未驗證 | | |
-| A9 | 未驗證 | | |
-| A10 | 未驗證 | | |
-| A11 | 未驗證 | | |
+| A9 | 成立 | `claude --version` 2.1.337。指令：`claude -p --model haiku --output-format json --json-schema "$(cat schema.json)" "<prompt>"`（schema：物件，必填 `answer` integer、`label` enum）。預期：輸出 JSON 有 `structured_output` 且符合 schema。實測：`structured_output` = `{"answer": 5, "label": "sum"}`，以 jsonschema 驗證通過；`result` 是同一物件的 JSON 字串。官方文件註明：沒有有效結構化輸出時此欄位不存在，使用前要先檢查。[詳細紀錄](../experiments/m1/results/xaios-6-a9-a10-a11.md) | 2026-12-05 |
+| A10 | 成立 | `claude --version` 2.1.337。指令：`claude -p ... --permission-mode dontAsk --output-format stream-json --verbose --settings <TMP>/runtime-settings.json`，探測 P（只由專案設定允許）、R（只由 `--settings` 允許）、Q（專案 deny、`--settings` allow）。預期：合併，deny 優先。實測：暫存專案中 R 可用、Q 被移出工具清單（fake server 無呼叫），P 因「工作區未受信任」被忽略（stderr 警告；官方文件：`-p` 在未信任資料夾不採用專案 `permissions.allow`，deny／ask 照用），不是取代；實際 checkout（已信任，唯讀）中 P（只由 `settings.local.json` 放行，以 `--setting-sources user,project` 對照時被拒）與 R 皆可用，Q 被權限規則拒絕（`permission_denials`）。`git status`、`settings.local.json` 的 mtime 與 sha256、`var/` 前後相同。[詳細紀錄](../experiments/m1/results/xaios-6-a9-a10-a11.md) | 2026-12-05 |
+| A11 | 成立 | `claude --version` 2.1.337。暫存專案 `.mcp.json` 的 stdio 伺服器在 `args` 與 `env` 用 `${A11_VAR:-...-default}`，以啟動器記錄收到的值；`claude mcp list` 在未信任資料夾停在 Pending、不啟動伺服器，改用兩次 `claude -p --model haiku "Reply with the single word OK."`。預期：未設定 → default，已設定 → 該值。實測：未設定 `{"argv1": "arg-default", "env_A11_ENV": "env-default"}`；`A11_VAR=set-value-42` → 兩者皆 `set-value-42`。官方文件註明空字串視為已設定。[詳細紀錄](../experiments/m1/results/xaios-6-a9-a10-a11.md) | 2026-12-05 |
 | A12 | 未驗證 | | |
 | A13 | 未驗證 | | |
 | A14 | 未驗證 | | |
