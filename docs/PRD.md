@@ -88,7 +88,7 @@ Scenario: 既有驗證不退步
   Then 退出碼為 0,輸出為 0 errors
 ```
 
-## XAIOS-4 [M1] T00-2 代理身分與 hook 輸入:A1 A2 A3 A4 A5
+## XAIOS-4 [M1] T00-2 代理身分與 hook 輸入:A1 A2 A3 A4 A5 (implemented)
 
 As a 建置本專案的開發者, I want 以最小實驗驗證 `HANDOFF.md` 第 6 節的 A1 至 A5(代理身分綁定與 hook 輸入),並把結果與一段完整錄製的拒絕示範寫進 `backlog/STATUS.md`, so that 整個身分綁定設計(`agent_type`、`--agent`、`Agent(a, b)`)在 T01 之後的任務開工前,已有實測依據而不是憑記憶。
 
