@@ -9,7 +9,9 @@ Deterministic controls that hold no matter what a model was told:
                          config/agents/roster.yaml.
   G3  Runtime lockdown   in runtime/assurance mode: no shell, no file writes, no MCP
                          servers other than the four AIOS servers.
-  G4  Protected paths    never write evidence, spool, tracker or ERP data files with file
+  G5  Development mode   outside runtime/assurance mode (build, unset, any other value): no
+                         calls to the four AIOS MCP servers (SDLC agents never touch them).
+  G4  Protected paths   never write evidence, spool, tracker or ERP data files with file
                          tools; never read secret files. In runtime mode, never write
                          policy, roster, contracts or agent definitions.
 
@@ -64,6 +66,10 @@ def check(hook_input: dict) -> None:
     agent = hook_input.get("agent_type")
     locked = lib.MODE in ("runtime", "assurance")
     server, mcp_tool = lib.parse_mcp(tool)
+
+    # G5 development mode: SDLC agents never call the product services
+    if not locked and server in lib.AIOS_SERVERS:
+        deny(hook_input, "G5", f"Development agents (SDLC) cannot call product services (tracker/erp/gateway/evidence); '{tool}' is denied outside runtime and assurance mode.")
 
     # G3 runtime lockdown
     if locked:
