@@ -28,6 +28,7 @@
 | A14 | 未驗證 | | |
 | A15 | 未驗證 | | |
 | A16 | 未驗證 | | |
+| A16-Windows | 需調整 | Claude Code 2.1.337，m2/Windows 11：`python3`（停用 Store 別名後手動補的 `python3.exe`）、兩個 hook 指令（經 Git Bash 執行，`${CLAUDE_PROJECT_DIR}` 有展開）、四個 stdio 伺服器（假伺服器、無 shell 直接啟動、`${VAR:-default}` 有展開）都能由 Claude Code 啟動；真正的 `aios.servers.*` 待 T01 後複驗；`--help` 裡沒有 `--max-turns`（但解析器接受）。需修改清單共 5 項。詳見 [experiments/m1/results/xaios-9-a16-windows.md](../experiments/m1/results/xaios-9-a16-windows.md) | 2026-12-05 |
 | A17 | 未驗證 | | |
 | A18 | 未驗證 | | |
 | A21 | 未驗證 | | |
