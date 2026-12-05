@@ -9,11 +9,11 @@ Deterministic controls that hold no matter what a model was told:
                          config/agents/roster.yaml.
   G3  Runtime lockdown   in runtime/assurance mode: no shell, no file writes, no MCP
                          servers other than the four AIOS servers.
-  G5  Development mode   outside runtime/assurance mode (build, unset, any other value): no
-                         calls to the four AIOS MCP servers (SDLC agents never touch them).
-  G4  Protected paths   never write evidence, spool, tracker or ERP data files with file
+  G4  Protected paths    never write evidence, spool, tracker or ERP data files with file
                          tools; never read secret files. In runtime mode, never write
                          policy, roster, contracts or agent definitions.
+  G5  Development mode   outside runtime/assurance mode (build, unset, any other value): no
+                         calls to the four AIOS MCP servers (SDLC agents never touch them).
 
 Exit code 2 blocks the call; stderr is shown to the model. Every denial is spooled as
 `guard_denial` evidence. On an internal error the guard fails CLOSED in runtime mode.
