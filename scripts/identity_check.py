@@ -3,8 +3,13 @@
 
 Decides the mode and refuses to start (exit 1) when the session would act under the wrong identity.
 
-  * No config/agents.yaml                 -> SOLO mode: v2 behaviour, every check is skipped.
+  * No config/agents.yaml                 -> SOLO mode: v2 behaviour, every identity check is skipped;
+                                             only check 0 (python3) runs.
   * config/agents.yaml present            -> MULTI mode: all checks below run.
+
+Check 0 runs in both modes (XAIOS-10):
+  0  `python3` on PATH is a real interpreter >= 3.11 (hooks and MCP servers are launched as `python3`;
+     on Windows a Microsoft Store App Execution Alias answers "Python was not found" instead)
 
 MULTI checks (each failure is an error unless marked warning):
   1  jira-skill installed and >= 1.2.2
@@ -21,13 +26,39 @@ Output: one JSON object {mode, ok, machine, errors[], warnings[], info{}}. Exit 
 Only stdlib; uses scripts/miniyaml.py. External commands can be replaced for tests with
 $SDLC_JIRA_CMD (a command line, default: python ~/.ai-skills/jira/scripts/jira.py) and $SDLC_GH_CMD (default: gh).
 """
-import argparse, json, os, re, shlex, subprocess, sys
+import argparse, json, os, re, shlex, shutil, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import miniyaml  # noqa: E402
 
 MIN_JIRA_SKILL = (1, 2, 2)
+MIN_PYTHON3 = (3, 11)
+PYTHON3_HINT = ("hooks and MCP servers are launched as `python3`. On Windows follow the prerequisite in README.md: "
+                "turn off the python/python3 App Execution Aliases, provide a real python3.exe in the Python folder "
+                "on PATH (e.g. a copy of python.exe), and install Git Bash")
+
+
+def check_python3():
+    """Check 0: `python3` on PATH must start and report a version >= 3.11. -> (error or None, version or None)."""
+    exe = shutil.which("python3")
+    if not exe:
+        return "python3 not found on PATH; " + PYTHON3_HINT, None
+    try:
+        r = subprocess.run([exe, "-c", "import sys; print('%d.%d.%d' % sys.version_info[:3])"],
+                           capture_output=True, text=True, timeout=30)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return "python3 (%s) could not be run: %s; %s" % (exe, e, PYTHON3_HINT), None
+    out = (r.stdout or "").strip()
+    m = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", out)
+    if r.returncode != 0 or not m:
+        detail = (r.stderr or r.stdout or "").strip().splitlines()
+        return "python3 (%s) is not a working interpreter (exit %s: %s); %s" % (
+            exe, r.returncode, detail[0] if detail else "no version output", PYTHON3_HINT), None
+    version = tuple(int(x) for x in m.groups())
+    if version[:2] < MIN_PYTHON3:
+        return "python3 (%s) is %s; need >= %s; %s" % (exe, out, ".".join(map(str, MIN_PYTHON3)), PYTHON3_HINT), out
+    return None, out
 
 
 def run_cmd(cmdline, *args):
@@ -75,9 +106,15 @@ def check(a):
     errors, warnings, info = [], [], {}
     agents_path = os.path.join(a.repo, a.agents)
     agents_doc = load_opt(agents_path)
+
+    # --- 0 python3 (both modes)
+    py_err, info["python3"] = check_python3()
+    if py_err:
+        errors.append(py_err)
+
     if agents_doc is None:
-        return dict(mode="solo", ok=True, machine=None, errors=[], warnings=[],
-                    info={"note": "no %s -> solo mode (v2 behaviour), identity checks skipped" % a.agents})
+        info["note"] = "no %s -> solo mode (v2 behaviour), identity checks skipped" % a.agents
+        return dict(mode="solo", ok=not errors, machine=None, errors=errors, warnings=[], info=info)
 
     profile = load_opt(os.path.join(a.repo, a.profile)) or {}
     gates_doc = load_opt(os.path.join(a.repo, a.gates)) or {}

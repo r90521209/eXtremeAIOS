@@ -49,7 +49,7 @@ X3 AI 營運作業系統的第一個垂直切片：用 Claude Code 上的多個�
 
 做到某個任務時，再讀該任務列出的規格。其餘文件（05 至 11）在相關任務時閱讀。
 
-然後執行：
+然後執行（Windows 須先完成 `README.md` 的 Windows 前置條件：關閉 `python` 與 `python3` 的 App Execution Alias、在 PATH 上的 Python 目錄提供真正的 `python3.exe`（例如 `python.exe` 的複本）、安裝 Git Bash（hook 透過它執行））：
 
 ```bash
 pip install -r requirements.txt
@@ -149,7 +149,7 @@ R2R 另有五項（`docs/14-r2r-process.md` 第 5 節）：代理不輸入金額
 | A13 | Jira Cloud REST API v3 的議題實體屬性可用來存案件事實與版本 | Jira 對應表 | 改用自訂欄位 |
 | A14 | MCP Python SDK 的 FastMCP 介面與 stdio 傳輸的用法 | 服務規格 | 依當時文件調整 |
 | A15 | Claude Code 能在執行期設定中機械式排除 v3 的 `.claude/CLAUDE.md`（可能是 `claudeMdExcludes`，未查證） | CLAUDE.md、執行期設定 | 把 v3 的檔案搬到 `.claude/sdlc/`，並由根 `CLAUDE.md` 規定同步後的重啟檢查 |
-| A16 | 兩台開發機（Windows、Linux）上 `python3`、hook 指令與 MCP stdio 伺服器都能啟動（`.mcp.json` 的 `python3` 在 Windows 的 pyenv shim 下可能無法直接啟動） | `.mcp.json`、hooks | 改寫啟動指令 |
+| A16 | 兩台開發機（Windows、Linux）上 `python3`、hook 指令與 MCP stdio 伺服器都能啟動（Windows 上 `python3` 可能解析到 Microsoft Store 的 App Execution Alias，只印出「Python was not found」而不是啟動直譯器；已實測） | `.mcp.json`、hooks | 改寫啟動指令 |
 | A17 | `CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1` 的語意與 v3 的委派方式相容 | 執行期設定 | 調整深度設定或委派方式 |
 | A18 | 根目錄與 `.claude/` 兩份 `CLAUDE.md` 在建置模式都會載入 | CLAUDE.md | 把規則集中到單一檔案 |
 | A21 | G1 通過後用 Jira 轉換 `G1b Verified to` 能從 Awaiting Gate 轉到 Ready | `config/gates.yaml`、Jira | 改為兩步轉換或調整 Jira 流程（需需求方同意） |
