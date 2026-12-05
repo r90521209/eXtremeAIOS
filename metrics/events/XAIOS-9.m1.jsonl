@@ -1,0 +1,2 @@
+{"ts":"2026-12-04T19:50:00Z","event":"stage_transition","ticket":"XAIOS-9","agent":"m1/orch-20261205-ujbg","machine":"m1","session":"orch-20261205-ujbg","data":{"from":"Refining","to":"Awaiting Gate","gate":"G1"}}
+{"ts":"2026-12-05T02:03:04Z","event":"gate_review","ticket":"XAIOS-9","agent":"m1/orch-20261205-ujbg","machine":"m1","session":"orch-20261205-ujbg","data":{"gate":"G1","decision":"approved"}}
