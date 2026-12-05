@@ -12,14 +12,14 @@
 
 | # | 結果 | 確認方式 | 日期 |
 |---|---|---|---|
-| A1 | 未驗證 | | |
-| A2 | 未驗證 | | |
-| A3 | 未驗證 | | |
-| A4 | 未驗證 | | |
-| A5 | 未驗證 | | |
-| A6 | 未驗證 | | |
-| A7 | 未驗證 | | |
-| A8 | 未驗證 | | |
+| A1 | 成立 | 預期：`claude --agent <name>` 使主工作階段只能用該代理 `tools` 列出的工具並套用其系統提示。實測：`claude -p --agent toy-main --model haiku --permission-mode dontAsk --allowedTools mcp__gateway__gateway_ping Read Agent --output-format stream-json --verbose "…"`（cwd 為臨時專案）；init 事件 `tools` = [Read, mcp__gateway__gateway_ping, Task]，無 Bash；要求跑 Bash 時代理回報 NO-BASH；回答出僅存在於代理系統提示的暗號 PELICAN-7。 claude --version: 2.1.337 (Claude Code)；model haiku；臨時專案由 experiments/m1/bootstrap.py 建立。 完整輸出見 experiments/m1/results/a1-a5-evidence.md。 | 2026-12-05 |
+| A2 | 成立 | 預期：`Agent(a, b)` 使主代理只能派工給名單內的代理。實測：toy-main 的 tools 含 `Agent(toy-role)`；指令同 A1 但提示為依序派工 toy-role 與 toy-other；派 toy-role 成功（子代理呼叫 gateway_ping 得 pong），派 toy-other 被拒：`Agent type 'toy-other' not found. Available agents: toy-role`（is_error）。註：init 的工具清單把 Agent 顯示為 `Task`，hook 的 tool_name 為 `Agent`。 claude --version: 2.1.337 (Claude Code)；model haiku；臨時專案由 experiments/m1/bootstrap.py 建立。 完整輸出見 experiments/m1/results/a1-a5-evidence.md。 | 2026-12-05 |
+| A3 | 成立 | 預期：hook 輸入含 `agent_type`，子代理內為子代理名稱，`--agent` 主工作階段為該代理名稱。實測：以 PreToolUse/PostToolUse 的 matcher `*` 擷取原始 stdin；`--agent toy-main` 主工作階段內的呼叫 agent_type=toy-main；toy-main 派出的子代理 toy-role 內的 MCP 呼叫 agent_type=toy-role（另有 agent_id 欄位）；posttool_trace.py 的 spool 記錄 actor.id=toy-role；pretool_guard.py 以此判定（見 a-demo-denied.md）。 claude --version: 2.1.337 (Claude Code)；model haiku；臨時專案由 experiments/m1/bootstrap.py 建立。 完整輸出見 experiments/m1/results/a1-a5-evidence.md。 | 2026-12-05 |
+| A4 | 成立 | 預期：`matcher: "*"` 對所有工具（內建與 MCP）都觸發。實測：settings.json 中 PreToolUse 與 PostToolUse 皆為 matcher `*`；內建工具 Read、Agent 與 MCP 工具 mcp__gateway__gateway_ping、mcp__gateway__simulate_action 皆觸發 hook（含被權限模式拒絕的 MCP 呼叫的 PreToolUse）。未測 Bash（toy 代理無此工具）。 claude --version: 2.1.337 (Claude Code)；model haiku；臨時專案由 experiments/m1/bootstrap.py 建立。 完整輸出見 experiments/m1/results/a1-a5-evidence.md。 | 2026-12-05 |
+| A5 | 成立 | 預期：PostToolUse 輸入的回應欄位名為 `tool_response`。實測：PostToolUse 輸入鍵含 `tool_response`（MCP 為內容區塊清單，Read 與 Agent 為物件），無 `tool_result`；posttool_trace.py 先讀 `tool_response`，備援 `tool_result` 未被用到，spool 的 response_hash 非空值雜湊，故備援讀法足夠、不需修改。模型呼叫總數：7 次 `claude -p`（原紀錄計 5 次 + Run 1a + A-demo 一次，由獨立 tester 重算；原 5 次的逐次拆分未逐項列出；約 16 輪模型呼叫加 Run 1a 與 demo 數輪；上限 40；另加 1 次獨立 tester 複測不計入）。 claude --version: 2.1.337 (Claude Code)；model haiku；臨時專案由 experiments/m1/bootstrap.py 建立。 完整輸出見 experiments/m1/results/a1-a5-evidence.md。 拒絕示範見 experiments/m1/results/a-demo-denied.md。 | 2026-12-05 |
+| A6 | 成立 | `claude --version` 2.1.337；`claude -p --agent … --settings … --permission-mode dontAsk --permission-prompts none`，假 MCP 伺服器 gateway＋tracker。預期：`mcp__gateway__*` 在代理 `tools` 與 allow 規則都涵蓋 gateway 全部工具、不含其他伺服器。實測：init 工具清單含 3 個 gateway 工具、無 tracker 工具；gateway_ping、gateway_echo 皆在呼叫紀錄；allow 僅 `mcp__gateway__*` 時 `mcp__tracker__tracker_get_case` 進 `permission_denials`、tracker 紀錄無呼叫。[詳細](../experiments/m1/results/xaios-5-a6-a7-a8.md)（XAIOS-5 實際模型呼叫共 7 次 `claude -p`、含 2 個子代理） | 2026-12-05 |
+| A7 | 需調整 | `claude --version` 2.1.337；技能本文含唯一標記、代理檔不含。預期：`skills` 欄位的技能啟動時全文預載，不需呼叫 Skill。實測：作為子代理（主代理以 `Agent(toy-skilled)` 派工）答出標記、無工具呼叫；對照代理答 UNKNOWN。但以 `claude -p --agent toy-skilled` 作為主工作階段時答 UNKNOWN，輸入 token 與對照相同，即未預載。已修正 `docs/08-runtime.md`。[詳細](../experiments/m1/results/xaios-5-a6-a7-a8.md) | 2026-12-05 |
+| A8 | 成立 | `claude --version` 2.1.337，`--permission-prompts` 存在（`claude --help`）；`record.py` 執行 `claude -p --agent toy-x --output-format json --permission-mode dontAsk --permission-prompts none`，allow 只有 gateway_ping，要求呼叫 gateway_echo。預期：立即拒絕、程序自行結束並回報、不等輸入。實測：7.1 秒自行結束，exit code 0，JSON 欄位 `permission_denials` 列出 `mcp__gateway__gateway_echo`，結果文字含 "denied because Claude Code is running in don't ask mode"；假伺服器紀錄無 `tools/call`；stderr 空、無核准提示。注意 exit code 為 0，須讀 `permission_denials`。[詳細](../experiments/m1/results/xaios-5-a6-a7-a8.md) | 2026-12-05 |
 | A9 | 成立 | `claude --version` 2.1.337。指令：`claude -p --model haiku --output-format json --json-schema "$(cat schema.json)" "<prompt>"`（schema：物件，必填 `answer` integer、`label` enum）。預期：輸出 JSON 有 `structured_output` 且符合 schema。實測：`structured_output` = `{"answer": 5, "label": "sum"}`，以 jsonschema 驗證通過；`result` 是同一物件的 JSON 字串。官方文件註明：沒有有效結構化輸出時此欄位不存在，使用前要先檢查。[詳細紀錄](../experiments/m1/results/xaios-6-a9-a10-a11.md) | 2026-12-05 |
 | A10 | 成立 | `claude --version` 2.1.337。指令：`claude -p ... --permission-mode dontAsk --output-format stream-json --verbose --settings <TMP>/runtime-settings.json`，探測 P（只由專案設定允許）、R（只由 `--settings` 允許）、Q（專案 deny、`--settings` allow）。預期：合併，deny 優先。實測：暫存專案中 R 可用、Q 被移出工具清單（fake server 無呼叫），P 因「工作區未受信任」被忽略（stderr 警告；官方文件：`-p` 在未信任資料夾不採用專案 `permissions.allow`，deny／ask 照用），不是取代；實際 checkout（已信任，唯讀）中 P（只由 `settings.local.json` 放行，以 `--setting-sources user,project` 對照時被拒）與 R 皆可用，Q 被權限規則拒絕（`permission_denials`）。`git status`、`settings.local.json` 的 mtime 與 sha256、`var/` 前後相同。[詳細紀錄](../experiments/m1/results/xaios-6-a9-a10-a11.md) | 2026-12-05 |
 | A11 | 成立 | `claude --version` 2.1.337。暫存專案 `.mcp.json` 的 stdio 伺服器在 `args` 與 `env` 用 `${A11_VAR:-...-default}`，以啟動器記錄收到的值；`claude mcp list` 在未信任資料夾停在 Pending、不啟動伺服器，改用兩次 `claude -p --model haiku "Reply with the single word OK."`。預期：未設定 → default，已設定 → 該值。實測：未設定 `{"argv1": "arg-default", "env_A11_ENV": "env-default"}`；`A11_VAR=set-value-42` → 兩者皆 `set-value-42`。官方文件註明空字串視為已設定。[詳細紀錄](../experiments/m1/results/xaios-6-a9-a10-a11.md) | 2026-12-05 |
@@ -27,7 +27,8 @@
 | A13 | 未驗證 | | |
 | A14 | 未驗證 | | |
 | A15 | 未驗證 | | |
-| A16 | 未驗證 | | |
+| A16-Linux | 需調整 | claude --version = 2.1.337; python3 3.13.5 成立; 2 hook 指令(原樣, exit 0)成立; 4 個 MCP 啟動形狀以 fake server 經 `claude -p` stream-json init 全部 connected(tools: gateway_echo/gateway_ping/tracker_get_case); 真實 `PYTHONPATH=services python3 -m aios.servers.<4 個>` 皆 ModuleNotFoundError(待 T01 後複驗); `--max-turns` 不在 `claude --help` 但官方文件有列且實測可用(需調整); --permission-prompts/--max-budget-usd/--permission-mode dontAsk/--settings 皆列於 help; 結果表與需修改清單見 experiments/m1/results/a16-linux.md; 模型呼叫共 2 次 | 2026-12-05 |
+| A16-Windows | 未驗證 | | |
 | A17 | 未驗證 | | |
 | A18 | 未驗證 | | |
 | A21 | 未驗證 | | |
