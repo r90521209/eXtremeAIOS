@@ -140,7 +140,7 @@ Scenario: 實驗不污染專案
   And python3 scripts/validate_config.py 回報 0 errors
 ```
 
-## XAIOS-5 [M1] T00-3 萬用寫法、技能預載、dontAsk:A6 A7 A8
+## XAIOS-5 [M1] T00-3 萬用寫法、技能預載、dontAsk:A6 A7 A8 (implemented)
 
 As a 建置本專案的開發者, I want 以最小實驗驗證 `HANDOFF.md` 第 6 節的 A6(`mcp__server__*` 萬用寫法)、A7(代理 `skills` 欄位預載技能全文)、A8(`--permission-mode dontAsk` 下未允許的呼叫被拒而不卡住),並把結果寫進 `backlog/STATUS.md`, so that 無人值守派工(`docs/08-runtime.md` 啟動指令)在 T01 之後開工前已有實測依據,特別是 A8 這個控制有效性的前提。
 
@@ -200,7 +200,7 @@ Scenario: 實驗不污染專案
   And python3 scripts/validate_config.py 回報 0 errors
 ```
 
-## XAIOS-6 [M1] T00-4a 結構化輸出、設定合併、變數展開:A9 A10 A11
+## XAIOS-6 [M1] T00-4a 結構化輸出、設定合併、變數展開:A9 A10 A11 (implemented)
 
 As a 建置本專案的開發者, I want 以最小實驗驗證 `HANDOFF.md` 第 6 節的 A9、A10、A11(`--json-schema` 輸出欄位、`--settings` 合併或取代與 deny 優先、`.mcp.json` 的 `${VAR:-default}` 展開),並把結果寫進 `backlog/STATUS.md`, so that 派工程式的解析方式、執行期與開發設定的關係、`.mcp.json` 的寫法在 T01 之後開工前已有實測依據。
 
@@ -269,7 +269,7 @@ Scenario: 實驗不污染專案
   And python3 scripts/validate_config.py 回報 0 errors
 ```
 
-## XAIOS-7 [M1] T00-4b CLAUDE.md 載入規則與 spawn 深度:A12 A15 A17 A18
+## XAIOS-7 [M1] T00-4b CLAUDE.md 載入規則與 spawn 深度:A12 A15 A17 A18 (implemented)
 
 As a 建置本專案的開發者, I want 以最小實驗驗證 `HANDOFF.md` 第 6 節的 A12、A15、A17、A18(子代理是否載入 CLAUDE.md、能否機械式排除 `.claude/CLAUDE.md`、`CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1` 的語意、建置模式是否同時載入根目錄與 `.claude/` 兩份 CLAUDE.md),並把結果寫進 `backlog/STATUS.md`, so that 執行期與建置模式的規則載入設計在 T01 之後開工前已有實測依據。
 
@@ -341,7 +341,7 @@ Scenario: 實驗不污染專案
   And python3 scripts/validate_config.py 回報 0 errors
 ```
 
-## XAIOS-8 [M1] T00-5L A16:指令與 MCP 啟動(只在 m1 / Linux)
+## XAIOS-8 [M1] T00-5L A16:指令與 MCP 啟動(只在 m1 / Linux) (implemented)
 
 As a 建置階段的開發者, I want 在 m1(Linux)上實測 `python3`、兩個 hook 指令、四個 MCP stdio 伺服器的啟動指令能被 Claude Code 啟動,且確認 `--max-turns` 旗標存在, so that T00-5b(XAIOS-10)能依據一份「指令、輸出、是否成立」的結果表與修改清單,一次修正 `.mcp.json` 與 hooks,而不是憑記憶猜。
 
@@ -388,7 +388,7 @@ Scenario: 成本與副作用上限
   And `python3 scripts/validate_config.py` 回報 0 errors
 ```
 
-## XAIOS-9 [M1] T00-5W A16:指令與 MCP 啟動(只在 m2 / Windows)
+## XAIOS-9 [M1] T00-5W A16:指令與 MCP 啟動(只在 m2 / Windows) (implemented)
 
 As a 在 Windows 開發機(m2)上開發與執行 X3 AI OS 的開發者/維運者, I want 以可重現的最小實驗確認 python3、兩個 hook 指令、四個 MCP stdio 伺服器的啟動指令在 Windows 上能被 Claude Code 啟動,確認 dispatcher 用到的 CLI 旗標(含 --max-turns)存在,並取得 repo 中所有寫死 python3 之處的完整清單, so that T00-5b(XAIOS-10)能依據實證結果修正啟動指令,而不是依記憶或猜測修改控制相關設定。
 
@@ -454,7 +454,7 @@ Scenario: 8 變更範圍與成本上限
   And python3 scripts/validate_config.py 回報 0 錯誤
 ```
 
-## XAIOS-10 [M1] T00-5b 跨平台啟動方式修正
+## XAIOS-10 [M1] T00-5b 跨平台啟動方式修正 (implemented)
 
 As a 在 Windows(m2)與 Linux(m1)開發與執行本儲存庫的人或代理, I want 兩個作業系統都沿用 `python3` 啟動 hook、MCP 與指令,並讓 PreToolUse 守衛在直譯器或腳本無法啟動時一律拒絕,同時在每個開發 session 啟動時檢查 `python3` 是不是真的直譯器, so that 守衛不會因為環境問題悄悄失效(fail open),也不必靠各機器的本機補丁。
 
@@ -515,7 +515,7 @@ Scenario: 驗證與 CI
   And requirements.txt 沒有變更,也沒有新增儲存庫外的依賴(只用標準函式庫與系統已有的 sh、bash、Git Bash)
 ```
 
-## XAIOS-11 [M1] T00-6a hook 規則 G5:開發模式拒絕呼叫產品 MCP
+## XAIOS-11 [M1] T00-6a hook 規則 G5:開發模式拒絕呼叫產品 MCP (implemented)
 
 As a 框架維護者, I want `.claude/hooks/pretool_guard.py` 新增規則 G5,在 `AIOS_MODE` 不是 `runtime` 或 `assurance` 時(含未設定、空字串、其他任意值),一律拒絕對 `mcp__tracker__*`、`mcp__erp__*`、`mcp__gateway__*`、`mcp__evidence__*` 的呼叫, so that 開發(SDLC)代理不能碰產品服務,且每次拒絕都在 stderr 明確顯示原因(建置模式不寫 spool,依 XAIOS-15 的決定)。
 
@@ -562,7 +562,7 @@ Scenario: 測試隔離
   And 不寫入共用的 var/,不開任何網路埠
 ```
 
-## XAIOS-12 [M1] T00-6b 建置模式 hook 的資料目錄隔離
+## XAIOS-12 [M1] T00-6b 建置模式 hook 的資料目錄隔離 (implemented)
 
 As a 在同一台機器上以多個工作樹並行開發本儲存庫的開發者, I want 建置模式(`AIOS_MODE` 不是 `runtime`、`assurance`)下的 `posttool_trace.py` 與 `pretool_guard.py` 完全不寫 `var/<tenant>/spool`, so that 開發期的拒絕與追蹤紀錄不會在多個工作樹之間互相混寫,也不會污染之後的產品資料。
 
@@ -601,7 +601,7 @@ Scenario: 建置模式不改變守衛的放行與拒絕決定
   And 後者結束碼為 2
 ```
 
-## XAIOS-13 [M1] T00-7 驗收總掃
+## XAIOS-13 [M1] T00-7 驗收總掃 (implemented)
 
 As a 需求方與後續任務(T01 起)的開發者, I want T00 的全部驗收由一張 Story 逐項執行並留下紀錄,把每項假設的結果、驗證機器與調整方案集中在 backlog/STATUS.md 與本 Story 的 PR 說明, so that Epic「M1 假設驗證」(XAIOS-2)能以可查證的依據關閉,T01 之後的工作不用再憑記憶判斷 Claude Code 的行為。
 
@@ -669,7 +669,7 @@ Scenario: 範圍與隔離
   And 如果有重跑實驗,只在臨時目錄進行,並在 PR 說明寫出事先預估與實際的模型呼叫次數
 ```
 
-## XAIOS-19 [M1] T00-7a 在 Windows 重跑 A3、A4 與拒絕示範(只在 m2 / Windows)
+## XAIOS-19 [M1] T00-7a 在 Windows 重跑 A3、A4 與拒絕示範(只在 m2 / Windows) (implemented)
 
 As a 依賴守衛判定代理身分的開發者, I want 在 m2(Windows 11、Git Bash)以和 XAIOS-4 相同的方法重跑 A3、A4 與拒絕示範, so that 守衛在 Windows 上也被證明能看到 agent_type、對所有工具觸發,並擋下名冊外的動作。
 
@@ -702,7 +702,7 @@ Scenario: 範圍、成本與去識別
   And 若 A3 或 A4 在 Windows 不成立,結果寫「不成立」並開 HUMAN-INPUT(守衛依賴 A3),不自行修改守衛
 ```
 
-## XAIOS-20 [M1] T00-7b 在 Linux 重跑 A15、A11(只在 m1 / Linux)
+## XAIOS-20 [M1] T00-7b 在 Linux 重跑 A15、A11(只在 m1 / Linux) (implemented)
 
 As a 依賴執行期設定排除 SDLC 規則檔、並依賴 .mcp.json 預設值的開發者, I want 在 m1(Linux)以和 XAIOS-7、XAIOS-6 相同的方法重跑 A15 與 A11, so that 兩項在兩個作業系統都有證據。
 
