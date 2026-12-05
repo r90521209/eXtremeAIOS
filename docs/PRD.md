@@ -454,6 +454,67 @@ Scenario: 8 變更範圍與成本上限
   And python3 scripts/validate_config.py 回報 0 錯誤
 ```
 
+## XAIOS-10 [M1] T00-5b 跨平台啟動方式修正
+
+As a 在 Windows(m2)與 Linux(m1)開發與執行本儲存庫的人或代理, I want 兩個作業系統都沿用 `python3` 啟動 hook、MCP 與指令,並讓 PreToolUse 守衛在直譯器或腳本無法啟動時一律拒絕,同時在每個開發 session 啟動時檢查 `python3` 是不是真的直譯器, so that 守衛不會因為環境問題悄悄失效(fail open),也不必靠各機器的本機補丁。
+
+```gherkin
+Scenario: python3 不存在時,守衛 hook 指令以結束碼 2 拒絕
+  Given 從 .claude/settings.json 讀出的 PreToolUse 指令字串(原樣讀出,不在測試裡另寫一份)
+  And 一個臨時專案目錄,CLAUDE_PROJECT_DIR 指向儲存庫根目錄,PATH 只含一個空的臨時目錄
+  When 以絕對路徑的 POSIX shell(Linux 用 sh 與 bash;Windows 用 Git Bash,找不到就略過)執行 `<shell> -c "<指令>"`,stdin 餵入一個 Read README.md 的 PreToolUse 輸入
+  Then 結束碼為 2
+  And stderr 不是空的
+
+Scenario: python3 可以啟動但守衛腳本在進入 main 之前就失敗時,同樣以結束碼 2 拒絕
+  Given 同上的指令字串,PATH 中有可用的 python3
+  And 一個臨時專案目錄的副本,其中 .claude/hooks/aios_hooklib.py 被換成會在 import 時拋出例外的檔案
+  When 在 AIOS_MODE 未設定(建置模式)下以 shell 執行該指令
+  Then 結束碼為 2
+
+Scenario Outline: python3 正常時,守衛的放行與拒絕決定不變
+  Given 同上的指令字串,PATH 中有可用的 python3,AIOS_MODE 為 <mode>
+  When 分別餵入應放行的呼叫(Read README.md)與應拒絕的呼叫(Write var/x.json)
+  Then 前者結束碼為 0 且 stderr 為空
+  And 後者結束碼為 2 且 stderr 含 "DENIED by control G4",沒有多出 shell 加上的任何文字
+  Examples: <mode> = 未設定、build、runtime(runtime 的測試用 AIOS_RUN_ID、AIOS_TENANT 與臨時目錄,不寫儲存庫的 var/)
+
+Scenario: PostToolUse 追蹤 hook 的指令不變
+  Given .claude/settings.json 的 PostToolUse 指令
+  Then 它與現行的 `python3 "${CLAUDE_PROJECT_DIR}/.claude/hooks/posttool_trace.py"` 完全相同
+  # 理由:PostToolUse 在工具執行之後才跑,結束碼 2 也擋不住任何呼叫;python3 不存在時 PreToolUse 已經擋下所有工具呼叫
+
+Scenario: 啟動檢查在 python3 是真的直譯器時通過
+  Given PATH 中的 python3 是 Python 3.11 以上的真實直譯器
+  When 以 `python scripts/identity_check.py` 執行(solo 與 multi 模式各一次;jira 與 gh 以既有的 SDLC_JIRA_CMD、SDLC_GH_CMD 替身取代)
+  Then 輸出的 JSON 不含與 python3 有關的 error
+
+Scenario Outline: 啟動檢查在 python3 是假的或不存在時失敗,並給出清楚的訊息
+  Given 臨時 PATH 中的 python3 為 <case>
+  When 以目前的直譯器(sys.executable)執行 scripts/identity_check.py
+  Then 結束碼為 1,輸出的 JSON ok=false
+  And errors 中有一項提到 python3,並指向 README.md 的 Windows 前置條件(關閉 App Execution Alias、提供真正的 python3.exe、安裝 Git Bash)
+  Examples: <case> = 不存在;一個會印出 "Python was not found" 並以非 0 結束的替身(模擬 Microsoft Store App Execution Alias);版本低於 3.11 的替身
+  # solo 模式(沒有 config/agents.yaml)也要執行這項檢查,其餘身分檢查在 solo 模式仍略過
+
+Scenario: 設定與 CI 的直譯器名稱維持 python3
+  Then .mcp.json、project-profile.yaml 的 commands、.github/workflows/ci.yml 在本 Story 的 diff 中沒有變更
+
+Scenario: 文件更新
+  Then README.md 與 HANDOFF.md 的安裝段落(HANDOFF.md 第 3 節 `pip install` 之前)寫明 Windows 前置條件:關閉 python 與 python3 的 App Execution Alias、在 PATH 上的 Python 目錄提供真正的 python3.exe(例如 python.exe 的複本)、需要 Git Bash(hook 透過它執行)
+  And HANDOFF.md 的 A16 列把 Windows 風險從 pyenv shim 改為實測到的 Microsoft Store App Execution Alias
+  And docs/08-runtime.md 第 1 節「以 claude --help 為準」的規則旁註明已知例外:`--max-turns` 不在 2.1.337 的 `claude --help` 中,但官方文件有記載且實測會被接受
+  And docs/08-runtime.md 第 3 節預檢表新增一列「`--max-turns` 仍被接受」,方法為實際以該旗標啟動一次並確認沒有 unknown option 錯誤,不是搜尋 --help 的文字
+  And 同一表中 MCP 連線那一列註明不要用 `claude mcp list`(專案 .mcp.json 的伺服器會停在 Pending approval,不會連線)
+
+Scenario: 驗證與 CI
+  When 執行 `python3 scripts/validate_config.py`
+  Then 0 個錯誤
+  And PR 最新 commit 的 CI(quality job)為綠燈,新測試都在 tests/sdlc_integration/ 下,所以會被 CI 執行
+  And 測試只使用臨時目錄,不寫儲存庫的 var/,不使用固定埠
+  And requirements.txt 沒有變更,也沒有新增儲存庫外的依賴(只用標準函式庫與系統已有的 sh、bash、Git Bash)
+```
+
 ## XAIOS-11 [M1] T00-6a hook 規則 G5:開發模式拒絕呼叫產品 MCP
 
 As a 框架維護者, I want `.claude/hooks/pretool_guard.py` 新增規則 G5,在 `AIOS_MODE` 不是 `runtime` 或 `assurance` 時(含未設定、空字串、其他任意值),一律拒絕對 `mcp__tracker__*`、`mcp__erp__*`、`mcp__gateway__*`、`mcp__evidence__*` 的呼叫, so that 開發(SDLC)代理不能碰產品服務,且每次拒絕都在 stderr 明確顯示原因(建置模式不寫 spool,依 XAIOS-15 的決定)。
