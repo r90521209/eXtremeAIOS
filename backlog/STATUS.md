@@ -27,7 +27,8 @@
 | A13 | 未驗證 | | |
 | A14 | 未驗證 | | |
 | A15 | 未驗證 | | |
-| A16 | 未驗證 | | |
+| A16-Linux | 需調整 | claude --version = 2.1.337; python3 3.13.5 成立; 2 hook 指令(原樣, exit 0)成立; 4 個 MCP 啟動形狀以 fake server 經 `claude -p` stream-json init 全部 connected(tools: gateway_echo/gateway_ping/tracker_get_case); 真實 `PYTHONPATH=services python3 -m aios.servers.<4 個>` 皆 ModuleNotFoundError(待 T01 後複驗); `--max-turns` 不在 `claude --help` 但官方文件有列且實測可用(需調整); --permission-prompts/--max-budget-usd/--permission-mode dontAsk/--settings 皆列於 help; 結果表與需修改清單見 experiments/m1/results/a16-linux.md; 模型呼叫共 2 次 | 2026-12-05 |
+| A16-Windows | 未驗證 | | |
 | A17 | 未驗證 | | |
 | A18 | 未驗證 | | |
 | A21 | 未驗證 | | |
