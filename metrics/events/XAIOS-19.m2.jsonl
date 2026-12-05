@@ -4,3 +4,11 @@
 {"ts":"2026-12-05T18:05:27Z","event":"stage_transition","ticket":"XAIOS-19","agent":"m2/orch-20261206-iqsl","machine":"m2","session":"orch-20261206-iqsl","data":{"from":"AwaitingGate","to":"Ready"}}
 {"ts":"2026-12-05T18:05:43Z","event":"claim_acquired","ticket":"XAIOS-19","agent":"m2/orch-20261206-iqsl","machine":"m2","session":"orch-20261206-iqsl","data":{"stage":"InProgress"}}
 {"ts":"2026-12-05T18:05:45Z","event":"stage_transition","ticket":"XAIOS-19","agent":"m2/orch-20261206-iqsl","machine":"m2","session":"orch-20261206-iqsl","data":{"from":"Ready","to":"InProgress"}}
+{"ts":"2026-12-05T18:09:24Z","event":"stage_transition","ticket":"XAIOS-19","agent":"m2/orch-20261206-iqsl","machine":"m2","session":"orch-20261206-iqsl","data":{"from":"InProgress","to":"Testing"}}
+{"ts":"2026-12-05T18:12:06Z","event":"stage_transition","ticket":"XAIOS-19","agent":"m2/orch-20261206-iqsl","machine":"m2","session":"orch-20261206-iqsl","data":{"from":"Testing","to":"InReview"}}
+{"ts":"2026-12-05T18:13:07Z","event":"review_done","ticket":"XAIOS-19","agent":"m2/orch-20261206-iqsl","machine":"m2","session":"orch-20261206-iqsl","data":{"verdict":"APPROVE","pr":35}}
+{"ts":"2026-12-05T18:13:20Z","event":"stage_transition","ticket":"XAIOS-19","agent":"m2/orch-20261206-iqsl","machine":"m2","session":"orch-20261206-iqsl","data":{"from":"InReview","to":"AwaitingGate"}}
+{"ts":"2026-12-05T18:13:20Z","event":"gate_report_posted","ticket":"XAIOS-19","agent":"m2/orch-20261206-iqsl","machine":"m2","session":"orch-20261206-iqsl","data":{"gate":"G2","pr":35}}
+{"ts":"2026-12-05T18:13:25Z","event":"claim_released","ticket":"XAIOS-19","agent":"m2/orch-20261206-iqsl","machine":"m2","session":"orch-20261206-iqsl","data":{}}
+{"ts":"2026-12-05T18:29:23Z","event":"gate_review","ticket":"XAIOS-19","agent":"m2/orch-20261206-iqsl","machine":"m2","session":"orch-20261206-iqsl","data":{"gate":"G2","decision":"approved"}}
+{"ts":"2026-12-05T18:29:23Z","event":"stage_transition","ticket":"XAIOS-19","agent":"m2/orch-20261206-iqsl","machine":"m2","session":"orch-20261206-iqsl","data":{"from":"AwaitingGate","to":"Done"}}

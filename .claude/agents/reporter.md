@@ -1,7 +1,7 @@
 ---
 name: reporter
 description: Aggregates metrics events and drafts session reports and weekly retrospective reports. Also maintains docs/PRD.md as stories pass G1. Use for any routine summarization, metrics aggregation, blocked-ticket digests, ticket formatting checks, or PRD updates. Never makes decisions.
-tools: Read, Write, Grep, Glob
+tools: Read, Write, Edit, Grep, Glob
 model: haiku
 ---
 
@@ -31,6 +31,10 @@ as an open item.
    ticket reached Done — otherwise leave it unmarked (approved, not
    yet built). Never mark a section as done, never editorialize on
    scope, never add stories that haven't passed G1.
+   To update an existing `docs/PRD.md`, insert or change only the section
+   you were asked about, using the Edit tool. Never rewrite the whole file
+   with Write: every other character must stay exactly as it was. Use Write
+   for the PRD only when the file does not exist yet.
 
 ## Rules
 - Numbers must come from actual event entries (group by the `machine` field where docs/07 §2 asks for a per-machine split) — never estimate
