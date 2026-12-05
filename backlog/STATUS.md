@@ -23,13 +23,13 @@
 | A9 | 未驗證 | | |
 | A10 | 未驗證 | | |
 | A11 | 未驗證 | | |
-| A12 | 未驗證 | | |
+| A12 | 成立 | `claude --version` 2.1.337，`--model haiku`。臨時專案（bootstrap.py）放根 `CLAUDE.md` 與 `.claude/CLAUDE.md` 複本，各含唯一標記；主工作階段 `claude -p … --tools "Agent" --output-format stream-json --verbose` 委派定義不含標記的子代理 `marker-reporter`（提示僅 `report`）。預期：子代理回報含根標記。實測：Agent 的 `tool_result` 為 `MARK-ROOT-365068` 與 `MARK-V3-C01187`，`tool_uses: 0`（另記：子代理也看得到 `.claude/CLAUDE.md` 的標記）。見 [experiments/m1/results/xaios-7-a12-a15-a17-a18.md](../experiments/m1/results/xaios-7-a12-a15-a17-a18.md) | 2026-12-05 |
 | A13 | 未驗證 | | |
 | A14 | 未驗證 | | |
-| A15 | 未驗證 | | |
+| A15 | 成立 | 設定名稱為 `claudeMdExcludes`（官方文件 memory「Exclude specific CLAUDE.md files」；`claude --help` 無對應旗標）。`claude --version` 2.1.337。`claude -p … --tools "Agent" --settings <臨時目錄>/settings-a15.json`，內容 `{"claudeMdExcludes": ["**/.claude/CLAUDE.md"]}`；主工作階段先回報標記，再委派子代理回報。預期：只有根標記。實測：主工作階段 `MAIN: MARK-ROOT-365068`，子代理的 `tool_result` 只有 `MARK-ROOT-365068`，沒有 V3 標記（子代理 token 由 10549 降為 4921）。見 [experiments/m1/results/xaios-7-a12-a15-a17-a18.md](../experiments/m1/results/xaios-7-a12-a15-a17-a18.md) | 2026-12-05 |
 | A16 | 未驗證 | | |
-| A17 | 未驗證 | | |
-| A18 | 未驗證 | | |
+| A17 | 成立 | `claude --version` 2.1.337。代理 A（`tools: Agent, …`）被指示派工給 B（回固定標記）；主工作階段 `claude -p … --tools "Agent"` 派 A。預期：第 1 層允許，第 2 層不允許。實測：`CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH=1` 時，主工作階段派 A 的 Agent `tool_result` 成功；A 的實際工具清單沒有 Agent，沒有任何第 2 層 `tool_use`（工具被移除，不是呼叫後被拒）。對照組不設變數（預設 3 層）時 A 有 Agent，A 派 B 的 `tool_result` 回傳 `MARK-DEPTHB-FFADFB`。與 v3「lead 派 worker、worker 不再派工」相容；執行期必須明確設定此變數。見 [experiments/m1/results/xaios-7-a12-a15-a17-a18.md](../experiments/m1/results/xaios-7-a12-a15-a17-a18.md) | 2026-12-05 |
+| A18 | 成立 | `claude --version` 2.1.337，`AIOS_MODE` 未設。臨時專案放根 `CLAUDE.md`（標記 `MARK-ROOT-365068`）與 `.claude/CLAUDE.md`（標記 `MARK-V3-C01187`）複本；`claude -p … --tools ""` 要求主工作階段列出啟動上下文中的標記。預期：兩個標記都出現。實測：`result` 為 `MARK-ROOT-365068` 與 `MARK-V3-C01187`。使用者層 `~/.claude/CLAUDE.md` 不存在。見 [experiments/m1/results/xaios-7-a12-a15-a17-a18.md](../experiments/m1/results/xaios-7-a12-a15-a17-a18.md) | 2026-12-05 |
 | A21 | 未驗證 | | |
 | A22 | 未驗證 | | |
 
