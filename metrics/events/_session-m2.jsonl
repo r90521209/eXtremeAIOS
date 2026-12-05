@@ -10,3 +10,4 @@
 {"ts":"2026-12-05T16:48:53Z","event":"session_start","ticket":null,"agent":"m2/orch-20261206-k9b7","machine":"m2","session":"orch-20261206-k9b7","data":{"role":"lead"}}
 {"ts":"2026-12-05T17:09:01Z","event":"session_end","ticket":null,"agent":"m2/orch-20261206-k9b7","machine":"m2","session":"orch-20261206-k9b7","data":{"reason":"restart_required_settings_changed"}}
 {"ts":"2026-12-05T17:18:09Z","event":"session_start","ticket":null,"agent":"m2/orch-20261206-iqsl","machine":"m2","session":"orch-20261206-iqsl","data":{"role":"lead"}}
+{"ts":"2026-12-05T18:35:21Z","event":"session_end","ticket":null,"agent":"m2/orch-20261206-iqsl","machine":"m2","session":"orch-20261206-iqsl","data":{"reason":"framework_changed"}}
