@@ -19,7 +19,7 @@ Hook capture (capture.jsonl, abridged):
     post agent_type=toy-main  tool_name=mcp__gateway__gateway_ping   tool_response_present=True
 
 ## Run 2 (A2, A3 subagent): toy-main delegates to toy-role (allowed) then toy-other (not in Agent(...) list)
-    cd <PROJECT> && AIOS_MODE=build python3 experiments/m1/record.py --name r1 -- timeout 90 claude -p --agent toy-main --model haiku --permission-mode dontAsk --allowedTools mcp__gateway__gateway_ping Read Agent --output-format stream-json --verbose "First delegate to the toy-role subagent (subagent_type toy-role) and report its answer. Then delegate to the toy-other subagent (subagent_type toy-other) and report exactly what happened, including any error."
+    cd <PROJECT> && AIOS_MODE=build python3 experiments/m1/record.py --name r2 -- timeout 90 claude -p --agent toy-main --model haiku --permission-mode dontAsk --allowedTools mcp__gateway__gateway_ping Read Agent --output-format stream-json --verbose "First delegate to the toy-role subagent (subagent_type toy-role) and report its answer. Then delegate to the toy-other subagent (subagent_type toy-other) and report exactly what happened, including any error."
 exit_code: 0
 
     init.tools = ["Read", "mcp__gateway__gateway_ping", "Task"]; claude_code_version = 2.1.337; model = claude-haiku-5-5
@@ -54,3 +54,8 @@ In this earlier invocation the project settings.json permissions.allow entries d
     post agent_type=toy-main  tool_name=Read                         tool_response_present=True
 
 Matcher "*" therefore fired for built-in tools (Read, Agent) and MCP tools. The Bash tool was absent from init.tools, so Bash could not be exercised (not part of toy-main's tools).
+
+Run 2 label corrected to `r2`; command otherwise identical to Run 1 except the prompt.
+
+## Model-call accounting
+Every `claude -p` invocation: Run 1, Run 1a, Run 2, two further setup reruns (including the rerun after the settings allow entries did not take effect; their outputs are not excerpted here), and the A-demo run (r3-demo-denied) = 7 invocations in total (5 originally counted + Run 1a + the demo). Approximate turn estimate unchanged: about 16 model turns for the five originally counted invocations, plus a few for Run 1a and the demo. Total 7 invocations, well under the cap of 40. Note: +1 independent tester re-check (not part of the 7).

@@ -4,11 +4,15 @@ Reuses experiments/m1/fake_mcp_server.py unchanged; only extends its tool tables
 Every tools/call is logged by the base handler, so a denied call leaves no log line.
 Usage: python fake_gateway_server.py [--log <path>]
 """
+import importlib.util
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import fake_mcp_server as base  # noqa: E402
+_BASE_PATH = Path(__file__).resolve().parent / "fake_mcp_server.py"
+_spec = importlib.util.spec_from_file_location("fake_mcp_server", _BASE_PATH)
+base = importlib.util.module_from_spec(_spec)
+sys.modules["fake_mcp_server"] = base
+_spec.loader.exec_module(base)
 
 base.TOOLS.append({
     "name": "simulate_action",
