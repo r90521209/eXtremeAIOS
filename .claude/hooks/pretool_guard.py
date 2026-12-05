@@ -15,8 +15,10 @@ Deterministic controls that hold no matter what a model was told:
   G5  Development mode   outside runtime/assurance mode (build, unset, any other value): no
                          calls to the four AIOS MCP servers (SDLC agents never touch them).
 
-Exit code 2 blocks the call; stderr is shown to the model. Every denial is spooled as
-`guard_denial` evidence. On an internal error the guard fails CLOSED in runtime mode.
+Exit code 2 blocks the call; stderr is shown to the model. In runtime and assurance mode
+every denial is spooled as `guard_denial` evidence; in build mode nothing is spooled and
+the denial is reported on stderr only. On an internal error the guard fails CLOSED in
+runtime mode.
 """
 from __future__ import annotations
 
