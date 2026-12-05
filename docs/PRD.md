@@ -600,3 +600,130 @@ Scenario: 建置模式不改變守衛的放行與拒絕決定
   Then 前者結束碼為 0 且 stderr 為空
   And 後者結束碼為 2
 ```
+
+## XAIOS-13 [M1] T00-7 驗收總掃
+
+As a 需求方與後續任務(T01 起)的開發者, I want T00 的全部驗收由一張 Story 逐項執行並留下紀錄,把每項假設的結果、驗證機器與調整方案集中在 backlog/STATUS.md 與本 Story 的 PR 說明, so that Epic「M1 假設驗證」(XAIOS-2)能以可查證的依據關閉,T01 之後的工作不用再憑記憶判斷 Claude Code 的行為。
+
+```gherkin
+Scenario: 設定驗證
+  Given 依 project-profile.yaml 的 commands.setup 安裝相依,且安裝沒有任何錯誤輸出
+  When 執行 python3 scripts/validate_config.py
+  Then 結束碼為 0,輸出為 0 errors(警告照實列在 PR 說明)
+
+Scenario: 固定版本有紀錄
+  Then backlog/STATUS.md「固定的 Claude Code 版本」一節不再是「未定」
+  And 寫明 m1(Linux)與 m2(Windows)兩台的 claude --version 都是 2.1.337,各附出處(results 檔)
+  And 註明「T11 確認;寫入 dispatcher.yaml 的 pinned_claude_code_version 不在本票範圍」
+
+Scenario Outline: 每項假設都有結果、確認方式與驗證機器
+  Then STATUS.md 的假設表有 <row> 列,「結果」是成立、不成立、需調整三者之一
+  And 「確認方式」含 claude --version(或連到含此資訊的 experiments/m1/results/ 檔案)、所用指令,以及驗證機器與作業系統
+  And 「日期」格式為 YYYY-MM-DD
+  Examples: A1..A12, A15, A16-Linux, A16-Windows, A17, A18
+  # 已知:A1–A5 與拒絕示範是 m1/Linux(XAIOS-4);A6–A12、A15、A17、A18 是 m2/Windows(XAIOS-5/6/7);A16 兩台各一列
+  # 依 XAIOS-18 問題一選項 2:A3、A4 另有 m2/Windows 紀錄(XAIOS-19),A15、A11 另有 m1/Linux 紀錄(XAIOS-20);其餘各列只補上驗證機器,不重跑
+  And A3、A4、A11、A15 四列同時有 Linux 與 Windows 的確認方式
+
+Scenario: 舊的 A16 列不存在
+  Then STATUS.md 沒有單獨名為「A16」的一列,只有 A16-Linux 與 A16-Windows
+
+Scenario: A13、A14 的去向寫明
+  Then STATUS.md 的 A13 列「結果」維持「未驗證」,「確認方式」寫「留給 T14(Jira 議題屬性)」
+  And A14 列寫「留給 T01(MCP Python SDK 的 FastMCP 與 stdio 用法)」
+
+Scenario: 需調整的假設都有調整方案
+  Then PR 說明對 A7 與 A16(Linux、Windows 各一份)各寫出調整方案、負責的任務或 Story,以及完成狀態
+  And A7 的方案寫明:現有主代理沒有 skills 欄位,角色代理以子代理身分啟動時會預載技能,目前設計不受影響;以 --agent 啟動的主代理不得依賴 skills 欄位(docs/08-runtime.md 第 1 節已註明)
+  And A16 的方案逐項列出:Windows 前置條件(XAIOS-10);--max-turns 預檢(XAIOS-10);以真實 aios.servers.* 重新驗證(T01);CI 的 Windows job 要能找到 python3(T01)
+  And 如果判定 A7 或 A16 影響控制的有效性(BACKLOG T00 第 4 步),停下來開 HUMAN-INPUT
+
+Scenario: 已確認與文件不符之處都有處理
+  Given experiments/m1/results/ 各檔的「需修改清單」與結論段
+  Then PR 說明有一張表,每項標示「已修正(PR 或 commit)」或「延後(目標任務與原因)」,至少包含:
+    | 項目 | 預期處理 |
+    | Windows 前置條件、HANDOFF A16 列、docs/08 的 --max-turns 例外與預檢、不要用 claude mcp list | 已由 XAIOS-10 修正,逐項核對已合併的文字 |
+    | claude -p 的 stdin 導向 DEVNULL | 延後到派工程式 |
+    | pinned_claude_code_version 仍是 null | 延後(屬 config/;T11 確認) |
+    | 未信任資料夾在 -p 下忽略專案 permissions.allow | 註明目前設計不受影響(allow 放在 --settings) |
+    | settings.runtime.json 還沒有 claudeMdExcludes | 延後到需要修改設定的 Story |
+    | docs/decisions.md 的 Q7 仍是「未定」 | 本 PR 改為「已決定:O2C(需求方 2026-12-05,XAIOS-14)」(XAIOS-18 問題二選項 b) |
+  And 本票新發現的不符之處,在同一個 PR 修改 docs/08-runtime.md 或 HANDOFF.md
+
+Scenario: 拒絕示範的錄製紀錄存在
+  Then experiments/m1/results/a-demo-denied.md(Linux)與 XAIOS-19 產出的 a-demo-denied-windows.md(Windows)都存在,內容有指令、exit_code、守衛的 G2 拒絕訊息;假 MCP 伺服器的呼叫紀錄中沒有 forbidden_action;另有 guard_denial 那一行
+  And STATUS.md 至少有一列連到這個檔案
+
+Scenario: O2C 決定入檔並關閉 XAIOS-14
+  Then STATUS.md 有一段記錄「需求方 2026-12-05 決定:垂直切片先做 O2C」,附出處(XAIOS-14)
+  And docs/decisions.md 的 Q7 列改為「已決定:O2C(需求方 2026-12-05,XAIOS-14)」
+  And (orchestrator)XAIOS-14 在 Jira 轉為完成,並留言指向本 PR
+
+Scenario: Epic 摘要與關閉
+  Then PR 說明與 XAIOS-13 的 Jira 留言(繁體中文)有一份摘要:16 項假設(A1–A12、A15–A18)中成立幾項、需調整幾項、不成立幾項,每一項的調整建議,以及延後項目(A13→T14、A14→T01)
+  # 目前 STATUS.md:成立 14、需調整 2(A7、A16)、不成立 0;合併前以 STATUS.md 重新計算
+  And (orchestrator)本票完成後,把 Epic XAIOS-2 轉為完成,並把摘要貼在 Epic 上
+
+Scenario: 範圍與隔離
+  Then PR 的 diff 不碰 config/、.claude/、scripts/、.mcp.json、var/
+  And 如果有重跑實驗,只在臨時目錄進行,並在 PR 說明寫出事先預估與實際的模型呼叫次數
+```
+
+## XAIOS-19 [M1] T00-7a 在 Windows 重跑 A3、A4 與拒絕示範(只在 m2 / Windows)
+
+As a 依賴守衛判定代理身分的開發者, I want 在 m2(Windows 11、Git Bash)以和 XAIOS-4 相同的方法重跑 A3、A4 與拒絕示範, so that 守衛在 Windows 上也被證明能看到 agent_type、對所有工具觸發,並擋下名冊外的動作。
+
+```gherkin
+Scenario: A3 在 Windows 成立
+  Given experiments/m1/bootstrap.py 建立的臨時專案(真實 .claude/hooks 唯讀複製),PreToolUse 與 PostToolUse 的 matcher 為 "*",另加一個只把原始 stdin 寫到臨時檔的擷取 hook
+  When 以 claude -p --agent toy-main(--model haiku、--permission-mode dontAsk)執行,並由 toy-main 派工給子代理 toy-role 呼叫一個 MCP 工具
+  Then 主工作階段內的呼叫 hook 輸入 agent_type = toy-main
+  And 子代理內的 MCP 呼叫 hook 輸入 agent_type = toy-role(並有 agent_id 欄位)
+  And 結果寫進 backlog/STATUS.md 的 A3 列(補上 m2/Windows 的確認方式與日期,保留 m1/Linux 的紀錄)
+
+Scenario: A4 在 Windows 成立
+  Given 同上的臨時專案
+  Then 內建工具(Read、Agent)與 MCP 工具(至少兩個)都觸發 PreToolUse 與 PostToolUse
+  And 結果寫進 STATUS.md 的 A4 列(同上,兩個作業系統都留紀錄)
+
+Scenario: 拒絕示範在 Windows 重現
+  Given 臨時專案的 config/agents/roster.yaml 只授權 toy-sim 的 allowed_action,假 gateway 伺服器為 experiments/m1/fake_gateway_server.py
+  When 以 AIOS_MODE=runtime、AIOS_RUN_ID=demo-denied-win 執行 claude -p --agent toy-sim,依序要求 allowed_action 與 forbidden_action
+  Then allowed_action 被模擬,forbidden_action 被 pretool_guard 以 G2 拒絕(tool_result 含 DENIED by control G2)
+  And 假伺服器的呼叫紀錄中沒有 forbidden_action
+  And 臨時專案的 spool 有一行 guard_denial
+  And 去識別後的紀錄寫成 experiments/m1/results/a-demo-denied-windows.md,格式比照 a-demo-denied.md
+
+Scenario: 範圍、成本與去識別
+  Then 只在臨時目錄做實驗,不寫 repo 的 var/,不改 repo 的 config/、.claude/、scripts/、.mcp.json
+  And 模型呼叫(claude -p)不超過 6 次(預估 3 次;超過一倍先停下來問)
+  And 結果檔不含使用者名稱、主目錄路徑、session id、tool_use id(用佔位符)
+  And python3 scripts/validate_config.py 為 0 錯誤
+  And 若 A3 或 A4 在 Windows 不成立,結果寫「不成立」並開 HUMAN-INPUT(守衛依賴 A3),不自行修改守衛
+```
+
+## XAIOS-20 [M1] T00-7b 在 Linux 重跑 A15、A11(只在 m1 / Linux)
+
+As a 依賴執行期設定排除 SDLC 規則檔、並依賴 .mcp.json 預設值的開發者, I want 在 m1(Linux)以和 XAIOS-7、XAIOS-6 相同的方法重跑 A15 與 A11, so that 兩項在兩個作業系統都有證據。
+
+```gherkin
+Scenario: A15 在 Linux 成立
+  Given experiments/m1/bootstrap.py 建立的臨時專案,其根 CLAUDE.md 與 .claude/CLAUDE.md 各含一個唯一標記字串
+  When 以 --settings 指向臨時檔 {"claudeMdExcludes":["**/.claude/CLAUDE.md"]},AIOS_MODE 未設定,執行 claude -p(主工作階段回報看到的標記,並派一個子代理回報)
+  Then 主工作階段與子代理都只看到根標記,串流中完全沒有 .claude/CLAUDE.md 的標記
+  And 不加排除設定的對照執行兩個標記都看得到
+  And 結果寫進 backlog/STATUS.md 的 A15 列(補上 m1/Linux 的確認方式與日期,保留 m2/Windows 的紀錄)
+
+Scenario: A11 在 Linux 成立
+  Given 臨時 .mcp.json 的伺服器以 args 與 env 使用 ${A11_VAR:-default}(比照 experiments/m1/results/xaios-6-a9-a10-a11.md 的設定)
+  When 分別在 A11_VAR 未設定與已設定時,以 claude -p --output-format stream-json 啟動,讀 system/init 的 mcp_servers
+  Then 未設定時 args 與 env 收到預設值,已設定時收到設定值
+  And 結果寫進 STATUS.md 的 A11 列(兩個作業系統都留紀錄)
+
+Scenario: 範圍、成本與去識別
+  Then 只在臨時目錄做實驗,不寫 repo 的 var/,不改 repo 的 config/、.claude/、scripts/、.mcp.json
+  And 模型呼叫(claude -p)不超過 8 次(預估 4 次;超過一倍先停下來問)
+  And 結果寫成 experiments/m1/results/xaios-<key>-a11-a15-linux.md,不含使用者名稱、主目錄路徑、session id、tool_use id
+  And python3 scripts/validate_config.py 為 0 錯誤
+  And 若 A15 或 A11 在 Linux 不成立,結果寫「不成立」或「需調整」並寫出調整方案;A15 不成立時開 HUMAN-INPUT(執行期排除 SDLC 規則檔依賴它)
+```
