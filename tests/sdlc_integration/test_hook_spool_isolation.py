@@ -140,5 +140,48 @@ class RuntimeSpoolUnchangedTests(unittest.TestCase):
                 self.assertEqual(records[1]["data"]["rule"], "G3")
 
 
+class TesterEdgeCaseTests(unittest.TestCase):
+    """Edge cases implied by the scenarios (added by the tester, XAIOS-12)."""
+
+    def test_build_g5_product_mcp_denial_writes_no_spool(self):
+        """The most common build-mode denial (G5, product MCP call) is still denied, not spooled."""
+        for label, mode in (("unset", UNSET), ("build", "build"), ("dev", "dev"), ("empty", "")):
+            with self.subTest(mode=label), make_project() as proj:
+                code, _, err = run_hook(GUARD, proj, TRACE_TRACKER, mode=mode, extra_env={"AIOS_TENANT": "t1"})
+                self.assertEqual(code, 2, err)
+                self.assertIn("DENIED by control G5", err)
+                self.assertFalse((Path(proj) / "var").exists())
+
+    def test_build_agent_delegation_trace_writes_no_spool(self):
+        """posttool_trace.py also tracks Agent delegations; in build mode that writes nothing."""
+        payload = {"tool_name": "Agent", "tool_input": {"subagent_type": "tester"}, "tool_response": {}}
+        with make_project() as proj:
+            code, _, err = run_hook(TRACE, proj, payload, mode="build")
+            self.assertEqual(code, 0, err)
+            self.assertFalse((Path(proj) / "var").exists())
+
+    def test_runtime_guard_still_fails_closed_on_internal_error(self):
+        """The spool change must not route around the runtime fail-closed path (G0)."""
+        env = {"AIOS_RUN_ID": "r1", "AIOS_TENANT": "t1"}
+        bad = {"tool_name": "Read", "tool_input": ["not", "a", "dict"]}
+        for mode in ("runtime", "assurance"):
+            with self.subTest(mode=mode), make_project() as proj:
+                code, _, err = run_hook(GUARD, proj, bad, mode=mode, extra_env=env)
+                self.assertEqual(code, 2)
+                self.assertIn("DENIED by control G0", err)
+
+    def test_runtime_spool_appends_across_calls(self):
+        """Runtime spool is append-only per run: a second denial adds a line, never truncates."""
+        env = {"AIOS_RUN_ID": "r1", "AIOS_TENANT": "t1"}
+        with make_project() as proj:
+            for _ in range(2):
+                code, _, err = run_hook(GUARD, proj, DENY_BASH, mode="runtime", extra_env=env)
+                self.assertEqual(code, 2, err)
+            path = Path(proj) / "var" / "t1" / "spool" / "r1.jsonl"
+            lines = path.read_text(encoding="utf-8").splitlines()
+            self.assertEqual(len(lines), 2)
+            self.assertTrue(all(json.loads(line)["kind"] == "guard_denial" for line in lines))
+
+
 if __name__ == "__main__":
     unittest.main()
