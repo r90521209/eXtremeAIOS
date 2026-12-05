@@ -1,1 +1,2 @@
 {"ts":"2026-12-04T16:34:53Z","event":"session_start","ticket":null,"agent":"m2/orch-20261205-po52","machine":"m2","session":"orch-20261205-po52","data":{"role":"worker"}}
+{"ts":"2026-12-05T14:38:36Z","event":"session_end","ticket":null,"agent":"m2/orch-20261205-po52","machine":"m2","session":"orch-20261205-po52","data":{"reason":"restart_required_hooks_changed"}}
