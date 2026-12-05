@@ -4,7 +4,7 @@
 
 Claude Code 是代理的執行殼：載入代理定義、技能、MCP 伺服器與 hooks，執行模型的工具呼叫迴圈。它**不是常駐服務**，每次執行是一個獨立的程序，跑完即結束。所以需要派工程式負責「什麼時候啟動、為哪個案件啟動」。
 
-本文件引用的 Claude Code 行為已於 2026 年 11 月對照官方文件確認。Claude Code 更新頻繁，**實作時請以 `claude --help` 與當時的官方文件為準**，並把確認過的版本寫進 `config/runtime/dispatcher.yaml` 的 `pinned_claude_code_version`。
+本文件引用的 Claude Code 行為已於 2026 年 11 月對照官方文件確認。Claude Code 更新頻繁，**實作時請以 `claude --help` 與當時的官方文件為準**，並把確認過的版本寫進 `config/runtime/dispatcher.yaml` 的 `pinned_claude_code_version`。已知例外：`--max-turns` 不在 2.1.337 的 `claude --help` 中，但官方文件有記載，實測也會被接受；它的確認方式見第 3 節預檢表。
 
 | 用到的功能 | 用途 |
 |---|---|
@@ -104,7 +104,8 @@ wake_reason: <reason>" \
 
 | 檢查 | 方法 |
 |---|---|
-| 四個 MCP 伺服器都已連線 | 以 `--output-format stream-json` 啟動一次空執行，讀 `system/init` 的 `mcp_servers` |
+| 四個 MCP 伺服器都已連線 | 以 `--output-format stream-json` 啟動一次空執行，讀 `system/init` 的 `mcp_servers`。不要用 `claude mcp list`：專案 `.mcp.json` 的伺服器會停在 Pending approval，不會連線 |
+| `--max-turns` 仍被接受 | 實際以該旗標啟動一次，確認沒有 unknown option 錯誤（不是搜尋 `claude --help` 的文字；2.1.337 的 `--help` 沒有列出它） |
 | 守衛在執行期會擋 shell | 以一個測試用代理要求執行 shell，確認被拒並產生 `guard_denial` |
 | 守衛會擋身分不符 | 測試用代理以別人的 `actor` 呼叫閘道，確認被拒 |
 | 追蹤有寫入 | 一次 ERP 讀取後，暫存區多一行 |

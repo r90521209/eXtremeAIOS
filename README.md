@@ -57,6 +57,14 @@
 
 ## 快速檢查
 
+**Windows 前置條件。** hook、MCP 伺服器與指令一律以 `python3` 啟動，Windows 上需先完成：
+
+1. 在「設定 → 應用程式 → 進階應用程式設定 → 應用程式執行別名」關閉 `python.exe` 與 `python3.exe` 兩個 App Execution Alias（否則會啟動 Microsoft Store 的替身，只印出「Python was not found」）。
+2. 在 PATH 上的 Python 安裝目錄放一個真正的 `python3.exe`（例如 `python.exe` 的複本）。
+3. 安裝 Git Bash：Claude Code 的 hook 指令透過它執行。
+
+`scripts/identity_check.py` 每次啟動都會檢查 `python3` 是不是 3.11 以上的真正直譯器；守衛 hook 無法啟動時會一律拒絕工具呼叫。
+
 ```bash
 pip install -r requirements.txt
 python3 scripts/validate_config.py
