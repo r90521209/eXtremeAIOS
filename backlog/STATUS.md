@@ -17,9 +17,9 @@
 | A3 | 未驗證 | | |
 | A4 | 未驗證 | | |
 | A5 | 未驗證 | | |
-| A6 | 未驗證 | | |
-| A7 | 未驗證 | | |
-| A8 | 未驗證 | | |
+| A6 | 成立 | `claude --version` 2.1.337；`claude -p --agent … --settings … --permission-mode dontAsk --permission-prompts none`，假 MCP 伺服器 gateway＋tracker。預期：`mcp__gateway__*` 在代理 `tools` 與 allow 規則都涵蓋 gateway 全部工具、不含其他伺服器。實測：init 工具清單含 3 個 gateway 工具、無 tracker 工具；gateway_ping、gateway_echo 皆在呼叫紀錄；allow 僅 `mcp__gateway__*` 時 `mcp__tracker__tracker_get_case` 進 `permission_denials`、tracker 紀錄無呼叫。[詳細](../experiments/m1/results/xaios-5-a6-a7-a8.md)（XAIOS-5 實際模型呼叫共 7 次 `claude -p`、含 2 個子代理） | 2026-12-05 |
+| A7 | 需調整 | `claude --version` 2.1.337；技能本文含唯一標記、代理檔不含。預期：`skills` 欄位的技能啟動時全文預載，不需呼叫 Skill。實測：作為子代理（主代理以 `Agent(toy-skilled)` 派工）答出標記、無工具呼叫；對照代理答 UNKNOWN。但以 `claude -p --agent toy-skilled` 作為主工作階段時答 UNKNOWN，輸入 token 與對照相同，即未預載。已修正 `docs/08-runtime.md`。[詳細](../experiments/m1/results/xaios-5-a6-a7-a8.md) | 2026-12-05 |
+| A8 | 成立 | `claude --version` 2.1.337，`--permission-prompts` 存在（`claude --help`）；`record.py` 執行 `claude -p --agent toy-x --output-format json --permission-mode dontAsk --permission-prompts none`，allow 只有 gateway_ping，要求呼叫 gateway_echo。預期：立即拒絕、程序自行結束並回報、不等輸入。實測：7.1 秒自行結束，exit code 0，JSON 欄位 `permission_denials` 列出 `mcp__gateway__gateway_echo`，結果文字含 "denied because Claude Code is running in don't ask mode"；假伺服器紀錄無 `tools/call`；stderr 空、無核准提示。注意 exit code 為 0，須讀 `permission_denials`。[詳細](../experiments/m1/results/xaios-5-a6-a7-a8.md) | 2026-12-05 |
 | A9 | 未驗證 | | |
 | A10 | 未驗證 | | |
 | A11 | 未驗證 | | |
