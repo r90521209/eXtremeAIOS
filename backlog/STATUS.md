@@ -12,11 +12,11 @@
 
 | # | 結果 | 確認方式 | 日期 |
 |---|---|---|---|
-| A1 | 未驗證 | | |
-| A2 | 未驗證 | | |
-| A3 | 未驗證 | | |
-| A4 | 未驗證 | | |
-| A5 | 未驗證 | | |
+| A1 | 成立 | 預期：`claude --agent <name>` 使主工作階段只能用該代理 `tools` 列出的工具並套用其系統提示。實測：`claude -p --agent toy-main --model haiku --permission-mode dontAsk --allowedTools mcp__gateway__gateway_ping Read Agent --output-format stream-json --verbose "…"`（cwd 為臨時專案）；init 事件 `tools` = [Read, mcp__gateway__gateway_ping, Task]，無 Bash；要求跑 Bash 時代理回報 NO-BASH；回答出僅存在於代理系統提示的暗號 PELICAN-7。 claude --version: 2.1.337 (Claude Code)；model haiku；臨時專案由 experiments/m1/bootstrap.py 建立。 完整輸出見 experiments/m1/results/a1-a5-evidence.md。 | 2026-12-05 |
+| A2 | 成立 | 預期：`Agent(a, b)` 使主代理只能派工給名單內的代理。實測：toy-main 的 tools 含 `Agent(toy-role)`；指令同 A1 但提示為依序派工 toy-role 與 toy-other；派 toy-role 成功（子代理呼叫 gateway_ping 得 pong），派 toy-other 被拒：`Agent type 'toy-other' not found. Available agents: toy-role`（is_error）。註：init 的工具清單把 Agent 顯示為 `Task`，hook 的 tool_name 為 `Agent`。 claude --version: 2.1.337 (Claude Code)；model haiku；臨時專案由 experiments/m1/bootstrap.py 建立。 完整輸出見 experiments/m1/results/a1-a5-evidence.md。 | 2026-12-05 |
+| A3 | 成立 | 預期：hook 輸入含 `agent_type`，子代理內為子代理名稱，`--agent` 主工作階段為該代理名稱。實測：以 PreToolUse/PostToolUse 的 matcher `*` 擷取原始 stdin；`--agent toy-main` 主工作階段內的呼叫 agent_type=toy-main；toy-main 派出的子代理 toy-role 內的 MCP 呼叫 agent_type=toy-role（另有 agent_id 欄位）；posttool_trace.py 的 spool 記錄 actor.id=toy-role；pretool_guard.py 以此判定（見 a-demo-denied.md）。 claude --version: 2.1.337 (Claude Code)；model haiku；臨時專案由 experiments/m1/bootstrap.py 建立。 完整輸出見 experiments/m1/results/a1-a5-evidence.md。 | 2026-12-05 |
+| A4 | 成立 | 預期：`matcher: "*"` 對所有工具（內建與 MCP）都觸發。實測：settings.json 中 PreToolUse 與 PostToolUse 皆為 matcher `*`；內建工具 Read、Agent 與 MCP 工具 mcp__gateway__gateway_ping、mcp__gateway__simulate_action 皆觸發 hook（含被權限模式拒絕的 MCP 呼叫的 PreToolUse）。未測 Bash（toy 代理無此工具）。 claude --version: 2.1.337 (Claude Code)；model haiku；臨時專案由 experiments/m1/bootstrap.py 建立。 完整輸出見 experiments/m1/results/a1-a5-evidence.md。 | 2026-12-05 |
+| A5 | 成立 | 預期：PostToolUse 輸入的回應欄位名為 `tool_response`。實測：PostToolUse 輸入鍵含 `tool_response`（MCP 為內容區塊清單，Read 與 Agent 為物件），無 `tool_result`；posttool_trace.py 先讀 `tool_response`，備援 `tool_result` 未被用到，spool 的 response_hash 非空值雜湊，故備援讀法足夠、不需修改。模型呼叫總數：5 次 `claude -p`（約 16 輪模型呼叫，含一次因 settings allow 未生效而重跑，上限 40）。 claude --version: 2.1.337 (Claude Code)；model haiku；臨時專案由 experiments/m1/bootstrap.py 建立。 完整輸出見 experiments/m1/results/a1-a5-evidence.md。 拒絕示範見 experiments/m1/results/a-demo-denied.md。 | 2026-12-05 |
 | A6 | 未驗證 | | |
 | A7 | 未驗證 | | |
 | A8 | 未驗證 | | |
