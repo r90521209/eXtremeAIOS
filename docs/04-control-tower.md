@@ -142,6 +142,8 @@ quote.issue:
 | `runtime` | 正式執行 | 禁 | 禁 | 禁 |
 | `assurance` | 跑保證情境 | 禁 | 禁 | 禁 |
 
+`build` 模式另有規則 G5：一律拒絕呼叫四個產品 MCP（tracker、erp、gateway、evidence）；hook 也不寫暫存區（見 D26）。
+
 ## 6. 證據
 
 ### 誰寫什麼
@@ -149,8 +151,8 @@ quote.issue:
 | 種類 `kind` | 寫入者 | 時機 |
 |---|---|---|
 | `run_started`、`run_finished` | 派工程式 | 每次執行的頭尾 |
-| `tool_call` | PostToolUse hook | 每一次 AIOS 工具呼叫與每一次派工 |
-| `guard_denial` | PreToolUse hook、各服務 | 每一次拒絕 |
+| `tool_call` | PostToolUse hook | 每一次 AIOS 工具呼叫與每一次派工（僅 `runtime`、`assurance`） |
+| `guard_denial` | PreToolUse hook、各服務 | 每一次拒絕（`runtime`、`assurance`；`build` 模式的 hook 不寫，見 D26） |
 | `work_item_change` | tracker | 每一次工單寫入 |
 | `decision` | 代理（`append_decision`） | 每個非顯然的判斷之前 |
 | `simulation`、`policy_evaluation`、`approval`、`execution`、`verification`、`compensation` | 閘道 | 動作請求的每次狀態變化 |
