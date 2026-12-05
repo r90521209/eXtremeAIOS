@@ -2,7 +2,8 @@
 """PostToolUse trace hook for X3 AIOS.
 
 Spools one `tool_call` record for every AIOS MCP tool call (and every Agent delegation),
-independent of what the agent chooses to report. Stores hashes and a short preview, not
+independent of what the agent chooses to report (runtime and assurance mode only; in
+build mode nothing is spooled). Stores hashes and a short preview, not
 full payloads: the gateway and tracker keep the authoritative content.
 
 Never blocks. Any failure here is swallowed so that tracing cannot break a run; the
