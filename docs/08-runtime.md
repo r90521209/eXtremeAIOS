@@ -11,7 +11,7 @@ Claude Code 是代理的執行殼：載入代理定義、技能、MCP 伺服器�
 | `.claude/agents/*.md` | 主代理與子代理定義 |
 | `claude --agent <name>` | 讓主工作階段以主代理的身分執行，套用其工具限制 |
 | 代理的 `tools: Agent(a, b)` | 限制主代理只能派工給名單內的子代理 |
-| 代理的 `skills:` | 啟動時預先載入技能全文 |
+| 代理的 `skills:` | 以子代理身分啟動時預先載入技能全文（以 `--agent` 啟動的主工作階段不會預載，2.1.337 實測，見假設 A7） |
 | `.claude/skills/*/SKILL.md` | 步驟協定與作業手冊 |
 | `.mcp.json` | 四個 AIOS 伺服器 |
 | `.claude/settings.json` 的 hooks | PreToolUse 守衛、PostToolUse 追蹤 |
