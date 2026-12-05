@@ -15,3 +15,5 @@
 {"ts":"2026-12-05T18:49:52Z","event":"stage_transition","ticket":"XAIOS-13","agent":"m2/orch-20261206-d0f7","machine":"m2","session":"orch-20261206-d0f7","data":{"from":"InReview","to":"AwaitingGate"}}
 {"ts":"2026-12-05T18:49:52Z","event":"gate_report_posted","ticket":"XAIOS-13","agent":"m2/orch-20261206-d0f7","machine":"m2","session":"orch-20261206-d0f7","data":{"gate":"G2","pr":42}}
 {"ts":"2026-12-05T18:49:56Z","event":"claim_released","ticket":"XAIOS-13","agent":"m2/orch-20261206-d0f7","machine":"m2","session":"orch-20261206-d0f7","data":{}}
+{"ts":"2026-12-05T19:07:31Z","event":"gate_review","ticket":"XAIOS-13","agent":"m2/orch-20261206-d0f7","machine":"m2","session":"orch-20261206-d0f7","data":{"gate":"G2","decision":"approved"}}
+{"ts":"2026-12-05T19:07:31Z","event":"stage_transition","ticket":"XAIOS-13","agent":"m2/orch-20261206-d0f7","machine":"m2","session":"orch-20261206-d0f7","data":{"from":"AwaitingGate","to":"Done"}}
