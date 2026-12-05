@@ -7,3 +7,4 @@
 {"ts":"2026-12-05T15:44:22Z","event":"lead_takeover","ticket":null,"agent":"m2/orch-20261205-vje0","machine":"m2","session":"orch-20261205-vje0","data":{"previous":"m1/orch-20261205-tqcp","age_min":559}}
 {"ts":"2026-12-05T15:44:36Z","event":"claim_reaped","ticket":null,"agent":"m2/orch-20261205-vje0","machine":"m2","session":"orch-20261205-vje0","data":{"key":"_session-m1","previous":"m1/orch-20261205-tqcp"}}
 {"ts":"2026-12-05T16:39:13Z","event":"session_end","ticket":null,"agent":"m2/orch-20261205-vje0","machine":"m2","session":"orch-20261205-vje0","data":{"reason":"restart_required_hooks_changed"}}
+{"ts":"2026-12-05T16:48:53Z","event":"session_start","ticket":null,"agent":"m2/orch-20261206-k9b7","machine":"m2","session":"orch-20261206-k9b7","data":{"role":"lead"}}
