@@ -9,3 +9,4 @@
 {"ts":"2026-12-05T02:13:40Z","event":"stage_transition","ticket":"XAIOS-8","agent":"m1/orch-20261205-ujbg","machine":"m1","session":"orch-20261205-ujbg","data":{"from":"Testing","to":"In Review"}}
 {"ts":"2026-12-05T02:17:55Z","event":"stage_transition","ticket":"XAIOS-8","agent":"m1/orch-20261205-ujbg","machine":"m1","session":"orch-20261205-ujbg","data":{"from":"In Review","to":"Awaiting Gate","gate":"G2"}}
 {"ts":"2026-12-05T02:18:00Z","event":"claim_released","ticket":"XAIOS-8","agent":"m1/orch-20261205-ujbg","machine":"m1","session":"orch-20261205-ujbg","data":{}}
+{"ts":"2026-12-05T06:24:14Z","event":"gate_review","ticket":"XAIOS-8","agent":"m1/orch-20261205-tqcp","machine":"m1","session":"orch-20261205-tqcp","data":{"gate":"G2","decision":"approved"}}
