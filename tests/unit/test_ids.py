@@ -130,3 +130,26 @@ def test_idempotency_key_differs_on_scope_or_value():
 def test_idempotency_key_rejects_unserialisable():
     with pytest.raises(TypeError):
         ids.idempotency_key("s", {"when": datetime(2026, 1, 1, tzinfo=UTC)})
+
+
+NON_FINITE = [float("nan"), float("inf"), float("-inf")]
+NON_FINITE_IDS = ["nan", "inf", "-inf"]
+
+
+def _placements(number):
+    """The number at top level, nested in an object, and nested in a list."""
+    return [number, {"v": number}, [1, {"a": [number]}]]
+
+
+@pytest.mark.parametrize("number", NON_FINITE, ids=NON_FINITE_IDS)
+def test_canonical_json_rejects_non_finite(number):
+    for value in _placements(number):
+        with pytest.raises(ValueError):
+            ids.canonical_json(value)
+
+
+@pytest.mark.parametrize("number", NON_FINITE, ids=NON_FINITE_IDS)
+def test_idempotency_key_rejects_non_finite(number):
+    for value in _placements(number):
+        with pytest.raises(ValueError):
+            ids.idempotency_key("s", value)

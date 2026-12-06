@@ -8,8 +8,9 @@ Public API:
   the same millisecond are unique but not ordered among themselves (spec XAIOS-23).
 - ``ulid_timestamp_ms(ulid) -> int``: decodes the time part of a ULID.
 - ``canonical_json(value) -> str``: sorted keys, separators ``(",", ":")``,
-  ``ensure_ascii=False``. Hash it as UTF-8. Values JSON cannot represent (set, datetime,
-  ...) raise ``TypeError``; nothing is silently stringified.
+  ``ensure_ascii=False``, ``allow_nan=False``. Hash it as UTF-8. Values JSON cannot
+  represent raise instead of being silently converted: set, datetime, ... raise
+  ``TypeError``; NaN, Infinity and -Infinity raise ``ValueError``.
 - ``idempotency_key(scope, payload) -> str``: 64 lowercase hex chars,
   ``sha256(canonical_json([scope, payload]).encode("utf-8"))``.
 """
@@ -61,8 +62,13 @@ def ulid_timestamp_ms(ulid: str) -> int:
 
 
 def canonical_json(value: Any) -> str:
-    """Deterministic JSON text: sorted keys, no whitespace, non-ASCII kept as is."""
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    """Deterministic JSON text: sorted keys, no whitespace, non-ASCII kept as is.
+
+    Raises ``TypeError`` for non-JSON types and ``ValueError`` for NaN/Infinity.
+    """
+    return json.dumps(
+        value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
+    )
 
 
 def idempotency_key(scope: str, payload: Any) -> str:
