@@ -576,3 +576,165 @@ def test_read_after_blob_chain_still_verifies(evidence_env):
     _add(kind="tool_call", data={"t": "ok"}, step_id="s")
     assert verify("C-1").ok
     assert [r["kind"] for r in read("C-1")] == ["decision", "tool_call"]
+
+
+# ---------------------------------------------------------------- round 2 (tester)
+
+R2_SECRET = "R2-SECRET-VALUE-9f3a"
+
+
+def _no_files_at_all(env: Path) -> None:
+    root = env / "evidence"
+    assert not root.exists() or not [p for p in root.rglob("*") if p.is_file()]
+
+
+def _all_bytes(env: Path) -> bytes:
+    root = env / "evidence"
+    return b"".join(p.read_bytes() for p in root.rglob("*") if p.is_file()) if root.exists() else b""
+
+
+@pytest.mark.parametrize("key", ["_masked", "_blob"])
+@pytest.mark.parametrize("value", [None, {}, [], [1], "x", 0, False])
+def test_r2_reserved_key_any_value_rejected(evidence_env, key, value):
+    with pytest.raises(ValueError, match="reserved"):
+        _add(data={key: value})
+    _no_files_at_all(evidence_env)
+
+
+def test_r2_both_reserved_keys_listed_in_message(evidence_env):
+    with pytest.raises(ValueError) as exc:
+        _add(data={"_masked": 1, "_blob": 2, "a": 3})
+    assert "_masked" in str(exc.value) and "_blob" in str(exc.value)
+    _no_files_at_all(evidence_env)
+
+
+@pytest.mark.parametrize("big", [False, True])
+@pytest.mark.parametrize("key", ["_masked", "_blob"])
+def test_r2_reject_leaves_no_files_even_with_secret_and_big(evidence_env, key, big):
+    d = _big(9000) if big else {}
+    d.update({"password": R2_SECRET, "api_token": R2_SECRET, key: R2_SECRET, "ok": 1})
+    with pytest.raises(ValueError) as exc:
+        _add(data=d)
+    assert R2_SECRET not in str(exc.value)
+    _no_files_at_all(evidence_env)
+    assert R2_SECRET.encode() not in _all_bytes(evidence_env)
+
+
+def test_r2_reject_after_existing_record_leaves_chain_unchanged(evidence_env):
+    _add(data={"a": 1})
+    before = _chain_file(evidence_env).read_bytes()
+    with pytest.raises(ValueError):
+        _add(data={"_blob": 1})
+    assert _chain_file(evidence_env).read_bytes() == before
+    assert verify("C-1").ok
+
+
+def test_r2_reject_logs_no_secret(evidence_env, caplog):
+    caplog.set_level(logging.DEBUG)
+    with pytest.raises(ValueError):
+        _add(data={"_masked": 1, "token": R2_SECRET})
+    assert R2_SECRET not in caplog.text
+
+
+def test_r2_reserved_key_check_precedes_nothing_else_leaks_error_values(evidence_env):
+    with pytest.raises(ValueError) as exc:
+        _add(data={"_blob": {"sha256": R2_SECRET}})
+    assert R2_SECRET not in str(exc.value)
+
+
+def test_r2_nested_in_list_of_dicts_masked_and_ordinary(evidence_env):
+    _add(data={"rows": [{"_masked": 1, "_blob": 2, "token": R2_SECRET}, [{"_blob": 3}]]})
+    data = _rec_data(evidence_env)
+    assert data["rows"][0] == {"_masked": 1, "_blob": 2, "token": "[MASKED]"}
+    assert data["rows"][1] == [{"_blob": 3}]
+    assert data["_masked"] == ["rows[0].token"] or data["_masked"] == ["rows.0.token"] or (
+        len(data["_masked"]) == 1 and data["_masked"][0].endswith("token")
+    )
+    assert R2_SECRET.encode() not in _all_bytes(evidence_env)
+    assert verify("C-1").ok
+
+
+def test_r2_nested_in_list_of_dicts_blobbed(evidence_env):
+    d = _big(9000)
+    d["rows"] = [{"_blob": 1, "_masked": 2, "password": R2_SECRET}]
+    _add(data=d)
+    data = _rec_data(evidence_env)
+    assert set(data) == {"_blob", "_masked"}
+    blob = (_blob_dir(evidence_env) / data["_blob"]["sha256"]).read_bytes()
+    assert json.loads(blob)["rows"] == [{"_blob": 1, "_masked": 2, "password": "[MASKED]"}]
+    assert R2_SECRET.encode() not in _all_bytes(evidence_env)
+    assert verify("C-1").ok
+
+
+def test_r2_platform_made_blob_record_verifies_and_read_returns_it(evidence_env):
+    d = _big(9000)
+    rid = _add(data=d)
+    recs = read("C-1")
+    assert recs[0]["record_id"] == rid
+    assert set(recs[0]["data"]) == {"_blob"}
+    assert recs[0]["data"]["_blob"]["size"] == 9000
+    assert verify("C-1").ok
+    # a following normal append still chains on the blob record
+    _add(data={"y": 1})
+    assert verify("C-1").ok and len(read("C-1")) == 2
+
+
+def test_r2_blob_plus_masked_record_verifies_and_read_returns_it(evidence_env):
+    d = _big(9000)
+    d["token"] = R2_SECRET
+    _add(data=d)
+    rec = read("C-1")[0]
+    assert set(rec["data"]) == {"_blob", "_masked"} and rec["data"]["_masked"] == ["token"]
+    assert verify("C-1").ok
+
+
+@pytest.mark.parametrize("key", ["_Masked", "_BLOB", "_masked ", "__blob", "blob", "masked"])
+def test_r2_case_variants_are_ordinary_keys(evidence_env, key):
+    # Spec reserves exactly _masked/_blob; look-alikes are ordinary data (documented behaviour).
+    _add(data={key: 1})
+    assert _rec_data(evidence_env) == {key: 1}
+    assert verify("C-1").ok
+
+
+def test_r2_case_variant_cannot_spoof_blob_ref_for_verify(evidence_env):
+    _add(data={"_Blob": {"sha256": "0" * 64, "size": 1}})
+    assert verify("C-1").ok  # not interpreted as a blob reference
+
+
+def test_r2_summary_actor_refs_cannot_inject_reserved_data_keys(evidence_env):
+    _add(data={"a": 1})
+    try:
+        append(
+            "C-1", "decision", {"type": "agent", "id": "a1", "_blob": 1}, "_blob",
+            data={"a": 1}, refs=[{"_blob": {"sha256": "0" * 64, "size": 1}}],
+        )
+    except (ValueError, TypeError):
+        pass  # schema may reject extra keys; either outcome is fine
+    for rec in _lines(evidence_env):
+        # the top-level data of every record never holds a caller-made _blob/_masked
+        assert set(rec["data"]) <= {"a"}
+    assert verify("C-1").ok
+
+
+def test_r2_none_data_and_empty_data_unaffected(evidence_env):
+    _add(data=None)
+    _add(data={})
+    assert [r["data"] for r in read("C-1")] == [{}, {}]
+    assert verify("C-1").ok
+
+
+def test_r2_dict_subclass_with_reserved_key_rejected(evidence_env):
+    from collections import OrderedDict
+
+    with pytest.raises(ValueError, match="reserved"):
+        _add(data=OrderedDict([("_blob", 1)]))
+    _no_files_at_all(evidence_env)
+
+
+def test_r2_tuple_in_data_does_not_leak_secret_in_error(evidence_env, caplog):
+    caplog.set_level(logging.DEBUG)
+    with pytest.raises(TypeError) as exc:
+        _add(data={"t": ({"password": R2_SECRET},)})
+    assert R2_SECRET not in str(exc.value)
+    assert R2_SECRET not in caplog.text
+    _no_files_at_all(evidence_env)
