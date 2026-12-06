@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import multiprocessing as mp
 import os
@@ -13,9 +14,8 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
-import pytest
-
 import _spool_workers_tester as workers
+import pytest
 from aios.common import context
 from aios.common.errors import ToolError
 from aios.evidence import chain, spool
@@ -356,7 +356,7 @@ def test_windows_odd_case_ids_do_not_crash_or_lose_lines(env, case):
     put(env, [enc(line_obj(1, case=case)), good(2)[1]])
     try:
         r = spool.ingest("r1", final=True)
-    except Exception as exc:  # a crash here means the run can never be finalised
+    except Exception as exc:  # noqa: BLE001  a crash here means the run can never be finalised
         pytest.fail(f"ingest crashed on case_id {case!r}: {exc!r}")
     assert r.appended + r.malformed == 2
     assert r.renamed_to is not None
@@ -792,7 +792,7 @@ def test_chain_append_unchanged_behaviour(env):
     recs = records(env, "K-1")
     assert [r["record_id"] for r in recs] == ids
     assert recs[0]["prev_hash"] == "0" * 64
-    for prev, cur in zip(recs, recs[1:], strict=False):
+    for prev, cur in itertools.pairwise(recs):
         assert cur["prev_hash"] == prev["hash"]
     for r in recs:
         r.pop("hash")
