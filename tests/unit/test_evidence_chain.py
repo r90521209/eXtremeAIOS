@@ -421,3 +421,53 @@ def test_public_surface_is_append_only():
 
 def test_error_codes_include_chain_codes():
     assert {"CHAIN_BROKEN", "TIMEOUT"} <= ERROR_CODES
+
+
+# --- review fixes: deep nesting and tail-only read ------------------------------------------
+
+DEEP = b"[" * 100_000
+
+
+def test_verify_deeply_nested_line_reports_break(evidence_env):
+    def mutate(lines):
+        return [lines[0], DEEP, *lines[2:]]
+
+    result = _break(evidence_env, mutate, 2, "unparseable")
+    assert result.first_break_at == "line:2"
+
+
+def test_verify_deeply_nested_object_value_reports_break(evidence_env):
+    deep = b'{"a":' + b"[" * 5000 + b"]" * 5000 + b"}"
+    _break(evidence_env, lambda lines: [lines[0], deep, *lines[2:]], 2, "unparseable")
+
+
+def test_append_refuses_deeply_nested_last_line(evidence_env):
+    _make_chain(2)
+    with open(_path(evidence_env), "ab") as handle:
+        handle.write(DEEP + b"\n")
+    before = _path(evidence_env).read_bytes()
+    with pytest.raises(ChainBroken):
+        append("C-1", "decision", ACTOR, "s")
+    assert _path(evidence_env).read_bytes() == before
+
+
+def test_append_deeply_nested_data_fails_cleanly(evidence_env):
+    data: dict = {}
+    node = data
+    for _ in range(5000):
+        node["k"] = {}
+        node = node["k"]
+    with pytest.raises(ValueError, match="nested"):
+        append("C-1", "decision", ACTOR, "s", data=data)
+    assert not (evidence_env / "evidence").exists()
+
+
+def test_append_success_path_does_not_read_whole_file(evidence_env, monkeypatch):
+    _make_chain(20)
+
+    def boom(path):
+        raise AssertionError("whole-file line count on the success path")
+
+    monkeypatch.setattr(chain, "_line_count", boom)
+    append("C-1", "decision", ACTOR, "s")
+    assert verify("C-1").records == 21

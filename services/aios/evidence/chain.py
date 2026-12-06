@@ -154,14 +154,13 @@ def _tail_hash(path: Path) -> str:
     line = _last_line(path)
     if line is None:
         return _ZERO_HASH
-    number = _line_count(path)
     try:
         record = json.loads(line.decode("utf-8"))
-    except ValueError as exc:  # includes UnicodeDecodeError
-        raise ChainBroken(f"{path}: line {number} cannot be parsed ({exc})") from exc
+    except (ValueError, RecursionError) as exc:  # ValueError includes UnicodeDecodeError
+        raise ChainBroken(f"{path}: line {_line_count(path)} cannot be parsed ({exc})") from exc
     value = record.get("hash") if isinstance(record, dict) else None
     if not isinstance(value, str) or _HASH_RE.fullmatch(value) is None:
-        raise ChainBroken(f"{path}: line {number} has no valid hash")
+        raise ChainBroken(f"{path}: line {_line_count(path)} has no valid hash")
     return value
 
 
@@ -198,10 +197,13 @@ def append(
         "prev_hash": _ZERO_HASH,
     }
     # Validate and hash a draft before touching the disk, so bad input never creates files.
-    problem = _schema_error({**record, "hash": _ZERO_HASH})
-    if problem is not None:
-        raise ValueError(f"evidence record does not match the schema: {problem}")
-    _hash_of(record)
+    try:
+        problem = _schema_error({**record, "hash": _ZERO_HASH})
+        if problem is not None:
+            raise ValueError(f"evidence record does not match the schema: {problem}")
+        _hash_of(record)
+    except RecursionError as exc:
+        raise ValueError("evidence record is nested too deeply to be serialised") from exc
 
     path = _chain_path(case_id)
     directory = path.parent
@@ -225,7 +227,7 @@ def append(
 def _record_id_of(raw: bytes, number: int) -> str:
     try:
         value = json.loads(raw.decode("utf-8"))
-    except ValueError:
+    except (ValueError, RecursionError):
         return f"line:{number}"
     if isinstance(value, dict) and isinstance(value.get("record_id"), str):
         return value["record_id"]
@@ -244,13 +246,13 @@ def _check_line(
         return "truncated", None
     try:
         record = json.loads(raw.decode("utf-8"), parse_constant=_reject_constant)
-    except ValueError:
+    except (ValueError, RecursionError):
         return "unparseable", None
     if not isinstance(record, dict):
         return "unparseable", None
     try:
         canonical = canonical_json(record).encode("utf-8")
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, RecursionError):
         return "non_canonical", None
     if canonical != raw:
         return "non_canonical", None
