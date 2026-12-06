@@ -29,10 +29,10 @@ read(case_id, kinds=None, step_id=None, limit=None) -> list[Record]
 
 Hooks 以最簡單的方式寫到 `var/<tenant>/spool/<run_id>.jsonl`（不加鎖、不算雜湊，以免拖慢或卡住工具呼叫）。`spool.ingest(run_id)` 把它們轉成正式紀錄：
 
-- 派工程式在每次執行結束後呼叫。
-- 證據伺服器在 `get_case_evidence`、`verify_chain`、`check_step_completeness` 被呼叫時，先併入目前 `run_id` 的暫存。
+- 派工程式在 claude 程序結束後呼叫 `spool.ingest(run_id, final=True)`：併入全部剩餘的行，之後才把暫存檔改名為 `.ingested`。
+- 證據伺服器在 `get_case_evidence`、`verify_chain`、`check_step_completeness` 被呼叫時，先併入目前 `run_id` 的暫存（`final=False`）。執行仍在進行，hook 可能還在附加，所以這種併入**不改名**；已併入的行以去重鍵（暫存檔的行號加原始行的 SHA-256）略過，重複併入不產生重複紀錄。
 - 依暫存行的順序附加；`ts` 保留 hook 記錄的時間，另加 `data.ingested_at`。
-- 併入後把暫存檔改名為 `.ingested`，不刪除。
+- 改名只發生在 `final=True`，且不刪除檔案。若 hook 在改名前最後一刻附加了一行，`final=True` 的這次併入會把它一起讀進來；改名之後該 `run_id` 不會再有 hook 寫入。
 - 暫存行的 `case_id` 來自環境變數 `AIOS_CASE_ID`。
 
 ## 3. 完整性檢查 `completeness.check_step`
@@ -60,7 +60,11 @@ Hooks 以最簡單的方式寫到 `var/<tenant>/spool/<run_id>.jsonl`（不加�
 ## 6. 驗收
 
 - 竄改任何一行的任何一個字元，`verify` 回報該行為斷點。
-- 刪除一行、調換兩行，同樣被偵測。
+- 刪除第一行或中間任一行、調換兩行，同樣被偵測。
 - 兩個程序併發附加 1000 筆，鏈完整且無遺漏。
-- 暫存併入後，每筆暫存行恰有一筆對應紀錄；重複併入不產生重複紀錄。
+- 暫存併入後，每筆暫存行恰有一筆對應紀錄；重複併入不產生重複紀錄；`final=False` 的併入不改名暫存檔，`final=True` 才改名。
 - 完整性檢查對七項規則各有一個「缺少時回報」的測試。
+
+## 7. 已知限制
+
+- **鏈尾截斷驗不出來。** 刪掉最後一筆或最後幾筆完整紀錄後，剩下的仍是一條有效的鏈，單靠鏈本身無法發現，因為鏈尾沒有存在別處的錨點。目前的緩解只有檔案權限與守衛 G4（代理不能寫 `var/`）。錨點（例如結案時把最後一筆的 hash 與筆數記到 tracker 的案件上，或寫進閘道的動作紀錄）列為後續項目，由人寫規格後另開工單；在此之前 `verify` 不提供 `expected_head` 之類的預留介面（XAIOS-38）。

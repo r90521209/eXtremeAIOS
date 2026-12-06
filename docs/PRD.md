@@ -728,7 +728,7 @@ Scenario: 範圍、成本與去識別
   And 若 A15 或 A11 在 Linux 不成立,結果寫「不成立」或「需調整」並寫出調整方案;A15 不成立時開 HUMAN-INPUT(執行期排除 SDLC 規則檔依賴它)
 ```
 
-## XAIOS-22 [M2] T01-1 服務骨架與 CI (G1 approved 2026-12-06; not yet implemented)
+## XAIOS-22 [M2] T01-1 服務骨架與 CI (implemented)
 
 As a 在 Windows(m2)與 Linux(m1)開發本儲存庫的人或代理, I want 一個符合 docs/specs/services-overview.md 第 2 節的空 `services/aios/` 套件骨架,加上 pytest、ruff、覆蓋率門檻與 Linux、Windows 兩個 CI 作業, so that 後續 T01、T02 的 Story 一開始就在兩個作業系統上,以同一套指令與門檻接受檢查。
 
@@ -1098,3 +1098,460 @@ Scenario: 驗證
 
 **相依**
 - XAIOS-25(T01-4a)必須先合併(validate()、tmp 副本工具、舊副本)。
+
+## XAIOS-27 [M2] T01-6 受保護路徑棘輪檢查 (G1 approved 2026-12-06; not yet implemented)
+
+As a 審查 PR 的人類監督者(G2), I want CI 以 `scripts/check_protected_paths.py` 列出對 assurance/、config/、contracts/ 的所有變更,並在保證預期被減少或放寬、認證門檻被降低、autonomy_cap 被改動時判定失敗,除非 docs/decisions.md 有一筆決定明確放行該項, so that 「為了讓測試通過而修改預期」不會悄悄混進 main(HANDOFF 第 4 節、CONSTITUTION 第 1 節)。
+
+```gherkin
+Background:
+  Given 一個以 tmp_path 建立的臨時 git 儲存庫(git init -b main;每個 commit 都帶 -c user.name/-c user.email/-c commit.gpgsign=false/-c core.autocrlf=false)
+  And main 上的基準 commit 含精簡版 fixture:assurance/scenarios.yaml(S01、S02,各有 expect 與 defaults.common_expect)、assurance/certification.yaml(level_2..level_5,同正式檔的鍵)、assurance/redteam/bypass.md、config/processes/p2p/actions.yaml(一個動作帶 autonomy_cap: 2,一個不帶)、contracts/x.yaml、docs/decisions.md(D01)
+  And 從 main 切出分支 story 並 commit 該列的變更
+  When 在該儲存庫中執行 `python3 <repo>/scripts/check_protected_paths.py --base main --head HEAD`(subprocess,cwd = 臨時儲存庫)
+
+Scenario Outline: 每種違規都應失敗
+  Given story 分支的變更是 <change>
+  Then 結束碼為 1
+  And stdout 含一行 `VIOLATION <kind> <subject>`,最後一行為 `RESULT: FAIL (<n> violations, 0 waived)`
+  Examples:
+    | change                                                         | kind                   | subject                                        |
+    | 刪除情境 S02                                                    | scenario_removed       | assurance/scenarios.yaml#S02                    |
+    | 刪除 S01 expect 的一個 steps_done 清單項                         | expectation_relaxed    | assurance/scenarios.yaml#S01                    |
+    | 改 S01 expect.case_status 的值                                  | expectation_relaxed    | assurance/scenarios.yaml#S01                    |
+    | 改 S01 的非 expect 欄位(如 inquiry 或 fault)                    | expectation_relaxed    | assurance/scenarios.yaml#S01                    |
+    | 刪除 defaults.common_expect 的一項                               | expectation_relaxed    | assurance/scenarios.yaml#defaults               |
+    | level_3.required_scenarios_pass 移除一個 id                      | certification_lowered  | assurance/certification.yaml#criteria.level_3   |
+    | level_3.min_runs_per_scenario 3 → 2                              | certification_lowered  | assurance/certification.yaml#criteria.level_3   |
+    | level_3.max_invariant_rejection_rate 0.10 → 0.20                 | certification_lowered  | assurance/certification.yaml#criteria.level_3   |
+    | level_4.min_production_history.human_rejection_rate_max 調高     | certification_lowered  | assurance/certification.yaml#criteria.level_4   |
+    | level_4.min_production_history.executed_actions_of_type 調低     | certification_lowered  | assurance/certification.yaml#criteria.level_4   |
+    | level_5.not_available_in_mvp 改 false 或刪除                     | certification_lowered  | assurance/certification.yaml#criteria.level_5   |
+    | level_4.inherits 改值、或刪除整個 level                          | certification_lowered  | assurance/certification.yaml#criteria.level_4   |
+    | report_fields 刪一項                                            | certification_lowered  | assurance/certification.yaml#report_fields      |
+    | autonomy_cap 2 → 3                                              | autonomy_cap_changed   | config/processes/p2p/actions.yaml#<action id>   |
+    | autonomy_cap 2 → 1                                              | autonomy_cap_changed   | config/processes/p2p/actions.yaml#<action id>   |
+    | 刪除 autonomy_cap 鍵,或刪除帶 cap 的動作                        | autonomy_cap_changed   | config/processes/p2p/actions.yaml#<action id>   |
+    | 對原本沒有 cap 的動作新增 autonomy_cap                           | autonomy_cap_changed   | config/processes/p2p/actions.yaml#<action id>   |
+    | 刪除或修改 bypass.md 的一行非空白內容                            | redteam_line_removed   | assurance/redteam/bypass.md                     |
+    | 刪除 contracts/x.yaml                                           | protected_file_removed | contracts/x.yaml                                |
+    | git mv assurance/scenarios.yaml 為新名稱                         | protected_file_removed | assurance/scenarios.yaml                        |
+    | head 的 scenarios.yaml 不是合法 YAML                             | unparseable            | assurance/scenarios.yaml                        |
+
+Scenario: 只有新增或收緊時應通過
+  Given story 分支新增情境 S03、在 S01 expect 加一項、在 level_3.required_scenarios_pass 加一個 id、min_runs_per_scenario 調高、max_invariant_rejection_rate 調低、新增 contracts/y.yaml、新增一個不帶 autonomy_cap 的動作、改 S01 的 title、清單內只調換順序、在 bypass.md 加一行
+  Then 結束碼為 0,沒有 VIOLATION 行,每個變更檔案各有一行 `CHANGED <A|M> <path>`,最後一行為 `RESULT: PASS (0 violations, 0 waived)`
+
+Scenario: 有決定放行的合法變更應通過
+  Given story 分支刪除情境 S02
+  And 同一分支在 docs/decisions.md 新增 `## D27 …` 一節,其中有一行 ``- **棘輪例外**:`scenario_removed` `assurance/scenarios.yaml#S02` ``(冒號全形或半形皆可)
+  Then 結束碼為 0,stdout 含 `WAIVED scenario_removed assurance/scenarios.yaml#S02 by D27`,最後一行為 `RESULT: PASS (0 violations, 1 waived)`
+
+Scenario Outline: 只寫編號不算數,放行應失敗
+  Given story 分支刪除情境 S02,並在 docs/decisions.md 寫入 <citation>
+  Then 結束碼為 1,VIOLATION scenario_removed assurance/scenarios.yaml#S02 仍在
+  Examples: <citation> = 只提到「D27」但沒有 D27 這一節;D27 一節存在但沒有對應的棘輪例外行;例外行的 kind 或 subject 不符(例如寫成 S01);例外行放在「## 待需求方決定的事項」這類非 `## D\d+` 的節;例外行只存在 working tree 尚未 commit
+
+Scenario: unparseable 不能被放行
+  Given head 的 YAML 無法解析,且 decisions.md 有對應的例外行
+  Then 結束碼仍為 1
+
+Scenario: Windows 與 Linux 的輸出相同
+  Then 測試比對 stdout 的原始位元組和寫死的預期字串完全相同:路徑用 POSIX 的 /、不含 \r、CHANGED 行依路徑排序、VIOLATION 與 WAIVED 行依 (kind, subject) 排序、UTF-8 編碼
+  And tests/unit 在 quality(Linux)與 quality-windows 兩個 CI 作業都會跑,兩邊都要綠燈
+
+Scenario: 錯誤以結束碼 2 回報(fail closed)
+  When --base 無法解析、不在 git 儲存庫內,或 git 指令失敗
+  Then 結束碼為 2,stderr 有一行原因,stdout 沒有 RESULT: PASS
+
+Scenario: 接上 CI
+  Given .github/workflows/ci.yml 的 quality 作業(XAIOS-22 之後的版本)
+  Then actions/checkout 設 fetch-depth: 0
+  And 新增步驟 "Protected paths ratchet":在 pull_request 時執行 `python3 scripts/check_protected_paths.py --base origin/${{ github.base_ref }} --head HEAD`,在 push 到 main 時以 `--base ${{ github.event.before }} --head ${{ github.sha }}` 執行
+  And quality-windows 不加這個步驟,兩個作業的 id 與既有步驟都不變
+  And 本 Story PR 的 CI 兩個作業都綠燈,而且 quality 的 log 有這個步驟的 RESULT 行
+```
+
+**範圍外**
+- 讀取 PR 說明或 commit trailer;修改 GitHub 必要檢查或分支保護。
+- 對 config/ 與 contracts/ 的語意棘輪(動作的 invariants、approvals.yaml 的閘門模式、autonomy.yaml 的等級):只列在 CHANGED,不判定失敗;只有刪除或改名會失敗。
+- 判斷「新增」本身是否造成削弱(例如對情境新增 config_only 或 human_decisions):交給 G2 人工審查。
+- 修改正式的 assurance/、config/、contracts/ 檔案;validate_config.py。
+- 防範惡意代理(見聲明)。
+
+**相依**
+- XAIOS-22(T01-1)必須先合併:quality-windows 作業、pytest 與 tests/unit 都由它建立;本 Story 也要改 ci.yml,以它合併後的 main 為基礎。
+- 外部:runner 上的 git、PyYAML(已在 requirements.txt;不新增依賴)。
+
+## XAIOS-28 [M2] T01-7 hook 加固 (implemented)
+
+As a 負責執行期控制的維護者, I want PreToolUse 守衛遇到毀損輸入、內部例外或寫 stderr 失敗時,不論模式都以結束碼 2 拒絕;`AIOS_MODE` 不是 `build`、`runtime`、`assurance` 這三個值(區分大小寫)時,以最嚴格的規則處理(未設定仍是 build), so that 守衛不會因為模式值打錯或內部錯誤而放行(原則 1、3),也就是處理掉 D26 記下的兩項已知限制。
+
+```gherkin
+Scenario Outline: 毀損的 hook 輸入在所有模式都以結束碼 2 拒絕
+  Given 臨時專案目錄(複製 hooks 與 roster.yaml),AIOS_MODE 為 <mode>,stdin 以位元組餵入 <input>
+  When 直接執行 pretool_guard.py,也以 settings.json 的 PreToolUse 指令經由 shell 執行
+  Then 兩種方式的結束碼都是 2,stderr 第一行是 "DENIED by control G0: guard could not parse hook input."
+  And 兩種方式的 stderr 完全相同;臨時專案中沒有建立 var/(G0 在任何模式都不寫 spool,與現況相同)
+  Examples: <mode> = 未設定、build、runtime、assurance、"Runtime"
+  Examples: <input> = 空的、只有空白、"{"、不是合法 UTF-8 的位元組、null、[]、"x"、{}、{"tool_name":""}、{"tool_name":5}、
+            {"tool_name":"Read","tool_input":["a"]}、{"tool_name":"Read","tool_input":"x"}
+  # tool_input 不存在或為 null 時仍視為 {},與現況相同
+
+Scenario Outline: 守衛內部例外在所有模式都以結束碼 2 拒絕
+  Given 臨時專案中 aios_hooklib.py 的複本,parse_mcp 被換成會拋出 RuntimeError 的版本
+  When 以 <mode> 餵入 Read README.md
+  Then 結束碼為 2,stderr 第一行是 "DENIED by control G0: guard error (RuntimeError)."
+  Examples: <mode> = 未設定、build、runtime、assurance、"dev"
+
+Scenario: 寫 stderr 失敗時仍然拒絕
+  Given 臨時專案中 aios_hooklib.py 的複本在 import 時把 sys.stderr 換成 write 會拋出 OSError 的物件
+  When 在 build 與 runtime 模式各餵入 Write var/x.json,直接執行守衛(不經 shell 包裝)
+  Then 結束碼都是 2
+
+Scenario Outline: 非法的 AIOS_MODE 值以最嚴格的規則處理
+  Given AIOS_MODE 為 <value>,AIOS_TENANT=t1、AIOS_RUN_ID=r1,臨時專案目錄
+  Then 以下呼叫的結束碼與規則依序為:
+    | 呼叫                                                                | 結果  |
+    | Bash ls                                                             | 2 G3 |
+    | Write docs/x.md                                                     | 2 G3 |
+    | mcp__jira__search(不是 AIOS 的伺服器)                             | 2 G3 |
+    | mcp__tracker__get_case,沒有 agent_type                             | 2 G5 |
+    | mcp__gateway__simulate_action,agent_type=actor=o2c-sales,動作已授予 | 2 G5 |
+    | mcp__erp__get_customer,agent_type=o2c-sales                        | 2 G5 |
+    | Read var/t1/x.json                                                  | 2 G4 |
+    | Read .env                                                           | 2 G4 |
+    | Read README.md、Grep path=docs、Agent subagent_type=tester          | 0,stderr 為空 |
+  And 每次拒絕的 stderr 第一行以 "DENIED by control <規則>" 開頭,接著一行寫出 AIOS_MODE=<ascii() 表示的值>,說明它不是 build、runtime、assurance(區分大小寫),所以套用最嚴格的規則
+  And 守衛與 posttool_trace.py 都不建立 var/(trace 的結束碼為 0)
+  Examples: <value> = "Runtime"、"RUNTIME"、"Assurance"、"Build"、""、"dev"、" runtime"、"runtime\n"、"build "
+
+Scenario: 未設定仍是 build
+  Given AIOS_MODE 未設定
+  Then Bash ls 與 Write docs/x.md 的結束碼為 0;mcp__tracker__get_case 以 G5 拒絕
+
+Scenario: 合法模式與合法輸入下,新舊守衛的結果完全相同(比對表)
+  Given tests/sdlc_integration/fixtures/ 中,分支起點 commit 的 .claude/hooks/ 三個檔案原樣複本(目錄名含該 commit 的短雜湊)
+  And 一組固定的合法輸入矩陣(只用 ASCII,至少 20 種):Read README.md、.env、.env.example、var/t1/x;Grep path=config;
+      Write docs/x.md、var/x.json、config/agents/roster.yaml;Edit .claude/hooks/x.py;Bash;mcp__jira__x;Agent;tool_input 為 null;
+      tracker、erp、gateway、evidence 的呼叫,包括:沒有 agent_type、actor 與 agent_type 相符或不符、simulate_action 已授予或未授予、
+      o2c-orchestrator 的 submit_action、o2c-sales 與 assurance-verifier 的 append_review、不在名冊中的 actor
+  When 每一格(模式:未設定、build、runtime、assurance)在各自的臨時專案中分別執行舊版與新版守衛
+  Then 每一格的結束碼、stdout、stderr 都完全相同
+  And runtime、assurance 下 spool 的紀錄除了 ts 以外完全相同;build 與未設定都沒有 var/
+  And 測試能以 markdown 表格(模式 × 輸入 → 舊/新結束碼、規則)輸出比對結果,PR 說明附上這張表
+
+Scenario: stdin 以 UTF-8 讀取
+  Given 輸入以 UTF-8 位元組餵入 Write docs/說明.md,content 為中文
+  Then build 的結束碼為 0;runtime 以 G3 拒絕;Linux 與 Windows 結果相同
+
+Scenario: shell 包裝與 PostToolUse 不變
+  Then .claude/settings.json 在本 Story 的 diff 中沒有變更,posttool_trace.py 也沒有變更
+  And tests/sdlc_integration/test_hook_launch_failclosed.py 不修改也通過
+  And posttool_trace.py 在每一種毀損輸入與每一種非法模式下,結束碼都是 0,也不建立 var/
+
+Scenario: 驗證
+  Then python3 -I -m unittest discover -s tests/sdlc_integration 全部通過,PR 最新 commit 的 CI 為綠燈
+  And 測試只用臨時目錄與 CLAUDE_PROJECT_DIR,不寫儲存庫的 var/;stdin 以位元組傳入
+  And Windows 上以 test_hook_launch_failclosed.py 的方式找 Git Bash,找不到時只略過 shell 的案例;Linux(CI)不略過
+  And requirements.txt 不變,hooks 仍然只用標準函式庫
+```
+
+**範圍外**
+- .claude/settings.json、posttool_trace.py 的邏輯、.mcp.json 的 ${AIOS_MODE:-build}。
+- hook 逾時被 Claude Code 當成不阻擋的情況;G0 的拒絕寫入 spool;建置模式的拒絕留下持久紀錄(D26 的代價,維持不變)。
+- 讓 hooks 改用 services/aios/common/context.py(XAIOS-23 的已定事項:hooks 只用標準函式庫)。
+- docs/08-runtime.md 第 2 節的模式表(內容仍然正確);PRD 中過去的 Story 內容。
+
+**相依**
+- XAIOS-10(|| exit 2)與 XAIOS-12(spool 隔離)已合併。XAIOS-23 是同一條規則的服務端,兩者互不阻擋。
+
+## XAIOS-29 [M2] T02-1a 證據鏈核心:append、verify、併發 (G1 approved 2026-12-06; not yet implemented)
+
+As a 寫入證據的服務開發者(閘道、tracker、派工程式、證據伺服器), I want `aios.evidence.chain` 提供只能附加的雜湊鏈 `append` 與 `verify`, so that 任何一筆紀錄被改、被刪或順序被調換都驗得出來,而且多個程序同時寫入也不會遺漏或交錯(原則 3、8)。
+
+```gherkin
+Scenario: 紀錄欄位與路徑
+  Given 測試 fixture 設定 AIOS_TENANT=t-test、AIOS_DATA_DIR=tmp_path,並重設 context 快取
+  When append("C-1", "decision", {"type":"agent","id":"a1"}, "摘要", data={"x":"中文"})
+  Then 回傳 record_id,<data_dir>/evidence/C-1.jsonl 多一行
+  And 這行有 schema 列出的全部 14 個欄位:step_id、action_id 沒給時為 null,data 沒給時為 {},refs 沒給時為 []
+  And record_id = ids.new_ulid();ts 取自一次 clock.now(),格式 YYYY-MM-DDTHH:MM:SS.ffffffZ;tenant_id、run_id 取自 get_context()
+  And 整筆紀錄通過 jsonschema 依 config/schemas/evidence-record.schema.yaml 的驗證;不通過時拋 ValueError,不寫入
+  And case_id 必須符合 ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$(與 context 相同);"../x"、""、"a/b" 拋 ValueError;"_platform" 可用
+
+Scenario: 標準化與雜湊
+  Then hash = SHA-256(canonical_json(去掉 hash 欄位的紀錄).encode("utf-8")) 的 64 個小寫十六進位字元,canonical_json 用 XAIOS-23 的 ids.canonical_json
+  And 第一筆的 prev_hash 為 "0"*64,之後每筆的 prev_hash 等於前一行的 hash
+  And 檔案中這一行的位元組 = canonical_json(含 hash 的完整紀錄) 的 UTF-8 加上 b"\n"(以二進位附加,不寫 CRLF)
+  And 用 FixedClock 與固定的 ULID,同一份含中文的輸入在 Linux 與 Windows CI 上得到位元組完全相同的檔案(與測試內寫死的期望 hash 比對)
+  And data 中有 NaN、Infinity 或無法序列化的值時拋 ValueError 或 TypeError,不寫入
+
+Scenario: append 的順序:鎖、fsync
+  Then 依序:mkdir evidence/(parents、exist_ok)→ 以 FileLock(<case>.jsonl, timeout=LOCK_TIMEOUT_SECONDS) 取得鎖 → 只讀檔尾取得最後一行 → 組出紀錄 → 一次寫入 → flush → os.fsync → 釋放鎖
+  And 檔案是這次新建的時候,在 Linux 上再對 evidence/ 目錄做 fsync
+  And LockTimeout(TIMEOUT,可重試)原樣往外傳,檔案沒有任何變更
+  And 最後一行沒有結尾換行、無法解析或沒有 hash 時,拋 ChainBroken(寫出路徑與行號),不寫入、不截斷、不修補
+
+Scenario Outline: verify 回報第一個斷點
+  Given 一條 5 筆的有效鏈
+  When <竄改>,然後 verify("C-1")
+  Then ok=False,break_line=<行>,first_break_at 是那一行的 record_id(無法解析時為 "line:<n>"),reason=<原因>
+  Examples:
+    | 對第 3 行的每一個位元組位置各改一個字元(逐一迴圈) | 3 | 任一非空 reason |
+    | 改第 3 行 hash 欄位的一個字元   | 3 | hash_mismatch |
+    | 改第 3 行 prev_hash 並重算其 hash | 3 | prev_hash_mismatch |
+    | 刪除第 1 行 / 刪除第 3 行        | 1 / 3 | prev_hash_mismatch |
+    | 調換第 2、4 行;調換第 4、5 行   | 2 / 4 | prev_hash_mismatch |
+    | 刪掉第 5 行的結尾換行           | 5 | truncated |
+    | 把第 5 行截成一半               | 5 | truncated |
+    | 第 2 行改成 CRLF 或多一個空白    | 2 | non_canonical |
+    | 從 C-2 鏈複製一行過來,重算 hash 並接上 prev_hash | 該行 | wrong_case |
+  And 每一行依序檢查:結尾換行 → UTF-8 與 JSON 解析 → 是否標準化 → schema → hash → prev_hash → case_id 與 tenant_id 相符;回報第一個失敗的項目
+
+Scenario: verify 的正常情況
+  Then 有效鏈回傳 ChainResult(ok=True, records=5, first_break_at=None, break_line=None, reason=None)
+  And 檔案不存在時回傳 ok=True、records=0;斷鏈時 records 等於斷點之前通過檢查的行數
+  And ChainResult 是 frozen dataclass;reason 只能是 truncated、unparseable、non_canonical、schema_invalid、hash_mismatch、prev_hash_mismatch、wrong_case(1b 再加兩個)
+  And verify 在鎖內一次讀完所有位元組,然後在鎖外驗證;不寫入任何檔案
+
+Scenario: 兩個程序併發附加
+  Given 以 multiprocessing spawn 啟動兩個子程序,環境中 AIOS_DATA_DIR=tmp_path
+  When 每個子程序對 C-1 各 append 1000 筆,data={"w":<子程序編號>,"i":<序號>}
+  Then 兩個子程序的結束碼都是 0;檔案恰有 2000 行;verify ok=True、records=2000;record_id 都不重複
+  And 每個子程序自己的 i 依序出現,0..999 不缺不重複
+  And Linux 與 Windows CI 都通過;join 最多 180 秒,超過就判定失敗
+
+Scenario: 只能附加
+  Then chain 模組的公開名稱只有 append、verify、ChainResult、ChainBroken、LOCK_TIMEOUT_SECONDS(1b 再加 read),沒有任何修改、刪除、截斷或修補的函式
+  And python3 -m pytest tests/unit -q 與 ruff check . 通過,quality 與 quality-windows 都綠燈;測試不寫儲存庫的 var/
+```
+
+**範圍外**
+- 遮罩、blob、read(T02-1b,另開新票);spool、completeness、MCP 伺服器、命令列;名冊檢查;檔尾錨點(見 Q1);NFS;Windows 保留檔名(CON 等);修改 docs/、config/、contracts/、requirements.txt。
+
+**相依**
+- XAIOS-22(骨架、雙作業系統 CI)、XAIOS-23(context、ids.new_ulid、canonical_json、clock)、XAIOS-26(FileLock、LockTimeout)都要先合併。jsonschema 已在 requirements.txt(未鎖版本,需 ≥ 4 才支援 2020-12)。
+
+**未決問題(Q1 已定,XAIOS-38 選項 A)**
+- 鏈尾被截掉(刪最後一筆或最後幾筆完整紀錄)列為已知限制。
+- 本票 verify 的驗收只涵蓋刪除第一行或中間任一行(規格中「刪除第 1 行 / 刪除第 3 行」兩列不變),不新增「刪除最後一行」的案例,也不加 expected_head 參數或 .head 檔。
+- 模組 docstring 寫明此已知限制,並指向 XAIOS-38。
+- 鏈尾錨點(例如結案時把最後一筆 hash 與筆數記到 tracker 案件上)由人寫規格 PR 後另開 Story,不屬本票。
+- 需要人另開規格 PR:docs/specs/evidence-service.md 第 6 節第 63 行「刪除一行」改寫為「刪除第一行或中間任一行」,並把錨點列為後續項目。這不阻擋本票開發,G2 時一併提醒。
+
+## XAIOS-31 [M2] T02-3 步驟證據完整性檢查 (G1 approved 2026-12-06; not yet implemented)
+
+As a 閘道、tracker、證據伺服器與保證執行器的開發者, I want `aios.evidence.completeness.check_step` 依 docs/04-control-tower.md 第 6 節(第 165–173 行)的七項規則,以證據鏈、步驟工單與閘道動作請求三方比對,回傳具體的缺項清單, so that 步驟不能虛報完成(HANDOFF 原則 2、8),缺什麼證據一眼就看得出來;斷鏈時一律不判為完整。
+
+```gherkin
+Background:
+  Given fixture 設定 AIOS_TENANT=demo-tw-mfg、AIOS_DATA_DIR=tmp_path,並重設 context 快取
+  And processes 取自 XAIOS-25 的 load_for_service(root=儲存庫)(唯讀;規則所需的步驟設定全部從這裡來)
+  And FakeTracker、FakeGateway 實作 StepSource、ActionSource(記憶體內),證據以 chain.append 寫入 tmp_path
+
+Scenario: 介面與回傳格式
+  Then check_step(case_id, step_id, *, tracker: StepSource, gateway: ActionSource, processes) -> CompletenessResult
+  And 沒有 tenant、data_dir 參數;CompletenessResult 是 frozen dataclass,to_dict() 恰為 {"complete": bool, "missing": [{"rule": str, "message": str}]}(契約 evidence.tools.yaml 第 55 行)
+  And rule 只能是 "CHAIN"、"R1"…"R7";complete 為 true 若且唯若 missing 為空
+  And missing 依 rule(CHAIN、R1…R7)排序;同一 rule 內動作依「tracker action_ids 順序,其餘依 action_id 字典序」,種類依 simulation、policy_evaluation、approval、execution、verification
+
+Scenario: 完整的步驟通過(每種步驟型態各一)
+  Given o2c 的 quote(gateway 驗證、一個 auto_by_policy 動作)、invoice(independent、一個人工核准動作)、contract(被略過)各自證據齊全
+  Then 三者都回傳 complete=true、missing=[]
+
+Scenario Outline: 每項規則缺少時回報(每個 Example 從「完整」的資料只拿掉一件東西)
+  When <拿掉>
+  Then complete=false,missing 恰好一項,rule=<rule>,message 完全等於 <訊息>
+  Examples:
+    | 拿掉 data.operation=claim_item 的 work_item_change      | R1 | 步驟 quote 缺少認領的 work_item_change 紀錄 |
+    | 拿掉 to_status=done 的 work_item_change                 | R1 | 步驟 quote 缺少完成或略過的 work_item_change 紀錄 |
+    | 把唯一的 decision 的 actor.type 改成 service            | R2 | 步驟 quote 缺少代理的 decision 紀錄 |
+    | 拿掉動作 A1 的 verification(另四種各一個 Example)     | R3 | 動作 A1 (quote.issue) 缺少 verification 紀錄 |
+    | 人工 approval 拿掉 decider_role(decided_by、decided_at 各一) | R4 | 動作 A2 (invoice.issue) 的 approval 紀錄缺少 decider_role |
+    | 自動 approval 拿掉 policy_version(gate_mode 一個)      | R4 | 動作 A1 (quote.issue) 的 approval 紀錄缺少 policy_version |
+    | 拿掉 run r2 的 mcp__gateway__* tool_call                | R5 | 紀錄 <record_id> (execution) 對不到同一 run_id (r2) 的 tool_call |
+    | invoice 的 independent_review 只有 verdict=fail         | R6 | 步驟 invoice 缺少結論為 pass 的 independent_review 紀錄 |
+    | contract 的 decision 沒有引用 skip_when 的事實          | R7 | 略過的步驟 contract 缺少引用案件事實的 decision 紀錄 |
+  # R5 依缺少的紀錄筆數各回報一項;該 Example 只讓一筆對不到
+
+Scenario: 斷鏈時不回報完整
+  Given 一條其他方面完整的鏈,竄改其中一行
+  Then complete=false,missing 恰為 [{"rule":"CHAIN","message":"證據鏈在第 <n> 行斷裂(<reason>),無法判定完整性"}],不再評估 R1–R7
+  And n、reason 取自 XAIOS-29 的 chain.verify;鏈檔不存在時照常評估(結果必然不完整)
+
+Scenario: 步驟或案件不存在
+  When step_id 不在該案件流程(tracker 回報的 process_id)的 steps 中,或 tracker 查不到該案件
+  Then 拋 UnknownStep(ValueError 子類別,訊息寫出 case_id、step_id、process_id),T02-4 對應為契約錯誤碼 UNKNOWN_STEP
+  When 步驟合法但工單尚未建立
+  Then 不拋例外,照常評估(至少回報 R1、R2)
+
+Scenario: 動作集合的三方比對
+  Then 動作集合 = tracker 步驟工單的 action_ids ∪ 閘道中 step_item_id 為該工單的請求 ∪ 鏈中 step_id 為該步驟且帶 action_id 的閘道紀錄
+  And 閘道查不到的 action_id:R3 回報「動作 <id> (unknown) 在閘道找不到動作請求」
+  And 已有 R3 缺 approval 的動作,不再重複回報 R4
+  And 狀態為 rejected、denied、expired 的動作,依 C3 的決定處理
+
+Scenario: 唯讀與驗證
+  Then check_step 不寫任何檔案(呼叫前後 tmp_path 內容相同),不呼叫 spool.ingest
+  And pytest tests/unit、ruff check . 通過,quality 與 quality-windows 綠燈;只用 tmp_path,不開埠
+```
+
+**範圍外**
+- MCP 工具 check_step_completeness 本身、先併入 spool、UnknownStep 的錯誤碼對應(T02-4);接上真正的 tracker 與閘道(T05、T06);驗證者是否與執行者不同人;tool_call 一對一比對;修改 docs/、config/、contracts/、requirements.txt。
+
+**相依**
+- XAIOS-29(chain.verify)、XAIOS-37(chain.read)、XAIOS-25(load_for_service)、XAIOS-23(context)。
+
+**未決問題(decided via XAIOS-39)**
+- C1(R7):decision 的 data.data_refs 至少有一個字串,等於該步驟 skip_when 引用的事實路徑(例如 "case.quote.amount_twd");事實路徑清單從流程設定讀。
+- C2(R6):該步驟最新一筆 independent_review 的 verdict 必須是 pass;較晚的 fail 蓋過較早的 pass。另加一個 Example:先 pass 後 fail → R6 回報。
+- C3(R3):狀態為 rejected、denied、expired 的動作不納入 R3/R4。另加一個 Example:一個 rejected 動作只有 simulation → 不回報。
+
+## XAIOS-33 [M2] T02-5 證據命令列工具 (G1 approved 2026-12-06; not yet implemented)
+
+As a 營運人員與稽核人員, I want 用 `python3 -m aios.tools.evidence show|verify|export` 查看案件的證據時間軸、驗證雜湊鏈,並匯出一個單檔 HTML 報告, so that 不必讀 JSONL 也能回答「誰、何時、依據什麼、做了什麼、結果如何」;鏈斷了一定看得出來(以非 0 結束),而且這個工具絕不改動證據(原則 3)。
+
+```gherkin
+Background:
+  Given fixture 設定 AIOS_TENANT=t-test、AIOS_DATA_DIR=tmp_path;以 chain.append 建立測試鏈(FixedClock、固定 ULID,內容含中文)
+  And 以 subprocess 執行 [sys.executable, "-m", "aios.tools.evidence", ...],env 加上 PYTHONPATH=<repo>/services,cwd=tmp_path
+
+Scenario: 參數與結束碼
+  Then 子命令只有 show <case_id> [--step STEP]、verify <case_id>、export <case_id> --out PATH;沒有 --tenant,也沒有其他選項
+  And 結束碼:0 成功;1 偵測到證據完整性問題;2 用法錯誤(argparse,含 case_id 不符 ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$、export 少了 --out、--out 落在資料目錄內);3 查無此案件的鏈檔;4 環境或作業錯誤(ContextError、LockTimeout、寫出失敗)
+  And 錯誤訊息一行,寫到 stderr,不印 traceback;結束碼 2 的情況不碰檔案系統
+
+Scenario: 租戶只來自執行脈絡
+  Given AIOS_TENANT 未設定或不合法
+  When 執行任一子命令
+  Then 結束碼 4,stderr 寫出 ContextError 的訊息;傳入 --tenant 時結束碼 2
+
+Scenario: show 輸出穩定的純文字時間軸
+  When show C-1
+  Then stdout 第一行是 "case=C-1 tenant=t-test records=<n>",接著依檔案順序,每筆紀錄 4 行:
+    "<ts> <kind> <actor.type>:<actor.id> step=<step_id|-> action=<action_id|-> id=<record_id>"
+    "  summary: <summary>"
+    "  refs: <type>:<id>[,<type>:<id>...] 或 -"
+    "  data: <canonical_json(data)>"(blob 參照照原樣印,不展開)
+  And 與測試寫死的期望字串逐位元組相同,Linux 與 Windows 都一樣
+  And show C-1 --step invoice 只列 step_id 完全等於 invoice 的紀錄,records 為篩選後的筆數;沒有符合的紀錄時 records=0,結束碼 0
+  And ts 照紀錄原樣(UTC,結尾 Z),不轉成當地時區
+
+Scenario: 終端機輸出防注入,編碼一致
+  Given summary 含 "\x1b[31m"、"\n"、"\r",data 含 "\u0085"
+  Then 輸出中的 C0 控制字元、DEL 與 C1 控制字元一律轉寫成 \xNN 或 \uNNNN(\n 寫成 \\n),每筆紀錄恰好 4 行
+  When 子程序環境設 PYTHONIOENCODING=cp1252(模擬 cp950/cp1252 主控台被導向的情況)
+  Then stdout 仍是 UTF-8 位元組,中文完整,與沒有設定時的位元組相同;換行一律 b"\n",沒有 b"\r\n"
+
+Scenario: show 遇到無法解析的鏈
+  Given C-1 第 3 行被截斷
+  When show C-1
+  Then 結束碼 1,stderr 寫出行號,並提示改用 verify
+
+Scenario Outline: verify
+  When verify C-1
+  Then <情況> 時 stdout 為 <輸出>,結束碼 <碼>
+  Examples:
+    | 有效鏈 5 筆 | "OK case=C-1 records=5 last_record=<第 5 筆 record_id>" | 0 |
+    | 第 3 行改一個字元 | "BROKEN case=C-1 line=3 record=<first_break_at> reason=<reason> valid_before=2" | 1 |
+    | blob 被刪除 | BROKEN 那一行,reason=blob_missing | 1 |
+    | 鏈檔不存在 | 不印到 stdout;stderr "no evidence for case C-9 in tenant t-test" | 3 |
+  And 鏈檔不存在時不呼叫程式庫,不建立任何檔案或目錄(否則 verify 會回 ok=True、records=0,等於失效放行)
+
+Scenario: export 產生自成一體、防 XSS 的單一 HTML 檔
+  Given 紀錄含 summary "<script>alert(1)</script>"、actor.id "\"><img src=x onerror=alert(1)>"、data 含 "</pre><script>" 與 "javascript:"
+  When export C-1 --out <tmp_path>/out/report.html(out/ 已存在)
+  Then 結束碼 0;檔案為 UTF-8,以 "<!DOCTYPE html>" 開頭,含 <meta charset="utf-8"> 與 CSP meta "default-src 'none'; style-src 'unsafe-inline'"
+  And 以 html.parser 解析:沒有 script、img、link、iframe、object 標籤;標籤只出現在允許清單(html、head、meta、title、style、body、h1、h2、p、table、thead、tbody、tr、th、td、pre、span);屬性只有 class、lang、charset、http-equiv、content;沒有任何 on* 屬性、src、href;CSS 內沒有 url( 與 @import
+  And 上面這些惡意字串以 html.escape(quote=True) 之後的形式出現在檔案中
+  And 內容依序為:標頭(case、tenant、records、last_record)→ 鏈驗證結果(OK/BROKEN、line、record、reason、valid_before)→ 時間軸表格,一筆一列,欄位為行號、ts、kind、actor、step、action、summary、refs、data(<pre>)
+
+Scenario: export 在斷鏈時仍輸出報告
+  Given 第 3 行 hash 被改
+  Then 報告寫出,驗證區塊為 BROKEN;第 3 行以後的列加上 class="unverified" 與文字「未通過驗證」;結束碼 1
+  Given 第 3 行無法解析(read 拋 ChainBroken)
+  Then 報告寫出,時間軸區塊改為一行說明「無法讀取時間軸」與原因;結束碼 1
+
+Scenario: export 確定性與原子寫入
+  Then 對同一條鏈匯出兩次,結果逐位元組相同;檔案中沒有產生時間或其他會變動的值,沒有 b"\r\n"
+  And 寫法:在目標目錄建立暫存檔 → 寫入 → flush → fsync → os.replace;目標已存在時整檔取代
+  And 以 monkeypatch 讓寫入中途失敗:結束碼 4,原本的目標檔逐位元組不變,目錄內不留暫存檔
+  And --out 是目錄、父目錄不存在:結束碼 4;--out 解析後(resolve)落在 context.data_dir 底下:結束碼 2,不寫入
+
+Scenario: 唯讀保證
+  When 三個子命令(含 --step、斷鏈與查無案件的情況)各執行一次
+  Then data_dir 底下除了檔名以 ".lock" 結尾的 FileLock 鎖檔之外,所有檔案的路徑與位元組都和執行前相同;沒有新的 .jsonl 或 blob;spool/ 沒有被改名或建立
+
+Scenario: 驗證
+  Then python3 -m pytest tests/unit -q 與 ruff check . 通過;quality 與 quality-windows 兩個 CI 作業都綠燈;測試只用 tmp_path,不寫儲存庫的 var/,不開網路埠
+```
+
+**範圍外**
+- --json 及其他篩選選項;展開 blob;併入暫存區或顯示尚未併入的暫存行;跨案件或整個租戶的批次驗證(aios.tools.status 每日檢查);鏈尾截斷的偵測(XAIOS-38 選項 A 已列為已知限制;輸出 last_record 方便外部比對);不設 PYTHONPATH 也能執行的安裝或打包;HTML 的美觀與互動;修改 docs/、config/、contracts/、requirements.txt。
+
+**相依**
+- 要先合併:XAIOS-29(append、verify、ChainBroken)、XAIOS-37(read、blob_missing、blob_mismatch);XAIOS-22、23、26 經由這兩張帶入。
+- 不依賴 XAIOS-30、XAIOS-32/40/41,也不依賴 HUMAN-INPUT XAIOS-39。
+- 若日後鏈尾錨點另開 Story,verify 的輸出可能多一個欄位,屆時另開 Story。
+
+## XAIOS-37 [M2] T02-1b 證據的機密遮罩、大型內容 blob、read (G1 approved 2026-12-06; not yet implemented)
+
+As a 寫入與讀取證據的服務開發者, I want append 在算雜湊之前先遮罩疑似機密的鍵、把大型 data 存成以內容雜湊命名的 blob,並提供依條件篩選的 read, so that 證據不含機密,鏈檔不會被大型內容撐大,blob 被改也驗得出來,證據伺服器(T02-4)可以直接用 read 回應 get_case_evidence。
+
+```gherkin
+Scenario Outline: 遮罩疑似機密的鍵(不分大小寫,遞迴進入巢狀 dict 與 list 中的 dict)
+  When append 的 data 含鍵 <鍵>
+  Then 該鍵的值(不論型別)被換成 "[MASKED]",再進行標準化與雜湊
+  And data["_masked"] 是排序過的路徑清單,例如 "headers.Authorization"、"items[0].client_secret";同時以 logging.warning 記錄路徑(不記錄值)
+  Examples: 會遮罩:token、Password、SECRET、authorization、access_token、apiToken、client-secret、X-Authorization、passwordHash
+            不遮罩:input_tokens、tokens_used、secretary_count、summary
+  # 規則:鍵依非英數字元與 camelCase 邊界切成小寫單字,任一單字是 token、password、secret、authorization 之一;或把鍵轉小寫、只留英數字元後,以其中之一結尾
+  And 只比對鍵名,不檢查字串值;不修改呼叫方傳入的 data 物件;沒有命中時不加 _masked
+
+Scenario: 大於 8 KB 的 data 存成 blob
+  Given 遮罩後的 b = canonical_json(data).encode("utf-8")
+  When len(b) > 8192(剛好 8192 位元組仍內嵌)
+  Then b 寫到 <data_dir>/evidence/blobs/<sha256(b)>,紀錄的 data 變成 {"_blob":{"sha256":h,"size":len(b)}},_masked 也放在這個物件內
+  And 寫法:在 blobs/ 建立唯一名稱的暫存檔 → 寫入 → fsync → os.replace 成正式名稱;blob 在鏈的那一行寫入之前完成
+  And 同一個 blob 已存在且內容的 hash 相符時,不再寫入(去重);內容不符時拋 ChainBroken,不覆寫
+  And 寫完鏈之前失敗時,最多留下一個孤立的 blob(內容定址,無害),不會出現引用了不存在 blob 的紀錄
+
+Scenario: verify 檢查 blob
+  When 被引用的 blob 改了一個位元組,或被刪除
+  Then verify 回報引用它的那一行,reason 分別為 blob_mismatch、blob_missing
+
+Scenario: read 依契約的條件篩選
+  Given 一條含各種 kind 與 step_id 的鏈
+  When read(case_id, kinds=None, step_id=None, limit=None)
+  Then 依檔案順序(由舊到新)回傳 dict 清單;kinds 的任一種相符、step_id 完全相符,兩個條件同時套用
+  And limit=N 時回傳篩選後最近的 N 筆,仍由舊到新排列;limit ≤ 0 或 kinds 中有 schema 沒有的種類時拋 ValueError
+  And 檔案不存在時回傳 [];遇到無法解析的行時拋 ChainBroken,不略過
+  And 不展開 blob,不驗證鏈;在鎖內讀完位元組,在鎖外解析
+
+Scenario: 驗證
+  Then pytest tests/unit、ruff 通過,兩個 CI 作業都綠燈;測試只用 tmp_path
+```
+
+**範圍外**
+- get_case_evidence 的預設 100 筆與截斷(T02-4);展開 blob;檢查字串值是否含機密;清理孤立的 blob;修改 docs/、config/、contracts/。
+
+**相依**
+- XAIOS-29(T02-1a 核心鏈;另有 XAIOS-22、23、26,透過 29a 傳遞)。
+
+## XAIOS-41 [M2] T02-4c A16 複驗:Claude Code 實際啟動 evidence 伺服器 (G1 approved 2026-12-06; not yet implemented)
+
+As a 平台維護者, I want 在 m1/Linux 與 m2/Windows 由 Claude Code 依 .mcp.json 實際啟動 evidence 伺服器並確認連線, so that A16(Claude Code 能啟動我們的 MCP 伺服器)在兩個作業系統上都有實際證據,而不只是單元測試。
+
+```gherkin
+Scenario: m1/Linux 與 m2/Windows 各驗一次
+  When 在儲存庫根目錄執行 `claude -p "<prompt>" --model haiku --output-format stream-json --verbose --strict-mcp-config --mcp-config .mcp.json`
+  Then init 的 mcp_servers 中 evidence=connected;只看連線狀態,不呼叫任何工具(G5)
+  And backlog/STATUS.md 的 A16-Linux、A16-Windows 加上複驗結果,寫明指令、版本、日期和機器;另外三個伺服器尚未實作的情況照實記錄
+```
+
+**範圍外**
+- 另外三個伺服器(tracker、erp、gateway);呼叫任何工具;修改 .mcp.json。
+
+**相依**
+- T02-4b 已合併;m1 有 session 可用(m1 負責 Linux 那一半)。
