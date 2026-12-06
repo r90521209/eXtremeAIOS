@@ -327,11 +327,112 @@ def test_r4_every_approval_checked_second_bad_one_reported(w):
     ]
 
 
-@pytest.mark.xfail(strict=True, reason="DEFECT: approval record of the step without action_id is never checked (R4 'every approval')")
+def _unbound(w, data, *, step="quote", case=CASE, key="orphan"):
+    w.add(key, "approval", step=step, action=None, data=data, case=case)
+
+
+def _unbound_msg(step, field):
+    return f"步驟 {step} 有未綁定動作的 approval 紀錄,缺少 {field}"
+
+
 def test_r4_step_approval_without_action_id_is_checked(w):
     build(w)
-    w.add("orphan", "approval", action=None, data={"decision": "approved"})
-    assert not run("quote").complete
+    _unbound(w, {"decision": "approved"})
+    res = run("quote")
+    assert not res.complete
+    assert missing(res) == [("R4", _unbound_msg("quote", f)) for f in ("decided_by", "decider_role", "decided_at")]
+
+
+@pytest.mark.parametrize(
+    ("data", "fields"),
+    [
+        ({**HUMAN, "decided_by": ""}, ["decided_by"]),
+        ({k: v for k, v in HUMAN.items() if k != "decider_role"}, ["decider_role"]),
+        ({**HUMAN, "decided_at": "2026-12-06T01:02:03"}, ["decided_at"]),
+        ({"decision": "auto_by_policy"}, ["gate_mode", "policy_version"]),
+        ({**AUTO, "gate_mode": "bogus"}, ["gate_mode"]),
+        ({**AUTO, "policy_version": " "}, ["policy_version"]),
+        ({}, ["decision"]),
+        ({"decision": None}, ["decision"]),
+        ({"decision": "maybe"}, ["decision"]),
+        ({"decision": 5}, ["decision"]),
+        ({"decision": ["approved"]}, ["decision"]),
+    ],
+)
+def test_unbound_approval_bad_fields(w, data, fields):
+    build(w)
+    _unbound(w, data)
+    res = run("quote")
+    assert not res.complete
+    assert missing(res) == [("R4", _unbound_msg("quote", f)) for f in fields]
+
+
+@pytest.mark.parametrize("data", [dict(AUTO), dict(HUMAN)])
+def test_unbound_well_formed_approval_not_reported(w, data):
+    build(w)
+    _unbound(w, data)
+    assert run("quote").complete
+
+
+def test_unbound_approval_of_other_step_or_case_ignored(w):
+    build(w)
+    _unbound(w, {"decision": "approved"}, step="invoice")
+    _unbound(w, {"decision": "approved"}, case="C-2", key="o2")
+    assert run("quote").complete
+    assert [r for r, _ in run("invoice").missing] == ["R4"] * 3
+
+
+def test_unbound_approval_none_step_ignored(w):
+    build(w)
+    w.add("nostep", "approval", step=None, data={"decision": "x"})
+    assert run("quote").complete
+
+
+def test_unbound_bad_approval_with_rejected_action(w):
+    build(w, steps=("quote",))
+    w.add("rej", "simulation", action="A8")
+    _unbound(w, {"decision": "zzz"})
+    res = run("quote", extra_requests=[ActionRequest("A8", "quote.issue", "rejected", "W-q")])
+    single(res, "R4", _unbound_msg("quote", "decision"))
+
+
+def test_unbound_ordering_after_bound_and_in_chain_order(w):
+    build(w, mod={"a1_approval": {"data": {**AUTO, "gate_mode": "x"}}}, steps=("quote",))
+    _unbound(w, {"decision": "approved", "decided_by": "u", "decider_role": "r"}, key="u1")
+    _unbound(w, {"decision": "nope"}, key="u2")
+    _unbound(w, {"decision": "auto_by_policy", "gate_mode": "off"}, key="u3")
+    res = run("quote")
+    assert missing(res) == [
+        ("R4", "動作 A1 (quote.issue) 的 approval 紀錄缺少 gate_mode"),
+        ("R4", _unbound_msg("quote", "decided_at")),
+        ("R4", _unbound_msg("quote", "decision")),
+        ("R4", _unbound_msg("quote", "policy_version")),
+    ]
+    assert run("quote") == res
+
+
+def test_bound_and_unbound_both_bad_no_duplicates_or_omissions(w):
+    build(w, mod={"a1_approval": {"data": {"decision": "bogus"}}}, steps=("quote",))
+    _unbound(w, {"decision": "bogus"})
+    assert missing(run("quote")) == [
+        ("R4", "動作 A1 (quote.issue) 的 approval 紀錄缺少 decision"),
+        ("R4", _unbound_msg("quote", "decision")),
+    ]
+
+
+def test_unbound_bad_approval_on_broken_chain_only_chain(w, evidence_env):
+    build(w)
+    _unbound(w, {"decision": "bogus"})
+    with chain_path(evidence_env).open("ab") as fh:
+        fh.write(b"junk")
+    res = run("quote")
+    assert [r for r, _ in res.missing] == ["CHAIN"] and not res.complete
+
+
+def test_unbound_bad_approval_never_complete_even_when_skipped_step(w):
+    build(w)
+    _unbound(w, {"decision": "bogus"}, step="contract")
+    assert [r for r, _ in run("contract").missing] == ["R4"]
 
 
 def test_r5_missing_gateway_tool_call_run_r2(w):
