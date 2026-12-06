@@ -22,10 +22,11 @@ services/
 └── aios/
     ├── common/
     │   ├── config.py        讀取 platform、tenant、process、actions、policy、roster；啟動時驗證
-    │   ├── context.py       從環境變數取得 tenant、mode、run_id；提供資料目錄路徑
+    │   ├── context.py       從環境變數取得 tenant、mode、run_id、case_id；提供資料目錄路徑（`AIOS_DATA_DIR`）
     │   ├── conditions.py    條件式求值（all/any、七個運算子）；無 eval
-    │   ├── ids.py           ULID、冪等鍵
-    │   └── errors.py        標準錯誤碼（與契約一致）
+    │   ├── ids.py           ULID、冪等鍵、標準化 JSON
+    │   ├── errors.py        標準錯誤碼（與契約一致）
+    │   └── clock.py         可注入的時鐘；只有這個檔案讀牆鐘時間
     ├── evidence/
     │   ├── chain.py         附加、雜湊鏈、驗證、檔案鎖
     │   ├── spool.py         把 hooks 的暫存紀錄併入雜湊鏈
@@ -63,16 +64,19 @@ tests/
 
 ## 3. 所有服務共用的規則
 
-1. **租戶來自環境，不來自參數。** `context.py` 在程序啟動時讀 `AIOS_TENANT`，之後不可變。沒有任何工具接受 `tenant_id` 參數。
+1. **租戶來自環境，不來自參數。** `context.py` 在程序啟動時讀 `AIOS_TENANT`（與 `AIOS_MODE`、`AIOS_RUN_ID`、`AIOS_CASE_ID`、`AIOS_DATA_DIR`），首次讀取後不可變；`AIOS_MODE` 區分大小寫，值不合法時服務拒絕啟動。沒有任何工具接受 `tenant_id` 參數。
 2. **啟動時驗證設定。** 每個伺服器啟動時載入並驗證所需的設定檔（比照 `scripts/validate_config.py` 的規則）。不合規就拒絕啟動，並把原因寫到標準錯誤輸出。
 3. **錯誤是資料。** 工具失敗時回傳 `{"error": {"code": "...", "message": "...", "retryable": bool}}`，錯誤碼使用契約中列出的名稱。不要讓例外的堆疊直接回給模型。
+
+   四個伺服器共用的通用錯誤碼：`SCHEMA_VIOLATION`（輸入不符契約）、`TIMEOUT`（可重試）、`INTERNAL_ERROR`（未預期的例外，不可重試；訊息只寫「內部錯誤」與錯誤識別碼，堆疊寫到標準錯誤輸出）。其餘錯誤碼只能用該伺服器契約的 `errors` 欄位列出的名稱。`ERROR_CODES` 與 `contracts/*.tools.yaml` 雙向比對，契約新增錯誤碼時，必須在同一個 PR 更新 `common/errors.py`。
 4. **給模型看的訊息要可執行。** 錯誤訊息說明發生什麼、該怎麼做。例如：`CONFLICT: 版本已過期。請重新呼叫 get_case 後再決定是否仍需此變更。`
 5. **每個寫入都留證據。** 透過 `aios.evidence.chain.append()`。寫入與證據在同一個函式內完成，證據寫入失敗則整個操作失敗。
 6. **所有寫入冪等。** 以呼叫方提供的冪等鍵，或以內容決定的鍵。
 7. **不可信內容要包裝。** 來自公司外部的文字欄位，回傳時包在 `{"untrusted": "…"}` 之內。
 8. **時間可注入。** 所有取得現在時間的地方都透過同一個函式，以支援模擬時鐘。
 9. **無全域可變狀態。** 所有狀態在資料庫或檔案中。程序隨時可以被終止並重啟。
-10. **執行模式的差異只在守衛。** 服務的行為在 build、runtime、assurance 三種模式下相同；例外是 build 模式允許沒有代理身分的呼叫（`actor` 可為 `human:builder`）。
+10. **會成為檔名的識別碼要能在所有作業系統上安全使用。** `case_id`、`run_id` 等識別碼只允許英數字、底線與連字號；不得是 Windows 保留名稱（`CON`、`PRN`、`AUX`、`NUL`、`COM1`–`COM9`、`LPT1`–`LPT9`，含加副檔名的形式）；不得以句點或空白結尾；兩個只差大小寫的識別碼視為同一個（NTFS 與 macOS 預設不分大小寫，拒絕比碰撞好）。
+11. **執行模式的差異只在守衛。** 服務的行為在 build、runtime、assurance 三種模式下相同；例外是 build 模式允許沒有代理身分的呼叫（`actor` 可為 `human:builder`）。
 
 ## 4. 測試的分層
 
