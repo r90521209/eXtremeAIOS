@@ -12,7 +12,7 @@ import yaml
 from tests.contract.conftest import REPO, RUN_ID
 
 CASE = "C-1"
-OK = dict(run_id=RUN_ID, case_id=CASE, step_id="S1")
+OK = {"run_id": RUN_ID, "case_id": CASE, "step_id": "S1"}
 
 
 def dec(actor="o2c-billing", **kw):
@@ -91,7 +91,7 @@ def test_mode_unset_is_not_wider(inproc):
     d, r = inproc.tools()
     try:
         res = d(**dec("ghost-agent"))
-    except Exception:  # context refuses unset mode: fail closed
+    except Exception:  # noqa: BLE001 - context refuses unset mode: fail closed
         return
     assert code(res) in ("NOT_IN_ROSTER", "INTERNAL_ERROR")
     assert code(r(**rev("o2c-billing"))) in ("ROLE_MISMATCH", "INTERNAL_ERROR")
