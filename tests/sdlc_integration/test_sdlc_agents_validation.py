@@ -38,6 +38,7 @@ class SdlcAgentValidation(unittest.TestCase):
         for name in ("config", "contracts", ".claude", "assurance"):
             shutil.copytree(REPO / name, self.root / name)
         shutil.copy(REPO / ".mcp.json", self.root / ".mcp.json")
+        shutil.copytree(REPO / "services", self.root / "services", ignore=shutil.ignore_patterns("__pycache__"))
         (self.root / "scripts").mkdir()
         shutil.copy(REPO / "scripts" / "validate_config.py", self.root / "scripts" / "validate_config.py")
 
