@@ -30,7 +30,7 @@ def test_contracts_dir_points_at_repo():
 def test_error_codes_equal_contract_union():
     codes, _ = _union_from_contracts(CONTRACTS_DIR)
     assert set(errors.ERROR_CODES) == codes
-    assert len(errors.ERROR_CODES) == 23
+    assert len(errors.ERROR_CODES) == 27
 
 
 def test_retryable_equals_contract_union():
@@ -123,7 +123,7 @@ def test_caller_cannot_pass_retryable():
         errors.ToolError("CONFLICT", "m", retryable=True)
 
 
-@pytest.mark.parametrize("code", ["NOPE", "conflict", "", None, "SUSPENDED"])
+@pytest.mark.parametrize("code", ["NOPE", "conflict", "", None, "NOT_A_CODE"])
 def test_unknown_code_rejected(code):
     with pytest.raises(ValueError):
         errors.error_envelope(code, "m")
