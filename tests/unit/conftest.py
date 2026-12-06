@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shutil
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -26,3 +27,17 @@ def repo_copy(tmp_path: Path) -> Path:
     (root / "scripts").mkdir()
     shutil.copy(REPO / "scripts" / "validate_config.py", root / "scripts" / "validate_config.py")
     return root
+
+
+@pytest.fixture
+def evidence_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    """Run context for evidence tests: tenant t-test, data root in tmp_path; yields the tenant dir."""
+    from aios.common import context
+
+    monkeypatch.setenv("AIOS_TENANT", "t-test")
+    monkeypatch.setenv("AIOS_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("AIOS_RUN_ID", "run-1")
+    monkeypatch.delenv("AIOS_MODE", raising=False)
+    context._reset_for_tests()
+    yield tmp_path / "t-test"
+    context._reset_for_tests()
