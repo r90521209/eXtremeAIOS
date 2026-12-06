@@ -144,6 +144,8 @@ quote.issue:
 
 `build` 模式另有規則 G5：一律拒絕呼叫四個產品 MCP（tracker、erp、gateway、evidence）；hook 也不寫暫存區（見 D26）。
 
+`AIOS_MODE` 區分大小寫，未設定視為 `build`；值不是上表三者之一（例如 `Runtime`、空字串、`dev`）時，以最嚴格的規則處理：G3、`runtime` 的 G4 與 G5 同時適用，也不寫暫存區（見 D27）。
+
 ## 6. 證據
 
 ### 誰寫什麼

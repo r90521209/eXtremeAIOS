@@ -12,17 +12,24 @@ Deterministic controls that hold no matter what a model was told:
   G4  Protected paths    never write evidence, spool, tracker or ERP data files with file
                          tools; never read secret files. In runtime mode, never write
                          policy, roster, contracts or agent definitions.
-  G5  Development mode   outside runtime/assurance mode (build, unset, any other value): no
+  G5  Development mode   outside runtime/assurance mode (build, unset, invalid value): no
                          calls to the four AIOS MCP servers (SDLC agents never touch them).
 
+AIOS_MODE is case-sensitive; unset means build. Any other value than exactly build,
+runtime or assurance gets the strictest rules: G3, the runtime G4 paths and G5 all apply,
+nothing is spooled, and every denial names the invalid value (decision D27).
+
 Exit code 2 blocks the call; stderr is shown to the model. In runtime and assurance mode
-every denial is spooled as `guard_denial` evidence; in build mode nothing is spooled and
-the denial is reported on stderr only. On an internal error the guard fails CLOSED in
-runtime mode.
+every denial is spooled as `guard_denial` evidence; in every other mode nothing is spooled
+and the denial is reported on stderr only. In every mode the guard fails CLOSED (control
+G0, exit 2) on input it cannot parse (stdin is read as UTF-8; the input must be an object
+with a non-empty string tool_name and an object or null tool_input), on an internal
+error, and when stderr cannot be written (D27). The guard only ever exits 0 or 2.
 """
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -37,6 +44,28 @@ SECRET_MARKERS = (".env", "secrets/", "credentials", ".pem", "id_rsa")
 ACTOR_SERVERS = ("tracker", "gateway", "evidence")
 
 
+G0_PARSE = "DENIED by control G0: guard could not parse hook input."
+
+
+def block(message: str) -> None:
+    """Report a denial on stderr and exit 2, even if stderr cannot be written (D27).
+
+    os._exit skips interpreter shutdown, whose flush of a broken stderr would otherwise
+    turn the exit code into 120.
+    """
+    if lib.MODE_INVALID:
+        message += (
+            f"\nAIOS_MODE={ascii(lib.MODE)} is not build, runtime or assurance (case-sensitive), "
+            "so the strictest rules apply."
+        )
+    try:
+        sys.stderr.write(message + "\n")
+        sys.stderr.flush()
+    except BaseException:  # noqa: BLE001 - the denial must stand whatever happens here
+        pass
+    os._exit(2)
+
+
 def deny(hook_input: dict, rule: str, reason: str) -> None:
     try:
         lib.spool(
@@ -46,13 +75,11 @@ def deny(hook_input: dict, rule: str, reason: str) -> None:
             {"rule": rule, "tool_name": hook_input.get("tool_name"), "input_hash": lib.digest(hook_input.get("tool_input"))},
         )
     finally:
-        print(
+        block(
             f"DENIED by control {rule}: {reason} "
             "This is a control, not an error to work around. Do not retry with different "
-            "arguments or another tool. If the task cannot proceed, open an exception work item.",
-            file=sys.stderr,
+            "arguments or another tool. If the task cannot proceed, open an exception work item."
         )
-        sys.exit(2)
 
 
 def rel(path_str: str) -> str:
@@ -63,14 +90,16 @@ def rel(path_str: str) -> str:
 
 
 def check(hook_input: dict) -> None:
-    tool = hook_input.get("tool_name", "")
+    tool = hook_input["tool_name"]
     tool_input = hook_input.get("tool_input") or {}
     agent = hook_input.get("agent_type")
-    locked = lib.MODE in ("runtime", "assurance")
+    # D27: an invalid AIOS_MODE gets the runtime lockdown AND the build-mode G5
+    locked = lib.MODE in lib.LOCKED_MODES or lib.MODE_INVALID
+    development = lib.MODE not in lib.LOCKED_MODES
     server, mcp_tool = lib.parse_mcp(tool)
 
     # G5 development mode: SDLC agents never call the product services
-    if not locked and server in lib.AIOS_SERVERS:
+    if development and server in lib.AIOS_SERVERS:
         deny(hook_input, "G5", f"Development agents (SDLC) cannot call product services (tracker/erp/gateway/evidence); '{tool}' is denied outside runtime and assurance mode.")
 
     # G3 runtime lockdown
@@ -123,22 +152,33 @@ def check(hook_input: dict) -> None:
                     deny(hook_input, "G2", "Only a verifier may append an independent review.")
 
 
+def read_input() -> dict:
+    """Parse the hook input; raise ValueError if it is malformed (D27).
+
+    stdin is decoded as UTF-8 whatever the locale (Windows would otherwise use its ANSI
+    code page). Malformed: not UTF-8 JSON, top level not an object, tool_name not a
+    non-empty string, tool_input present but neither an object nor null.
+    """
+    hook_input = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+    if not isinstance(hook_input, dict):
+        raise ValueError("hook input is not an object")
+    tool = hook_input.get("tool_name")
+    if not isinstance(tool, str) or not tool:
+        raise ValueError("tool_name is not a non-empty string")
+    if hook_input.get("tool_input") is not None and not isinstance(hook_input["tool_input"], dict):
+        raise ValueError("tool_input is not an object")
+    return hook_input
+
+
 def main() -> None:
     try:
-        hook_input = json.load(sys.stdin)
-    except Exception:  # malformed input
-        if lib.MODE in ("runtime", "assurance"):
-            print("DENIED by control G0: guard could not parse hook input.", file=sys.stderr)
-            sys.exit(2)
-        sys.exit(0)
+        hook_input = read_input()
+    except BaseException:  # noqa: BLE001 - malformed input: fail closed in every mode
+        block(G0_PARSE)
     try:
         check(hook_input)
-    except SystemExit:
-        raise
-    except Exception as exc:  # fail closed at runtime
-        if lib.MODE in ("runtime", "assurance"):
-            print(f"DENIED by control G0: guard error ({type(exc).__name__}).", file=sys.stderr)
-            sys.exit(2)
+    except BaseException as exc:  # noqa: BLE001 - internal error: fail closed in every mode
+        block(f"DENIED by control G0: guard error ({type(exc).__name__}).")
     sys.exit(0)
 
 
