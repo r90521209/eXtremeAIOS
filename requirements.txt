@@ -2,9 +2,13 @@
 pyyaml>=6.0
 jsonschema>=4.20
 
+# Test, coverage and lint tooling (T01, XAIOS-22). Pinned exactly.
+pytest==9.2.0
+pytest-cov==7.1.0
+ruff==0.17.6
+
 # Needed from backlog task T01 onward. Pin exact versions when first installed and
 # confirm current usage against the official MCP Python SDK documentation.
 # mcp
-# pytest
 # requests
 # python-ulid
