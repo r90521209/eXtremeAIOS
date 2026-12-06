@@ -10,3 +10,8 @@
 {"ts":"2026-12-05T16:48:53Z","event":"session_start","ticket":null,"agent":"m2/orch-20261206-k9b7","machine":"m2","session":"orch-20261206-k9b7","data":{"role":"lead"}}
 {"ts":"2026-12-05T17:09:01Z","event":"session_end","ticket":null,"agent":"m2/orch-20261206-k9b7","machine":"m2","session":"orch-20261206-k9b7","data":{"reason":"restart_required_settings_changed"}}
 {"ts":"2026-12-05T17:18:09Z","event":"session_start","ticket":null,"agent":"m2/orch-20261206-iqsl","machine":"m2","session":"orch-20261206-iqsl","data":{"role":"lead"}}
+{"ts":"2026-12-05T18:35:21Z","event":"session_end","ticket":null,"agent":"m2/orch-20261206-iqsl","machine":"m2","session":"orch-20261206-iqsl","data":{"reason":"framework_changed"}}
+{"ts":"2026-12-05T18:40:45Z","event":"session_start","ticket":null,"agent":"m2/orch-20261206-d0f7","machine":"m2","session":"orch-20261206-d0f7","data":{"role":"lead+worker"}}
+{"ts":"2026-12-06T02:04:04Z","event":"session_end","ticket":null,"agent":"m2/orch-20261206-d0f7","machine":"m2","session":"orch-20261206-d0f7","data":{"reason":"hooks-changed-restart"}}
+{"ts":"2026-12-06T02:13:16Z","event":"session_start","ticket":null,"agent":"m2/orch-20261206-qgs6","machine":"m2","session":"orch-20261206-qgs6","data":{"role":"lead+worker"}}
+{"ts":"2026-12-06T05:54:34Z","event":"session_end","ticket":null,"agent":"m2/orch-20261206-qgs6","machine":"m2","session":"orch-20261206-qgs6","data":{"reason":"claude-md-changed-restart"}}

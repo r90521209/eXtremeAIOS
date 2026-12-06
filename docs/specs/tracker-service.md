@@ -24,7 +24,7 @@ MCP 工具 ──> rules.py（規則層，與產品無關） ──> 轉接器�
 | 認領 | 步驟為 `ready`，或為 `in_progress` 且租約已過期；`actor` 的角色等於步驟的角色 | `INVALID_STATUS`、`ALREADY_CLAIMED`、`ROLE_MISMATCH` |
 | 轉移 | 在契約的 `transitions` 表內 | `INVALID_TRANSITION` |
 | 轉移者 | 角色代理只能轉移自己持有租約的步驟。主代理只能做兩種轉移：`ready → cancelled`（略過，見下）與 `blocked → ready`（其例外單已解決） | `FORBIDDEN_TYPE` |
-| 略過 | `outcome=skipped` 時，由服務自己以案件事實重新求值 `skip_when`；不成立則拒絕 | `INVALID_TRANSITION` |
+| 略過 | `outcome=skipped` 時，由服務自己以案件事實重新求值 `skip_when`；不成立則拒絕。條件引用的事實不存在時視為不成立（不略過，D28） | `INVALID_TRANSITION` |
 | 完成 | 轉為 `done` 時，步驟上所有 `action_ids` 的狀態為 `verified`（向閘道的儲存查詢）；步驟宣告的 `produces_facts` 已存在於案件事實 | `EXIT_CRITERIA_EVIDENCE_MISSING` |
 | 等待 | 轉為 `waiting` 時，`wake_on` 必須是流程為該步驟定義的事件的子集 | `INVALID_TRANSITION` |
 | 樂觀鎖 | `expected_version` 等於目前版本 | `CONFLICT` |

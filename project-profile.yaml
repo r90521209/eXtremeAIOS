@@ -52,20 +52,20 @@ stack:
     ops console (native JS). Demo runs on one Windows laptop; development on Windows + Linux.
     All design is in docs/specs/; Stories implement it.
 
-# BEFORE T01 exists there is no pytest, no ruff and no tests/unit yet, so every command is
-# the config validator. The T01 PR changes these to:
-#   test:     python3 -m pytest tests/unit -q
-#   lint:     ruff check .
-#   coverage: python3 -m pytest tests/unit --cov=services -q
+# pytest, ruff and the coverage gate are configured in pyproject.toml (XAIOS-22, T01).
+# The coverage gate is enforced by pyproject.toml [tool.coverage.report] fail_under, which
+# must equal quality.coverage_threshold below (tests/unit/test_quality_config.py checks it).
+# CI (.github/workflows/ci.yml) also runs scripts/validate_config.py and the SDLC
+# integration tests on Linux and Windows.
 commands:
   setup: "pip install -r requirements.txt"
   build: ""
-  test: "python3 scripts/validate_config.py"
-  lint: "python3 scripts/validate_config.py"
-  coverage: "python3 scripts/validate_config.py"
+  test: "python3 -m pytest tests/unit -q"
+  lint: "ruff check ."
+  coverage: "python3 -m pytest tests/unit --cov=services -q"
 
 quality:
-  coverage_threshold: 0                # T01 merged -> 70
+  coverage_threshold: 70
   lint_zero_tolerance: true
 
 conventions:

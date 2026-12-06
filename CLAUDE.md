@@ -59,6 +59,19 @@ Project-specific SDLC settings (this project only; the framework files are uncha
 - Tickets that depend on a spec change not yet merged carry the label `spec-pending`; the
   lead ignores them until the label is removed. Spec changes are written as human-authored
   PRs and merged by the human; they do not go through claims.
+- When the lead adds `spec-pending` (after a HUMAN-INPUT answer, or any other reason a human
+  must change a spec), it also opens one ticket for the human who must write the PR. Without
+  it nobody is notified, because the blocked tickets have no human assignee. Create it like a
+  HUMAN-INPUT ticket (same issue type, label `human-input`, assignee a supervisor: the one who
+  answered, otherwise the first) plus the label `spec-pr` and the title prefix `[SPEC-PR]`.
+  One ticket per PR; several blocked tickets that need the same change share it. The
+  description must list: the blocked ticket keys, the decision and where it was made (ticket
+  key and comment), and for each file the exact passage to change and the text it must say
+  afterwards, so the human can write the PR without re-reading the discussion. Link it to the
+  blocked tickets. When the ticket is Done, the lead checks that the change is on `main` and
+  removes `spec-pending` from the linked tickets; if it is not on `main`, the lead comments and
+  leaves the label. Tell the human in the comment on the HUMAN-INPUT ticket that a
+  `[SPEC-PR]` ticket now exists.
 - Non-lead sessions check `python scripts/claim.py list` every loop; if `_lead` is stale,
   run `claim.py acquire _lead --steal-stale`.
 - Before merging a PR (story or housekeeping), run
