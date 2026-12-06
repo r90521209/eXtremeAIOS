@@ -22,8 +22,24 @@ repairs evidence, principle 3):
 - ``verify(case_id) -> ChainResult``. Reads all bytes under the lock, checks outside it,
   writes no evidence. Per line, in order: trailing newline, UTF-8 and JSON, canonical form,
   schema, hash, prev_hash, case_id and tenant_id. Reports the first failure.
+- ``read(case_id, kinds=None, step_id=None, limit=None) -> list[dict]``. Records in file order
+  (oldest first); ``kinds`` (any of) and ``step_id`` (exact) are ANDed; ``limit=N`` keeps the
+  latest N, still oldest first. ``limit <= 0`` or a kind not in the schema raises
+  ``ValueError``; a missing file gives ``[]``; an unparsable line raises ``ChainBroken``. Blobs
+  are not expanded and the chain is not verified. Bytes are read under the lock, parsed outside.
 - ``ChainResult``: frozen dataclass ``ok, records, first_break_at, break_line, reason``.
 - ``ChainBroken``: ``ToolError`` with code ``CHAIN_BROKEN``.
+- Masking (XAIOS-37): before canonicalisation and hashing, every dict key (recursing into
+  dicts and lists) whose lowercase words (split on non-alphanumerics and camelCase) include
+  ``token``, ``password``, ``secret`` or ``authorization``, or whose lowercased alphanumerics
+  end with one of them, has its value replaced by ``"[MASKED]"``. ``data["_masked"]`` lists
+  the sorted paths (``headers.Authorization``, ``items[0].client_secret``) and the paths (never
+  values) are logged with ``logging.warning``. The caller's data is never mutated.
+- Blobs (XAIOS-37): if the canonical JSON of the masked data (without ``_masked``) is longer
+  than ``BLOB_THRESHOLD_BYTES`` bytes, it is stored content-addressed at
+  ``<data_dir>/evidence/blobs/<sha256>`` (temp file, fsync, ``os.replace``) before the chain
+  line is written, and ``data`` becomes ``{"_blob": {"sha256", "size"}}`` (plus ``_masked``).
+  ``verify`` reports ``blob_mismatch`` / ``blob_missing`` for the referencing line.
 - ``LOCK_TIMEOUT_SECONDS``: technical lock timeout, not a business threshold (principle 9).
 
 Known limitation (XAIOS-38, decision option A): deleting the LAST record or the last few
@@ -37,6 +53,7 @@ from __future__ import annotations
 import functools
 import hashlib
 import json
+import logging
 import os
 import re
 import sys
@@ -53,9 +70,22 @@ from aios.common.errors import ToolError
 from aios.common.filelock import FileLock
 from aios.common.ids import canonical_json, new_ulid
 
-__all__ = ["LOCK_TIMEOUT_SECONDS", "ChainBroken", "ChainResult", "append", "verify"]
+__all__ = [
+    "LOCK_TIMEOUT_SECONDS",
+    "ChainBroken",
+    "ChainResult",
+    "append",
+    "read",
+    "verify",
+]
 
 LOCK_TIMEOUT_SECONDS = 10
+BLOB_THRESHOLD_BYTES = 8192
+MASK_VALUE = "[MASKED]"
+# Platform safety rule from docs/specs/evidence-service.md section 1, not a business threshold.
+_SECRET_WORDS = frozenset({"token", "password", "secret", "authorization"})
+_WORD_RE = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+")
+_log = logging.getLogger(__name__)
 
 _ZERO_HASH = "0" * 64
 _CASE_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
@@ -164,6 +194,58 @@ def _tail_hash(path: Path) -> str:
     return value
 
 
+def _is_secret_key(key: str) -> bool:
+    words = [w.lower() for w in _WORD_RE.findall(re.sub(r"[^A-Za-z0-9]+", " ", key))]
+    if any(w in _SECRET_WORDS for w in words):
+        return True
+    squashed = "".join(ch for ch in key.lower() if ch.isascii() and ch.isalnum())
+    return squashed.endswith(tuple(_SECRET_WORDS))
+
+
+def _mask(value: Any, path: str, hits: list[str]) -> Any:
+    """Return a masked copy of dicts and lists; other values are returned as they are."""
+    if isinstance(value, dict):
+        out: dict[Any, Any] = {}
+        for key, item in value.items():
+            where = f"{path}.{key}" if path else str(key)
+            if isinstance(key, str) and _is_secret_key(key):
+                hits.append(where)
+                out[key] = MASK_VALUE
+            else:
+                out[key] = _mask(item, where, hits)
+        return out
+    if isinstance(value, list):
+        return [_mask(item, f"{path}[{i}]", hits) for i, item in enumerate(value)]
+    return value
+
+
+def _blobs_dir() -> Path:
+    return get_context().data_dir / "evidence" / "blobs"
+
+
+def _write_blob(content: bytes, digest: str) -> None:
+    """Store ``content`` at blobs/<digest> atomically; dedupe; never overwrite."""
+    directory = _blobs_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / digest
+    if target.exists():
+        if hashlib.sha256(target.read_bytes()).hexdigest() != digest:
+            raise ChainBroken(f"{target}: existing blob does not match its name; not overwritten")
+        return
+    tmp = directory / f".tmp-{new_ulid()}-{os.getpid()}"
+    try:
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o644)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(content)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(tmp, target)
+    finally:
+        if tmp.exists():
+            tmp.unlink()
+    _fsync_dir(directory)
+
+
 def _timestamp(moment: Any) -> str:
     return moment.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
@@ -181,6 +263,14 @@ def append(
     """Append one record to the case's chain and return its ``record_id``."""
     _check_case_id(case_id)
     ctx = get_context()
+    hits: list[str] = []
+    try:
+        masked = _mask({} if data is None else data, "", hits)
+    except RecursionError as exc:
+        raise ValueError("evidence record is nested too deeply to be serialised") from exc
+    if hits:
+        hits.sort()
+        _log.warning("evidence data masked for case %s: %s", case_id, ", ".join(hits))
     record: dict[str, Any] = {
         "record_id": new_ulid(),
         "ts": _timestamp(clock.now()),
@@ -192,15 +282,27 @@ def append(
         "kind": kind,
         "action_id": action_id,
         "summary": summary,
-        "data": {} if data is None else data,
+        "data": masked,
         "refs": [] if refs is None else refs,
         "prev_hash": _ZERO_HASH,
     }
+    blob_body: bytes | None = None
+    digest = ""
     # Validate and hash a draft before touching the disk, so bad input never creates files.
     try:
         problem = _schema_error({**record, "hash": _ZERO_HASH})
         if problem is not None:
             raise ValueError(f"evidence record does not match the schema: {problem}")
+        body = canonical_json(masked).encode("utf-8")
+        if isinstance(masked, dict) and len(body) > BLOB_THRESHOLD_BYTES:
+            blob_body = body
+            digest = hashlib.sha256(body).hexdigest()
+            blob_data: dict[str, Any] = {"_blob": {"sha256": digest, "size": len(body)}}
+            if hits:
+                blob_data["_masked"] = hits
+            record["data"] = blob_data
+        elif hits and isinstance(masked, dict):
+            masked["_masked"] = hits
         _hash_of(record)
     except RecursionError as exc:
         raise ValueError("evidence record is nested too deeply to be serialised") from exc
@@ -208,6 +310,8 @@ def append(
     path = _chain_path(case_id)
     directory = path.parent
     directory.mkdir(parents=True, exist_ok=True)
+    if blob_body is not None:
+        _write_blob(blob_body, digest)
     with FileLock(path, timeout=LOCK_TIMEOUT_SECONDS):
         existed = path.exists()
         record["prev_hash"] = _tail_hash(path) if existed else _ZERO_HASH
@@ -265,7 +369,27 @@ def _check_line(
         return "prev_hash_mismatch", None
     if record["case_id"] != case_id or record["tenant_id"] != tenant:
         return "wrong_case", None
+    blob_reason = _blob_problem(record["data"])
+    if blob_reason is not None:
+        return blob_reason, None
     return None, claimed
+
+
+def _blob_problem(data: Any) -> str | None:
+    """Check the blob a record references (hash already proven authentic); None if fine."""
+    if not isinstance(data, dict) or set(data) - {"_blob", "_masked"} or "_blob" not in data:
+        return None
+    ref = data["_blob"]
+    digest = ref.get("sha256") if isinstance(ref, dict) else None
+    if not isinstance(digest, str) or _HASH_RE.fullmatch(digest) is None:
+        return "blob_mismatch"
+    try:
+        content = (_blobs_dir() / digest).read_bytes()
+    except FileNotFoundError:
+        return "blob_missing"
+    if hashlib.sha256(content).hexdigest() != digest or len(content) != ref.get("size"):
+        return "blob_mismatch"
+    return None
 
 
 def verify(case_id: str) -> ChainResult:
@@ -295,3 +419,47 @@ def verify(case_id: str) -> ChainResult:
             )
         previous = claimed or previous
     return ChainResult(ok=True, records=len(lines))
+
+
+def read(
+    case_id: str,
+    kinds: list[str] | tuple[str, ...] | set[str] | None = None,
+    step_id: str | None = None,
+    limit: int | None = None,
+) -> list[dict[str, Any]]:
+    """Return the case's records, oldest first, filtered; blobs are not expanded."""
+    _check_case_id(case_id)
+    wanted: set[str] | None = None
+    if kinds is not None:
+        if isinstance(kinds, str):
+            raise ValueError("kinds must be a list of kinds, not a string")
+        known = set(_validator().schema["properties"]["kind"]["enum"])
+        wanted = set(kinds)
+        unknown = sorted(str(k) for k in wanted - known)
+        if unknown:
+            raise ValueError(f"unknown evidence kind(s) {unknown}; allowed: {sorted(known)}")
+    if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0):
+        raise ValueError(f"limit must be a positive integer, got {limit!r}")
+    path = _chain_path(case_id)
+    if not path.exists():
+        return []
+    with FileLock(path, timeout=LOCK_TIMEOUT_SECONDS):
+        content = path.read_bytes()
+    parts = content.split(b"\n")
+    tail = parts.pop()
+    if tail:
+        raise ChainBroken(f"{path}: line {len(parts) + 1} has no trailing newline")
+    result: list[dict[str, Any]] = []
+    for number, raw in enumerate(parts, start=1):
+        try:
+            record = json.loads(raw.decode("utf-8"))
+        except (ValueError, RecursionError) as exc:
+            raise ChainBroken(f"{path}: line {number} cannot be parsed ({exc})") from exc
+        if not isinstance(record, dict):
+            raise ChainBroken(f"{path}: line {number} is not a JSON object")
+        if wanted is not None and record.get("kind") not in wanted:
+            continue
+        if step_id is not None and record.get("step_id") != step_id:
+            continue
+        result.append(record)
+    return result if limit is None else result[-limit:]
