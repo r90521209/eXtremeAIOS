@@ -1,0 +1,533 @@
+"""XAIOS-37 acceptance tests (masking, blobs, read), derived from the story spec only."""
+
+from __future__ import annotations
+
+import copy
+import hashlib
+import json
+import logging
+from pathlib import Path
+
+import pytest
+from aios.common.ids import canonical_json
+from aios.evidence import chain
+from aios.evidence.chain import ChainBroken, append, read, verify
+
+ACTOR = {"type": "agent", "id": "a1"}
+ZERO = "0" * 64
+
+
+def _add(case: str = "C-1", kind: str = "decision", data=None, **kw) -> str:
+    return append(case, kind, ACTOR, "s", data=data, **kw)
+
+
+def _chain_file(env: Path, case: str = "C-1") -> Path:
+    return env / "evidence" / f"{case}.jsonl"
+
+
+def _lines(env: Path, case: str = "C-1") -> list[dict]:
+    raw = _chain_file(env, case).read_bytes()
+    return [json.loads(x) for x in raw.split(b"\n") if x]
+
+
+def _rec_data(env: Path, case: str = "C-1") -> dict:
+    return _lines(env, case)[-1]["data"]
+
+
+def _blob_dir(env: Path) -> Path:
+    return env / "evidence" / "blobs"
+
+
+def _big(n_bytes: int) -> dict:
+    """data whose canonical JSON is exactly n_bytes bytes: {"x":"aaa..."}."""
+    overhead = len(canonical_json({"x": ""}).encode("utf-8"))
+    d = {"x": "a" * (n_bytes - overhead)}
+    assert len(canonical_json(d).encode("utf-8")) == n_bytes
+    return d
+
+
+# ---------------------------------------------------------------- masking
+
+MASKS = [
+    "token", "Password", "SECRET", "authorization", "access_token", "apiToken",
+    "client-secret", "X-Authorization", "passwordHash",
+]  # fmt: skip
+NO_MASK = ["input_tokens", "tokens_used", "secretary_count", "summary"]
+
+
+@pytest.mark.parametrize("key", MASKS)
+def test_masks_key(evidence_env, key):
+    _add(data={key: "v", "ok": 1})
+    d = _rec_data(evidence_env)
+    assert d[key] == "[MASKED]"
+    assert d["ok"] == 1
+    assert d["_masked"] == [key]
+
+
+@pytest.mark.parametrize("key", NO_MASK)
+def test_does_not_mask_key(evidence_env, key):
+    _add(data={key: "v"})
+    assert _rec_data(evidence_env) == {key: "v"}
+
+
+@pytest.mark.parametrize("value", [123, None, True, {"a": 1}, [1, 2], 1.5, ""])
+def test_mask_replaces_value_of_any_type(evidence_env, value):
+    _add(data={"token": value})
+    assert _rec_data(evidence_env) == {"token": "[MASKED]", "_masked": ["token"]}
+
+
+def test_nested_dict_and_list_paths_sorted(evidence_env):
+    _add(data={
+        "items": [{"client_secret": "x", "n": 1}, {"fine": 1}, {"nested": [{"Password": "p"}]}],
+        "headers": {"Authorization": "Bearer abc", "Accept": "x"},
+        "a": {"b": {"token": 1}},
+    })  # fmt: skip
+    d = _rec_data(evidence_env)
+    assert d["_masked"] == [
+        "a.b.token", "headers.Authorization", "items[0].client_secret",
+        "items[2].nested[0].Password",
+    ]  # fmt: skip
+    assert d["items"][0] == {"client_secret": "[MASKED]", "n": 1}
+    assert d["headers"]["Accept"] == "x"
+    assert d["a"]["b"]["token"] == "[MASKED]"
+
+
+def test_list_in_list_dict_is_reached(evidence_env):
+    _add(data={"rows": [[{"token": "t"}]]})
+    d = _rec_data(evidence_env)
+    assert d["rows"] == [[{"token": "[MASKED]"}]]
+    assert d["_masked"] == ["rows[0][0].token"]
+
+
+def test_masked_key_with_nested_value_reports_only_outer_path(evidence_env):
+    _add(data={"secret": {"token": "x"}})
+    assert _rec_data(evidence_env) == {"secret": "[MASKED]", "_masked": ["secret"]}
+
+
+def test_string_values_not_inspected(evidence_env):
+    _add(data={"note": "my password is token secret authorization", "k": "Bearer abc"})
+    assert "_masked" not in _rec_data(evidence_env)
+
+
+def test_no_masked_key_when_nothing_hit(evidence_env):
+    _add(data={"a": {"b": [1, {"c": 2}]}})
+    assert "_masked" not in _rec_data(evidence_env)
+    _add(data=None)
+    assert _rec_data(evidence_env) == {}
+
+
+def test_caller_data_not_mutated(evidence_env):
+    data = {"token": "t", "items": [{"client_secret": "s"}], "h": {"Authorization": "a"}}
+    before = copy.deepcopy(data)
+    _add(data=data)
+    assert data == before
+    assert "_masked" not in data
+    assert data["items"][0]["client_secret"] == "s"
+
+
+def test_caller_data_not_mutated_when_blobbed(evidence_env):
+    data = {"token": "t", "x": "a" * 9000}
+    before = copy.deepcopy(data)
+    _add(data=data)
+    assert data == before
+
+
+def test_warning_logged_with_paths_not_values(evidence_env, caplog):
+    with caplog.at_level(logging.WARNING):
+        _add(data={"headers": {"Authorization": "SUPERSECRETVALUE"}, "items": [{"token": "zzz"}]})
+    text = "\n".join(r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING)
+    assert "headers.Authorization" in text
+    assert "items[0].token" in text
+    assert "SUPERSECRETVALUE" not in text
+    assert "zzz" not in text
+
+
+def test_no_warning_when_nothing_masked(evidence_env, caplog):
+    with caplog.at_level(logging.WARNING):
+        _add(data={"a": 1})
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+def test_secret_value_never_reaches_chain_file(evidence_env):
+    _add(data={"password": "HUNTER2-UNIQUE", "x": {"api_token": "TOK-UNIQUE"}})
+    raw = _chain_file(evidence_env).read_text(encoding="utf-8")
+    assert "HUNTER2-UNIQUE" not in raw
+    assert "TOK-UNIQUE" not in raw
+
+
+def test_hash_computed_after_masking_and_verifies(evidence_env):
+    _add(data={"token": "AAA"})
+    _add(data={"token": "BBB"})  # different secrets, same masked record content
+    recs = _lines(evidence_env)
+    assert recs[0]["data"] == recs[1]["data"] == {"token": "[MASKED]", "_masked": ["token"]}
+    body = {k: v for k, v in recs[0].items() if k != "hash"}
+    assert hashlib.sha256(canonical_json(body).encode()).hexdigest() == recs[0]["hash"]
+    assert verify("C-1").ok
+
+
+def test_pre_existing_masked_key_from_caller_is_not_silently_lost(evidence_env):
+    # edge: caller already supplies "_masked"; with no hit it must be kept as ordinary data
+    _add(data={"_masked": ["mine"]})
+    assert _rec_data(evidence_env) == {"_masked": ["mine"]}
+
+
+# ---------------------------------------------------------------- blobs
+
+
+def test_exactly_8192_bytes_stays_inline(evidence_env):
+    d = _big(8192)
+    _add(data=d)
+    assert _rec_data(evidence_env) == d
+    assert not _blob_dir(evidence_env).exists() or not list(_blob_dir(evidence_env).iterdir())
+
+
+def test_8193_bytes_goes_to_blob(evidence_env):
+    d = _big(8193)
+    _add(data=d)
+    body = canonical_json(d).encode("utf-8")
+    h = hashlib.sha256(body).hexdigest()
+    assert _rec_data(evidence_env) == {"_blob": {"sha256": h, "size": 8193}}
+    f = _blob_dir(evidence_env) / h
+    assert f.read_bytes() == body
+    assert verify("C-1").ok
+
+
+def test_threshold_counts_utf8_bytes_not_characters(evidence_env):
+    # 3000 CJK chars = 9000 bytes but only 3000 chars
+    d = {"x": "中" * 3000}
+    _add(data=d)
+    data = _rec_data(evidence_env)
+    assert "_blob" in data
+    assert data["_blob"]["size"] == len(canonical_json(d).encode("utf-8"))
+    assert data["_blob"]["size"] > 8192
+
+
+def test_blob_file_named_sha256_of_exact_bytes(evidence_env):
+    d = {"k": "v" * 9000}
+    _add(data=d)
+    files = [p for p in _blob_dir(evidence_env).iterdir()]
+    assert len(files) == 1
+    assert files[0].name == hashlib.sha256(files[0].read_bytes()).hexdigest()
+    assert json.loads(files[0].read_bytes().decode("utf-8")) == d
+
+
+def test_no_temp_files_left_behind(evidence_env):
+    _add(data=_big(9000))
+    assert [p.name for p in _blob_dir(evidence_env).iterdir() if p.name.startswith(".")] == []
+    assert len(list(_blob_dir(evidence_env).iterdir())) == 1
+
+
+def test_blob_with_masking_keeps_masked_in_blob_object_and_secret_out_of_blob(evidence_env):
+    d = {"token": "SECRET-VALUE-XYZ", "x": "a" * 9000, "n": {"password": "p"}}
+    _add(data=d)
+    data = _rec_data(evidence_env)
+    assert set(data) == {"_blob", "_masked"}
+    assert data["_masked"] == ["n.password", "token"]
+    blob = (_blob_dir(evidence_env) / data["_blob"]["sha256"]).read_bytes()
+    assert b"SECRET-VALUE-XYZ" not in blob
+    assert json.loads(blob)["token"] == "[MASKED]"
+    assert "_masked" not in json.loads(blob)
+    assert verify("C-1").ok
+
+
+def test_masking_can_shrink_below_threshold_and_stays_inline(evidence_env):
+    _add(data={"token": "a" * 20000})
+    assert _rec_data(evidence_env) == {"token": "[MASKED]", "_masked": ["token"]}
+    assert not _blob_dir(evidence_env).exists() or not list(_blob_dir(evidence_env).iterdir())
+
+
+def test_blob_dedupe_same_content_not_rewritten(evidence_env):
+    d = {"x": "a" * 9000}
+    _add(data=d)
+    blob = next(_blob_dir(evidence_env).iterdir())
+    ino, mtime = blob.stat().st_ino, blob.stat().st_mtime_ns
+    _add(data=d)
+    assert len(list(_blob_dir(evidence_env).iterdir())) == 1
+    assert (blob.stat().st_ino, blob.stat().st_mtime_ns) == (ino, mtime)
+    recs = _lines(evidence_env)
+    assert recs[0]["data"] == recs[1]["data"]
+    assert verify("C-1").ok and verify("C-1").records == 2
+
+
+def test_blob_dedupe_across_cases(evidence_env):
+    d = {"x": "a" * 9000}
+    _add("C-1", data=d)
+    _add("C-2", data=d)
+    assert len(list(_blob_dir(evidence_env).iterdir())) == 1
+    assert verify("C-1").ok and verify("C-2").ok
+
+
+def test_existing_mismatching_blob_raises_chainbroken_and_is_not_overwritten(evidence_env):
+    d = {"x": "a" * 9000}
+    h = hashlib.sha256(canonical_json(d).encode()).hexdigest()
+    _blob_dir(evidence_env).mkdir(parents=True)
+    target = _blob_dir(evidence_env) / h
+    target.write_bytes(b"tampered")
+    with pytest.raises(ChainBroken):
+        _add(data=d)
+    assert target.read_bytes() == b"tampered"
+    assert not _chain_file(evidence_env).exists()  # no record referencing it was written
+
+
+def test_failure_before_chain_write_never_leaves_dangling_reference(evidence_env, monkeypatch):
+    def boom(*a, **k):
+        raise OSError("disk")
+
+    monkeypatch.setattr(chain.os, "fsync", boom)
+    with pytest.raises(OSError):
+        _add(data={"x": "a" * 9000})
+    monkeypatch.undo()
+    # either no chain line, or every referenced blob exists
+    if _chain_file(evidence_env).exists():
+        assert verify("C-1").ok
+    leftovers = [p for p in _blob_dir(evidence_env).iterdir()] if _blob_dir(evidence_env).exists() else []
+    assert len(leftovers) <= 1
+
+
+def test_blob_written_before_chain_line(evidence_env, monkeypatch):
+    seen = {}
+    orig = chain._write_blob
+
+    def spy(content, digest):
+        seen["chain_existed"] = _chain_file(evidence_env).exists()
+        orig(content, digest)
+        seen["blob_exists"] = (_blob_dir(evidence_env) / digest).exists()
+
+    monkeypatch.setattr(chain, "_write_blob", spy)
+    _add(data={"x": "a" * 9000})
+    assert seen == {"chain_existed": False, "blob_exists": True}
+
+
+def test_invalid_input_with_big_data_creates_no_blob(evidence_env):
+    with pytest.raises((ValueError, TypeError)):
+        append("C-1", "not_a_kind", ACTOR, "s", data={"x": "a" * 9000})
+    assert not _blob_dir(evidence_env).exists() or not list(_blob_dir(evidence_env).iterdir())
+
+
+def test_verify_blob_mismatch_one_byte_changed(evidence_env):
+    _add(data={"ok": 1})
+    rid = _add(data={"x": "a" * 9000})
+    _add(data={"ok": 2})
+    blob = next(_blob_dir(evidence_env).iterdir())
+    raw = bytearray(blob.read_bytes())
+    raw[10] ^= 0x01
+    blob.write_bytes(bytes(raw))
+    r = verify("C-1")
+    assert not r.ok
+    assert r.reason == "blob_mismatch"
+    assert r.break_line == 2
+    assert r.first_break_at == rid
+    assert r.records == 1
+
+
+def test_verify_blob_mismatch_appended_byte(evidence_env):
+    _add(data={"x": "a" * 9000})
+    blob = next(_blob_dir(evidence_env).iterdir())
+    blob.write_bytes(blob.read_bytes() + b" ")
+    assert verify("C-1").reason == "blob_mismatch"
+
+
+def test_verify_blob_missing(evidence_env):
+    _add(data={"ok": 1})
+    rid = _add(data={"x": "a" * 9000})
+    next(_blob_dir(evidence_env).iterdir()).unlink()
+    r = verify("C-1")
+    assert (r.ok, r.reason, r.break_line, r.first_break_at) == (False, "blob_missing", 2, rid)
+
+
+def test_verify_ok_when_blob_intact_and_orphan_blob_is_harmless(evidence_env):
+    _add(data={"x": "a" * 9000})
+    (_blob_dir(evidence_env) / ("f" * 64)).write_bytes(b"orphan")
+    assert verify("C-1").ok
+
+
+def test_verify_blob_ref_with_traversal_digest_is_not_followed(evidence_env):
+    # A forged-but-self-consistent line whose blob digest is not 64 hex must not read outside blobs/.
+    _add(data={"x": 1})
+    p = _chain_file(evidence_env)
+    rec = json.loads(p.read_bytes().split(b"\n")[0])
+    rec["data"] = {"_blob": {"sha256": "../../x", "size": 1}}
+    rec.pop("hash")
+    rec["hash"] = hashlib.sha256(canonical_json(rec).encode()).hexdigest()
+    p.write_bytes(canonical_json(rec).encode() + b"\n")
+    r = verify("C-1")
+    assert not r.ok and r.reason in {"blob_mismatch", "blob_missing"}
+
+
+# ---------------------------------------------------------------- read
+
+
+@pytest.fixture
+def seeded(evidence_env):
+    ids_ = {}
+    plan = [
+        ("run_started", None), ("tool_call", "s1"), ("decision", "s1"), ("tool_call", "s2"),
+        ("approval", "s2"), ("tool_call", "s1"), ("run_finished", None),
+    ]  # fmt: skip
+    for i, (kind, step) in enumerate(plan):
+        ids_[i] = append("C-1", kind, ACTOR, f"r{i}", data={"i": i}, step_id=step)
+    return ids_
+
+
+def test_read_all_in_file_order(seeded):
+    out = read("C-1")
+    assert [r["summary"] for r in out] == [f"r{i}" for i in range(7)]
+    assert all(isinstance(r, dict) for r in out)
+    assert [r["record_id"] for r in out] == [seeded[i] for i in range(7)]
+
+
+def test_read_kinds_any_of(seeded):
+    assert [r["summary"] for r in read("C-1", kinds=["tool_call"])] == ["r1", "r3", "r5"]
+    out = read("C-1", kinds=["approval", "decision"])
+    assert [r["summary"] for r in out] == ["r2", "r4"]
+
+
+def test_read_kinds_accepts_tuple_set(seeded):
+    assert len(read("C-1", kinds=("tool_call",))) == 3
+    assert len(read("C-1", kinds={"tool_call", "decision"})) == 4
+
+
+def test_read_step_id_exact(seeded):
+    assert [r["summary"] for r in read("C-1", step_id="s1")] == ["r1", "r2", "r5"]
+    assert read("C-1", step_id="s") == []
+    assert read("C-1", step_id="S1") == []
+
+
+def test_read_kinds_and_step_id_anded(seeded):
+    out = read("C-1", kinds=["tool_call"], step_id="s1")
+    assert [r["summary"] for r in out] == ["r1", "r5"]
+
+
+def test_read_limit_latest_n_oldest_first(seeded):
+    assert [r["summary"] for r in read("C-1", limit=3)] == ["r4", "r5", "r6"]
+    assert [r["summary"] for r in read("C-1", limit=1)] == ["r6"]
+    assert len(read("C-1", limit=100)) == 7
+
+
+def test_read_limit_applies_after_filtering(seeded):
+    out = read("C-1", kinds=["tool_call"], limit=2)
+    assert [r["summary"] for r in out] == ["r3", "r5"]
+    out = read("C-1", step_id="s1", kinds=["tool_call"], limit=1)
+    assert [r["summary"] for r in out] == ["r5"]
+
+
+@pytest.mark.parametrize("limit", [0, -1, -100])
+def test_read_limit_non_positive_raises(seeded, limit):
+    with pytest.raises(ValueError):
+        read("C-1", limit=limit)
+
+
+def test_read_limit_non_int_raises(seeded):
+    with pytest.raises(ValueError):
+        read("C-1", limit=True)
+
+
+def test_read_unknown_kind_raises(seeded):
+    with pytest.raises(ValueError):
+        read("C-1", kinds=["tool_call", "bogus"])
+
+
+def test_read_unknown_kind_raises_even_if_file_missing(evidence_env):
+    with pytest.raises(ValueError):
+        read("C-NONE", kinds=["bogus"])
+    with pytest.raises(ValueError):
+        read("C-NONE", limit=0)
+
+
+def test_read_kinds_plain_string_rejected(seeded):
+    with pytest.raises(ValueError):
+        read("C-1", kinds="tool_call")
+
+
+def test_read_empty_kinds_list_matches_nothing_or_all_but_does_not_crash(seeded):
+    assert isinstance(read("C-1", kinds=[]), list)
+
+
+def test_read_missing_file_returns_empty_list(evidence_env):
+    assert read("C-NONE") == []
+    assert read("C-NONE", kinds=["decision"], step_id="x", limit=3) == []
+
+
+def test_read_invalid_case_id_raises_value_error(evidence_env):
+    with pytest.raises(ValueError):
+        read("../x")
+
+
+def test_read_unparsable_line_raises_chainbroken(seeded, evidence_env):
+    p = _chain_file(evidence_env)
+    lines = p.read_bytes().split(b"\n")
+    lines[3] = b"{not json"
+    p.write_bytes(b"\n".join(lines))
+    with pytest.raises(ChainBroken):
+        read("C-1")
+    # even when a filter would have skipped that line
+    with pytest.raises(ChainBroken):
+        read("C-1", kinds=["run_started"])
+    with pytest.raises(ChainBroken):
+        read("C-1", limit=1)
+
+
+def test_read_invalid_utf8_line_raises_chainbroken(seeded, evidence_env):
+    p = _chain_file(evidence_env)
+    p.write_bytes(p.read_bytes() + b"\xff\xfe\n")
+    with pytest.raises(ChainBroken):
+        read("C-1")
+
+
+def test_read_non_object_line_raises_chainbroken(seeded, evidence_env):
+    p = _chain_file(evidence_env)
+    p.write_bytes(p.read_bytes() + b"[1,2]\n")
+    with pytest.raises(ChainBroken):
+        read("C-1")
+
+
+def test_read_unterminated_last_line_raises_chainbroken(seeded, evidence_env):
+    p = _chain_file(evidence_env)
+    p.write_bytes(p.read_bytes() + b'{"partial":')
+    with pytest.raises(ChainBroken):
+        read("C-1")
+
+
+def test_read_blank_line_is_not_skipped(seeded, evidence_env):
+    p = _chain_file(evidence_env)
+    p.write_bytes(p.read_bytes() + b"\n")
+    with pytest.raises(ChainBroken):
+        read("C-1")
+
+
+def test_read_does_not_expand_blob(evidence_env):
+    _add(data={"x": "a" * 9000, "token": "t"})
+    out = read("C-1")
+    assert set(out[0]["data"]) == {"_blob", "_masked"}
+    assert out[0]["data"]["_blob"]["size"] > 8192
+
+
+def test_read_does_not_verify_chain(evidence_env):
+    _add(data={"x": "a" * 9000})
+    next(_blob_dir(evidence_env).iterdir()).unlink()  # verify would say blob_missing
+    assert len(read("C-1")) == 1
+    p = _chain_file(evidence_env)
+    rec = json.loads(p.read_bytes())
+    rec["summary"] = "tampered"  # hash no longer matches
+    p.write_bytes(json.dumps(rec).encode() + b"\n")  # not even canonical
+    assert read("C-1")[0]["summary"] == "tampered"
+
+
+def test_read_is_read_only(seeded, evidence_env):
+    p = _chain_file(evidence_env)
+    before = p.read_bytes()
+    read("C-1", kinds=["tool_call"], limit=1)
+    assert p.read_bytes() == before
+
+
+def test_read_returns_independent_copies(seeded):
+    a = read("C-1")
+    a[0]["summary"] = "mutated"
+    assert read("C-1")[0]["summary"] == "r0"
+
+
+def test_read_after_blob_chain_still_verifies(evidence_env):
+    _add(kind="decision", data={"x": "a" * 9000})
+    _add(kind="tool_call", data={"t": "ok"}, step_id="s")
+    assert verify("C-1").ok
+    assert [r["kind"] for r in read("C-1")] == ["decision", "tool_call"]
