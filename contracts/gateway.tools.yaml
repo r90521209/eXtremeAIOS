@@ -46,13 +46,13 @@ tools:
     access: write
     input: {actor: string, run_id: string, action_id: string, rationale: string}
     output: {action_id: string, state: "approved | pending_approval", approval_item_id: "string?"}
-    errors: [NOT_SIMULATED, SIMULATION_EXPIRED, AUTONOMY_LEVEL, ACTOR_MISMATCH]
+    errors: [NOT_SIMULATED, SIMULATION_EXPIRED, AUTONOMY_LEVEL, ACTOR_MISMATCH, SUSPENDED, SEPARATION_OF_DUTIES]
     notes: When approval is needed the gateway creates the approval work item and moves the step to awaiting_approval.
   execute_action:
     access: write
     input: {actor: string, run_id: string, action_id: string}
     output: {action_id: string, state: "verified | failed | compensated | pending_approval | denied", erp_refs: object, verification: object}
-    errors: [NOT_APPROVED, ACTOR_MISMATCH, EXPIRED]
+    errors: [NOT_APPROVED, ACTOR_MISMATCH, EXPIRED, SUSPENDED]
   get_action:
     access: read
     input: {action_id: string}
@@ -61,6 +61,7 @@ tools:
     access: write
     input: {actor: string, run_id: string, action_id: string, reason: string}
     output: {action_id: string, state: string}
+    errors: [SUSPENDED]
     notes: Only before executing. Expires a pending approval item.
 
 error_handling:
