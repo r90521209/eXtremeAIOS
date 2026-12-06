@@ -11,6 +11,8 @@ import re
 import shutil
 import subprocess
 import sys
+import time
+import types
 from datetime import datetime
 from pathlib import Path
 
@@ -616,9 +618,11 @@ def test_windows_permission_error_retry(env, monkeypatch):
             raise PermissionError("in use")
         real(a, b)
 
-    monkeypatch.setattr(spool.sys, "platform", "win32")
+    monkeypatch.setattr(spool, "sys", types.SimpleNamespace(platform="win32"))
     monkeypatch.setattr(spool.os, "rename", flaky)
-    monkeypatch.setattr(spool.time, "sleep", lambda s: None)
+    monkeypatch.setattr(
+        spool, "time", types.SimpleNamespace(monotonic=time.monotonic, sleep=lambda s: None)
+    )
     r = spool.ingest("r1", final=True)
     assert n["c"] == 3 and r.renamed_to.exists()
 
@@ -635,10 +639,9 @@ def test_windows_permission_error_gives_timeout_and_keeps_file(env, monkeypatch)
         clock_t["t"] += 1.0
         return clock_t["t"]
 
-    monkeypatch.setattr(spool.sys, "platform", "win32")
+    monkeypatch.setattr(spool, "sys", types.SimpleNamespace(platform="win32"))
     monkeypatch.setattr(spool.os, "rename", deny)
-    monkeypatch.setattr(spool.time, "sleep", lambda s: None)
-    monkeypatch.setattr(spool.time, "monotonic", mono)
+    monkeypatch.setattr(spool, "time", types.SimpleNamespace(monotonic=mono, sleep=lambda s: None))
     with pytest.raises(ToolError) as ei:
         spool.ingest("r1", final=True)
     assert "TIMEOUT" in repr(ei.value) or getattr(ei.value, "code", "") == "TIMEOUT"
