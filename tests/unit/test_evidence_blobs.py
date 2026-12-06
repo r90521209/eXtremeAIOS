@@ -151,5 +151,5 @@ def test_verify_reports_blob_with_wrong_size(evidence_env):
 
 
 def test_inline_data_with_unrelated_keys_is_not_treated_as_blob(evidence_env):
-    append("C-1", "decision", ACTOR, "s", data={"_blob": 1, "other": 2})
+    append("C-1", "decision", ACTOR, "s", data={"nested": {"_blob": 1}, "other": 2})
     assert verify("C-1").ok

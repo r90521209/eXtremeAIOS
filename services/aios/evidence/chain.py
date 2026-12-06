@@ -18,7 +18,10 @@ repairs evidence, principle 3):
   the last line has no trailing newline, cannot be parsed or has no ``hash``, ``ChainBroken``
   is raised and nothing is written, truncated or repaired. Invalid input (bad ``case_id``,
   schema violation, NaN/Infinity, non-serialisable data) raises ``ValueError`` or
-  ``TypeError`` before anything is written. Every call writes a new record; no deduplication.
+  ``TypeError`` before anything is written. A top-level ``data`` key named ``_masked`` or
+  ``_blob`` is reserved for the platform (masking paths, blob reference) and raises
+  ``ValueError`` before anything is written; nested keys of that name are ordinary data.
+  Every call writes a new record; no deduplication.
 - ``verify(case_id) -> ChainResult``. Reads all bytes under the lock, checks outside it,
   writes no evidence. Per line, in order: trailing newline, UTF-8 and JSON, canonical form,
   schema, hash, prev_hash, case_id and tenant_id. Reports the first failure.
@@ -85,6 +88,7 @@ MASK_VALUE = "[MASKED]"
 # Platform safety rule from docs/specs/evidence-service.md section 1, not a business threshold.
 _SECRET_WORDS = frozenset({"token", "password", "secret", "authorization"})
 _WORD_RE = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+")
+_RESERVED_KEYS = frozenset({"_masked", "_blob"})
 _log = logging.getLogger(__name__)
 
 _ZERO_HASH = "0" * 64
@@ -262,6 +266,12 @@ def append(
 ) -> str:
     """Append one record to the case's chain and return its ``record_id``."""
     _check_case_id(case_id)
+    if isinstance(data, dict):
+        reserved = sorted(k for k in data if k in _RESERVED_KEYS)
+        if reserved:
+            raise ValueError(
+                f"data keys {reserved} are reserved for the platform and cannot be supplied"
+            )
     ctx = get_context()
     hits: list[str] = []
     try:

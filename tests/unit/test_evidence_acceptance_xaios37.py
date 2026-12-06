@@ -165,10 +165,55 @@ def test_hash_computed_after_masking_and_verifies(evidence_env):
     assert verify("C-1").ok
 
 
-def test_pre_existing_masked_key_from_caller_is_not_silently_lost(evidence_env):
-    # edge: caller already supplies "_masked"; with no hit it must be kept as ordinary data
-    _add(data={"_masked": ["mine"]})
-    assert _rec_data(evidence_env) == {"_masked": ["mine"]}
+def _nothing_written(env: Path) -> None:
+    assert not _chain_file(env).exists()
+    assert not _blob_dir(env).exists() or not list(_blob_dir(env).iterdir())
+
+
+@pytest.mark.parametrize("key", ["_masked", "_blob"])
+def test_caller_supplied_reserved_key_is_rejected_and_nothing_written(evidence_env, key):
+    with pytest.raises(ValueError, match="reserved"):
+        _add(data={key: {"sha256": "0" * 64, "size": 1}, "ok": 1})
+    _nothing_written(evidence_env)
+
+
+@pytest.mark.parametrize("key", ["_masked", "_blob"])
+def test_caller_reserved_key_with_big_data_writes_no_blob(evidence_env, key):
+    d = _big(9000)
+    d[key] = "x"
+    with pytest.raises(ValueError, match="reserved"):
+        _add(data=d)
+    _nothing_written(evidence_env)
+
+
+@pytest.mark.parametrize("key", ["_masked", "_blob"])
+def test_nested_reserved_named_keys_are_ordinary_data(evidence_env, key):
+    _add(data={"outer": {key: 1, "token": "SECRET-VALUE"}, "rows": [{key: 2}]})
+    data = _rec_data(evidence_env)
+    assert data["outer"] == {key: 1, "token": "[MASKED]"}
+    assert data["rows"] == [{key: 2}]
+    assert data["_masked"] == ["outer.token"]
+    assert verify("C-1").ok
+
+
+def test_nested_reserved_named_key_is_blobbed_by_normal_rules(evidence_env):
+    d = _big(9000)
+    d["nested"] = {"_blob": 1, "_masked": 2}
+    _add(data=d)
+    data = _rec_data(evidence_env)
+    assert set(data) == {"_blob"}
+    blob = (_blob_dir(evidence_env) / data["_blob"]["sha256"]).read_bytes()
+    assert json.loads(blob)["nested"] == {"_blob": 1, "_masked": 2}
+    assert verify("C-1").ok
+
+
+def test_tuple_in_data_raises_typeerror_and_writes_nothing(evidence_env):
+    with pytest.raises(TypeError):
+        _add(data={"items": ({"token": "x-secret-value"},)})
+    _nothing_written(evidence_env)
+    for path in (evidence_env / "evidence").rglob("*"):
+        if path.is_file():
+            assert b"x-secret-value" not in path.read_bytes()
 
 
 # ---------------------------------------------------------------- blobs
