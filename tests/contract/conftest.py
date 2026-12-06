@@ -56,6 +56,95 @@ evidence.main()
 """
 
 
+def drive_interactive(
+    env: dict[str, str],
+    steps: list[tuple[dict[str, Any] | None, int | None]],
+    *,
+    timeout: float = 20,
+) -> tuple[int, list[str], str]:
+    """Drive the server step by step; return (exit code, every stdout line, stderr).
+
+    Each step is ``(message, wait_for_id)``: write ``message`` (if any) to stdin, then read
+    stdout until the response with id ``wait_for_id`` arrives (if any). Only then is stdin
+    closed, so the server cannot see EOF before it has answered. Reads have a hard deadline
+    (reader threads + queues; ``selectors`` does not work on Windows pipes) and the process
+    is always killed in ``finally``.
+    """
+    out_q: queue.Queue[bytes | None] = queue.Queue()
+    err_chunks: list[bytes] = []
+    deadline = time.monotonic() + timeout
+    proc = subprocess.Popen(
+        [sys.executable, "-m", "aios.servers.evidence"],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        env=env,
+    )
+    assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
+    stdout, stderr = proc.stdout, proc.stderr
+
+    def pump_out() -> None:
+        for raw in iter(stdout.readline, b""):
+            out_q.put(raw)
+        out_q.put(None)
+
+    def pump_err() -> None:
+        err_chunks.append(stderr.read())
+
+    threads = [threading.Thread(target=pump_out, daemon=True), threading.Thread(target=pump_err, daemon=True)]
+    for t in threads:
+        t.start()
+    lines: list[str] = []
+    eof = False
+
+    def drain(until_id: int | None) -> None:
+        nonlocal eof
+        seen = False
+        while until_id is not None and not seen:
+            remaining = deadline - time.monotonic()
+            assert remaining > 0, f"timed out waiting for response id {until_id}; got {lines}"
+            try:
+                raw = out_q.get(timeout=remaining)
+            except queue.Empty:
+                raise AssertionError(f"timed out waiting for response id {until_id}; got {lines}") from None
+            if raw is None:
+                eof = True
+                raise AssertionError(f"server closed stdout before answering id {until_id}; got {lines}")
+            text = raw.decode("utf-8").strip()
+            if text:
+                lines.append(text)
+                try:
+                    seen = json.loads(text).get("id") == until_id
+                except (ValueError, AttributeError):
+                    pass  # the caller's assertions report non-JSON lines
+
+    try:
+        for message, wait_id in steps:
+            if message is not None:
+                proc.stdin.write(json.dumps(message).encode("utf-8") + b"\n")
+                proc.stdin.flush()
+            drain(wait_id)
+        proc.stdin.close()
+        code = proc.wait(timeout=max(1.0, deadline - time.monotonic()))
+        while not eof:  # collect everything emitted until the pipe closes
+            try:
+                raw = out_q.get(timeout=5)
+            except queue.Empty:
+                break
+            if raw is None:
+                eof = True
+            elif raw.strip():
+                lines.append(raw.decode("utf-8").strip())
+        threads[1].join(5)
+        return code, lines, b"".join(err_chunks).decode("utf-8", "replace")
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait()
+        for stream in (proc.stdin, stdout, stderr):
+            stream.close()
+
+
 @dataclass
 class Harness:
     tmp_path: Path
@@ -129,87 +218,8 @@ class Harness:
         *,
         timeout: float = 20,
     ) -> tuple[int, list[str], str]:
-        """Drive the server step by step; return (exit code, every stdout line, stderr).
-
-        Each step is ``(message, wait_for_id)``: write ``message`` (if any) to stdin, then read
-        stdout until the response with id ``wait_for_id`` arrives (if any). Only then is stdin
-        closed, so the server cannot see EOF before it has answered. Reads have a hard deadline
-        (reader threads + queues; ``selectors`` does not work on Windows pipes) and the process
-        is always killed in ``finally``.
-        """
-        out_q: queue.Queue[bytes | None] = queue.Queue()
-        err_chunks: list[bytes] = []
-        deadline = time.monotonic() + timeout
-        proc = subprocess.Popen(
-            [sys.executable, "-m", "aios.servers.evidence"],
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            env=self.env,
-        )
-        assert proc.stdin is not None and proc.stdout is not None and proc.stderr is not None
-        stdout, stderr = proc.stdout, proc.stderr
-
-        def pump_out() -> None:
-            for raw in iter(stdout.readline, b""):
-                out_q.put(raw)
-            out_q.put(None)
-
-        def pump_err() -> None:
-            err_chunks.append(stderr.read())
-
-        threads = [threading.Thread(target=pump_out, daemon=True), threading.Thread(target=pump_err, daemon=True)]
-        for t in threads:
-            t.start()
-        lines: list[str] = []
-        eof = False
-
-        def drain(until_id: int | None) -> None:
-            nonlocal eof
-            seen = False
-            while until_id is not None and not seen:
-                remaining = deadline - time.monotonic()
-                assert remaining > 0, f"timed out waiting for response id {until_id}; got {lines}"
-                try:
-                    raw = out_q.get(timeout=remaining)
-                except queue.Empty:
-                    raise AssertionError(f"timed out waiting for response id {until_id}; got {lines}") from None
-                if raw is None:
-                    eof = True
-                    raise AssertionError(f"server closed stdout before answering id {until_id}; got {lines}")
-                text = raw.decode("utf-8").strip()
-                if text:
-                    lines.append(text)
-                    try:
-                        seen = json.loads(text).get("id") == until_id
-                    except (ValueError, AttributeError):
-                        pass  # the caller's assertions report non-JSON lines
-
-        try:
-            for message, wait_id in steps:
-                if message is not None:
-                    proc.stdin.write(json.dumps(message).encode("utf-8") + b"\n")
-                    proc.stdin.flush()
-                drain(wait_id)
-            proc.stdin.close()
-            code = proc.wait(timeout=max(1.0, deadline - time.monotonic()))
-            while not eof:  # collect everything emitted until the pipe closes
-                try:
-                    raw = out_q.get(timeout=5)
-                except queue.Empty:
-                    break
-                if raw is None:
-                    eof = True
-                elif raw.strip():
-                    lines.append(raw.decode("utf-8").strip())
-            threads[1].join(5)
-            return code, lines, b"".join(err_chunks).decode("utf-8", "replace")
-        finally:
-            if proc.poll() is None:
-                proc.kill()
-                proc.wait()
-            for stream in (proc.stdin, stdout, stderr):
-                stream.close()
+        """Drive the server step by step (see ``drive_interactive``)."""
+        return drive_interactive(self.env, steps, timeout=timeout)
 
     # --- in-process data setup (same tenant / data dir as the server subprocess) ----------
     def seed_chain(self, monkeypatch: pytest.MonkeyPatch, case: str = "C-1", n: int = 3) -> None:

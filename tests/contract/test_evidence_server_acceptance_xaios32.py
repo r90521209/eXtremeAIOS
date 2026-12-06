@@ -22,6 +22,7 @@ from aios.common import context
 from aios.common.errors import RETRYABLE
 from aios.common.filelock import FileLock
 from aios.evidence import chain
+from conftest import drive_interactive
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
@@ -235,13 +236,13 @@ def test_stdout_carries_only_protocol_messages(
             "params": {"name": "verify_chain", "arguments": {"case_id": "nope"}},
         },
     ]
-    proc = ev.raw(stdin=b"".join(json.dumps(m).encode() + b"\n" for m in msgs))
-    out = proc.stdout.decode("utf-8").splitlines()
-    assert (
-        len(out) >= 2
-    )  # server may exit on stdin EOF before answering every queued request
+    # stdin stays open until the responses to ids 1-4 have arrived (no EOF race)
+    steps = [(m, m.get("id")) for m in msgs]
+    code, out, _ = drive_interactive(ev.env, steps)
+    assert code == 0
     parsed = [json.loads(line) for line in out]  # every stdout line is JSON
     assert all(p.get("jsonrpc") == "2.0" for p in parsed)
+    assert {p.get("id") for p in parsed} == {1, 2, 3, 4}
 
 
 @pytest.mark.parametrize(
