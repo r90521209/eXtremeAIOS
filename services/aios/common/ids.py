@@ -10,7 +10,11 @@ Public API:
 - ``canonical_json(value) -> str``: sorted keys, separators ``(",", ":")``,
   ``ensure_ascii=False``, ``allow_nan=False``. Hash it as UTF-8. Values JSON cannot
   represent raise instead of being silently converted: set, datetime, ... raise
-  ``TypeError``; NaN, Infinity and -Infinity raise ``ValueError``.
+  ``TypeError``; NaN, Infinity and -Infinity raise ``ValueError``. Only these
+  container types are accepted: ``dict`` with ``str`` keys (any other key type, e.g.
+  int, None, float, bool, raises ``TypeError`` naming the key and its path, because
+  ``json`` would silently turn it into a string) and ``list``. Tuples are rejected with
+  ``TypeError`` rather than silently becoming arrays.
 - ``idempotency_key(scope, payload) -> str``: 64 lowercase hex chars,
   ``sha256(canonical_json([scope, payload]).encode("utf-8"))``.
 """
@@ -61,11 +65,30 @@ def ulid_timestamp_ms(ulid: str) -> int:
     return millis
 
 
+def _check_structure(value: Any, path: str) -> None:
+    """Reject what json.dumps would silently convert: non-str dict keys and tuples."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not isinstance(key, str):
+                raise TypeError(
+                    f"canonical_json: dict key {key!r} at {path} is {type(key).__name__}; "
+                    "only str keys are allowed"
+                )
+            _check_structure(item, f"{path}[{key!r}]")
+    elif isinstance(value, tuple):
+        raise TypeError(f"canonical_json: tuple at {path} is not allowed; use a list")
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            _check_structure(item, f"{path}[{index}]")
+
+
 def canonical_json(value: Any) -> str:
     """Deterministic JSON text: sorted keys, no whitespace, non-ASCII kept as is.
 
-    Raises ``TypeError`` for non-JSON types and ``ValueError`` for NaN/Infinity.
+    Raises ``TypeError`` for non-JSON types, non-``str`` dict keys and tuples, and
+    ``ValueError`` for NaN/Infinity.
     """
+    _check_structure(value, "$")
     return json.dumps(
         value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, allow_nan=False
     )

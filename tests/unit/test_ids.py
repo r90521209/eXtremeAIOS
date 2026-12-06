@@ -153,3 +153,45 @@ def test_idempotency_key_rejects_non_finite(number):
     for value in _placements(number):
         with pytest.raises(ValueError):
             ids.idempotency_key("s", value)
+
+
+NON_STR_KEYS = [1, None, 1.5, True, False]
+NON_STR_KEY_IDS = ["int", "none", "float", "true", "false"]
+
+
+@pytest.mark.parametrize("key", NON_STR_KEYS, ids=NON_STR_KEY_IDS)
+def test_canonical_json_rejects_non_str_keys(key):
+    with pytest.raises(TypeError) as info:
+        ids.canonical_json({key: "a"})
+    assert repr(key) in str(info.value)
+    with pytest.raises(TypeError):
+        ids.idempotency_key("s", {key: "a"})
+
+
+def test_int_key_does_not_collide_with_str_key():
+    assert re.fullmatch(r"[0-9a-f]{64}", ids.idempotency_key("s", {"1": "a"}))
+    with pytest.raises(TypeError):
+        ids.idempotency_key("s", {1: "a"})
+
+
+def test_mixed_key_types_give_clear_error():
+    with pytest.raises(TypeError, match="only str keys"):
+        ids.canonical_json({"a": 1, 2: "b"})
+
+
+def test_nested_non_str_key_in_list_reports_path():
+    with pytest.raises(TypeError) as info:
+        ids.canonical_json({"items": [{"ok": 1}, {7: "x"}]})
+    message = str(info.value)
+    assert "7" in message
+    assert "$['items'][1]" in message
+    with pytest.raises(TypeError):
+        ids.idempotency_key("s", [{"ok": 1}, {7: "x"}])
+
+
+@pytest.mark.parametrize("value", [(1, 2), {"a": (1,)}, [1, ("x",)], ()])
+def test_canonical_json_rejects_tuples(value):
+    with pytest.raises(TypeError, match="tuple"):
+        ids.canonical_json(value)
+    with pytest.raises(TypeError, match="tuple"):
+        ids.idempotency_key("s", value)
