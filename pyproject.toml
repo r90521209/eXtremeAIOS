@@ -1,0 +1,24 @@
+# Tool configuration for the eXtremeAIOS services (backlog T01).
+# Not a packaging file: services/ is put on the import path by pytest's `pythonpath`.
+
+[tool.pytest.ini_options]
+pythonpath = ["services"]
+testpaths = ["tests/unit"]
+
+[tool.coverage.report]
+# Must equal project-profile.yaml quality.coverage_threshold
+# (tests/unit/test_quality_config.py checks that the two agree).
+fail_under = 70
+
+[tool.ruff]
+target-version = "py311"
+# Existing SDLC files are outside the T01 scope (CONSTITUTION section 7); lint covers the
+# product code (services/, tests/unit/, tests/contract/ and later product tests).
+extend-exclude = [
+    "scripts",
+    ".claude",
+    "experiments",
+    "tests/test_*.py",
+    "tests/sdlc_integration",
+]
+# Rules: ruff's default rule set (no [tool.ruff.lint] select).
