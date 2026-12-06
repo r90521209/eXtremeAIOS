@@ -12,8 +12,10 @@ def append_many(data_root: str, worker: int, count: int, case_id: str) -> None:
     from aios.evidence import chain
 
     actor = {"type": "service", "id": f"w{worker}"}
+    from _evidence_workers import append_with_retry
+
     for i in range(count):
-        chain.append(case_id, "decision", actor, "c", data={"w": worker, "i": i})
+        append_with_retry(chain, case_id, actor, "c", {"w": worker, "i": i})
 
 
 def append_then_die_midwrite(data_root: str, case_id: str) -> None:

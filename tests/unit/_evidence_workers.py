@@ -13,4 +13,18 @@ def append_many(data_root: str, worker: int, count: int, case_id: str) -> None:
 
     actor = {"type": "service", "id": f"worker-{worker}"}
     for i in range(count):
-        chain.append(case_id, "decision", actor, "concurrent", data={"w": worker, "i": i})
+        append_with_retry(chain, case_id, actor, "concurrent", {"w": worker, "i": i})
+
+
+def append_with_retry(chain, case_id, actor, summary, data, tries: int = 60) -> None:
+    """LockTimeout is the designed retryable outcome and writes nothing, so retrying is safe."""
+    from aios.common.filelock import LockTimeout
+
+    for attempt in range(tries):
+        try:
+            chain.append(case_id, "decision", actor, summary, data=data)
+        except LockTimeout:
+            if attempt == tries - 1:
+                raise
+        else:
+            return
