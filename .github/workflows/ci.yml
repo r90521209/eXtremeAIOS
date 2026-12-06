@@ -24,6 +24,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0           # full history: the ratchet needs the base branch and merge-base
 
       - uses: actions/setup-python@v5
         with:
@@ -43,6 +45,22 @@ jobs:
 
       - name: Unit tests with coverage gate
         run: python3 -m pytest tests/unit --cov=services -q
+
+      - name: Protected paths ratchet
+        # XAIOS-27: fails when assurance expectations are relaxed, certification criteria lowered
+        # or autonomy_cap changed without a `棘輪例外` line in docs/decisions.md. Exit 2 = error.
+        # Event values go through env, never straight into the script text.
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_REF: ${{ github.base_ref }}
+          BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            python3 scripts/check_protected_paths.py --base "origin/$BASE_REF" --head HEAD
+          else
+            python3 scripts/check_protected_paths.py --base "$BEFORE_SHA" --head "$HEAD_SHA"
+          fi
 
   quality-windows:                 # separate job, not a matrix, so `quality` keeps its check name
     runs-on: windows-latest
