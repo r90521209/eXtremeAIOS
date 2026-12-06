@@ -254,17 +254,20 @@ def _timestamp(moment: Any) -> str:
     return moment.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
-def append(
+def _build_record(
     case_id: str,
     kind: str,
     actor: dict[str, Any],
     summary: str,
-    data: dict[str, Any] | None = None,
-    step_id: str | None = None,
-    action_id: str | None = None,
-    refs: list[dict[str, Any]] | None = None,
-) -> str:
-    """Append one record to the case's chain and return its ``record_id``."""
+    data: dict[str, Any] | None,
+    step_id: str | None,
+    action_id: str | None,
+    refs: list[dict[str, Any]] | None,
+    *,
+    ts: str | None = None,
+    run_id: str | None = None,
+) -> tuple[dict[str, Any], bytes | None, str]:
+    """Validate, mask and draft a record (no disk access); return (record, blob body, digest)."""
     _check_case_id(case_id)
     if isinstance(data, dict):
         reserved = sorted(k for k in data if k in _RESERVED_KEYS)
@@ -283,11 +286,11 @@ def append(
         _log.warning("evidence data masked for case %s: %s", case_id, ", ".join(hits))
     record: dict[str, Any] = {
         "record_id": new_ulid(),
-        "ts": _timestamp(clock.now()),
+        "ts": _timestamp(clock.now()) if ts is None else ts,
         "tenant_id": ctx.tenant,
         "case_id": case_id,
         "step_id": step_id,
-        "run_id": ctx.run_id,
+        "run_id": ctx.run_id if run_id is None else run_id,
         "actor": actor,
         "kind": kind,
         "action_id": action_id,
@@ -316,26 +319,108 @@ def append(
         _hash_of(record)
     except RecursionError as exc:
         raise ValueError("evidence record is nested too deeply to be serialised") from exc
+    return record, blob_body, digest
 
+
+def _commit_record(path: Path, record: dict[str, Any], *, restamp: bool) -> None:
+    """Link ``record`` to the chain tail and write it; the caller holds the case lock."""
+    existed = path.exists()
+    record["prev_hash"] = _tail_hash(path) if existed else _ZERO_HASH
+    record["record_id"] = new_ulid()
+    if restamp:
+        record["ts"] = _timestamp(clock.now())
+    record["hash"] = _hash_of({k: v for k, v in record.items() if k != "hash"})
+    line = canonical_json(record).encode("utf-8") + b"\n"
+    with open(path, "ab") as handle:
+        handle.write(line)
+        handle.flush()
+        os.fsync(handle.fileno())
+    if not existed:
+        _fsync_dir(path.parent)
+
+
+def append(
+    case_id: str,
+    kind: str,
+    actor: dict[str, Any],
+    summary: str,
+    data: dict[str, Any] | None = None,
+    step_id: str | None = None,
+    action_id: str | None = None,
+    refs: list[dict[str, Any]] | None = None,
+) -> str:
+    """Append one record to the case's chain and return its ``record_id``."""
+    record, blob_body, digest = _build_record(
+        case_id, kind, actor, summary, data, step_id, action_id, refs
+    )
     path = _chain_path(case_id)
-    directory = path.parent
-    directory.mkdir(parents=True, exist_ok=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
     if blob_body is not None:
         _write_blob(blob_body, digest)
     with FileLock(path, timeout=LOCK_TIMEOUT_SECONDS):
-        existed = path.exists()
-        record["prev_hash"] = _tail_hash(path) if existed else _ZERO_HASH
-        record["record_id"] = new_ulid()
-        record["ts"] = _timestamp(clock.now())
-        record["hash"] = _hash_of({k: v for k, v in record.items() if k != "hash"})
-        line = canonical_json(record).encode("utf-8") + b"\n"
-        with open(path, "ab") as handle:
-            handle.write(line)
-            handle.flush()
-            os.fsync(handle.fileno())
-        if not existed:
-            _fsync_dir(directory)
+        _commit_record(path, record, restamp=True)
     return str(record["record_id"])
+
+
+def _spool_keys(path: Path) -> set[tuple[str, str]]:
+    """Return the (id, sha256) of every ``spool/`` file ref already on the chain."""
+    keys: set[tuple[str, str]] = set()
+    if not path.exists():
+        return keys
+    for raw in path.read_bytes().split(b"\n"):
+        if b'"spool/' not in raw:
+            continue
+        try:
+            record = json.loads(raw.decode("utf-8"))
+        except (ValueError, RecursionError):
+            continue
+        refs = record.get("refs") if isinstance(record, dict) else None
+        for ref in refs if isinstance(refs, list) else []:
+            if isinstance(ref, dict) and ref.get("type") == "file":
+                ident, digest = ref.get("id"), ref.get("sha256")
+                if isinstance(ident, str) and ident.startswith("spool/") and isinstance(digest, str):
+                    keys.add((ident, digest))
+    return keys
+
+
+def _append_once_batch(case_id: str, items: list[dict[str, Any]]) -> list[bool]:
+    """Append the items whose spool ref is not on the chain yet, in order, under one lock.
+
+    Each item carries ``kind``, ``actor``, ``summary``, ``data``, ``ts`` (chain format),
+    ``run_id`` and ``refs`` (its first ref is the dedup key). Everything is validated before
+    the lock is taken. Returns, per item, whether it was appended (False = already there).
+    """
+    drafts = [
+        _build_record(
+            case_id,
+            item["kind"],
+            item["actor"],
+            item["summary"],
+            item["data"],
+            None,
+            None,
+            item["refs"],
+            ts=item["ts"],
+            run_id=item["run_id"],
+        )
+        for item in items
+    ]
+    path = _chain_path(case_id)
+    results: list[bool] = []
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with FileLock(path, timeout=LOCK_TIMEOUT_SECONDS):
+        seen = _spool_keys(path)
+        for item, (record, blob_body, digest) in zip(items, drafts, strict=True):
+            key = (item["refs"][0]["id"], item["refs"][0]["sha256"])
+            if key in seen:
+                results.append(False)
+                continue
+            if blob_body is not None:
+                _write_blob(blob_body, digest)
+            _commit_record(path, record, restamp=False)
+            seen.add(key)
+            results.append(True)
+    return results
 
 
 def _record_id_of(raw: bytes, number: int) -> str:
