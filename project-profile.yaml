@@ -60,7 +60,7 @@ stack:
 commands:
   setup: "pip install -r requirements.txt"
   build: ""
-  test: "python3 -m pytest tests/unit -q"
+  test: "python3 -m pytest tests/unit tests/contract -q"
   lint: "ruff check ."
   coverage: "python3 -m pytest tests/unit --cov=services -q"
 

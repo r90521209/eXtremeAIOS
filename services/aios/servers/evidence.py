@@ -29,6 +29,7 @@ from pydantic import Field
 from aios.common.config import startup_or_exit
 from aios.common.context import ContextError, get_context
 from aios.common.errors import ToolError, error_envelope
+from aios.common.filelock import LockTimeout
 from aios.common.ids import new_ulid
 from aios.evidence import chain, spool
 
@@ -68,7 +69,11 @@ def tool_errors(func: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, 
     def wrapper(*args: Any, **kwargs: Any) -> dict[str, Any]:
         try:
             return func(*args, **kwargs)
-        except ToolError as exc:  # includes LockTimeout (TIMEOUT)
+        except LockTimeout:  # its own message names the lock file and holder pid: not for callers
+            return error_envelope(
+                "TIMEOUT", "The evidence store is busy (a lock was not acquired in time). Wait a few seconds and call again."
+            )
+        except ToolError as exc:
             return exc.to_envelope()
         except Exception:  # noqa: BLE001 - nothing else may leak to the caller
             incident = new_ulid()
