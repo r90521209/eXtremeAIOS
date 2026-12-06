@@ -405,8 +405,10 @@ def test_two_processes_append_1000_each(evidence_env):
 
 
 def test_public_surface_is_append_only():
-    assert set(chain.__all__) == {"LOCK_TIMEOUT_SECONDS", "ChainBroken", "ChainResult", "append", "verify"}
-    assert len(chain.__all__) == 5
+    assert set(chain.__all__) == {
+        "LOCK_TIMEOUT_SECONDS", "ChainBroken", "ChainResult", "append", "read", "verify",
+    }  # fmt: skip
+    assert len(chain.__all__) == 6
     public = {
         name
         for name, obj in vars(chain).items()
@@ -414,7 +416,7 @@ def test_public_surface_is_append_only():
         and (inspect.isfunction(obj) or inspect.isclass(obj))
         and getattr(obj, "__module__", None) == chain.__name__
     }
-    assert public == {"append", "verify", "ChainResult", "ChainBroken"}
+    assert public == {"append", "read", "verify", "ChainResult", "ChainBroken"}
     forbidden = ("delete", "remove", "truncate", "repair", "edit", "update")
     assert not [n for n in vars(chain) if any(w in n.lower() for w in forbidden)]
 
