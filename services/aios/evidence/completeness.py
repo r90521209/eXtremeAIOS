@@ -22,7 +22,9 @@ Rules (``rule`` is one of ``CHAIN``, ``R1``..``R7``):
 - R4: every ``approval`` record: ``data.decision == "approved"`` needs ``decided_by``,
   ``decider_role`` and a time-zone aware ISO 8601 ``decided_at``; ``"auto_by_policy"`` needs
   ``gate_mode`` in ``off|conditional|required`` and ``policy_version``; any other value is a
-  missing ``decision``.
+  missing ``decision``. Approvals of the step with no ``action_id`` get the same field checks
+  (message "步驟 <step> 有未綁定動作的 approval 紀錄,缺少 <field>"); a well-formed unbound
+  approval is not reported. They are listed after the action-bound R4 items, in chain order.
 - R5: each gateway-written and tracker-written record of the step has a ``tool_call`` with the
   same ``run_id`` whose ``data.tool_name`` starts with ``mcp__gateway__`` / ``mcp__tracker__``.
 - R6: only if the step config says ``verification: independent``: the latest
@@ -204,7 +206,7 @@ def _label(aid: str, req: ActionRequest | None) -> str:
     return f"動作 {aid} ({req.action if req else 'unknown'})"
 
 
-def _check_approval(label: str, data: dict[str, Any]) -> list[str]:
+def _approval_gaps(data: dict[str, Any]) -> list[str]:
     decision = data.get(F_DECISION)
     if decision == DECISION_HUMAN:
         missing = [f for f in (F_DECIDED_BY, F_DECIDER_ROLE) if not _present(data.get(f))]
@@ -218,7 +220,7 @@ def _check_approval(label: str, data: dict[str, Any]) -> list[str]:
             missing.append(F_POLICY_VERSION)
     else:
         missing = [F_DECISION]
-    return [f"{label} 的 approval 紀錄缺少 {field}" for field in missing]
+    return missing
 
 
 def _tool_calls_by_run(records: Iterable[dict[str, Any]], prefix: str) -> set[Any]:
@@ -289,7 +291,17 @@ def check_step(
                 out["R3"].append(f"{label} 缺少 {kind} 紀錄")
         for rec in mine:
             if rec["kind"] == KIND_APPROVAL:
-                out["R4"].extend(_check_approval(label, _data(rec)))
+                out["R4"].extend(
+                    f"{label} 的 approval 紀錄缺少 {field}" for field in _approval_gaps(_data(rec))
+                )
+    # R4 for approvals of this step bound to no action (lead interpretation of "every approval
+    # is checked": same field rules; a well-formed unbound approval is not reported).
+    for rec in records:
+        if rec["kind"] == KIND_APPROVAL and not rec.get("action_id"):
+            out["R4"].extend(
+                f"步驟 {step_id} 有未綁定動作的 approval 紀錄,缺少 {field}"
+                for field in _approval_gaps(_data(rec))
+            )
 
     # R5
     gateway_runs = _tool_calls_by_run(all_records, GATEWAY_TOOL_PREFIX)

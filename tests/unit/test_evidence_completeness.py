@@ -28,7 +28,9 @@ from completeness_fakes import (
     rec,
 )
 
-R6_MESSAGE = "步驟 invoice 缺少結論為 pass 的 independent_review 紀錄"
+AUTO = {"decision": "auto_by_policy", "gate_mode": "off", "policy_version": "p"}
+OK_AT = "2026-12-06T08:00:00+00:00"
+R6_MESSAGE ="步驟 invoice 缺少結論為 pass 的 independent_review 紀錄"
 
 
 @pytest.fixture(scope="module")
@@ -316,3 +318,47 @@ def test_read_only(env, processes, tmp_path, monkeypatch):
         run(processes, step)
     assert before
     assert snapshot() == before
+
+
+def _unbound(step="quote", **data):
+    return rec("U.approval", "approval", step, **data)
+
+
+@pytest.mark.parametrize(
+    ("data", "field"),
+    [
+        ({"decision": "approved", "decided_by": "a", "decided_at": OK_AT}, "decider_role"),
+        ({"decision": "approved", "decider_role": "r", "decided_at": OK_AT}, "decided_by"),
+        ({"decision": "approved", "decided_by": "a", "decider_role": "r"}, "decided_at"),
+        (
+            {"decision": "approved", "decided_by": "a", "decider_role": "r", "decided_at": "2026-12-06T08:00:00"},
+            "decided_at",
+        ),
+        ({"decision": "auto_by_policy", "policy_version": "p"}, "gate_mode"),
+        ({"decision": "auto_by_policy", "gate_mode": "off"}, "policy_version"),
+        ({"decision": "maybe"}, "decision"),
+        ({}, "decision"),
+    ],
+)
+def test_r4_unbound_approval_is_checked(env, processes, data, field):
+    env.write([*complete_records(), _unbound(**data)])
+    only(run(processes, "quote"), "R4", f"步驟 quote 有未綁定動作的 approval 紀錄,缺少 {field}")
+
+
+def test_r4_unbound_approval_well_formed_not_reported(env, processes):
+    env.write([*complete_records(), _unbound(**AUTO)])
+    assert run(processes, "quote").complete
+
+
+def test_r4_unbound_approval_of_other_step_ignored(env, processes):
+    env.write([*complete_records(), _unbound(step="invoice", decision="approved")])
+    assert run(processes, "quote").complete
+
+
+def test_r4_unbound_after_bound_items(env, processes):
+    records = change(complete_records(), "A1.approval", lambda r: r["data"].pop("policy_version"))
+    env.write([*records, _unbound(decision="maybe")])
+    assert [m for _, m in run(processes, "quote").missing] == [
+        f"{A1} 的 approval 紀錄缺少 policy_version",
+        "步驟 quote 有未綁定動作的 approval 紀錄,缺少 decision",
+    ]
