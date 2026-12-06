@@ -89,13 +89,23 @@ class BuildModeNoSpoolTests(unittest.TestCase):
             self.assertFalse((Path(proj) / "var" / "demo-tw-mfg" / "spool").exists())
 
     def test_scenario_outline_any_non_runtime_mode_is_build(self):
-        """Scenario Outline: 非 runtime、assurance 的任何 AIOS_MODE 值都視為建置模式."""
-        for label, mode in (("unset", UNSET), ("build", "build"), ("dev", "dev"), ("empty", "")):
+        """Scenario Outline: 非 runtime、assurance 的任何 AIOS_MODE 值都不寫 spool.
+
+        Changed by XAIOS-28 (decision D27): an invalid value ("dev", "") is no longer
+        treated as build but gets the strictest rules, so the write is denied earlier by
+        G3 instead of G4. It still writes no spool.
+        """
+        for label, mode, rule in (
+            ("unset", UNSET, "G4"),
+            ("build", "build", "G4"),
+            ("dev", "dev", "G3"),
+            ("empty", "", "G3"),
+        ):
             with self.subTest(mode=label), make_project() as proj:
                 gcode, _, gerr = run_hook(GUARD, proj, DENY_WRITE_VAR_TENANT, mode=mode)
                 tcode, _, terr = run_hook(TRACE, proj, TRACE_GATEWAY, mode=mode)
                 self.assertEqual(gcode, 2, gerr)
-                self.assertIn("DENIED by control G4", gerr)
+                self.assertTrue(gerr.startswith("DENIED by control %s" % rule), gerr)
                 self.assertEqual(tcode, 0, terr)
                 self.assertEqual(spool_files(proj), [])
                 self.assertFalse((Path(proj) / "var" / "demo-tw-mfg" / "spool").exists())
