@@ -35,22 +35,32 @@ tools:
     access: write
     input: {actor: string, run_id: string, case_id: string, step_id: string, summary: string, alternatives_considered: "array?", data_refs: "array?"}
     output: {record_id: string}
+    errors: [SCHEMA_VIOLATION, NOT_IN_ROSTER, ACTOR_MISMATCH, CHAIN_BROKEN, INTERNAL_ERROR]
     notes: Call before submit_action to record WHY, in two or three sentences, citing ERP document ids.
   append_review:
     access: write
     input: {actor: string, run_id: string, case_id: string, step_id: string, verdict: "pass | fail", findings: array}
     output: {record_id: string}
+    errors: [SCHEMA_VIOLATION, NOT_IN_ROSTER, ROLE_MISMATCH, ACTOR_MISMATCH, CHAIN_BROKEN, INTERNAL_ERROR]
     notes: assurance-verifier only.
   get_case_evidence:
     access: read
     input: {case_id: string, kinds: "array?", step_id: "string?", limit: "integer?"}
     output: {records: array}
+    errors: [SCHEMA_VIOLATION, INTERNAL_ERROR]
   verify_chain:
     access: read
     input: {case_id: string}
     output: {ok: boolean, records: integer, first_break_at: "string?"}
+    errors: [SCHEMA_VIOLATION, INTERNAL_ERROR]
+    notes: A broken chain is a normal result (ok false with first_break_at), not an error.
   check_step_completeness:
     access: read
     input: {case_id: string, step_id: string}
     output: {complete: boolean, missing: array}
+    errors: [SCHEMA_VIOLATION, INTERNAL_ERROR]
     notes: Compares evidence against the evidence requirements in docs/04-control-tower.md section 6.
+
+error_handling:
+  retryable: [TIMEOUT]
+  non_retryable_means: open an exception work item; never work around the evidence service
