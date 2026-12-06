@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import sys
 from pathlib import Path
 
@@ -77,12 +76,10 @@ def test_verify_valid_looking_deep_records_never_raise(evidence_env, depth):
     """Depth sweep around the recursion limit for a line that parses as a dict."""
     _mk(3)
     lines = _lines(evidence_env)
-    rec = json.loads(lines[1])
-    nested: object = 1
-    for _ in range(depth):
-        nested = {"a": nested}
-    rec["data"] = {"x": nested}
-    lines[1] = json.dumps(rec, sort_keys=True, separators=(",", ":")).encode()
+    marker = b'"data":{"i":1}'
+    assert marker in lines[1]
+    deep = b'"data":{"x":' + b'{"a":' * depth + b"1" + b"}" * depth + b"}"
+    lines[1] = lines[1].replace(marker, deep, 1)  # string construction: no recursion in the test
     _p(evidence_env).write_bytes(b"\n".join(lines) + b"\n")
     r = verify("C-1")
     assert not r.ok and r.break_line == 2 and r.reason
