@@ -297,3 +297,51 @@ def test_condition_error_is_not_swallowed():
     cond = {"any": [OK, {"fact": "payload.y", "op": "gt", "value": 1}]}
     with pytest.raises(ConditionError):
         run(cond, {"payload": {"x": 1, "y": "s"}})
+
+
+NON_FINITE = [float("nan"), float("inf"), float("-inf")]
+OP_ROWS = [
+    ("eq", 0), ("eq", "a"), ("ne", "clear"), ("gt", 10), ("gte", 10), ("lt", 1.0), ("lte", 200000),
+    ("in", ["a", 1]),
+]
+
+
+@pytest.mark.parametrize("bad", NON_FINITE, ids=["nan", "inf", "-inf"])
+@pytest.mark.parametrize(("op", "v"), OP_ROWS)
+@pytest.mark.parametrize("on_missing", [True, False])
+def test_non_finite_fact_and_threshold_fail_closed(bad, op, v, on_missing):
+    with pytest.raises(ConditionError):  # as fact value
+        run(one(op, v), {"payload": {"x": bad}}, on_missing)
+    numeric_ops = {"eq": 0, "ne": 0, "gt": 1, "gte": 1, "lt": 1, "lte": 1, "in": [bad]}
+    with pytest.raises(ConditionError):  # as threshold
+        run(one(op, numeric_ops[op] if op == "in" else bad), {"payload": {"x": 1}}, on_missing)
+    # a missing fact still returns on_missing, but a bad threshold is still a config error
+    assert run(one(op, v), {}, on_missing).result is on_missing
+
+
+@pytest.mark.parametrize("bad", NON_FINITE, ids=["nan", "inf", "-inf"])
+def test_non_finite_value_from_and_in_list(bad):
+    rules = {"limit": bad, "lst": [1, bad]}
+    with pytest.raises(ConditionError):
+        run(vf("rules.limit"), {"payload": {"x": 1}}, rules=rules)
+    with pytest.raises(ConditionError):
+        run(vf("rules.limit"), {}, rules=rules)
+    with pytest.raises(ConditionError):
+        run(vf("rules.lst", "in"), {"payload": {"x": 1}}, rules=rules)
+    with pytest.raises(ConditionError):
+        run(one("in", [1, bad]), {"payload": {"x": 1}})
+
+
+def test_numeric_edge_cases_unchanged():
+    big = 10**400
+    assert run(one("gt", 1), {"payload": {"x": big}}).result is True
+    assert run(one("lt", big), {"payload": {"x": 1}}).result is True
+    assert run(one("eq", 0), {"payload": {"x": -0.0}}).result is True
+    assert run(one("gte", 0), {"payload": {"x": -0.0}}).result is True
+    assert run(one("eq", 0), {"payload": {"x": 0}}).result is True
+    assert run(one("eq", True), {"payload": {"x": True}}).result is True
+    assert run(one("eq", False), {"payload": {"x": False}}).result is True
+    with pytest.raises(ConditionError):
+        run(one("eq", 0), {"payload": {"x": False}})
+    with pytest.raises(ConditionError):
+        run(one("gt", 0), {"payload": {"x": True}})

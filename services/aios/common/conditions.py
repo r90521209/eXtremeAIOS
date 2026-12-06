@@ -31,6 +31,7 @@ treat it as "require human approval" or reject, never as "no approval needed".
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -73,8 +74,11 @@ class Evaluation:
 def _type_class(value: Any) -> str | None:
     if isinstance(value, bool):
         return "bool"
-    if isinstance(value, (int, float)):
+    if isinstance(value, int):
         return "number"
+    if isinstance(value, float):
+        # NaN and +-inf make ordering comparisons silently False: not comparable (fail closed).
+        return "number" if math.isfinite(value) else None
     if isinstance(value, str):
         return "str"
     return None
