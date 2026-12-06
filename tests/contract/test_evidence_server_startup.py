@@ -35,10 +35,9 @@ def test_all_three_modes_initialize(harness: Harness, mode: str) -> None:
 
 
 def test_stdout_has_only_protocol_messages(harness: Harness) -> None:
-    payload = "".join(json.dumps(m) + "\n" for m in (INIT, INITIALIZED, LIST)).encode()
-    done = harness.spawn_raw(harness.env, stdin=payload)
-    assert done.returncode == 0, done.stderr.decode("utf-8", "replace")
-    lines = [ln for ln in done.stdout.decode("utf-8").splitlines() if ln.strip()]
+    # Interactive: stdin is closed only after both responses arrived (no EOF race on Windows).
+    code, lines, stderr = harness.spawn_interactive([(INIT, 1), (INITIALIZED, None), (LIST, 2)])
+    assert code == 0, stderr
     assert lines, "server answered nothing"
     messages = [json.loads(ln) for ln in lines]  # every stdout line must be a JSON-RPC message
     assert all(m.get("jsonrpc") == "2.0" for m in messages)
