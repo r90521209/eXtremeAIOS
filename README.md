@@ -65,8 +65,48 @@
 
 `scripts/identity_check.py` 每次啟動都會檢查 `python3` 是不是 3.11 以上的真正直譯器；守衛 hook 無法啟動時會一律拒絕工具呼叫。
 
+**啟動規則（Linux 與 Windows）。** 啟動 Claude Code 與派工程式之前，先啟用虛擬環境，或把它的執行檔目錄（Linux 為 `.venv/bin`，Windows 為 `.venv\Scripts`）放到 PATH 最前面。原因：`.mcp.json` 與 hook 都以 `python3` 啟動，用哪一個直譯器由啟動程序的 PATH 決定；依賴套件裝在虛擬環境裡，PATH 沒指到它，MCP 伺服器就起不來。
+
+依序執行：建立虛擬環境、啟用、安裝依賴、啟動 Claude Code。
+
+Linux：
+
 ```bash
+python3 -m venv .venv
+source .venv/bin/activate
 pip install -r requirements.txt
+claude
+```
+
+Windows（PowerShell）：
+
+```powershell
+python3 -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+claude
+```
+
+Windows（Git Bash）：
+
+```bash
+python3 -m venv .venv
+source .venv/Scripts/activate
+pip install -r requirements.txt
+claude
+```
+
+**確認 `python3` 來自虛擬環境。** 啟用之後、啟動 Claude Code 之前執行，輸出的路徑必須位於虛擬環境目錄內：
+
+```bash
+python3 -c "import sys; print(sys.executable)"
+```
+
+Windows 的虛擬環境不一定有 `python3.exe`；沒有時，`python3` 會無聲解析到系統直譯器，不會有任何錯誤訊息。補救：把 `.venv\Scripts` 裡的 `python.exe` 複製為 `python3.exe`，再執行一次上面的確認指令。
+
+檢查設定（虛擬環境啟用中）：
+
+```bash
 python3 scripts/validate_config.py
 ```
 

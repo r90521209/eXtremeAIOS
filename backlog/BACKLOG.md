@@ -140,6 +140,7 @@ M1 刻意排在前面：先確定「即使代理做錯事，系統也擋得住�
 
 - **讀**：`docs/specs/dispatcher.md`、`docs/08-runtime.md`、`config/runtime/dispatcher.yaml`
 - **做**：迴圈、喚醒評估、啟動與結果解析、鎖、失敗處理、預檢、`tools/status.py`。啟動指令可由設定替換成 T08 的假代理腳本，以便不花模型費用測試派工程式本身。
+- **啟動環境**（XAIOS-43）：派工程式要在虛擬環境啟用（或其執行檔目錄在 PATH 上）之後啟動；啟動器啟動 Claude Code 時，子程序的 PATH 必須以虛擬環境的執行檔目錄（Linux 為 `.venv/bin`，Windows 為 `.venv\Scripts`）開頭，`.mcp.json` 與 hook 的 `python3` 才會解析到裝有依賴的直譯器。
 - **驗收**：規格第 7 節全部項目
 
 ### T10 保證執行器
