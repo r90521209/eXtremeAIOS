@@ -2198,3 +2198,84 @@ Scenario: 9 變更範圍
 
 **相依**
 - XAIOS-43(決定)、XAIOS-41(程序與格式);m2/Windows、Claude Code CLI(兩次 haiku 呼叫)、pip 套件來源。本票擋 XAIOS-34。
+
+## XAIOS-34 [M2] T02-6 M2 acceptance sweep
+
+作為需求方,我要對 Epic XAIOS-21「M2 地基與證據」的成果與 BACKLOG T01、T02 的每一項驗收做一次可追溯的總掃,使我不讀程式就能確認地基可用、知道哪些沒做,再決定是否開始下一個里程碑。
+
+```gherkin
+Scenario: 1 T01-a 單元測試
+  When python3 -m pytest tests/unit --cov=services -q
+  Then 結束碼 0、覆蓋率門檻通過,記錄通過數與覆蓋率
+
+Scenario: 2 T01-b 條件求值
+  Then tests/unit/test_conditions.py、test_conditions_config.py 對下列各項都列出通過的測試名稱:
+       七個運算子;all/any;三種事實來源;缺少事實時由呼叫方指定結果(核准點視為成立、略過條件視為不成立,D28)
+
+Scenario: 3 T01-c 破壞交叉引用時載入失敗並指出位置
+  When pytest tests/unit/test_config_crossrefs.py test_config_rule_coverage.py test_config_startup.py
+  Then 全部通過;config.py 每個 err/warn 呼叫點都有刻意破壞的案例(UNREACHABLE 非空則逐項列理由)
+  And 指出「步驟引用不存在的動作」「核准點模式超出等級」的案例名稱與斷言位置的方式
+
+Scenario: 4 T01-d validate_config.py 輸出與重構前相同
+  Given 重構前基準為 XAIOS-25 的 commit 4c626fbd
+  Then git rev-parse 4c626fbd:scripts/validate_config.py 與 HEAD:tests/unit/legacy/validate_config_legacy.py 的 blob 雜湊相同
+  And test_config_equivalence.py、test_config_crossrefs.py 全部通過
+  And python3 scripts/validate_config.py 結束碼 0、0 errors(Linux 由 CI quality 執行同一批測試)
+
+Scenario: 5 T02 伺服器啟動且工具與契約一致
+  When pytest tests/contract
+  Then 全部通過;MCP 用戶端函式庫啟動 -m aios.servers.evidence,test_tool_set_and_schemas_equal_the_contract 確認恰為契約的五個工具且輸入欄位一致
+  And Windows 證據:本次 m2、CI quality-windows、STATUS.md 的 XAIOS-44 紀錄
+  And Linux 證據:CI quality、STATUS.md 的 XAIOS-41 紀錄
+  And 寫明:m1 實機紀錄只證明連線成功,Linux 的工具清單比對來自 CI(ubuntu)
+
+Scenario: 6 竄改、刪除、調換都被偵測
+  When pytest test_evidence_chain.py test_evidence_chain_independent.py test_tools_evidence_cli.py
+  Then 全部通過,並指出 test_every_byte_of_every_line_first_break、test_delete_line、test_swap_lines、test_verify_modified_line
+
+Scenario: 7 併發附加
+  Then test_two_processes_append_1000_each 通過
+
+Scenario: 8 暫存併入
+  Then test_evidence_spool.py 通過,涵蓋:每筆暫存行恰有一筆紀錄、重複併入不重複、final=False 不改名、final=True 才改名
+
+Scenario: 9 完整性檢查七項規則
+  Then test_evidence_completeness.py 通過,R1 至 R7 各列至少一個「缺少時回報」的測試
+
+Scenario: 10 兩個作業系統的 CI 綠燈
+  Then 本票 PR head 與當時 origin/main 最新 commit 的 quality、quality-windows 都成功,記錄 run 連結
+  And 執行中、取消或沒有紀錄都不算通過
+
+Scenario: 11 STATUS.md 反映最終結果
+  Then A14 列有結果(需調整)與 mcp==1.30.0,補上 Windows 由 CI quality-windows 驗證(附 run)
+  And A16-Linux 列補一句:原「需人工決定」已由 XAIOS-43 決定,原紀錄不刪改
+  And A16-Linux、A16-Windows 維持「需調整」,寫明 tracker、erp、gateway 尚未實作、待實作後複驗
+  And 「固定的 Claude Code 版本」記錄兩台版本與出處(紀錄值 2.1.337;m2 以 claude --version 核對)
+  And 不發出 claude -p 呼叫,不改 pinned_claude_code_version
+  And PR 只改 backlog/STATUS.md,由人審
+
+Scenario: 12 需求方可自行執行的一個指令
+  Then 在 XAIOS-21 留言提供儲存庫根目錄的單行指令(pytest -v),組合:
+       tests/contract/test_evidence_tool_list.py::test_tool_set_and_schemas_equal_the_contract
+       tests/contract/test_evidence_server_acceptance_xaios32.py::test_happy_path_then_tamper_line_two
+       tests/unit/test_tools_evidence_cli.py::test_verify_modified_line
+  And 貼出前已在 m2 原樣執行且結束碼 0,附 PASSED 行與總結行
+  And 每個測試一句白話說明,寫明前置步驟與失敗時會看到 FAILED
+  And 若跨 unit 與 contract 的單次執行因 conftest 衝突失敗,改用前兩個 contract 測試,並寫明 verify 指令的證據由 CI 提供
+  And 只使用臨時目錄
+
+Scenario: 13 延後項目與下一里程碑進入條件
+  Then 在 XAIOS-21 留言列出延後項目,各附去向或「未指定」:鏈尾截斷驗不出來(XAIOS-38);完整性檢查未接真實 tracker 與閘道(T05、T06);
+       派工程式呼叫 spool.ingest(final=True)(T09);tracker、erp、gateway 未實作,A16 待複驗;mcp 固定 1.30.0(A14);
+       A13、A21、A22 未驗證,A7 需調整,版本釘選(T11);A16 原需修改清單未處理者;
+       docs/specs/evidence-service.md 第 1 節只寫 fcntl.flock(實作另支援 Windows,需人更新文件);
+       Windows 設定錯誤訊息路徑為反斜線,與 config.py 說明不符
+  And 進入條件:需求方在 XAIOS-21 明確確認;本票與 Epic 完成;垂直切片為 O2C(XAIOS-14);BACKLOG 下一個任務 T03
+  And 寫明 Jira 里程碑編號(本 Epic 為 M2)與 BACKLOG.md(T00-T08 稱 M1)不同
+
+Scenario: 14 結案與停止
+  Then 情境 1 至 13 全部通過才可結案
+  And 任一項不通過:照實記錄,不改測試、預期或控制,另開缺陷工單,本票不結案
+  And 不建立、不認領、不開始下一里程碑的工單
+```
