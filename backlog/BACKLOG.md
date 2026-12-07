@@ -93,7 +93,7 @@ M1 刻意排在前面：先確定「即使代理做錯事，系統也擋得住�
 
 - **讀**：`docs/specs/mock-erp.md` 第 3 至 6 節、`config/processes/o2c/actions.yaml`
 - **做**：每個 `erp_op` 與 `compensation` 的寫入函式與預覽、冪等、連帶分錄、外部世界事件、模擬時鐘、錯誤注入。
-- **驗收**：規格第 8 節全部項目
+- **驗收**：規格第 8 節全部項目（含客戶端輸入的 `source` 與 `external_input` 證據，D31；證據紀錄結構與契約的 `kinds` 同一個 PR 新增 `external_input`）
 
 ### T05 tracker 服務與本機轉接器
 
@@ -109,6 +109,8 @@ M1 刻意排在前面：先確定「即使代理做錯事，系統也擋得住�
 - **驗收**：
   - [ ] 規格第 8 節中與引擎相關的全部項目（十種拒絕情況、併發冪等、中斷重試、補償與降級）
   - [ ] 核准點三種模式各有測試；模式超出等級時拒絕啟動
+  - [ ] `escalations`（D30）：每一層各有測試（正確角色可核准、較低層角色的核准被拒）；`off` 模式宣告 `escalations` 時拒絕啟動；缺少事實時取較高層；`policy_evaluation` 證據列出成立的升級條件
+  - [ ] 實作 `escalations` 時，`config/schemas/approvals.schema.yaml`、驗證（角色與事實檢查）、`approvals.yaml` 與 `business-rules.yaml` 的門檻同一個 PR 更新，且驗證有對應的「刻意破壞」測試
   - [ ] 核准後修改內容，原核准不適用（有測試）
 
 ### T07 動作閘道：其餘動作

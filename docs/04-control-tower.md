@@ -96,6 +96,26 @@ quote.issue:
   approver_role: sales_manager
 ```
 
+同一個動作可以有不同金額或風險層級的核准者。`escalations` 是依序列出的升級條件，格式與 `when` 相同，各帶一個 `approver_role`：
+
+```yaml
+quote.issue:
+  mode: conditional
+  when:
+    any:
+      - {fact: derived.discount_pct, op: gt, value: 10}
+      - {fact: derived.margin_pct, op: lt, value: 15}
+  approver_role: sales_manager          # 沒有任何升級條件成立時的核准者
+  escalations:
+    - when:
+        any:
+          - {fact: derived.discount_pct, op: gt, value: 20}
+          - {fact: derived.margin_pct, op: lt, value: 10}
+      approver_role: finance_manager    # 依檔案順序，第一個成立的升級條件決定核准者
+```
+
+升級條件只改變「誰」核准，不會降低任何要求：`conditional` 模式下，`when` 或任一升級條件成立都要人工核准；`required` 模式一律要人工核准，核准者依升級條件決定；`off` 模式不允許有 `escalations`（設定不合規則拒絕啟動）。事實缺少時，升級條件視為成立（取較高層級的核准者，見 `decisions.md` D28 與 D30）。
+
 可用的事實來源只有三種：`payload.*`、`derived.*`（必須在動作目錄中宣告）、`case.*`。運算子：`eq ne gt gte lt lte in`。驗證腳本會檢查條件引用的事實是否存在。流程定義中的略過條件使用同一套寫法，另可用 `value_from: rules.<路徑>` 引用租戶業務規則的數值。
 
 條件引用的事實取不到時，結果由呼叫方指定，求值函式沒有預設值：核准點的 `when` 視為成立（缺資料就要求人工核准）；流程的 `skip_when` 視為不成立（缺資料就不略過，步驟照做）。兩邊都落在安全的一邊（`decisions.md` D28）。
@@ -163,6 +183,7 @@ quote.issue:
 | `exception` | tracker | 開例外單時 |
 | `independent_review` | 驗證代理（`append_review`） | 獨立驗證完成時 |
 | `config_change` | 設定變更工具 | 人改了政策、自主等級或名冊 |
+| `external_input` | 模擬 ERP 的客戶輸入函式 | 客戶端的每一次輸入（接受報價、還價、採購單、補件、簽收），含來源類型、輸入者、時間、交易編號（D31） |
 
 ### 一個步驟要有哪些證據才算完整
 
