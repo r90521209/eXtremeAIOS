@@ -288,3 +288,49 @@ def harness(tmp_path: Path) -> Harness:
     )
     return Harness(tmp_path=tmp_path, data_root=data_root, env=env)
 
+
+# --- in-process access to the write tools (XAIOS-40) ----------------------------------------
+class InProc:
+    """The evidence write tools called directly (no hook, no subprocess) on a tmp_path data dir."""
+
+    def __init__(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        from aios.common import context
+        from aios.common.config import load_for_service
+
+        self.data_root = tmp_path / "inproc-data"
+        self.data_root.mkdir()
+        self.monkeypatch = monkeypatch
+        self._context = context
+        monkeypatch.setenv("AIOS_TENANT", TENANT)
+        monkeypatch.setenv("AIOS_DATA_DIR", str(self.data_root))
+        monkeypatch.setenv("AIOS_RUN_ID", RUN_ID)
+        self.set_mode("runtime")
+        self.roster = load_for_service().roster
+
+    def set_mode(self, mode: str) -> None:
+        self.monkeypatch.setenv("AIOS_MODE", mode)
+        self._context._reset_for_tests()
+
+    def tools(self, roster: Any = None) -> tuple[Any, Any]:
+        from aios.servers.evidence import make_write_tools
+
+        return make_write_tools(self.roster if roster is None else roster)
+
+    def chain_path(self, case: str = "C-1") -> Path:
+        return self.data_root / TENANT / "evidence" / f"{case}.jsonl"
+
+    def chain_bytes(self, case: str = "C-1") -> bytes:
+        path = self.chain_path(case)
+        return path.read_bytes() if path.exists() else b""
+
+    def records(self, case: str = "C-1") -> list[dict[str, Any]]:
+        return [json.loads(x) for x in self.chain_bytes(case).split(b"\n") if x]
+
+
+@pytest.fixture
+def inproc(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    state = InProc(tmp_path, monkeypatch)
+    yield state
+    state._context._reset_for_tests()
+
+
