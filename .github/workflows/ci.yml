@@ -7,6 +7,10 @@
 # Cost note (v3, several machines): on a GitHub Free plan the Actions minutes belong to the
 # repository owner and are shared by every machine; Windows minutes count double.
 # See config/limits.yaml `ci_budget`.
+# Scope (D32): job `changes` lists the files of the PR / push and runs scripts/ci_scope.py. When
+# every file is a safe docs / metrics file, `quality` and `quality-windows` are skipped (a skipped
+# job counts as passing for scripts/merge_pr.py). Windows runs only on pull requests: the merged
+# commit has the same tree as the PR head that Windows already tested. Any doubt means heavy.
 name: CI
 
 on:
@@ -20,7 +24,45 @@ concurrency:                       # a newer push to the same PR cancels the old
   cancel-in-progress: true
 
 jobs:
+  changes:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      heavy: ${{ steps.scope.outputs.heavy }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Decide whether the full checks are needed
+        id: scope
+        # Event values go through env, never straight into the script text. Any failure (API error,
+        # truncated list of 300+ files on push) falls back to heavy=true.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BEFORE_SHA: ${{ github.event.before }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          heavy=true
+          if [ "$EVENT_NAME" = "pull_request" ]; then
+            files=$(gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/files" --jq '.[] | .filename, (.previous_filename // empty)') || files=""
+          else
+            files=$(gh api "repos/$REPO/compare/$BEFORE_SHA...$HEAD_SHA" --jq '.files | if length >= 300 then empty else .[] | .filename, (.previous_filename // empty) end') || files=""
+          fi
+          if [ -n "$files" ]; then
+            heavy=$(printf '%s\n' "$files" | python3 scripts/ci_scope.py | sed 's/^heavy=//') || heavy=true
+          fi
+          case "$heavy" in true|false) ;; *) heavy=true ;; esac
+          echo "changed files:"; printf '%s\n' "$files"
+          echo "heavy=$heavy"
+          echo "heavy=$heavy" >> "$GITHUB_OUTPUT"
+
   quality:                         # <- this job's name is the required status check for main (no matrix: it would rename the check)
+    needs: changes
+    if: needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -66,6 +108,8 @@ jobs:
           fi
 
   quality-windows:                 # separate job, not a matrix, so `quality` keeps its check name
+    needs: changes
+    if: needs.changes.outputs.heavy == 'true' && github.event_name == 'pull_request'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4

@@ -227,6 +227,15 @@
 - **來源**：需求方 2026-12-04 對 F-4 的回覆（`o2c-answers-v02`）。
 - **重新考慮的時機**：接上真實客戶通道，或需要客戶端輸入的簽章與驗證時。
 
+## D32 CI 只對可能影響檢查的變更跑完整測試；合併後的 main 只跑 Linux
+
+- **決定**：(1) `.github/workflows/ci.yml` 新增 `changes` 工作，列出 PR 或 push 變更的檔案，交給 `scripts/ci_scope.py` 判斷。只要變更的檔案全部落在安全清單（`metrics/events/*.jsonl`、`docs/`、`backlog/`、`README.md`），`quality` 與 `quality-windows` 就略過（工作狀態為 skipped，`scripts/merge_pr.py` 視為通過）。清單以外、清單為空、API 失敗、路徑可疑，一律視為「要跑」。(2) `quality-windows` 只在 pull request 時執行；合併到 main 之後的 push 只跑 `quality`（Linux）。
+- **原因**：GitHub Free 的私有儲存庫每月 2000 分鐘，Windows 以兩倍計。2026-12-05 起成功的 CI 已累計約 2645 計費分鐘，2026-12-07 17:16 還因帳務問題整批沒有啟動（XAIOS-45）。2026-12-06 至 07 的 119 次成功執行中，只改 metrics 事件的有 43 次、只改文件的有 17 次，約一半不可能影響任何檢查；另有約三成是合併後的 push，而 PR 合併前已更新到最新 main，合併後的內容與 Windows 已測過的 PR 相同。
+- **代價**：安全清單是白名單，維護責任在人：之後若有測試、腳本或 hook 開始讀取清單內的路徑，要在同一個變更把該路徑移出清單（`tests/unit/test_ci_scope.py` 會擋住清單被放寬的情況，但擋不住「測試開始讀文件」）。合併後的 Windows 回歸只能在下一個 PR 的 Windows 執行時才發現。`ci_scope.py` 與 workflow 本身可被同一個變更改動，這點與棘輪檢查相同，最後防線是 G2 的人審 diff。
+- **放棄**：(1) `paths-ignore`：整個工作流程不會啟動，CI 狀態不會出現，`merge_pr.py` 會因「沒有 CI 證據」拒絕合併。(2) 第三方的路徑過濾 action：多一個供應鏈依賴。(3) 只靠 `pytest --durations` 與平行化加速：不確定省多少，列為之後的診斷。(4) 付費提高額度：最快，但費用以 2026-12-07 的用量約每月 100 美元以上，且不解決浪費。
+- **來源**：需求方 2026-12-08 決定做三項（略過只改文件與 metrics 的測試、合併後只跑 Linux、Windows 只在 PR 且有程式碼變更時跑）。
+- **重新考慮的時機**：升級方案或改用公開儲存庫；安全清單內的路徑被測試讀取；合併後的 Windows 回歸造成問題。
+
 ---
 
 ## 待需求方決定的事項
