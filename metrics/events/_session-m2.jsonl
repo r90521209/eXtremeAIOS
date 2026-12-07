@@ -18,3 +18,4 @@
 {"ts":"2026-12-06T05:58:15Z","event":"session_start","ticket":null,"agent":"m2/orch-20261206-ukxm","machine":"m2","session":"orch-20261206-ukxm","data":{"role":"lead+worker"}}
 {"ts":"2026-12-07T05:40:06Z","event":"lead_lost","ticket":null,"agent":"m2/orch-20261206-ukxm","machine":"m2","session":"orch-20261206-ukxm","data":{"holder":"m1/orch-20261206-311s"}}
 {"ts":"2026-12-07T05:50:54Z","event":"session_start","ticket":null,"agent":"m2/orch-20261207-cwn2","machine":"m2","session":"orch-20261207-cwn2","data":{"role":"worker"}}
+{"ts":"2026-12-07T07:38:35Z","event":"claim_acquired","ticket":null,"agent":"m2/orch-20261207-cwn2","machine":"m2","session":"orch-20261207-cwn2","data":{"role":"lead","lease":"lead"}}
