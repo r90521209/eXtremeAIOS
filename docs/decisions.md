@@ -236,6 +236,15 @@
 - **來源**：需求方 2026-12-08 決定做三項（略過只改文件與 metrics 的測試、合併後只跑 Linux、Windows 只在 PR 且有程式碼變更時跑）。
 - **重新考慮的時機**：升級方案或改用公開儲存庫；安全清單內的路徑被測試讀取；合併後的 Windows 回歸造成問題。
 
+## D33 G1 的 hold 縮短為 10 分鐘；G2 改為 auto（hold 10 分鐘），包含改到控制層的 PR
+
+- **決定**：(1) `config/gates.yaml` 的 G1 `hold_minutes` 由 20 改為 10。(2) G2 由 `manual` 改為 `auto`，`hold_minutes: 10`，做法與 G1 相同：報告貼出後等 10 分鐘，這段時間內核准者留言 `GATE HOLD` 就改回人工，`GATE REJECTED` 照常駁回；沒有人出聲，lead 逐項驗證條件後放行並以 `scripts/merge_pr.py` 合併（該腳本本來就接受 `auto-ok`，拒絕 `auto-hold-window`，不需改程式）。(3) **不設例外**：改到 `docs/`、`config/`、`contracts/`、`assurance/`、`.claude/`、`scripts/`、`.github/` 等路徑的 PR 也走同一條自動路徑，根目錄 `CLAUDE.md` 原本寫的「一律人審、不自合」改為本決定的描述。仍然成立：agent 不得編輯 `config/gates.yaml`、`topology.yaml`、`agents.yaml`；不得繞過 `merge_pr.py` 合併；housekeeping 白名單照舊。
+- **原因**：需求方要求提高吞吐量，G2 的等待人審是目前主要的瓶頸（2026-12-07 的冒煙票與 M2 驗收都在等 G2 留言）。需求方明確選擇「全部自動、接受控制層也無人審」。
+- **代價**：(a) 原本最後一道人工防線是 G2 的人審 diff，現在是 10 分鐘的反對窗口加事後稽核；沒人在窗口內看，agent 寫的控制層變更（hook、`config/` 的政策與核准設定、CI、`scripts/merge_pr.py`、`check_protected_paths.py` 本身、`docs/decisions.md` 的棘輪例外行）就會合併。`scripts/check_protected_paths.py` 的說明已寫明它擋不了這種情況，最後防線是人審。(b) 自動模式下的 reviewer 是同一台機器的 subagent，等於做的人自己審。(c) 這些變更可能放寬 `HANDOFF.md` 第 4 節九項原則所保護的控制；建置階段的 agent 改的是程式與設定，不是執行階段的 agent，但效果可能一樣。(d) 10 分鐘窗口比 `docs/06-operations.md` 建議的階段 2 條件（G2 連續 20 次放行無駁回）寬鬆得多，也比規劃端先前建議的 60 分鐘以上短。
+- **放棄**：(1) 自動，但改到控制層的 PR 仍人審：需改 `merge_pr.py` 與測試，是較安全的做法，需求方未選。(2) G2 維持人審，只縮短 G1：最保守。(3) 等階段 2 條件成立再改。
+- **來源**：需求方 2026-12-08（提出「G1 hold 10 分鐘、G2 同 G1」，並在被告知與 CLAUDE.md 規則的衝突後選擇全部自動）。
+- **重新考慮的時機**：任何一次 agent 改的控制層變更在沒有人看的情況下合併並造成問題；`scripts/audit.py` 或 G2 稽核發現放行條件被繞過；成為正式交付給客戶的開發流程前；或需求方想改回「控制層人審」（屬放棄的第 (1) 項，需改 `merge_pr.py`）。
+
 ---
 
 ## 待需求方決定的事項

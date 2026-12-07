@@ -68,6 +68,8 @@
 任何階段出現嚴重誤放 → 立即退回 manual，檢討 auto 條件是否要加嚴（改 gates.yaml 的 criteria）
 ```
 
+eXtremeAIOS 於 2026-12-08 依 D33 直接把 G2 改為 auto（hold 10 分鐘），沒有等階段 2 的條件（G2 連續 20 次放行無駁回）；G1 的 hold 同日由 20 分鐘縮短為 10 分鐘。
+
 切換方式：改 `config/gates.yaml` 的 `mode` 欄位，commit。只有人類能改這個檔（agent 規則禁止）。auto gate 的條件必須可由機器驗證（docs/02 §4.1）；
 想要「最後反對窗口」就設 `hold_minutes`。
 
