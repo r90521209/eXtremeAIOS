@@ -2279,3 +2279,23 @@ Scenario: 14 結案與停止
   And 任一項不通過:照實記錄,不改測試、預期或控制,另開缺陷工單,本票不結案
   And 不建立、不認領、不開始下一里程碑的工單
 ```
+
+## XAIOS-46 [cloud m1 smoke] add a one-line file under experiments/
+
+本票為冒煙驗證工單(smoke verification),不屬於任何產品任務 T##。
+
+As a project maintainer, I want the cloud m1 session to walk through the worker flow with a minimal change, so that the cloud environment is confirmed usable.
+
+```gherkin
+Scenario: 驗收條件 (1)
+  Given a branch from latest origin/main, When git diff origin/main...HEAD --name-only runs, Then only experiments/cloud-m1-smoke.md is listed, as added.
+
+Scenario: 驗收條件 (2)
+  Then The file has exactly one line "cloud m1 smoke: <YYYY-MM-DD>".
+
+Scenario: 驗收條件 (3)
+  Then python3 scripts/validate_config.py reports 0 errors.
+
+Scenario: 驗收條件 (4)
+  Then PR commits carry Agent-Id: m1/<session> and CI is green.
+```
