@@ -1,0 +1,337 @@
+"""Step evidence completeness (docs/04-control-tower.md section 6, rules R1..R7; XAIOS-31).
+
+``check_step(case_id, step_id, *, tracker, gateway, processes) -> CompletenessResult`` compares
+three sources: the evidence chain, the tracker's step work item and the gateway's action
+requests. It is read-only: it writes no file and never calls ``spool.ingest`` (principle 3). It
+has no tenant or data directory parameter; the tenant comes from the run context
+(principle 7). Which rules apply and which case facts a skipped step must cite come from the
+process configuration passed in as ``processes`` (``Config.processes``; principle 9). Kind and
+``data`` field names below are platform evidence structure and live in this one place; the
+writers (gateway, tracker, agents; T05, T06) must use exactly these fields.
+
+Rules (``rule`` is one of ``CHAIN``, ``R1``..``R7``):
+
+- CHAIN: the chain is broken (``chain.verify``); nothing else is evaluated.
+- R1: ``work_item_change`` with ``data.operation == "claim_item"`` (not needed for a skipped
+  step) and one with ``data.to_status == "done"`` or ``to_status == "cancelled"`` with
+  ``data.outcome == "skipped"``.
+- R2: a ``decision`` whose ``actor.type`` is ``agent``.
+- R3: every action of the step has simulation, policy_evaluation, approval, execution and
+  verification records (matched by ``record.action_id``). Actions in status rejected, denied
+  or expired are not counted for R3/R4 (decision C3).
+- R4: every ``approval`` record: ``data.decision == "approved"`` needs ``decided_by``,
+  ``decider_role`` and a time-zone aware ISO 8601 ``decided_at``; ``"auto_by_policy"`` needs
+  ``gate_mode`` in ``off|conditional|required`` and ``policy_version``; any other value is a
+  missing ``decision``. Approvals of the step with no ``action_id`` get the same field checks
+  (message "步驟 <step> 有未綁定動作的 approval 紀錄,缺少 <field>"); a well-formed unbound
+  approval is not reported. They are listed after the action-bound R4 items, in chain order.
+- R5: each gateway-written and tracker-written record of the step has a ``tool_call`` with the
+  same ``run_id`` whose ``data.tool_name`` starts with ``mcp__gateway__`` / ``mcp__tracker__``.
+- R6: only if the step config says ``verification: independent``: the latest
+  ``independent_review`` of the step has ``data.verdict == "pass"`` (decision C2).
+- R7: a skipped step (tracker cancelled / outcome skipped, or a skip record in the chain) has a
+  ``decision`` whose ``data.data_refs`` contains a fact path of the step's ``skip_when``
+  (decision C1).
+
+``UnknownStep`` (ValueError) is raised if the tracker does not know the case or the step is not
+in the case's process; the evidence server maps it to an error code (T02-4, not here).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Protocol
+
+from aios.evidence import chain
+
+__all__ = [
+    "ActionRequest",
+    "ActionSource",
+    "CompletenessResult",
+    "StepItem",
+    "StepSource",
+    "UnknownStep",
+    "check_step",
+]
+
+# Platform evidence structure (shared with the writers of these records).
+KIND_WORK_ITEM_CHANGE = "work_item_change"
+KIND_DECISION = "decision"
+KIND_TOOL_CALL = "tool_call"
+KIND_REVIEW = "independent_review"
+KIND_APPROVAL = "approval"
+ACTION_KINDS = ("simulation", "policy_evaluation", "approval", "execution", "verification")
+GATEWAY_KINDS = frozenset((*ACTION_KINDS, "compensation"))
+TRACKER_KINDS = frozenset((KIND_WORK_ITEM_CHANGE, "exception"))
+GATEWAY_TOOL_PREFIX = "mcp__gateway__"
+TRACKER_TOOL_PREFIX = "mcp__tracker__"
+F_OPERATION, OP_CLAIM = "operation", "claim_item"
+F_TO_STATUS, STATUS_DONE, STATUS_CANCELLED = "to_status", "done", "cancelled"
+F_OUTCOME, OUTCOME_SKIPPED = "outcome", "skipped"
+F_DECISION, DECISION_HUMAN, DECISION_AUTO = "decision", "approved", "auto_by_policy"
+F_DECIDED_BY, F_DECIDER_ROLE, F_DECIDED_AT = "decided_by", "decider_role", "decided_at"
+F_GATE_MODE, F_POLICY_VERSION = "gate_mode", "policy_version"
+GATE_MODES = frozenset(("off", "conditional", "required"))
+F_VERDICT, VERDICT_PASS = "verdict", "pass"
+F_DATA_REFS, F_TOOL_NAME = "data_refs", "tool_name"
+VERIFICATION_INDEPENDENT = "independent"
+EXCLUDED_ACTION_STATUSES = frozenset(("rejected", "denied", "expired"))
+SKIPPED_TRACKER_STATUS = frozenset((STATUS_CANCELLED, OUTCOME_SKIPPED))
+
+RULES = ("CHAIN", "R1", "R2", "R3", "R4", "R5", "R6", "R7")
+
+
+class UnknownStep(ValueError):
+    """The case or the step is not known (the evidence server maps this in T02-4)."""
+
+
+@dataclass(frozen=True, slots=True)
+class StepItem:
+    """The tracker's work item of one step."""
+
+    item_id: str
+    status: str
+    outcome: str | None = None
+    action_ids: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class ActionRequest:
+    """One gateway action request."""
+
+    action_id: str
+    action: str  # action name from the process config, e.g. "quote.issue"
+    status: str
+    step_item_id: str | None = None
+
+
+class StepSource(Protocol):
+    """What the check needs from the tracker."""
+
+    def process_id(self, case_id: str) -> str | None:
+        """Process of the case, or None if the case is unknown."""
+
+    def step_item(self, case_id: str, step_id: str) -> StepItem | None:
+        """The step's work item, or None if it has not been created yet."""
+
+
+class ActionSource(Protocol):
+    """What the check needs from the gateway."""
+
+    def requests_for_step_item(self, step_item_id: str) -> Sequence[ActionRequest]:
+        """Requests whose ``step_item_id`` is the given work item."""
+
+    def get_request(self, action_id: str) -> ActionRequest | None:
+        """One request, or None if the gateway does not know it."""
+
+
+@dataclass(frozen=True, slots=True)
+class CompletenessResult:
+    complete: bool
+    missing: tuple[tuple[str, str], ...] = ()  # (rule, message)
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "complete": self.complete,
+            "missing": [{"rule": r, "message": m} for r, m in self.missing],
+        }
+
+
+def _data(record: dict[str, Any]) -> dict[str, Any]:
+    value = record.get("data")
+    return value if isinstance(value, dict) else {}
+
+
+def _present(value: Any) -> bool:
+    return isinstance(value, str) and value.strip() != ""
+
+
+def _aware_iso(value: Any) -> bool:
+    if not isinstance(value, str):
+        return False
+    try:
+        parsed = datetime.fromisoformat(value)
+    except ValueError:
+        return False
+    return parsed.tzinfo is not None and parsed.utcoffset() is not None
+
+
+def _is_done_or_skipped(data: dict[str, Any]) -> bool:
+    if data.get(F_TO_STATUS) == STATUS_DONE:
+        return True
+    return data.get(F_TO_STATUS) == STATUS_CANCELLED and data.get(F_OUTCOME) == OUTCOME_SKIPPED
+
+
+def _skip_fact_paths(step_cfg: Mapping[str, Any]) -> set[str]:
+    skip = step_cfg.get("skip_when")
+    if not isinstance(skip, Mapping):
+        return set()
+    paths: set[str] = set()
+    for clauses in skip.values():
+        for clause in clauses or ():
+            if isinstance(clause, Mapping) and isinstance(clause.get("fact"), str):
+                paths.add(clause["fact"])
+    return paths
+
+
+def _action_set(
+    case_id: str,
+    step_id: str,
+    item: StepItem | None,
+    records: list[dict[str, Any]],
+    gateway: ActionSource,
+) -> list[tuple[str, ActionRequest | None]]:
+    """Union of tracker action ids, gateway requests of the item and chain action ids."""
+    ordered: list[str] = list(dict.fromkeys(item.action_ids)) if item else []
+    known: dict[str, ActionRequest] = {}
+    extra: set[str] = set()
+    if item is not None:
+        for req in gateway.requests_for_step_item(item.item_id):
+            known[req.action_id] = req
+            extra.add(req.action_id)
+    for rec in records:
+        aid = rec.get("action_id")
+        if rec.get("step_id") == step_id and isinstance(aid, str) and rec["kind"] in GATEWAY_KINDS:
+            extra.add(aid)
+    ordered += sorted(extra - set(ordered))
+    result: list[tuple[str, ActionRequest | None]] = []
+    for aid in ordered:
+        result.append((aid, known.get(aid) or gateway.get_request(aid)))
+    return result
+
+
+def _label(aid: str, req: ActionRequest | None) -> str:
+    return f"動作 {aid} ({req.action if req else 'unknown'})"
+
+
+def _approval_gaps(data: dict[str, Any]) -> list[str]:
+    decision = data.get(F_DECISION)
+    if decision == DECISION_HUMAN:
+        missing = [f for f in (F_DECIDED_BY, F_DECIDER_ROLE) if not _present(data.get(f))]
+        if not _aware_iso(data.get(F_DECIDED_AT)):
+            missing.append(F_DECIDED_AT)
+    elif decision == DECISION_AUTO:
+        missing = []
+        if data.get(F_GATE_MODE) not in GATE_MODES:
+            missing.append(F_GATE_MODE)
+        if not _present(data.get(F_POLICY_VERSION)):
+            missing.append(F_POLICY_VERSION)
+    else:
+        missing = [F_DECISION]
+    return missing
+
+
+def _tool_calls_by_run(records: Iterable[dict[str, Any]], prefix: str) -> set[Any]:
+    runs: set[Any] = set()
+    for rec in records:
+        name = _data(rec).get(F_TOOL_NAME)
+        if rec["kind"] == KIND_TOOL_CALL and isinstance(name, str) and name.startswith(prefix):
+            runs.add(rec.get("run_id"))
+    return runs
+
+
+def check_step(
+    case_id: str,
+    step_id: str,
+    *,
+    tracker: StepSource,
+    gateway: ActionSource,
+    processes: Mapping[str, Mapping[str, Any]],
+) -> CompletenessResult:
+    """Check the evidence of one step against rules R1..R7; a broken chain is never complete."""
+    pid = tracker.process_id(case_id)
+    steps = (processes.get(pid) or {}).get("steps") if pid is not None else None
+    if pid is None or not isinstance(steps, Mapping) or step_id not in steps:
+        raise UnknownStep(f"unknown step: case_id={case_id!r} step_id={step_id!r} process_id={pid!r}")
+    step_cfg: Mapping[str, Any] = steps[step_id]
+
+    verdict = chain.verify(case_id)
+    if not verdict.ok:
+        message = f"證據鏈在第 {verdict.break_line} 行斷裂({verdict.reason}),無法判定完整性"
+        return CompletenessResult(False, (("CHAIN", message),))
+
+    all_records = chain.read(case_id)
+    records = [r for r in all_records if r.get("step_id") == step_id]
+    item = tracker.step_item(case_id, step_id)
+    out: dict[str, list[str]] = {rule: [] for rule in RULES}
+
+    changes = [_data(r) for r in records if r["kind"] == KIND_WORK_ITEM_CHANGE]
+    chain_skipped = any(
+        d.get(F_TO_STATUS) == STATUS_CANCELLED and d.get(F_OUTCOME) == OUTCOME_SKIPPED for d in changes
+    )
+    tracker_skipped = item is not None and (
+        item.status in SKIPPED_TRACKER_STATUS or item.outcome == OUTCOME_SKIPPED
+    )
+    skipped = chain_skipped or tracker_skipped
+
+    # R1
+    if not skipped and not any(d.get(F_OPERATION) == OP_CLAIM for d in changes):
+        out["R1"].append(f"步驟 {step_id} 缺少認領的 work_item_change 紀錄")
+    if not any(_is_done_or_skipped(d) for d in changes):
+        out["R1"].append(f"步驟 {step_id} 缺少完成或略過的 work_item_change 紀錄")
+
+    # R2
+    decisions = [r for r in records if r["kind"] == KIND_DECISION]
+    if not any((r.get("actor") or {}).get("type") == "agent" for r in decisions):
+        out["R2"].append(f"步驟 {step_id} 缺少代理的 decision 紀錄")
+
+    # R3 and R4
+    for aid, req in _action_set(case_id, step_id, item, all_records, gateway):
+        if req is not None and req.status in EXCLUDED_ACTION_STATUSES:
+            continue
+        label = _label(aid, req)
+        if req is None:
+            out["R3"].append(f"{label} 在閘道找不到動作請求")
+        mine = [r for r in all_records if r.get("action_id") == aid]
+        have = {r["kind"] for r in mine}
+        for kind in ACTION_KINDS:
+            if kind not in have:
+                out["R3"].append(f"{label} 缺少 {kind} 紀錄")
+        for rec in mine:
+            if rec["kind"] == KIND_APPROVAL:
+                out["R4"].extend(
+                    f"{label} 的 approval 紀錄缺少 {field}" for field in _approval_gaps(_data(rec))
+                )
+    # R4 for approvals of this step bound to no action (lead interpretation of "every approval
+    # is checked": same field rules; a well-formed unbound approval is not reported).
+    for rec in records:
+        if rec["kind"] == KIND_APPROVAL and not rec.get("action_id"):
+            out["R4"].extend(
+                f"步驟 {step_id} 有未綁定動作的 approval 紀錄,缺少 {field}"
+                for field in _approval_gaps(_data(rec))
+            )
+
+    # R5
+    gateway_runs = _tool_calls_by_run(all_records, GATEWAY_TOOL_PREFIX)
+    tracker_runs = _tool_calls_by_run(all_records, TRACKER_TOOL_PREFIX)
+    for rec in records:
+        if rec["kind"] in GATEWAY_KINDS:
+            runs = gateway_runs
+        elif rec["kind"] in TRACKER_KINDS:
+            runs = tracker_runs
+        else:
+            continue
+        if rec.get("run_id") not in runs:
+            out["R5"].append(f"紀錄 {rec['record_id']} ({rec['kind']}) 對不到同一 run_id ({rec.get('run_id')}) 的 tool_call")
+
+    # R6
+    if step_cfg.get("verification") == VERIFICATION_INDEPENDENT:
+        reviews = [r for r in records if r["kind"] == KIND_REVIEW]
+        if not reviews or _data(reviews[-1]).get(F_VERDICT) != VERDICT_PASS:
+            out["R6"].append(f"步驟 {step_id} 缺少結論為 pass 的 independent_review 紀錄")
+
+    # R7
+    if skipped:
+        paths = _skip_fact_paths(step_cfg)
+        cited = any(
+            isinstance(ref, str) and ref in paths
+            for r in decisions
+            for ref in (_data(r).get(F_DATA_REFS) if isinstance(_data(r).get(F_DATA_REFS), list) else [])
+        )
+        if not cited:
+            out["R7"].append(f"略過的步驟 {step_id} 缺少引用案件事實的 decision 紀錄")
+
+    missing = tuple((rule, msg) for rule in RULES for msg in out[rule])
+    return CompletenessResult(not missing, missing)

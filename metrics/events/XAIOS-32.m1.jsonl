@@ -1,0 +1,13 @@
+{"ts":"2026-12-06T14:17:48Z","event":"claim_acquired","ticket":"XAIOS-32","agent":"m1/orch-20261206-311s","machine":"m1","session":"orch-20261206-311s","data":{}}
+{"ts":"2026-12-06T14:17:48Z","event":"stage_transition","ticket":"XAIOS-32","agent":"m1/orch-20261206-311s","machine":"m1","session":"orch-20261206-311s","data":{"from":"Ready","to":"InProgress"}}
+{"ts":"2026-12-06T14:43:21Z","event":"stage_transition","ticket":"XAIOS-32","agent":"m1/orch-20261206-311s","machine":"m1","session":"orch-20261206-311s","data":{"from":"InProgress","to":"Testing"}}
+{"ts":"2026-12-06T15:10:22Z","event":"tests_passed","ticket":"XAIOS-32","agent":"m1/orch-20261206-311s","machine":"m1","session":"orch-20261206-311s","data":{}}
+{"ts":"2026-12-06T15:10:43Z","event":"stage_transition","ticket":"XAIOS-32","agent":"m1/orch-20261206-311s","machine":"m1","session":"orch-20261206-311s","data":{"from":"Testing","to":"InReview"}}
+{"ts":"2026-12-06T15:24:58Z","event":"reopen","ticket":"XAIOS-32","agent":"m1/orch-20261206-311s","machine":"m1","session":"orch-20261206-311s","data":{"from":"InReview","to":"InProgress","reason":"windows_ci_failure_test_race"}}
+{"ts":"2026-12-06T15:28:20Z","event":"stage_transition","ticket":"XAIOS-32","agent":"m1/orch-20261206-311s","machine":"m1","session":"orch-20261206-311s","data":{"from":"InProgress","to":"Testing"}}
+{"ts":"2026-12-06T15:32:33Z","event":"stage_transition","ticket":"XAIOS-32","agent":"m1/orch-20261206-311s","machine":"m1","session":"orch-20261206-311s","data":{"from":"Testing","to":"InReview"}}
+{"ts":"2026-12-06T15:33:15Z","event":"reopen","ticket":"XAIOS-32","agent":"m1/orch-20261206-311s","machine":"m1","session":"orch-20261206-311s","data":{"from":"InReview","to":"InProgress","reason":"reviewer_found_second_racy_stdin_test"}}
+{"ts":"2026-12-06T15:36:37Z","event":"stage_transition","ticket":"XAIOS-32","agent":"m1/orch-20261206-311s","machine":"m1","session":"orch-20261206-311s","data":{"from":"InProgress","to":"Testing"}}
+{"ts":"2026-12-06T15:40:43Z","event":"stage_transition","ticket":"XAIOS-32","agent":"m1/orch-20261206-311s","machine":"m1","session":"orch-20261206-311s","data":{"from":"Testing","to":"InReview"}}
+{"ts":"2026-12-06T15:52:01Z","event":"ready_for_gate","ticket":"XAIOS-32","agent":"m1/orch-20261206-311s","machine":"m1","session":"orch-20261206-311s","data":{"gate":"G2"}}
+{"ts":"2026-12-06T15:52:04Z","event":"claim_released","ticket":"XAIOS-32","agent":"m1/orch-20261206-311s","machine":"m1","session":"orch-20261206-311s","data":{}}

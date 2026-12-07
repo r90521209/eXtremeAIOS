@@ -20,5 +20,7 @@ extend-exclude = [
     "experiments",
     "tests/test_*.py",
     "tests/sdlc_integration",
+    # Frozen copy of scripts/validate_config.py at the XAIOS-25 baseline (byte-identical proof).
+    "tests/unit/legacy/validate_config_legacy.py",
 ]
 # Rules: ruff's default rule set (no [tool.ruff.lint] select).
