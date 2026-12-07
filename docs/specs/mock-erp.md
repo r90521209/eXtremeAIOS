@@ -26,7 +26,7 @@ SQLite `var/<tenant>/erp.sqlite`。
 | `gl_entries` | 分錄編號、期間、科目、借、貸、參考單據 |
 | `revenue_reports` | id、期間、總額、狀態 |
 | `outbox` | id、客戶、收件人、範本、內容、相關單據、狀態 |
-| `events` | 遞增序號、類型、案件、相關單據、內容、發生時間、是否已處理 |
+| `events` | 遞增序號、類型、案件、相關單據、內容、發生時間、是否已處理、`source`（來源類型、輸入者、輸入時間、交易編號、證據參照；見第 4 節） |
 | `idempotency` | 冪等鍵、操作、結果 |
 | `clock` | 目前的模擬時間 |
 
@@ -187,6 +187,14 @@ P2P 的外部世界：
 
 情境可覆寫：報價的家數、價格、交期與備註；到貨數量；檢驗結果；發票的單價、數量、帳號、備註、是否重複寄送；銀行結果；供應商不回應。
 
+### 客戶端輸入的來源紀錄（D31）
+
+只有**初始詢價**由代理解析自然語言。之後客戶端的每一次輸入（接受報價、還價、採購單、補件、簽收）都經過同一個結構化輸入函式 `record_customer_input(type, fields, source)`，不論由示範操作者、保證執行器或排定的模擬事件呼叫。該函式在同一個交易中：寫入 `events` 表一列（`source` 必填）、並寫一筆 `external_input` 證據。
+
+`source` 欄位：`type`（`initial_inquiry`、`demo_operator`、`assurance_runner`、`simulation`；預留 `email`、`portal`、`api`、`edi`，新增類型不改下游）、`entered_by`、`entered_at`（模擬時間與實際時間各一）、`transaction_id`（同一輸入重送時冪等）、`evidence_ref`（附件或原文的雜湊）。缺少任一必填欄位則拒絕。客戶提供的文字與附件一律視為不可信輸入（第 3 節回傳時包裝）。
+
+上表的客戶端事件（`customer.accepted_quote` 等）在示範模式由操作者以 `demo customer-input` 觸發，在保證情境由執行器呼叫同一個函式；自動排定只用於非客戶端事件（`production.completed`、`delivery.confirmed`、`bank.receipt` 等），或在 `source.type = simulation` 下明確標示。
+
 事件在模擬時間到達排定時間時才寫入 `events` 表。情境可以覆寫行為（例如短付、客戶拒絕報價、重複事件）。
 
 ## 5. 模擬時鐘
@@ -206,6 +214,7 @@ P2P 的外部世界：
 python -m aios.tools.demo reset                 # 清空並載入種子資料
 python -m aios.tools.demo new-case --customer C-1001 --text "…"
 python -m aios.tools.demo advance --hours 2     # 推進模擬時鐘
+python -m aios.tools.demo customer-input accept-quote --case <案件編號> --operator <姓名>   # 客戶端輸入，欄位依類型
 python -m aios.tools.demo show <案件編號>        # 案件的所有 ERP 單據
 ```
 
@@ -218,3 +227,4 @@ python -m aios.tools.demo show <案件編號>        # 案件的所有 ERP 單�
 - R2R：不存在任何能修改 `account_mapping`、持股資料或把期間由 locked 改回的函式；期間鎖定後，所有寫入該期間的操作被拒；整批過帳在中途失敗時無任何分錄殘留。
 - R2R：期間資料產生器的輸出自洽（試算表平、子帳等於統制科目、關係人相符），且附有預期答案。
 - 唯讀連線無法寫入。
+- 每個客戶端事件都有完整的 `source` 與一筆對應的 `external_input` 證據；缺少必填欄位被拒；同一 `transaction_id` 重送不產生第二筆事件。

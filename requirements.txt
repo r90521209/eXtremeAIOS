@@ -9,6 +9,6 @@ ruff==0.17.6
 
 # Needed from backlog task T01 onward. Pin exact versions when first installed and
 # confirm current usage against the official MCP Python SDK documentation.
-# mcp
+mcp==1.30.0
 # requests
 # python-ulid

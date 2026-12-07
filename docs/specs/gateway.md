@@ -66,12 +66,19 @@ if gate.mode not in level_rules[level].allowed_gate_modes:
 else:
     effective_mode = gate.mode
 
+facts     = {payload, derived, case}
+escalated = [e for e in gate.escalations if evaluate(e.when, facts)]    # 缺少事實視為成立
+
 approval_required =
     effective_mode == "required"
-    or (effective_mode == "conditional" and evaluate(gate.when, {payload, derived, case}))
+    or (effective_mode == "conditional" and (evaluate(gate.when, facts) or escalated))
+
+approver_role = escalated[0].approver_role if escalated else gate.approver_role
 ```
 
-`evaluate` 在 `common/conditions.py`：只支援 `all`/`any` 與七個運算子，事實以點號路徑從三個來源取值，取不到的事實視為條件成立（**缺資料時傾向要求人工核准**）。
+`escalations` 只決定核准者，不能降低核准要求；`mode: off` 的核准點不得宣告 `escalations`（啟動時檢查）。核准單記下決定出來的 `approver_role`，步驟 4 的「決定者具備 `approver_role`」以它為準，不是 `gate.approver_role`。`policy_evaluation` 證據要寫出成立的升級條件與選定的角色。
+
+`evaluate` 在 `common/conditions.py`：只支援 `all`/`any` 與七個運算子，事實以點號路徑從三個來源取值，取不到的事實由呼叫方指定處理方式，沒有預設值；閘道評估核准點時視為條件成立（**缺資料時傾向要求人工核准**）。略過條件相反，見 `tracker-service.md` 與 D28。
 
 評估結果連同成立的條件逐條寫入 `policy_evaluation` 證據。
 
