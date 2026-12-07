@@ -44,7 +44,6 @@ class FakeGateway:
 
     def get_request(self, action_id: str) -> None:
         self.calls += 1
-        return None
 
 
 @pytest.fixture
@@ -54,8 +53,8 @@ def processes(inproc: InProc) -> Any:
 
 @pytest.fixture
 def step(processes: Any) -> tuple[str, str]:
-    pid = sorted(processes)[0]
-    return pid, sorted(processes[pid]["steps"])[0]
+    pid = min(processes)
+    return pid, min(processes[pid]["steps"])
 
 
 def add(inproc: InProc, n: int = 3, case: str = "C-1", kind: str = "tool_call", **fields: Any) -> list[str]:
