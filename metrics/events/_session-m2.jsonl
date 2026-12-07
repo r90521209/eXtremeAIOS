@@ -19,3 +19,5 @@
 {"ts":"2026-12-07T05:40:06Z","event":"lead_lost","ticket":null,"agent":"m2/orch-20261206-ukxm","machine":"m2","session":"orch-20261206-ukxm","data":{"holder":"m1/orch-20261206-311s"}}
 {"ts":"2026-12-07T05:50:54Z","event":"session_start","ticket":null,"agent":"m2/orch-20261207-cwn2","machine":"m2","session":"orch-20261207-cwn2","data":{"role":"worker"}}
 {"ts":"2026-12-07T07:38:35Z","event":"claim_acquired","ticket":null,"agent":"m2/orch-20261207-cwn2","machine":"m2","session":"orch-20261207-cwn2","data":{"role":"lead","lease":"lead"}}
+{"ts":"2026-12-07T17:43:18Z","event":"session_end","ticket":null,"agent":"m2/orch-20261207-cwn2","machine":"m2","session":"orch-20261207-cwn2","data":{"reason":"rules_changed"}}
+{"ts":"2026-12-07T17:46:44Z","event":"session_start","ticket":null,"agent":"m2/orch-20261208-pt24","machine":"m2","session":"orch-20261208-pt24","data":{"role":"lead"}}
