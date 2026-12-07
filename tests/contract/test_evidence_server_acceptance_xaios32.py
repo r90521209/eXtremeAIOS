@@ -469,7 +469,7 @@ def test_unknown_tool_and_extra_arguments_do_not_kill_server(
     ev.seed(monkeypatch)
 
     async def body(s: ClientSession) -> Any:
-        unknown = await s.call_tool("append_decision", {"case_id": "C-1"})
+        unknown = await s.call_tool("no_such_tool", {"case_id": "C-1"})
         extra = await s.call_tool(
             "verify_chain", {"case_id": "C-1", "tenant": "other-tenant"}
         )
@@ -477,7 +477,7 @@ def test_unknown_tool_and_extra_arguments_do_not_kill_server(
         return unknown, extra, after
 
     _, (unknown, extra, after) = ev.session(body)
-    assert unknown.isError is True  # no such tool in this ticket
+    assert unknown.isError is True  # no such tool
     print(
         "\nPROBE extra args:",
         extra.isError,
