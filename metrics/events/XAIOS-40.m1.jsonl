@@ -1,0 +1,2 @@
+{"ts":"2026-12-07T02:22:58Z","event":"gate_review","ticket":"XAIOS-40","agent":"m1/orch-20261206-311s","machine":"m1","session":"orch-20261206-311s","data":{"gate":"G2","decision":"approved"}}
+{"ts":"2026-12-07T02:22:58Z","event":"merged","ticket":"XAIOS-40","agent":"m1/orch-20261206-311s","machine":"m1","session":"orch-20261206-311s","data":{"pr":71}}
