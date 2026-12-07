@@ -5,3 +5,5 @@
 {"ts":"2026-12-05T16:49:00Z","event":"session_start","ticket":null,"agent":"m1/orch-20261206-m4x9","machine":"m1","session":"orch-20261206-m4x9","data":{"role":"worker"}}
 {"ts":"2026-12-05T17:19:50Z","event":"session_start","ticket":null,"agent":"m1/orch-20261206-w3n8","machine":"m1","session":"orch-20261206-w3n8","data":{"role":"worker"}}
 {"ts":"2026-12-06T06:00:23Z","event":"session_start","ticket":null,"agent":"m1/orch-20261206-311s","machine":"m1","session":"orch-20261206-311s","data":{"role":"worker"}}
+{"ts":"2026-12-06T23:51:31Z","event":"lead_takeover","ticket":null,"agent":"m1/orch-20261206-311s","machine":"m1","session":"orch-20261206-311s","data":{"previous":"m2/orch-20261206-ukxm","age_min":41}}
+{"ts":"2026-12-06T23:52:14Z","event":"housekeeping_merged","ticket":null,"agent":"m1/orch-20261206-311s","machine":"m1","session":"orch-20261206-311s","data":{"pr":60,"kind":"housekeeping"}}
