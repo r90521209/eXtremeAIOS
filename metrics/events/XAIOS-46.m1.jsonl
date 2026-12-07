@@ -1,0 +1,3 @@
+{"ts":"2026-12-07T14:51:36Z","event":"claim_acquired","ticket":"XAIOS-46","agent":"m1/orch-20261207-3yve","machine":"m1","session":"orch-20261207-3yve","data":{"stage":"Backlog"}}
+{"ts":"2026-12-07T14:52:01Z","event":"ready_for_gate","ticket":"XAIOS-46","agent":"m1/orch-20261207-3yve","machine":"m1","session":"orch-20261207-3yve","data":{"gate":"G1"}}
+{"ts":"2026-12-07T14:52:02Z","event":"claim_released","ticket":"XAIOS-46","agent":"m1/orch-20261207-3yve","machine":"m1","session":"orch-20261207-3yve","data":{}}
