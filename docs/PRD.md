@@ -2128,3 +2128,73 @@ Scenario: m1/Linux 與 m2/Windows 各驗一次
 
 **相依**
 - T02-4b 已合併;m1 有 session 可用(m1 負責 Linux 那一半)。
+
+## XAIOS-44 [M2] T02-4d A16: virtual-environment launch rule (README) and Windows recheck (G1 approved 2026-12-07; not yet implemented)
+
+作為在 Linux 或 Windows 上啟動 Claude Code 與派工程式的人,我要一條寫明的規則「啟動前先啟用虛擬環境(或把它的執行檔目錄放到 PATH 最前面)」,並有 Windows 的實測證據,使 .mcp.json 不必修改,其中的 python3 也會解析到裝有依賴的直譯器。
+
+```gherkin
+Scenario: 1 README 寫明啟動規則
+  Given README.md 的「快速檢查」一節
+  Then 寫明啟動 Claude Code 與派工程式之前,先啟用虛擬環境,或把它的執行檔目錄放到 PATH 最前面
+  And 列出 Linux 的 .venv/bin 與 source .venv/bin/activate
+  And 列出 Windows 的 .venv\Scripts,以及 PowerShell(.venv\Scripts\Activate.ps1)與 Git Bash(source .venv/Scripts/activate)的啟用指令
+  And 順序為:建立虛擬環境、啟用、pip install -r requirements.txt、啟動 Claude Code
+  And 說明原因:.mcp.json 與 hook 以 python3 啟動,由啟動程序的 PATH 決定直譯器
+  And 保留現有的三項 Windows 前置條件
+
+Scenario: 2 README 要求確認 python3 來自虛擬環境
+  Then 有確認指令 python3 -c "import sys; print(sys.executable)",輸出必須位於虛擬環境目錄內
+  And 寫明 Windows 的虛擬環境不一定有 python3.exe,沒有時 python3 會無聲解析到系統直譯器
+  And 寫明補救:把 .venv\Scripts 的 python.exe 複製為 python3.exe,再確認一次
+
+Scenario: 3 派工任務記下同一要求
+  Given backlog/BACKLOG.md 的「T09 派工程式與預檢」
+  Then 寫明派工程式要在虛擬環境啟用(或其執行檔目錄在 PATH)後啟動
+  And 啟動器啟動 Claude Code 時,子程序的 PATH 必須以虛擬環境的執行檔目錄開頭
+  And 引用 XAIOS-43
+
+Scenario: 4 m2 的虛擬環境與直譯器解析
+  Given m2/Windows 本票 worktree 根目錄,以 python3 -m venv .venv 新建、尚未安裝套件
+  When 以 .venv\Scripts 在 PATH 最前面執行確認指令
+  Then 記錄是否自帶 python3.exe;沒有時依 README 補救並記錄
+  And sys.executable 位於該 worktree 的 .venv\Scripts 內,否則不得進行情境 5、6
+
+Scenario: 5 對照組(尚未安裝依賴)
+  When 在 worktree 根目錄、.venv\Scripts 位於 PATH 最前面時執行
+       claude -p "Reply with the single word OK." --model haiku --output-format stream-json --verbose --strict-mcp-config --mcp-config .mcp.json
+  Then init 事件中 evidence=failed(證明啟動的是虛擬環境的 python3,不是已裝依賴的系統 python3)
+
+Scenario: 6 正式複驗
+  Given 同一虛擬環境以其 python3 -m pip install -r requirements.txt 安裝依賴,沒有任何錯誤輸出
+  When 以情境 5 相同指令與 PATH 再執行
+  Then init 事件中 evidence=connected
+  And tracker、erp、gateway 狀態照實記錄(尚未實作,failed 屬預期)
+  And 只讀 init 事件,不呼叫工具
+
+Scenario: 7 結果寫入 STATUS.md
+  When 更新 backlog/STATUS.md 的 A16-Windows 列
+  Then 依 XAIOS-41 格式加「XAIOS-44 複驗」段落:日期、機器、claude --version 輸出、Python 版本、python3 解析路徑、python3.exe 來源、完整指令、兩次四個伺服器狀態、模型呼叫次數、結論
+  And 路徑寫成 <worktree>\.venv\Scripts\...
+  And 保留既有內容,日期欄更新,結果欄維持「需調整」
+
+Scenario: 8 結果不符預期
+  Given 情境 5 的 evidence 不是 failed,或情境 6 不是 connected,或 python3 無法解析到虛擬環境
+  Then STATUS.md 照實記錄,不得寫成通過
+  And 不修改 .mcp.json,開 HUMAN-INPUT 並停下本票
+
+Scenario: 9 變更範圍
+  Then PR 只改上述三個檔案
+  And python3 scripts/validate_config.py 為 0 錯誤,CI 綠燈
+```
+
+**範圍外**
+- 修改 .mcp.json、docs/、config/、.claude/、scripts/、.github/、requirements.txt。
+- 實作派工程式或新增啟動檢查。
+- Linux 複驗與 A16-Linux 列。
+- tracker、erp、gateway 伺服器;呼叫任何 mcp 工具。
+- STATUS.md「固定的 Claude Code 版本」一節(版本若不是 2.1.337,只記錄並告知 lead)。
+- 修復主 checkout 的 .venv;移除系統 Python 的套件。
+
+**相依**
+- XAIOS-43(決定)、XAIOS-41(程序與格式);m2/Windows、Claude Code CLI(兩次 haiku 呼叫)、pip 套件來源。本票擋 XAIOS-34。
