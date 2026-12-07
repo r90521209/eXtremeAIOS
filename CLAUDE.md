@@ -102,11 +102,15 @@ Essentials:
 - The Jira project XAIOS is the approved work system for development, accessed only through
   jira-skill. Never change any other real external system (any other Jira site or project,
   a real ERP, real email) without explicit human approval.
-- Always human-reviewed, never self-merged: changes to `docs/` (specs and design documents),
-  `config/`, `contracts/`, `assurance/`, `.claude/`, `scripts/`, `.github/`, `.mcp.json`,
-  `requirements.txt`, `CONSTITUTION.md`, `HANDOFF.md` and this file. The only exception is
-  the housekeeping allowlist in `.claude/CLAUDE.md` rule 4c (metrics, `docs/PRD.md`,
-  `docs/design/*`, `docs/session-report-*`), merged with `scripts/merge_pr.py`.
+- Gate G2 is auto with a 10-minute hold window since D33 (2026-12-08), including PRs that
+  touch `docs/` (specs and design documents), `config/`, `contracts/`, `assurance/`,
+  `.claude/`, `scripts/`, `.github/`, `.mcp.json`, `requirements.txt`, `CONSTITUTION.md`,
+  `HANDOFF.md` and this file: the owner accepted that these are not reserved for human
+  review any more. What still holds: agents never edit `config/gates.yaml`,
+  `config/topology.yaml` or `config/agents.yaml` (human-editable only), never merge outside
+  `scripts/merge_pr.py`, and any approver can stop a ticket with `GATE HOLD`. Housekeeping PRs
+  (`.claude/CLAUDE.md` rule 4c: metrics, `docs/PRD.md`, `docs/design/*`,
+  `docs/session-report-*`) need no gate, as before.
 - Claude Code behaviour referenced in `docs/08-runtime.md` must be re-checked against
   `claude --help` and current official documentation before relying on it.
 

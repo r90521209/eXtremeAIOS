@@ -43,11 +43,12 @@ gates:
                                            # so G1 leads directly to Ready. Approve it with the Jira
                                            # transition "G1b Verified to" (never "G1 Verified to",
                                            # which would move the ticket to Designing).
-    mode: auto                # manual | auto. eXtremeAIOS: G1 is auto with a 20-minute hold window (decided
-                              # 2026-12-05); G2 stays manual. A supervisor who wants to stop a
-                              # ticket comments "GATE HOLD" inside the window; open questions
-                              # still go to a HUMAN-INPUT ticket (criterion no_open_questions).
-    hold_minutes: 20
+    mode: auto                # manual | auto. eXtremeAIOS: G1 is auto with a hold window (decided 2026-12-05,
+                              # window shortened from 20 to 10 minutes 2026-12-08, D33). G2 is auto too since
+                              # D33. A supervisor who wants to stop a ticket comments "GATE HOLD" inside the
+                              # window; open questions still go to a HUMAN-INPUT ticket (criterion
+                              # no_open_questions).
+    hold_minutes: 10
     criteria:                 # ALL must pass (checked in both modes; in manual
                               # mode they gate the report, human is final say)
       - id: gherkin_present
@@ -62,7 +63,12 @@ gates:
   G2:
     name: merge-to-main
     transition: "In Review -> Done (PR merge)"
-    mode: manual
+    mode: auto                # D33 (2026-12-08): auto with a hold window, same as G1. This includes PRs that touch
+                              # config/, contracts/, assurance/, .claude/, scripts/, .github/ and docs/: the owner
+                              # accepted that they are no longer reserved for human review. A supervisor stops a
+                              # ticket with "GATE HOLD" inside the window; scripts/merge_pr.py accepts the decision
+                              # "auto-ok" (window passed) and refuses "auto-hold-window".
+    hold_minutes: 10
     criteria:
       - id: pr_exists
         check: "PR exists and targets main"

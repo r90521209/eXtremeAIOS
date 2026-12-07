@@ -38,7 +38,7 @@ read `worker.md` as well. Common rules: `.claude/CLAUDE.md`.
    is behind: `gh pr update-branch`, then let CI re-run. Then
    `python scripts/merge_pr.py <PR> --machine <m> --session <s> --kind story --ticket <KEY> --wait-ci 300`.
    The script itself refuses unless CI is completed and green on the head commit, the branch is CLEAN, and the live Jira comments give
-   `gate_decision` = approved for G2; it merges with `--match-head-commit` and an `Agent-Id` trailer (GitHub's squash drops branch trailers)
+   `gate_decision` = approved, or auto-ok (G2 is auto with a hold window since D33: pass it only after you verified every criterion yourself); it merges with `--match-head-commit` and an `Agent-Id` trailer (GitHub's squash drops branch trailers)
    and reports `trailer_ok`. Exit 6/7/8/9 = do NOT work around it: wait, fix or ask (never `--admin`, never merge by hand).
    After it succeeds: ticket Done → emit events → remove the story's worktree if any. Next PR only after this one is merged.
    Conflicts: ticket back to In Progress with a comment; a worker resolves them. If `trailer_ok` is false, say so in the ticket comment.
