@@ -7,6 +7,8 @@
 {"ts":"2026-12-05T18:41:09Z","event":"session_start","ticket":null,"agent":"m1/orch-20261206-p6h2","machine":"m1","session":"orch-20261206-p6h2","data":{"role":"worker"}}
 {"ts":"2026-12-06T01:03:40Z","event":"session_start","ticket":null,"agent":"m1/orch-20261206-g56w","machine":"m1","session":"orch-20261206-g56w","data":{"role":"worker"}}
 {"ts":"2026-12-06T02:10:24Z","event":"session_end","ticket":null,"agent":"m1/orch-20261206-g56w","machine":"m1","session":"orch-20261206-g56w","data":{"reason":"hooks_changed_restart_required"}}
+{"ts":"2026-12-06T02:15:32Z","event":"session_start","ticket":null,"agent":"m1/orch-20261206-3a08","machine":"m1","session":"orch-20261206-3a08","data":{"role":"worker"}}
+{"ts":"2026-12-06T05:58:25Z","event":"session_end","ticket":null,"agent":"m1/orch-20261206-3a08","machine":"m1","session":"orch-20261206-3a08","data":{"reason":"claude_md_changed_restart_required"}}
 {"ts":"2026-12-06T06:00:23Z","event":"session_start","ticket":null,"agent":"m1/orch-20261206-311s","machine":"m1","session":"orch-20261206-311s","data":{"role":"worker"}}
 {"ts":"2026-12-06T23:51:31Z","event":"lead_takeover","ticket":null,"agent":"m1/orch-20261206-311s","machine":"m1","session":"orch-20261206-311s","data":{"previous":"m2/orch-20261206-ukxm","age_min":41}}
 {"ts":"2026-12-06T23:52:14Z","event":"housekeeping_merged","ticket":null,"agent":"m1/orch-20261206-311s","machine":"m1","session":"orch-20261206-311s","data":{"pr":60,"kind":"housekeeping"}}
