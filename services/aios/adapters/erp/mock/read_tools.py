@@ -68,6 +68,9 @@ def _document(row: sqlite3.Row) -> dict[str, Any]:
 def _event(row: sqlite3.Row) -> dict[str, Any]:
     record = dict(row)
     record["content"] = common.untrusted(record["content"])
+    # source carries entered_by / transaction_id / evidence_ref, which a customer-facing channel
+    # (email, api, edi) can fill with outside text, so it is wrapped like content.
+    record["source"] = common.untrusted(record["source"])
     return record
 
 

@@ -26,7 +26,12 @@ from aios.tools import demo
 
 REPO = Path(__file__).resolve().parents[2]
 SERVICES = REPO / "services"
-WRITE_MODULES = {"aios.adapters.erp.mock.writes", "aios.adapters.erp.mock.write_framework"}
+WRITE_MODULES = {
+    "aios.adapters.erp.mock.writes",
+    "aios.adapters.erp.mock.write_framework",
+    "aios.adapters.erp.mock.customer_input",
+    "aios.adapters.erp.mock.sim_clock",  # writes clock, events and scheduled_events
+}
 
 
 def _module_file(services: Path, name: str) -> Path | None:
@@ -94,6 +99,8 @@ FAKE_TOOLS = {
     ),
     "relative": "from ..adapters.erp.mock import writes\n",
     "by_name": "import importlib\nm = importlib.import_module('aios.adapters.erp.mock.writes')\n",
+    "sim_clock_direct": "from aios.adapters.erp.mock import sim_clock\n",
+    "sim_clock_plain_import": "import aios.adapters.erp.mock.sim_clock\n",
     "through_a_helper": "from aios.common import fake_helper\n",
 }
 
