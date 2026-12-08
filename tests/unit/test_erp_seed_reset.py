@@ -22,9 +22,9 @@ TENANT = "demo-tw-mfg"
 SEED_FILE = REPO / "config" / "tenants" / TENANT / "master-data" / "seed.yaml"
 TABLES = {
     "customers", "products", "price_breaks", "inventory", "quotations",
-    "sales_orders", "outbox", "events", "idempotency", "clock", "gl_entries",
+    "sales_orders", "outbox", "events", "idempotency", "clock", "scheduled_events", "gl_entries",
 }
-EMPTY_AFTER_RESET = ("quotations", "sales_orders", "outbox", "events", "idempotency", "gl_entries")
+EMPTY_AFTER_RESET = ("quotations", "sales_orders", "outbox", "events", "idempotency", "scheduled_events", "gl_entries")
 
 
 @pytest.fixture
@@ -109,6 +109,7 @@ def test_tables_and_columns(loaded: Path):
                    "processed", "source"},
         "idempotency": {"key", "operation", "result"},
         "clock": {"id", "sim_time"},
+        "scheduled_events": {"seq", "type", "case_id", "related_document_id", "content", "due_at", "source", "fired"},
         "gl_entries": {"entry_no", "case_id", "period", "account_id", "debit", "credit", "reference_id"},
     }
     assert {table: _columns(table) for table in TABLES} == expected
