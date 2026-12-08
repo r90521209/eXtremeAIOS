@@ -232,6 +232,15 @@ def test_claim_by_the_same_role_name_of_another_process(env):
     env.refused(lambda: env.claim(item_id), "ROLE_MISMATCH", "claim")
 
 
+@pytest.mark.parametrize("kind", ["orchestrators", "verifiers"])
+def test_only_a_role_agent_claims_even_with_a_matching_role_and_process(env, kind):
+    # The real roster gives these kinds no matching role; the claim check must not rely on that.
+    entry = {"id": "odd", "kind": kind, "role": "sales", "process_id": "o2c"}
+    env.rules = TrackerRules(env.adapter, roster={"odd": entry}, processes={})
+    item_id = env.step()
+    env.refused(lambda: env.claim(item_id, actor="odd"), "ROLE_MISMATCH", "claim")
+
+
 # --- acceptance scenarios --------------------------------------------------------------------
 def test_create_step_and_repeat(env):
     fields = {"step_id": "inquiry", "title": "詢價", "summary_md": "內容"}
