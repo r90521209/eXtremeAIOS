@@ -222,28 +222,33 @@ def test_many_chains_present_still_finds_evidence(erp, monkeypatch):
     assert _ext("CASE-2") == 1 and _count("events") == 1
 
 
+@pytest.mark.parametrize("name", ["NOT-A-CASE.jsonl", "weird name.jsonl"])
+def test_foreign_non_case_name_files_are_skipped(erp, name):
+    (context.get_context().data_dir / "evidence").mkdir(exist_ok=True)
+    (context.get_context().data_dir / "evidence" / name).write_bytes(b"not json\n")
+    out = _call(note="a")
+    if name == "NOT-A-CASE.jsonl":  # a valid case id by pattern: unreadable chain -> fail closed
+        assert out["error"]["code"] == "INTERNAL_ERROR"
+        assert _count("events") == 0 and _ext("CASE-1") == 0
+    else:
+        assert "error" not in out
+        assert _count("events") == 1 and _ext("CASE-1") == 1
+
+
 @pytest.mark.parametrize(
     "name,content",
     [
-        ("NOT-A-CASE.jsonl", b"not json\n"),
-        ("weird name.jsonl", b"{}\n"),
         ("CASE-BAD.jsonl", b"{broken\n"),
         ("CASE-NONL.jsonl", b'{"kind":"x"}'),
         ("CASE-ARR.jsonl", b"[1]\n"),
     ],
 )
-def test_foreign_or_malformed_chain_files_do_not_cause_duplicates_or_silent_loss(
-    erp, name, content
-):
+def test_malformed_chain_of_another_case_fails_closed_with_nothing_written(erp, name, content):
     (context.get_context().data_dir / "evidence").mkdir(exist_ok=True)
     (context.get_context().data_dir / "evidence" / name).write_bytes(content)
-    try:
-        out = _call(note="a")
-    except Exception:  # noqa: BLE001
-        out = {"error": "raised"}
-    # no partial write: either a clean success (1 event) or nothing at all
-    assert _count("events") == (0 if "error" in out else 1)
-    assert _ext("CASE-1") == (0 if "error" in out else 1)
+    out = _call(note="a")
+    assert out["error"]["code"] == "INTERNAL_ERROR"
+    assert _count("events") == 0 and _ext("CASE-1") == 0
 
 
 def test_non_jsonl_files_and_directories_in_evidence_dir_are_ignored(erp):

@@ -174,17 +174,40 @@ def _record_data(record: dict[str, Any]) -> dict[str, Any]:
     return loaded
 
 
+def _is_case_name(stem: str) -> bool:
+    """True if ``stem`` is a case id the chain accepts (uses the chain's own validator, no second regex)."""
+    try:
+        chain._check_case_id(stem)  # the chain's own validator, not a copy of its pattern
+    except ValueError:
+        return False
+    return True
+
+
 def _case_ids(own_case: str) -> list[str]:
-    """The target case first, then every other case that has a chain file (a transaction_id is global)."""
+    """The target case first, then every other case that has a chain file (a transaction_id is global).
+
+    Files whose stem is not a valid case id are not chains and are skipped.
+    """
     directory: Path = get_context().data_dir / "evidence"
-    others = sorted(p.stem for p in directory.glob("*.jsonl")) if directory.is_dir() else []
+    stems = (p.stem for p in directory.glob("*.jsonl")) if directory.is_dir() else ()
+    others = sorted(s for s in stems if _is_case_name(s))
     return [own_case, *(c for c in others if c != own_case)]
 
 
 def _evidence_on_chain(req: _Request) -> dict[str, Any] | None:
-    """Find this transaction_id's external_input record on ANY case chain; return it with data expanded."""
+    """Find this transaction_id's external_input record on ANY case chain; return it with data expanded.
+
+    Fails CLOSED: a damaged chain of any case (also an unrelated one) aborts the call with
+    ``INTERNAL_ERROR`` and nothing is written, because a transaction_id on it could not be ruled out and a
+    second record would then be appended. The full scan under the write lock costs O(chains); that is
+    acceptable for the mock ERP.
+    """
     for case_id in _case_ids(req.case_id):
-        for record in chain.read(case_id, kinds=["external_input"]):
+        try:
+            records = chain.read(case_id, kinds=["external_input"])
+        except (chain.ChainBroken, ValueError) as exc:
+            raise ToolError("INTERNAL_ERROR", f"evidence chain of case {case_id!r} is unreadable; evidence is damaged") from exc
+        for record in records:
             data = _record_data(record)
             if data.get("transaction_id") == req.transaction_id:
                 return {**record, "data": data}
