@@ -245,6 +245,11 @@ def test_item_url_is_none(adapter):
         lambda a, c: a.search(status="open"),
         lambda a, c: a.search(updated_since="2026-01-01T00:00:00"),
         lambda a, c: a.changes_since("not-a-cursor"),
+        lambda a, c: a.changes_since("9" * 30),
+        lambda a, c: a.changes_since("-" + "9" * 30),
+        lambda a, c: a.transition(c, "on_hold", 1, {"status": "closed"}),
+        lambda a, c: a.transition(c, "on_hold", 1, {"case_id": "other"}),
+        lambda a, c: a.transition(c, "on_hold", 1, ["lease"]),
     ],
 )
 def test_input_outside_the_model_is_refused_and_writes_nothing(adapter, call):

@@ -40,6 +40,7 @@ __all__ = ["DB_FILENAME", "LocalTrackerAdapter"]
 
 DB_FILENAME = "tracker.sqlite"
 BUSY_TIMEOUT_SECONDS = 10  # technical lock timeout, not a business threshold
+MAX_SQLITE_INTEGER = 2**63 - 1
 
 _SCHEMA = (
     """CREATE TABLE IF NOT EXISTS items (
@@ -269,12 +270,20 @@ class LocalTrackerAdapter(TrackerAdapter):
             item = self._item(self._row(db, item_id))
         return item
 
-    def transition(self, item_id: str, to_status: str, expected_version: int) -> dict[str, Any]:
+    def transition(
+        self,
+        item_id: str,
+        to_status: str,
+        expected_version: int,
+        fields: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
         _require_text("to_status", to_status)
+        if fields is not None and not isinstance(fields, Mapping):
+            raise _invalid("fields must be an object")
         with self._transaction() as db:
             row = self._row(db, item_id)
             self._check_version(row, expected_version)
-            self._write(db, row, status=to_status)
+            self._write(db, row, status=to_status, fields=_check_fields(row["type"], fields or {}, ()))
             item = self._item(self._row(db, item_id))
         return item
 
@@ -332,6 +341,8 @@ class LocalTrackerAdapter(TrackerAdapter):
                 after = int(cursor)
             except (TypeError, ValueError) as exc:
                 raise _invalid(f"not a cursor of this tracker: {cursor!r}") from exc
+            if not -MAX_SQLITE_INTEGER - 1 <= after <= MAX_SQLITE_INTEGER:
+                raise _invalid("not a cursor of this tracker: the number is out of range")
         with self._connect() as db:
             rows = db.execute("SELECT seq, item_id, case_id FROM changes WHERE seq > ? ORDER BY seq", (after,)).fetchall()
         changes = [Change(item_id=row["item_id"], case_id=row["case_id"]) for row in rows]
