@@ -21,15 +21,17 @@ MCP 工具 ──> rules.py（規則層，與產品無關） ──> 轉接器�
 | 步驟存在 | `step_id` 在流程定義中 | `UNKNOWN_STEP` |
 | 依賴 | 建立步驟時，所有 `depends_on` 為 `done`，或為 `cancelled` 且 `outcome=skipped` | `DEPENDENCIES_NOT_MET` |
 | 建立者 | 只有該流程的主代理能建立步驟 | `FORBIDDEN_TYPE` |
-| 認領 | 步驟為 `ready`，或為 `in_progress` 且租約已過期；`actor` 的角色等於步驟的角色 | `INVALID_STATUS`、`ALREADY_CLAIMED`、`ROLE_MISMATCH` |
+| 認領 | 步驟為 `ready`，或為 `in_progress` 且沒有租約或租約已過期；`actor` 的角色等於步驟的角色 | `INVALID_STATUS`、`ALREADY_CLAIMED`、`ROLE_MISMATCH` |
 | 轉移 | 在契約的 `transitions` 表內 | `INVALID_TRANSITION` |
-| 轉移者 | 角色代理只能轉移自己持有租約的步驟。主代理只能做兩種轉移：`ready → cancelled`（略過，見下）與 `blocked → ready`（其例外單已解決） | `FORBIDDEN_TYPE` |
+| 轉移者 | 角色代理只能轉移自己持有租約的步驟；例外：`waiting → in_progress` 與 `awaiting_approval → in_progress` 由角色與流程相符的代理執行，不需租約。主代理只能做兩種轉移：`ready → cancelled`（略過，見下）與 `blocked → ready`（其例外單已解決） | `FORBIDDEN_TYPE` |
 | 略過 | `outcome=skipped` 時，由服務自己以案件事實重新求值 `skip_when`；不成立則拒絕。條件引用的事實不存在時視為不成立（不略過，D28） | `INVALID_TRANSITION` |
-| 完成 | 轉為 `done` 時，步驟上所有 `action_ids` 的狀態為 `verified`（向閘道的儲存查詢）；步驟宣告的 `produces_facts` 已存在於案件事實 | `EXIT_CRITERIA_EVIDENCE_MISSING` |
+| 完成 | 轉為 `done` 時，步驟上所有 `action_ids` 的狀態為 `verified`（向閘道的儲存查詢）；步驟宣告的 `produces_facts` 欄位已存在於案件事實（事實結構允許 `null` 的欄位，值為 `null` 也算存在） | `EXIT_CRITERIA_EVIDENCE_MISSING` |
 | 等待 | 轉為 `waiting` 時，`wake_on` 必須是流程為該步驟定義的事件的子集 | `INVALID_TRANSITION` |
 | 樂觀鎖 | `expected_version` 等於目前版本 | `CONFLICT` |
 | 事實結構 | 合併後的案件事實符合流程的事實結構 | `SCHEMA_VIOLATION` |
 | 結案 | 所有步驟為完成或略過，且沒有待決的核准與未解決的例外 | `OPEN_ITEMS_REMAIN` |
+
+步驟離開 `in_progress` 時清除租約。恢復為 `in_progress` 後沒有租約，須以 `claim_item` 取得（D35）。`patch_case_facts` 是 JSON merge patch，但有一項不同：事實結構允許 `null` 的欄位，patch 給 `null` 時存成 `null` 值而不是刪除；其他欄位的 `null` 仍代表刪除（D35）。
 
 核准單只能由閘道建立。閘道在同一個程序空間內直接呼叫規則層的內部函式 `create_approval()`，該函式不對外暴露為 MCP 工具。
 
