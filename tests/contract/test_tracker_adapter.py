@@ -154,6 +154,24 @@ def test_transition_then_update(adapter):
     assert (item["status"], item["step_id"], item["role"]) == ("in_progress", "quote", "sales")
 
 
+def test_transition_writes_status_and_fields_together(adapter):
+    step = _step(adapter, _case(adapter)["id"], "s", step_id="quote", role="sales")
+    fields = {
+        "lease": {"holder": "o2c-sales", "run_id": "r-1", "expires_at": "2026-01-01T01:00:00+00:00"},
+        "outcome": "x",
+        "wake_on": ["customer.accepted_quote"],
+        "wake_at": "2026-01-02T00:00:00+00:00",
+    }
+    moved = adapter.transition(step["id"], "waiting", step["version"], fields)
+    assert (moved["status"], moved["version"]) == ("waiting", step["version"] + 1)
+    assert {name: moved[name] for name in fields} == fields
+    assert adapter.get(step["id"]) == moved
+    with pytest.raises(ToolError) as caught:
+        adapter.transition(step["id"], "done", step["version"], {"lease": None, "outcome": "lost"})
+    assert caught.value.code == "CONFLICT"
+    assert adapter.get(step["id"]) == moved
+
+
 @pytest.mark.parametrize("write", ["update", "transition", "set_facts"])
 def test_stale_version_is_a_conflict(adapter, write):
     case_id = _case(adapter)["id"]

@@ -423,6 +423,56 @@ def _append_once_batch(case_id: str, items: list[dict[str, Any]]) -> list[bool]:
     return results
 
 
+def _work_item_keys(path: Path) -> set[tuple[str, str]]:
+    """Return (kind, canonical first ref) of every record whose first ref is a work item."""
+    keys: set[tuple[str, str]] = set()
+    if not path.exists():
+        return keys
+    for raw in path.read_bytes().split(b"\n"):
+        if b'"work_item"' not in raw:
+            continue
+        try:
+            record = json.loads(raw.decode("utf-8"))
+            ref = record["refs"][0]
+            if ref["type"] == "work_item":
+                keys.add((record["kind"], canonical_json(ref)))
+        except (ValueError, RecursionError, KeyError, IndexError, TypeError):
+            continue
+    return keys
+
+
+def _append_missing(case_id: str, items: list[dict[str, Any]]) -> None:
+    """Append, in order and under one lock, the work-item records that are not on the chain yet.
+
+    Each item carries ``kind``, ``actor``, ``summary``, ``data``, ``step_id`` and ``refs``; the
+    kind plus the first ref (type ``work_item``) is the dedup key. Everything is validated
+    before the lock is taken. If a write fails, the records before it stay on the chain.
+    """
+    drafts = [
+        _build_record(
+            case_id,
+            item["kind"],
+            item["actor"],
+            item["summary"],
+            item["data"],
+            item["step_id"],
+            None,
+            item["refs"],
+        )
+        for item in items
+    ]
+    path = _chain_path(case_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with FileLock(path, timeout=LOCK_TIMEOUT_SECONDS):
+        seen = _work_item_keys(path)
+        for record, blob_body, digest in drafts:
+            if (record["kind"], canonical_json(record["refs"][0])) in seen:
+                continue
+            if blob_body is not None:
+                _write_blob(blob_body, digest)
+            _commit_record(path, record, restamp=True)
+
+
 def _record_id_of(raw: bytes, number: int) -> str:
     try:
         value = json.loads(raw.decode("utf-8"))

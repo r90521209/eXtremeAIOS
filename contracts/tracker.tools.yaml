@@ -58,13 +58,13 @@ tools:
     access: write
     input: {actor: string, run_id: string, type: "step | exception", case_id: string, fields: object, idempotency_key: string}
     output: {item: object, created: boolean}
-    errors: [FORBIDDEN_TYPE, UNKNOWN_STEP, DEPENDENCIES_NOT_MET, CONFLICT, INVALID_STATUS]
+    errors: [NOT_IN_ROSTER, FORBIDDEN_TYPE, UNKNOWN_STEP, DEPENDENCIES_NOT_MET, CONFLICT, INVALID_STATUS, SCHEMA_VIOLATION, CHAIN_BROKEN, TRACKER_UNAVAILABLE, TIMEOUT, INTERNAL_ERROR]
     notes: For type=step the server checks step_id against the process definition and its depends_on. When the case status is not open, creating a step returns INVALID_STATUS; creating an exception is still allowed.
   claim_item:
     access: write
     input: {actor: string, run_id: string, item_id: string, lease_minutes: integer}
     output: {item: object}
-    errors: [ROLE_MISMATCH, ALREADY_CLAIMED, INVALID_STATUS]
+    errors: [NOT_IN_ROSTER, ROLE_MISMATCH, ALREADY_CLAIMED, INVALID_STATUS, FORBIDDEN_TYPE, CONFLICT, SCHEMA_VIOLATION, CHAIN_BROKEN, TRACKER_UNAVAILABLE, TIMEOUT, INTERNAL_ERROR]
     notes: Atomically sets lease and moves ready -> in_progress. Expired leases can be re-claimed. When the case status is not open, returns INVALID_STATUS.
   transition_item:
     access: write
