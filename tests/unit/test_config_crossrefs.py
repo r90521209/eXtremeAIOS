@@ -459,3 +459,12 @@ def test_break_is_caught(c: Case, both: Path, baseline: Report) -> None:
         assert report.errors == [], "a W case must only add a warning"
         assert code == 0
         assert f"WARN  {hits[0]}\n" in text
+
+
+def test_only_the_d30_escalation_rules_differ_from_the_legacy_script() -> None:
+    """Another rule may leave the byte-identical comparison only by changing this list."""
+    assert {c.id: c.added_by for c in CASES if c.added_by} == {
+        "tenant.off_gate_with_escalations": "D30",
+        "tenant.escalation_role_not_human_role": "D30",
+        "tenant.escalation_uses_undeclared_fact": "D30",
+    }
