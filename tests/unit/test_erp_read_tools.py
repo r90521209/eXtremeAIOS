@@ -213,7 +213,7 @@ def test_get_events_filters_and_order(erp):
     assert [e["seq"] for e in events] == sorted(e["seq"] for e in events)
     assert [e["content"]["untrusted"] for e in events] == ["ok", "boundary"]  # since is inclusive (>=)
     assert set(events[0]) == _columns("events")
-    assert events[0]["source"] == '{"origin": "sim"}'
+    assert events[0]["source"] == {"untrusted": '{"origin": "sim"}'}
     assert len(read_tools.get_events()["events"]) == 5
     assert len(read_tools.get_events(case_id="CASE-2")["events"]) == 1
     assert read_tools.get_events(types=[]) == {"events": []}

@@ -22,7 +22,7 @@ properties:
   kind:
     enum: [run_started, run_finished, tool_call, work_item_change, decision, simulation,
            policy_evaluation, approval, execution, verification, compensation, exception,
-           independent_review, config_change, guard_denial]
+           independent_review, config_change, guard_denial, external_input]
   action_id: {type: [string, "null"]}
   summary: {type: string, maxLength: 500}
   data: {type: object, description: "Kind-specific structured content; no secrets"}
