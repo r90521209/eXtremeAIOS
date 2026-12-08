@@ -12,11 +12,17 @@ event that has become due to ``events`` (in due-time order, ties in scheduling o
 operation schedules one belong to the write operations (XAIOS-51), which call it inside their
 own transaction.
 
+Times are stored as text in one fixed format (``YYYY-MM-DDTHH:MM:SS.ffffffZ``, UTC), so text
+order is time order. An event scheduled after its due time has passed fires on the next advance
+with its (old) due time as ``occurred_at``; ``events.seq`` order and ``occurred_at`` order can
+therefore diverge (documented behaviour).
+
 Use :class:`ErpClock` with ``aios.common.clock.use_clock`` so ``clock.now()`` follows it.
 """
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
@@ -55,14 +61,18 @@ def clock_mode() -> str:
 
 def _format(value: datetime) -> str:
     value = _aware(value, "time").astimezone(UTC)
-    text = value.strftime("%Y-%m-%dT%H:%M:%S")
-    if value.microsecond:
-        text += f".{value.microsecond:06d}"
-    return text + "Z"
+    # One fixed width (6-digit microseconds, as the evidence chain does) so the text sorts as time.
+    return value.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
 
 def _parse(text: str) -> datetime:
-    return datetime.fromisoformat(text).astimezone(UTC)
+    try:
+        parsed = datetime.fromisoformat(text)
+    except (TypeError, ValueError) as exc:
+        raise ClockError(f"cannot read the stored time {text!r}: {exc}") from exc
+    if parsed.tzinfo is None:
+        raise ClockError(f"the stored time {text!r} has no time zone (UTC expected)")
+    return parsed.astimezone(UTC)
 
 
 def _aware(value: Any, what: str) -> datetime:
@@ -162,7 +172,7 @@ def schedule_event(
     case_id: str | None = None,
     related_document_id: str | None = None,
     content: str | None = None,
-    source: str | None = None,
+    source: dict[str, Any],
 ) -> int:
     """Record an event that :func:`advance` writes to ``events`` once the time reaches ``due_at``.
 
@@ -171,10 +181,16 @@ def schedule_event(
     """
     if not isinstance(type, str) or not type.strip():
         raise ClockError(f"type must be a non-empty string, got {type!r}")
+    if not isinstance(source, dict) or not source:
+        raise ClockError(f"source must be a non-empty dict (docs/specs/mock-erp.md section 4), got {source!r}")
+    try:
+        source_text = json.dumps(source, sort_keys=True)
+    except (TypeError, ValueError) as exc:
+        raise ClockError(f"source must be JSON-serializable: {exc}") from exc
     cursor = connection.execute(
         "INSERT INTO scheduled_events (type, case_id, related_document_id, content, due_at, source) "
         "VALUES (?, ?, ?, ?, ?, ?)",
-        (type, case_id, related_document_id, content, _format(due_at), source),
+        (type, case_id, related_document_id, content, _format(due_at), source_text),
     )
     seq = cursor.lastrowid
     if seq is None:

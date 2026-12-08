@@ -128,7 +128,12 @@ def _dotted(node):
 
 
 def find_wall_clock_calls(source, filename="<src>"):
-    """Return (line, text) for every forbidden way of reading the current time."""
+    """Return (line, text) for every forbidden way of reading the current time.
+
+    Known limit: star imports (``from datetime import *`` / ``from time import *``) and names
+    that are not bound directly by an import (``getattr``, re-exports through another module)
+    are not caught. The scan is a guard against accidents, not against deliberate evasion.
+    """
     tree = ast.parse(source, filename=filename)
     aliases = {}  # local name -> real dotted name, from "import X as Y" / "from X import Y as Z"
     for node in ast.walk(tree):
