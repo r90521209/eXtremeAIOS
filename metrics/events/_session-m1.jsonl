@@ -15,3 +15,5 @@
 {"ts":"2026-12-07T00:30:02Z","event":"housekeeping_merged","ticket":null,"agent":"m1/orch-20261206-311s","machine":"m1","session":"orch-20261206-311s","data":{"pr":72,"kind":"housekeeping"}}
 {"ts":"2026-12-07T14:51:19Z","event":"session_start","ticket":null,"agent":"m1/orch-20261207-3yve","machine":"m1","session":"orch-20261207-3yve","data":{"role":"worker"}}
 {"ts":"2026-12-07T14:52:02Z","event":"session_end","ticket":null,"agent":"m1/orch-20261207-3yve","machine":"m1","session":"orch-20261207-3yve","data":{}}
+{"ts":"2026-12-08T02:43:23Z","event":"session_start","ticket":null,"agent":"m1/orch-20261208-000l","machine":"m1","session":"orch-20261208-000l","data":{"role":"worker"}}
+{"ts":"2026-12-08T02:43:55Z","event":"session_end","ticket":null,"agent":"m1/orch-20261208-000l","machine":"m1","session":"orch-20261208-000l","data":{"stories":0,"reason":"no_claimable_work"}}

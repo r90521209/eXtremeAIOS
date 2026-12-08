@@ -25,10 +25,10 @@ only the gateway decides that state.
 1. `mcp__tracker__get_case(case_id)`. Find your step item. Read the case facts.
 2. Act according to the step's current status:
    - `ready` -> claim it (section 2).
-   - `in_progress` with your role and an expired lease -> claim it again, then check what
-     was already done (section 3) before doing anything new.
-   - `waiting` -> you were woken by an event or timer. Claim is not needed; transition to
-     `in_progress`, then continue at section 3.
+   - `in_progress` with your role and no lease or an expired lease -> claim it again, then
+     check what was already done (section 3) before doing anything new.
+   - `waiting` -> you were woken by an event or timer. Transition to `in_progress`, claim
+     the step (section 2), then continue at section 3.
    - `awaiting_approval` -> go to section 6.
    - anything else -> return `error` without changing anything.
 
@@ -77,9 +77,10 @@ The gateway has created the approval item and moved the step to `awaiting_approv
 You do not wait, poll, remind, or ask again.
 
 - First time: add nothing further. Return `awaiting_approval` (section 10).
-- Woken later: `get_action`. If `approved`, transition the step to `in_progress` and go to
-  section 7. If `denied`, read the approver's note on the approval item and go to section 9
-  with exception type `approval_rejected`. If still pending, return `awaiting_approval`.
+- Woken later: `get_action`. If `approved`, transition the step to `in_progress`, claim it
+  (section 2) and go to section 7. If `denied`, read the approver's note on the approval
+  item and go to section 9 with exception type `approval_rejected`. If still pending,
+  return `awaiting_approval`.
 
 Never resubmit a denied action with reworded rationale or a slightly changed payload to get
 a different answer. A changed business proposal is allowed only if the approver's note
