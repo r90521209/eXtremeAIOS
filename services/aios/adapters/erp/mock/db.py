@@ -5,7 +5,7 @@ locations come from the ``storage`` block of the tenant's ERP adapter config. No
 here accepts a tenant.
 
 - :func:`connect_readonly` is for the read tools: the database file is opened with
-  ``mode=ro``, so SQLite itself rejects every write.
+  ``mode=ro`` and no other database can be attached, so SQLite itself rejects every write.
 - :func:`connect_readwrite` is only for the ERP write functions (called by the gateway);
   foreign keys are enforced on it.
 
@@ -70,7 +70,11 @@ def _connect(mode: str) -> sqlite3.Connection:
 
 
 def connect_readonly() -> sqlite3.Connection:
-    return _connect("ro")
+    connection = _connect("ro")
+    # mode=ro covers only the opened file: ATTACH reopens it (or any other file) writable,
+    # and VACUUM INTO attaches its target. SQL cannot raise this limit again.
+    connection.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
+    return connection
 
 
 def connect_readwrite() -> sqlite3.Connection:

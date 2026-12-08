@@ -222,6 +222,35 @@ def test_readonly_connection_rejects_writes(loaded: Path, statement: str):
     assert _dump() == before
 
 
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "ATTACH '{db}' AS w",
+        "ATTACH '{uri}?mode=rw' AS w",
+        "ATTACH '{other}' AS w",
+        "VACUUM INTO '{other}'",
+        "VACUUM INTO '{uri_other}?mode=rwc'",
+    ],
+)
+def test_readonly_connection_cannot_reach_a_writable_file(loaded: Path, statement: str):
+    database = db.database_path().resolve()
+    other = database.with_name("other.sqlite")
+    sql = statement.format(
+        db=database.as_posix(), uri=database.as_uri(), other=other.as_posix(), uri_other=other.as_uri()
+    )
+    before = database.read_bytes()
+    files = sorted(database.parent.iterdir())
+    with closing(db.connect_readonly()) as connection:
+        connection.execute("PRAGMA query_only = OFF")
+        with pytest.raises(sqlite3.OperationalError, match="too many attached databases"):
+            connection.execute(sql)
+        with pytest.raises(sqlite3.OperationalError, match="no such table"):
+            connection.execute("UPDATE w.inventory SET on_hand = 1")
+        connection.commit()
+    assert database.read_bytes() == before
+    assert sorted(database.parent.iterdir()) == files
+
+
 def test_readwrite_commit_is_visible_to_readonly(loaded: Path):
     _write("INSERT INTO quotations (id, customer_id) VALUES ('Q-1', 'C-1001')")
     assert _select("SELECT id FROM quotations") == [{"id": "Q-1"}]
