@@ -535,11 +535,14 @@ def test_retry_records_an_exception_whose_evidence_timed_out(env, monkeypatch, f
     assert _kinds(env) == ["work_item_change", "exception"]
 
 
-def test_a_record_stored_as_a_blob_is_not_written_twice(env):
+def test_a_recovered_record_stored_as_a_blob_is_not_written_twice(env, monkeypatch):
     run_id = "r" * (chain.BLOB_THRESHOLD_BYTES + 1)
+    _timeout_once(monkeypatch, "work_item_change")
+    _fails(lambda: env.create(run_id=run_id), "TIMEOUT")
     env.create(run_id=run_id)
     env.create(run_id=run_id)
     assert _kinds(env) == ["work_item_change"]
+    assert "_blob" in env.records()[0]["data"]
 
 
 def test_retry_records_a_claim_whose_evidence_timed_out_and_is_still_refused(env, monkeypatch):
