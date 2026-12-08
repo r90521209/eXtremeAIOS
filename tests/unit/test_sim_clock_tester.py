@@ -190,31 +190,25 @@ def test_fractional_hours_and_mixed_units(erp: Path) -> None:
 )
 def test_bad_advance_inputs_refused_and_nothing_changes(erp: Path, kwargs: dict) -> None:
     _sched("E1", T0 + timedelta(hours=1))
-    # NaN currently escapes as ValueError instead of ClockError (reported); refusal + no change is the control.
-    with pytest.raises((sim_clock.ClockError, ValueError)):
+    with pytest.raises(sim_clock.ClockError):
         sim_clock.advance(**kwargs)
     assert _time() == "2026-01-01T00:00:00Z"
     assert _events() == []
 
 
 def test_advance_past_datetime_max_is_refused_cleanly(erp: Path) -> None:
-    # OverflowError escapes (not ClockError) when the sum passes year 9999 (reported); nothing changes.
-    with pytest.raises((sim_clock.ClockError, OverflowError)):
+    with pytest.raises(sim_clock.ClockError):
         sim_clock.advance(days=999_999_999)
     assert _time() == "2026-01-01T00:00:00Z"
-    with pytest.raises((sim_clock.ClockError, OverflowError)):
+    with pytest.raises(sim_clock.ClockError):
         sim_clock.advance(days=3_000_000)  # beyond year 9999
     assert _time() == "2026-01-01T00:00:00Z"
 
 
-def test_bool_amount_is_not_a_meaningful_advance(erp: Path) -> None:
-    """bool is an int subclass: advance(hours=True) silently moves 1h. Spec says nothing; record it."""
-    try:
+def test_bool_amount_is_refused(erp: Path) -> None:
+    with pytest.raises(sim_clock.ClockError):
         sim_clock.advance(hours=True)
-    except sim_clock.ClockError:
-        assert _time() == "2026-01-01T00:00:00Z"
-    else:
-        assert _time() == "2026-01-01T01:00:00Z"
+    assert _time() == "2026-01-01T00:00:00Z"
 
 
 def test_schedule_event_naive_and_non_datetime_refused(erp: Path) -> None:
@@ -364,11 +358,6 @@ def test_scanner_catches_common_forms(src: str) -> None:
     assert find_wall_clock_calls(src)
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="KNOWN GAP (reported): scanner matches the literal names datetime/date/time, so aliased "
-    "imports evade it",
-)
 @pytest.mark.parametrize(
     "src",
     [

@@ -122,9 +122,12 @@ def advance(
     """Move the simulated time forward and write the events that became due; return the new time."""
     if clock_mode() != _SIMULATED:
         raise ClockError("advance is refused with clock: real")
+    amounts = (days, hours, minutes, seconds)
+    if any(isinstance(a, bool) or not isinstance(a, (int, float)) for a in amounts):
+        raise ClockError(f"advance amounts must be int or float, got {amounts!r}")
     try:
         delta = timedelta(days=days, hours=hours, minutes=minutes, seconds=seconds)
-    except (TypeError, OverflowError) as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         raise ClockError(f"invalid advance amount: {exc}") from exc
     if delta <= timedelta(0):
         raise ClockError(f"advance must move the time forward, got {delta}")
@@ -132,7 +135,10 @@ def advance(
         connection.isolation_level = None
         connection.execute("BEGIN IMMEDIATE")
         try:
-            target = _read_sim_time(connection) + delta
+            try:
+                target = _read_sim_time(connection) + delta
+            except OverflowError as exc:
+                raise ClockError(f"advance moves the time past the supported range: {exc}") from exc
             for seq, type_, case_id, document_id, content, due_at, source in _due(connection, target):
                 connection.execute(
                     "INSERT INTO events (type, case_id, related_document_id, content, occurred_at, source) "
