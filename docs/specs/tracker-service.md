@@ -18,6 +18,7 @@ MCP 工具 ──> rules.py（規則層，與產品無關） ──> 轉接器�
 |---|---|---|
 | 身分 | `actor` 在名冊中 | `NOT_IN_ROSTER` |
 | 類型限制 | 代理只能建立步驟與例外；不能轉移核准與例外 | `FORBIDDEN_TYPE` |
+| 案件狀態 | 案件不是 `open`（即 `on_hold`、`closed`、`cancelled`）時，拒絕建立步驟與認領步驟；建立例外單仍允許（D36） | `INVALID_STATUS` |
 | 步驟存在 | `step_id` 在流程定義中 | `UNKNOWN_STEP` |
 | 依賴 | 建立步驟時，所有 `depends_on` 為 `done`，或為 `cancelled` 且 `outcome=skipped` | `DEPENDENCIES_NOT_MET` |
 | 建立者 | 只有該流程的主代理能建立步驟 | `FORBIDDEN_TYPE` |
