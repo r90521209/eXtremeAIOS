@@ -77,7 +77,7 @@ tools:
     input: {actor: string, run_id: string, case_id: string, patch: object, expected_version: integer}
     output: {case: object}
     errors: [SCHEMA_VIOLATION, CONFLICT]
-    notes: JSON merge patch validated against the process facts schema.
+    notes: JSON merge patch validated against the process facts schema, except that null on a field whose schema allows null is stored as a null value instead of deleting the field.
   add_comment:
     access: write
     input: {actor: string, run_id: string, item_id: string, body_md: string}
