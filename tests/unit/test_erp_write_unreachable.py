@@ -29,6 +29,7 @@ SERVICES = REPO / "services"
 WRITE_MODULES = {
     "aios.adapters.erp.mock.writes",
     "aios.adapters.erp.mock.write_framework",
+    "aios.adapters.erp.mock.customer_input",
     "aios.adapters.erp.mock.sim_clock",  # writes clock, events and scheduled_events
 }
 
