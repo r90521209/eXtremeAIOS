@@ -1,0 +1,214 @@
+"""Gateway startup (docs/specs/gateway.md section 1) and the suspend flag.
+
+:func:`start` returns a :class:`Gateway` or raises :class:`GatewayStartupError`; the order is
+fixed so that nothing is created on disk for a gateway that must not run:
+
+1. the two injection points are present: the ERP adapter and the tracker rules layer (D34: no
+   credential mechanism here; their methods are defined by the stories that call them);
+2. the configuration passes the same rules as ``scripts/validate_config.py``;
+3. the gateway's own checks, which do not depend on tenant switches: the five documents are
+   not empty, and every approval gate mode is allowed at the configured autonomy level even
+   when ``autonomy.enforce_ceiling`` is false (D34);
+4. the runtime downgrade state can be read;
+5. the action store is opened.
+
+Suspend flag: while ``<data root>/<tenant>/gateway/suspended.json`` exists, whatever it
+contains, every gateway tool that is not declared ``access: read`` in the contract fails with
+``SUSPENDED``. It is looked up on every call. The gateway never writes or removes it here.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+from collections.abc import Mapping
+from pathlib import Path
+from types import MappingProxyType
+from typing import Any, Protocol
+
+import yaml
+
+from aios.common.config import REPO_ROOT, Config, ConfigInvalid, load_for_service
+from aios.common.context import get_context
+from aios.common.errors import ToolError
+from aios.gateway import policy
+from aios.gateway.store import ActionStore
+
+__all__ = [
+    "SUSPEND_FLAG_NAME",
+    "ErpAdapter",
+    "Gateway",
+    "GatewayStartupError",
+    "TrackerRules",
+    "start",
+    "start_or_exit",
+]
+
+SUSPEND_FLAG_NAME = "suspended.json"
+
+
+class ErpAdapter(Protocol):
+    """Injection point for the ERP adapter that can write. Only the gateway holds one."""
+
+
+class TrackerRules(Protocol):
+    """Injection point for the in-process tracker rules layer."""
+
+
+class GatewayStartupError(Exception):
+    """The gateway must not start; ``reasons`` says why."""
+
+    def __init__(self, reasons: list[str]) -> None:
+        super().__init__("; ".join(reasons))
+        self.reasons = list(reasons)
+
+
+def _check_documents(config: Config) -> list[str]:
+    """The validator skips its cross checks for an empty file; the gateway does not accept one."""
+    documents = {
+        "roster": config.roster,
+        "approval gates": config.tenant["approvals"],
+        "autonomy grants": config.tenant["autonomy"],
+        "business rules": config.tenant["business_rules"],
+    }
+    reasons = [
+        f"gateway: {name}: missing or empty"
+        for name, doc in documents.items()
+        if not isinstance(doc, Mapping) or not doc
+    ]
+    declared = [p["id"] for p in config.platform.get("processes") or []]
+    if not declared:
+        reasons.append("gateway: action catalog: no process is declared")
+    reasons += [
+        f"gateway: action catalog of process '{pid}': missing or empty"
+        for pid in declared
+        if pid not in config.processes
+    ]
+    return reasons
+
+
+def _check_gate_modes(config: Config) -> list[str]:
+    """Every gate mode is allowed at the configured level, whatever ``enforce_ceiling`` says."""
+    gates = config.tenant["approvals"]["gates"]
+    autonomy = config.tenant["autonomy"]
+    reasons = []
+    for process in config.processes.values():
+        for action_type in process["actions"]:
+            mode = gates[action_type]["mode"]
+            level = autonomy["grants"][action_type]["level"]
+            if mode not in autonomy["level_rules"][str(level)]["allowed_gate_modes"]:
+                reasons.append(
+                    f"gateway: gate '{action_type}' mode '{mode}' is not permitted at autonomy level {level}"
+                )
+    return reasons
+
+
+def _read_tools(root: Path) -> frozenset[str]:
+    text = (root / "contracts" / "gateway.tools.yaml").read_text(encoding="utf-8")
+    tools = yaml.safe_load(text)["tools"]
+    return frozenset(name for name, tool in tools.items() if tool.get("access") == "read")
+
+
+class Gateway:
+    """A started gateway: the validated configuration, the store and the injected interfaces."""
+
+    def __init__(
+        self,
+        config: Config,
+        store: ActionStore,
+        read_tools: frozenset[str],
+        erp: ErpAdapter,
+        tracker: TrackerRules,
+    ) -> None:
+        self.config = config
+        self.store = store
+        self.erp = erp
+        self.tracker = tracker
+        self.actions: Mapping[str, Any] = MappingProxyType(
+            {name: action for p in config.processes.values() for name, action in p["actions"].items()}
+        )
+        self.roster: Mapping[str, Any] = config.roster
+        self.approvals: Mapping[str, Any] = config.tenant["approvals"]
+        self.autonomy: Mapping[str, Any] = config.tenant["autonomy"]
+        self.business_rules: Mapping[str, Any] = config.tenant["business_rules"]
+        self._read_tools = read_tools
+        self._state_dir = get_context().data_dir / "gateway"
+
+    def effective_level(self, action_type: str) -> int:
+        """The level that applies now. Raises AutonomyStateError if the state cannot be read."""
+        if action_type not in self.actions:
+            raise ToolError("UNKNOWN_ACTION", f"'{action_type}' is not in the action catalog")
+        downgrades = policy.read_autonomy_state(self._state_dir / policy.AUTONOMY_STATE_NAME, self.actions)
+        return policy.effective_level(
+            self.autonomy["grants"][action_type]["level"], downgrades.get(action_type)
+        )
+
+    def check_not_suspended(self, tool: str) -> None:
+        """Raise ``SUSPENDED`` if ``tool`` can write and the suspend flag is there.
+
+        Call it first in every tool. A tool the contract does not declare as read-only counts
+        as writing; a flag whose presence cannot be determined counts as present.
+        """
+        if tool in self._read_tools:
+            return
+        try:
+            os.lstat(self._state_dir / SUSPEND_FLAG_NAME)
+        except FileNotFoundError:
+            return
+        except OSError:
+            pass
+        raise ToolError(
+            "SUSPENDED",
+            f"The action gateway is suspended; {tool} was not performed. "
+            "Open an exception work item and stop; a human decides when to resume.",
+        )
+
+
+def start(
+    *,
+    erp: ErpAdapter | None = None,
+    tracker: TrackerRules | None = None,
+    root: Path | None = None,
+) -> Gateway:
+    """Run every startup check and return the gateway; the tenant comes from the context."""
+    missing = [
+        f"gateway: missing injected interface: {name}"
+        for name, value in (("ERP adapter", erp), ("tracker rules layer", tracker))
+        if value is None
+    ]
+    if missing:
+        raise GatewayStartupError(missing)
+    base = REPO_ROOT if root is None else root
+    try:
+        config = load_for_service(base)
+        reasons = _check_documents(config) or _check_gate_modes(config)
+        if reasons:
+            raise GatewayStartupError(reasons)
+        actions = {name for p in config.processes.values() for name in p["actions"]}
+        policy.read_autonomy_state(
+            get_context().data_dir / "gateway" / policy.AUTONOMY_STATE_NAME, actions
+        )
+        return Gateway(config, ActionStore(base), _read_tools(base), erp, tracker)
+    except GatewayStartupError:
+        raise
+    except ConfigInvalid as exc:
+        raise GatewayStartupError(exc.report.errors) from exc
+    except policy.AutonomyStateError as exc:
+        raise GatewayStartupError([str(exc)]) from exc
+    except Exception as exc:  # any crash during startup must stop the gateway
+        raise GatewayStartupError([f"gateway startup failed: {type(exc).__name__}: {exc}"]) from exc
+
+
+def start_or_exit(
+    *,
+    erp: ErpAdapter | None = None,
+    tracker: TrackerRules | None = None,
+    root: Path | None = None,
+) -> Gateway:
+    """:func:`start`, or write the reasons to stderr and exit with status 1 (fail-closed)."""
+    try:
+        return start(erp=erp, tracker=tracker, root=root)
+    except GatewayStartupError as exc:
+        for reason in exc.reasons:
+            print(f"ERROR {reason}", file=sys.stderr)
+    raise SystemExit(1)
