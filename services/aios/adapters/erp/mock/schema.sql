@@ -1,0 +1,94 @@
+-- Mock ERP tables of O2C slice A (docs/specs/mock-erp.md section 1).
+-- There is no migration mechanism: `python -m aios.tools.demo reset` rebuilds the database.
+-- STRICT keeps text out of numeric columns, so the CHECK constraints cannot be bypassed.
+-- Foreign keys are enforced per connection (see db.connect_readwrite).
+
+CREATE TABLE customers (
+    id                 TEXT PRIMARY KEY NOT NULL,
+    name               TEXT NOT NULL,
+    tax_id             TEXT,
+    contact_name       TEXT,
+    contact_email      TEXT,
+    registered_address TEXT,
+    payment_terms      TEXT,
+    credit_limit_twd   REAL NOT NULL,
+    ar_open_twd        REAL NOT NULL,
+    ar_overdue_twd     REAL NOT NULL,
+    status             TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE products (
+    id             TEXT PRIMARY KEY NOT NULL,
+    name           TEXT NOT NULL,
+    uom            TEXT NOT NULL,
+    std_cost_twd   REAL NOT NULL,
+    lead_time_days INTEGER NOT NULL
+) STRICT;
+
+CREATE TABLE price_breaks (
+    product_id TEXT NOT NULL REFERENCES products (id),
+    min_qty    REAL NOT NULL,
+    unit_price REAL NOT NULL,
+    currency   TEXT NOT NULL,
+    PRIMARY KEY (product_id, min_qty)
+) STRICT;
+
+CREATE TABLE inventory (
+    product_id TEXT PRIMARY KEY NOT NULL REFERENCES products (id),
+    on_hand    REAL NOT NULL CHECK (on_hand >= 0),
+    reserved   REAL NOT NULL CHECK (reserved >= 0)
+) STRICT;
+
+CREATE TABLE quotations (
+    id            TEXT PRIMARY KEY NOT NULL,
+    case_id       TEXT,
+    customer_id   TEXT NOT NULL REFERENCES customers (id),
+    lines         TEXT,  -- JSON
+    payment_terms TEXT,
+    valid_until   TEXT,
+    status        TEXT   -- issued, accepted, rejected, cancelled
+) STRICT;
+
+CREATE TABLE sales_orders (
+    id                 TEXT PRIMARY KEY NOT NULL,
+    case_id            TEXT,
+    customer_id        TEXT NOT NULL REFERENCES customers (id),
+    source_document_id TEXT,
+    lines              TEXT,  -- JSON
+    payment_terms      TEXT,
+    credit_status      TEXT,  -- credit_hold, released
+    status             TEXT
+) STRICT;
+
+CREATE TABLE outbox (
+    id                  TEXT PRIMARY KEY NOT NULL,
+    case_id             TEXT,
+    customer_id         TEXT NOT NULL REFERENCES customers (id),
+    recipient           TEXT,
+    template            TEXT,
+    content             TEXT,
+    related_document_id TEXT,
+    status              TEXT
+) STRICT;
+
+CREATE TABLE events (
+    seq                 INTEGER PRIMARY KEY,
+    type                TEXT NOT NULL,
+    case_id             TEXT,
+    related_document_id TEXT,
+    content             TEXT,
+    occurred_at         TEXT,
+    processed           INTEGER NOT NULL DEFAULT 0,
+    source              TEXT   -- JSON, docs/specs/mock-erp.md section 4
+) STRICT;
+
+CREATE TABLE idempotency (
+    key       TEXT PRIMARY KEY NOT NULL,
+    operation TEXT NOT NULL,
+    result    TEXT
+) STRICT;
+
+CREATE TABLE clock (
+    id       INTEGER PRIMARY KEY CHECK (id = 1),  -- at most one row
+    sim_time TEXT NOT NULL
+) STRICT;

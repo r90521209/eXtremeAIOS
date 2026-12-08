@@ -2299,3 +2299,284 @@ Scenario: 驗收條件 (3)
 Scenario: 驗收條件 (4)
   Then PR commits carry Agent-Id: m1/<session> and CI is green.
 ```
+
+## XAIOS-48 [M3] 模擬 ERP(切片 A):資料表、種子載入、demo reset、唯讀與讀寫連線 (G1 approved 2026-12-08; not yet implemented)
+
+As a 切片 A 服務的開發者與示範操作者, I want 模擬 ERP 有切片 A 的資料表、可由種子資料重建,並區分唯讀與讀寫連線, so that 後續的讀取工具與寫入函式有一致且受資料庫保護的資料基礎.
+
+共同前置:`AIOS_TENANT=demo-tw-mfg`,`AIOS_DATA_DIR` 指向臨時目錄。「reset」指 `python -m aios.tools.demo reset`。
+
+```gherkin
+Scenario: 建立切片 A 的資料表
+  When 執行 reset
+  Then <AIOS_DATA_DIR>/demo-tw-mfg/erp.sqlite 的資料表恰為 customers、products、price_breaks、inventory、quotations、sales_orders、outbox、events、idempotency、clock,欄位涵蓋 docs/specs/mock-erp.md 第 1 節所列
+  And quotations、sales_orders、outbox 有 case_id 欄位;events 有案件欄位與 source 欄位
+
+Scenario: 種子資料逐筆相符
+  When 執行 reset
+  Then customers、products、price_breaks、inventory 的筆數與每個欄位值,與 seed.yaml 的 customers、products、price_list(每個 break 一筆)、inventory 完全相符(雙向,不多不少)
+  And 包含 contact(name、email)、ar_open_twd、ar_overdue_twd、currency、reserved
+  And seed 為 null 的值(C-1003 的 tax_id、payment_terms)仍為 null;統編保持字串(例 "00000001")
+
+Scenario: reset 清空既有資料且可重複執行
+  Given reset 後以讀寫連線新增一筆 quotations,並修改一筆 inventory
+  When 再執行一次 reset
+  Then quotations、sales_orders、outbox、events、idempotency 為空
+  And 主檔與庫存回到 seed.yaml 的值
+
+Scenario: reset 失敗不留下半載入的資料
+  Given 種子載入在中途失敗(例:測試用種子含一筆指向不存在產品的庫存)
+  When 執行 reset 的載入
+  Then 以非零結束碼或例外明確回報失敗
+  And 資料庫中沒有部分載入的種子資料
+
+Scenario: 唯讀連線無法寫入
+  Given 已 reset
+  When 以唯讀連線分別嘗試 INSERT、UPDATE、DELETE、CREATE TABLE
+  Then 每一項都由資料庫拒絕,資料與結構不變
+  And 同一連線可正常 SELECT
+
+Scenario: 讀寫連線可寫入
+  Given 已 reset
+  When 以讀寫連線寫入一筆合法資料並提交
+  Then 唯讀連線讀得到該筆資料
+
+Scenario: 資料庫路徑尊重 AIOS_DATA_DIR
+  When 執行 reset
+  Then 資料庫位於 <AIOS_DATA_DIR>/demo-tw-mfg/erp.sqlite
+  And 儲存庫內的 var/ 沒有任何新增或變更
+
+Scenario: 外鍵由資料庫強制
+  Given 已 reset
+  When 以讀寫連線直接寫入指向不存在產品的 price_breaks 或 inventory,或指向不存在客戶的 quotations、sales_orders、outbox
+  Then 資料庫拒絕該寫入
+
+Scenario: 非負庫存由資料庫強制
+  Given 已 reset
+  When 以讀寫連線直接把 inventory 的在庫量或保留量新增或更新為負數
+  Then 資料庫拒絕該寫入,原值不變
+
+Scenario: 規格補述遷移方式
+  When 檢視本 Story 的 PR
+  Then docs/specs/mock-erp.md 寫明:ERP 沒有遷移機制,後續切片新增資料表時,以 demo reset 重建為遷移
+  And 第 1 節的欄位表補上種子已有而表中未列的欄位(ar_open_twd、ar_overdue_twd、currency、inventory 的 reserved)
+```
+
+## XAIOS-54 [M3] T05-1 tracker 轉接器介面與本機轉接器 (G1 approved 2026-12-08; not yet implemented)
+
+As a tracker 規則層的開發者(XAIOS-55), I want 一個與產品無關的 tracker 轉接器抽象介面、一個 SQLite 本機轉接器與一組可重用的契約測試, so that 流程狀態有可靠的儲存,日後換成 Jira 轉接器時能以同一組測試確認行為一致。
+
+共同前置:fixture 設定 `AIOS_TENANT`、`AIOS_DATA_DIR=<tmp_path>` 並重設 context 快取。「共用」寫在 `tests/contract/test_tracker_adapter.py`,對每個轉接器執行;「本機」只驗本機轉接器。
+
+```gherkin
+Scenario: 抽象介面(單元)
+  When 實例化一個缺少任一介面方法(含 resolve_human、changes_since、item_url)的子類別
+  Then 引發 TypeError
+  And 本機轉接器可正常實例化
+
+Scenario Outline: 建立與讀取(共用)
+  When 以冪等鍵 K 建立一個 <type> 項目
+  Then 結果標示為新建立
+  And get(id) 回傳相同內容,含契約 common_fields,tenant_id 等於 AIOS_TENANT,version 為整數
+  And id 只含英數字、底線與連字號
+  Examples:
+    | type |
+    | case |
+    | step |
+    | approval |
+    | exception |
+
+Scenario: 建立冪等(共用)
+  Given 已以冪等鍵 K 建立項目 X
+  When 再次以 K 呼叫 create
+  Then 回傳 X 且標示為非新建立;只有一個該項目;version 不變;變更串流無新增
+
+Scenario: 查詢(共用)
+  Given 兩個案件下有不同 type、status、role、更新時間的項目
+  When 分別與組合使用 type、status(多值)、case_id、role、updated_since 呼叫 search
+  Then 回傳恰為符合全部條件的項目;無符合者回傳空清單
+
+Scenario: 更新與轉移(共用)
+  Given 一個 version 為 v 的步驟
+  When 以 expected_version=v 轉移到 in_progress
+  Then status 為 in_progress、version 為 v+1
+  When 以 expected_version=v+1 寫入 step_fields(lease、action_ids、wake_on)
+  Then 欄位原樣讀回,version 為 v+2
+
+Scenario Outline: 樂觀鎖衝突(共用)
+  Given 目前 version 為 v 的項目
+  When 以過期的 expected_version 呼叫 <write>
+  Then 引發 ToolError CONFLICT;內容與 version 不變;變更串流無新增
+  Examples:
+    | write |
+    | update |
+    | transition |
+    | set_facts |
+
+Scenario: 併發寫入只有一個成功(本機)
+  Given version 為 v 的項目與指向同一資料庫的兩個子程序
+  When 兩者同時以 expected_version=v 更新
+  Then 恰有一個成功,另一個得到 CONFLICT,最終 version 為 v+1
+
+Scenario: 事實的讀寫(共用)
+  When 以 expected_version=v 呼叫 set_facts,內容含巢狀結構與中文
+  Then get_facts 原樣讀回,案件 version 為 v+1
+
+Scenario: 留言(共用)
+  When 以某作者新增兩則含中文與多行的留言
+  Then 讀回兩則,作者與內文原樣,順序與新增一致
+
+Scenario: 變更串流的順序與不遺漏(共用)
+  Given 呼叫端持有游標 C
+  When 依序建立、更新、轉移數個項目,再呼叫 changes_since(C)
+  Then 每個被變更的項目都出現,順序與寫入一致,每筆可辨識項目與案件,並回傳新游標 C2
+  And 再寫一次後 changes_since(C2) 包含該次寫入
+  And 游標視為不透明值,不要求「恰好一次」(Jira 以時間戳為游標)
+
+Scenario: 序號與版本(本機)
+  When 依序 create、update、transition、set_facts
+  Then 每次寫入在 changes 增加一筆且序號嚴格遞增,version 每次加一
+  And 沒有新寫入時 changes_since 回傳空清單
+
+Scenario: 重啟後狀態保留(本機)
+  Given 實例 A 已寫入項目、事實、留言並取得游標
+  When 以同一資料目錄建立實例 B
+  Then B 讀到相同內容,同一冪等鍵仍回傳原項目,舊游標仍可用
+
+Scenario: resolve_human(本機)
+  Given 租戶 demo-tw-mfg 的 adapters/work-tracker.local.yaml
+  When 呼叫 resolve_human("human:fin.mgr")
+  Then 回傳角色 finance_manager
+  And 不在 identities.human_users 的值(含代理 id)回傳空角色集合
+
+Scenario: item_url(本機)
+  When 呼叫 item_url(id)
+  Then 回傳 None
+
+Scenario: 資料庫路徑尊重 AIOS_DATA_DIR(本機)
+  When 建立本機轉接器並寫入一個項目
+  Then 資料庫為 <tmp_path>/<AIOS_TENANT>/tracker.sqlite,含 items、comments、changes
+  And 儲存庫內的 var/ 無任何新增或變更
+
+Scenario: 契約測試可重用
+  Then 共用案例一律經可參數化的 fixture、只用抽象介面;新增轉接器只需加一個 fixture 參數
+
+Scenario: 契約測試全數通過
+  Then 本機轉接器在 Windows 與 Linux 全數通過,只用臨時目錄,不用固定埠
+```
+
+## XAIOS-58 [M3] T06-1 閘道儲存與啟動檢查(control-critical) (G1 approved 2026-12-08; not yet implemented)
+
+As a 控制鏈的負責人, I want 閘道在設定或執行期狀態不安全時拒絕啟動或拒絕寫入,並以只允許規格內轉移的狀態機保存動作請求, so that 後續的模擬、送出、執行(XAIOS-60 至 62)建立在不可繞過的基礎上。
+
+通則:設定副本與資料都在臨時目錄(`AIOS_DATA_DIR`),不寫儲存庫的 `var/`。每個違規案例的設定副本只含一項違規並斷言該項原因;拿掉該項檢查後對應測試必須失敗。
+
+```gherkin
+Scenario: 合規設定可啟動
+  Given 現行設定與租戶 demo-tw-mfg
+  When 啟動閘道
+  Then 啟動成功,取得動作目錄、名冊、核准點、自主等級、業務規則
+
+Scenario Outline: 設定違規即拒絕啟動
+  Given 設定副本中 <破壞>
+  When 啟動閘道
+  Then 啟動失敗,stderr 指出 <原因>,且不建立 actions.sqlite
+  Examples:
+    | 破壞 | 原因 |
+    | o2c/actions.yaml 不符 schema | 動作目錄結構違規 |
+    | roster.yaml 不符 schema | 名冊結構違規 |
+    | approvals.yaml 不符 schema | 核准點結構違規 |
+    | autonomy.yaml 不符 schema | 自主等級結構違規 |
+    | business-rules.yaml 不存在 | 缺少檔案 |
+    | business-rules.yaml 缺 contract.skip_when_amount_twd_lte | value_from 找不到 |
+    | quote.issue 沒有核准點 | no approval gate |
+    | quote.issue 沒有自主等級 | no autonomy grant |
+    | stock.reserve 等級改為 3(核准點 off) | mode 不被該等級允許 |
+    | supplier_payment.authorize 等級改為 3(上限 2) | 超過 autonomy_cap |
+    | p2p-payables 另持有 supplier_payment.authorize | 違反職責分離 |
+
+Scenario: enforce_ceiling 為 false 也照樣檢查
+  Given autonomy.enforce_ceiling 為 false,且某動作的核准點模式超出其等級
+  When 啟動閘道
+  Then 啟動失敗
+  And validate_config 的行為與本張之前相同
+
+Scenario: 表內轉移成功
+  Given 各「從」狀態的動作請求
+  When 轉移到表列的狀態
+  Then 狀態更新,歷史表新增一筆,updated_at 更新
+
+Scenario: 表外轉移全部被拒(窮舉,含 submitted 的任何進出)
+  When 嘗試任一表外的轉移或非法初始狀態
+  Then 被拒,動作請求與歷史表不變
+
+Scenario: 狀態與歷史同一交易
+  Given 注入歷史表寫入失敗
+  When 執行合法轉移
+  Then 兩張表都沒有部分寫入
+
+Scenario: 併發轉移只有一個成功
+  When 兩個程序同時把同一筆 approved 轉為 executing
+  Then 恰有一個成功,歷史表只多一筆
+
+Scenario: 紀錄符合結構且持久化
+  When 建立動作請求後重新開啟儲存
+  Then 檔案在 <AIOS_DATA_DIR>/<tenant>/gateway/actions.sqlite,讀回符合 action-request.schema.yaml
+
+Scenario: 不合結構或重複的紀錄被拒
+  Given 缺必要欄位、含未宣告欄位,或 action_id 已存在
+  Then 建立被拒,儲存不變
+
+Scenario: 內容在建立時綁定
+  When 任何轉移試圖改變 payload 或 payload_hash
+  Then 被拒,原值不變
+
+Scenario Outline: 有效等級取較低者
+  Given 設定等級 <設定>,autonomy_state.json 中該動作為 <執行期>
+  Then 有效等級為 <有效>
+  Examples:
+    | 設定 | 執行期 | 有效 |
+    | 3 | 2 | 2 |
+    | 3 | 1 | 1 |
+    | 2 | 4 | 2 |
+    | 3 | 不存在 | 3 |
+
+Scenario: 降級使模式超出有效等級時仍可啟動
+  Given quote.issue 設定等級 3、conditional,執行期降為 2
+  Then 啟動成功(啟動檢查比對設定等級;超出的模式由 XAIOS-59 視為 required)
+
+Scenario Outline: 降級狀態讀不懂不得當作沒降級
+  Given autonomy_state.json <內容>
+  When 啟動閘道
+  Then 啟動失敗並指出該檔案
+  Examples:
+    | 內容 |
+    | 不是合法 JSON |
+    | 等級不是 1 至 5 的整數 |
+    | 含目錄中不存在的動作類型 |
+
+Scenario: 啟動後的新降級立即反映
+  When 啟動後 autonomy_state.json 改為較低等級再查詢
+  Then 得到較低等級;檔案讀不懂時查詢失敗,不退回設定等級
+
+Scenario Outline: 暫停時寫入被拒
+  Given gateway/suspended.json 存在(含空檔或損毀,啟動後才建立亦同)
+  When 對 <工具> 執行暫停檢查
+  Then 回傳 SUSPENDED
+  Examples:
+    | 工具 |
+    | submit_action |
+    | execute_action |
+    | cancel_action |
+
+Scenario: 讀取與模擬、以及未暫停時不受影響
+  Then list_actions、simulate_action、get_action(旗標存在時)與任一工具(旗標不存在時)不回 SUSPENDED
+
+Scenario Outline: 缺少注入的內部介面即拒絕啟動
+  Given 啟動時未提供 <介面>
+  Then 啟動失敗並指出缺少 <介面>
+  Examples:
+    | 介面 |
+    | ERP 轉接器 |
+    | tracker 規則層 |
+```
