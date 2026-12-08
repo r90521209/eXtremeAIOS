@@ -1,0 +1,2 @@
+{"ts":"2026-12-08T08:01:25Z","event":"claim_acquired","ticket":"XAIOS-59","agent":"m2/orch-20261208-vcz9","machine":"m2","session":"orch-20261208-vcz9","data":{}}
+{"ts":"2026-12-08T08:03:42Z","event":"blocked","ticket":"XAIOS-59","agent":"m2/orch-20261208-vcz9","machine":"m2","session":"orch-20261208-vcz9","data":{"reason":"human-input"}}
