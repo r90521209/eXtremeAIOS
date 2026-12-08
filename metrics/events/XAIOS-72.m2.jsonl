@@ -2,3 +2,4 @@
 {"ts":"2026-12-08T07:08:51Z","event":"unblocked","ticket":"XAIOS-72","agent":"m2/orch-20261208-pt24","machine":"m2","session":"orch-20261208-pt24","data":{}}
 {"ts":"2026-12-08T08:01:25Z","event":"claim_acquired","ticket":"XAIOS-72","agent":"m2/orch-20261208-vcz9","machine":"m2","session":"orch-20261208-vcz9","data":{}}
 {"ts":"2026-12-08T08:04:24Z","event":"blocked","ticket":"XAIOS-72","agent":"m2/orch-20261208-vcz9","machine":"m2","session":"orch-20261208-vcz9","data":{"reason":"human-input"}}
+{"ts":"2026-12-08T09:09:23Z","event":"unblocked","ticket":"XAIOS-72","agent":"m2/orch-20261208-vcz9","machine":"m2","session":"orch-20261208-vcz9","data":{}}
