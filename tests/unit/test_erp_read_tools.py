@@ -470,3 +470,10 @@ def test_tools_do_not_write_and_use_readonly_connection(erp, monkeypatch):
     for con in opened:
         with pytest.raises(sqlite3.ProgrammingError):
             con.execute("SELECT 1")  # closed by the tool
+
+
+@pytest.mark.parametrize("bad", [10**400, -(10**400), float("inf")])
+def test_check_number_out_of_float_range_is_schema_violation(bad):
+    with pytest.raises(read_common.ToolError) as exc:
+        read_common.check_number("qty", bad)
+    assert exc.value.code == "SCHEMA_VIOLATION"

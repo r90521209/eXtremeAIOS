@@ -101,9 +101,15 @@ def check_optional_str(name: str, value: Any) -> str | None:
 
 def check_number(name: str, value: Any) -> float:
     ok = isinstance(value, (int, float)) and not isinstance(value, bool)
-    if not ok or not math.isfinite(value) or value <= 0:
+    result = None
+    if ok:
+        try:
+            result = float(value)  # an int beyond the float range raises OverflowError
+        except OverflowError:
+            result = None
+    if result is None or not math.isfinite(result) or result <= 0:
         raise ToolError("SCHEMA_VIOLATION", f"{name} must be a number greater than 0, got {value!r}")
-    return float(value)
+    return result
 
 
 def check_limit(value: Any) -> int:
