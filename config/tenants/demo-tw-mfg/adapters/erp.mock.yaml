@@ -24,3 +24,6 @@ fault_injection:                # used by assurance scenarios; all off by defaul
   write_failure_rate: 0.0
   duplicate_event_rate: 0.0
   delayed_response_ms: 0
+  # Per-operation write failures: the next fail_times real writes of that operation fail, then it
+  # recovers. Example: operations: {create_quotation: {fail_times: 2}}
+  operations: {}

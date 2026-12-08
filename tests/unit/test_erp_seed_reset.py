@@ -22,9 +22,9 @@ TENANT = "demo-tw-mfg"
 SEED_FILE = REPO / "config" / "tenants" / TENANT / "master-data" / "seed.yaml"
 TABLES = {
     "customers", "products", "price_breaks", "inventory", "quotations",
-    "sales_orders", "outbox", "events", "idempotency", "clock",
+    "sales_orders", "outbox", "events", "idempotency", "clock", "gl_entries",
 }
-EMPTY_AFTER_RESET = ("quotations", "sales_orders", "outbox", "events", "idempotency")
+EMPTY_AFTER_RESET = ("quotations", "sales_orders", "outbox", "events", "idempotency", "gl_entries")
 
 
 @pytest.fixture
@@ -109,6 +109,7 @@ def test_tables_and_columns(loaded: Path):
                    "processed", "source"},
         "idempotency": {"key", "operation", "result"},
         "clock": {"id", "sim_time"},
+        "gl_entries": {"entry_no", "case_id", "period", "account_id", "debit", "credit", "reference_id"},
     }
     assert {table: _columns(table) for table in TABLES} == expected
 
@@ -151,6 +152,7 @@ def test_reset_again_clears_documents_and_restores_master_data(loaded: Path):
         "INSERT INTO sales_orders (id, customer_id) VALUES ('SO-1', 'C-1001')",
         "INSERT INTO outbox (id, customer_id) VALUES ('M-1', 'C-1001')",
         "INSERT INTO events (type) VALUES ('x')",
+        "INSERT INTO gl_entries (entry_no, period, account_id, debit, credit) VALUES ('J', 'p', '1101', 1, 0)",
         "INSERT INTO idempotency (key, operation) VALUES ('k', 'op')",
         "UPDATE inventory SET on_hand = 1 WHERE product_id = 'P-CN-0401'",
     )
