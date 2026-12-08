@@ -22,6 +22,11 @@ Common behaviour of the write tools:
   fails if it cannot. A repeated claim by the lease holder's own run appends a missing claim
   record and is still refused with ``ALREADY_CLAIMED``. Records added by such a repeat carry
   ``data.recovered`` and name the caller that added them.
+- A case that is not ``open`` (any other or unreadable status included) takes no new step and
+  no claim: ``INVALID_STATUS`` (D36). Exceptions can still be opened. A repeat of either call
+  still adds the missing record before it is refused. The status is read just before the
+  write, but the adapter can only make a write conditional on the item being written, so a
+  case that leaves ``open`` between that read and the write does not stop that one write.
 - Nothing the caller sends reaches the adapter unless it is on the allow list of the item
   type; ``status``, ``role``, ``process_id`` and ``owner_role`` are decided here.
 - The evidence record's ``run_id`` is the run context's; the ``run_id`` argument is kept in
@@ -157,9 +162,15 @@ class TrackerRules:
             _deny("input", "SCHEMA_VIOLATION", "fields.step_id is required for a step.")
         definition = self._step_definition(process, step_id)
         steps = self._adapter.search(type="step", case_id=case["id"])
-        for existing in steps:
-            if existing["step_id"] == step_id:  # one work item per step of a case
-                return self._replayed(existing, actor, run_id)
+        existing = next((item for item in steps if item["step_id"] == step_id), None)
+        try:
+            self._check_case_open(case["id"])
+        except Denied:
+            if existing is not None:
+                self._recover_create(existing, actor, run_id)
+            raise
+        if existing is not None:  # one work item per step of a case
+            return self._replayed(existing, actor, run_id)
         self._check_dependencies(definition, steps)
         stored = {
             **values,
@@ -219,6 +230,13 @@ class TrackerRules:
         self._write_evidence("create_item", created, actor, run_id, recovered=True)
         return {"item": item, "created": False}
 
+    def _recover_create(self, item: dict[str, Any], actor: str, run_id: str) -> None:
+        """Add a missing creation record before a refusal; the refusal stands regardless."""
+        try:
+            self._replayed(item, actor, run_id)
+        except ToolError as exc:
+            print(f"create evidence still not written (item {item['id']}): {exc}", file=sys.stderr, flush=True)
+
     # --- claim_item --------------------------------------------------------------------
     def claim_item(self, actor: str, run_id: str, item_id: str, lease_minutes: int) -> dict[str, Any]:
         """Lease a step to ``actor`` and move it to in_progress; return ``{"item"}``."""
@@ -237,7 +255,9 @@ class TrackerRules:
                 except Denied as denied:
                     if denied.code == "ALREADY_CLAIMED":
                         self._recover_claim(item, actor, run_id)
+                        self._check_case_open(item["case_id"])
                     raise
+                self._check_case_open(item["case_id"])
                 try:
                     claimed = self._adapter.transition(item_id, "in_progress", item["version"], {"lease": lease})
                 except ToolError as exc:
@@ -334,6 +354,22 @@ class TrackerRules:
         if process is None:
             _deny("input", "SCHEMA_VIOLATION", "the case has no configured process.")
         return case, process
+
+    def _check_case_open(self, case_id: Any) -> None:
+        """Fail closed: only a case that can be read and says ``open`` takes step work."""
+        case = None
+        if _is_text(case_id):
+            try:
+                case = self._adapter.get(case_id)
+            except ToolError as exc:
+                if exc.code != "SCHEMA_VIOLATION":
+                    raise
+        if case is None or case["type"] != "case" or case["status"] != "open":
+            _deny(
+                "case_status",
+                "INVALID_STATUS",
+                "the case is not open, so no step of it can be created or claimed; stop working on it.",
+            )
 
     @staticmethod
     def _step_definition(process: Mapping[str, Any], step_id: str) -> Mapping[str, Any]:

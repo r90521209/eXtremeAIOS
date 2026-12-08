@@ -574,6 +574,110 @@ def test_a_later_lease_of_the_same_run_gets_its_own_claim_record(env, monkeypatc
     assert sorted(_kinds(env)) == ["guard_denial", "work_item_change", "work_item_change"]
 
 
+# --- case status (D36) -----------------------------------------------------------------------
+NOT_OPEN = ["on_hold", "closed", "cancelled", "some_future_status", "OPEN"]
+
+
+def _set_case(env, status: str) -> None:
+    env.adapter.transition(env.case_id, status, env.adapter.get(env.case_id)["version"])
+
+
+@pytest.mark.parametrize("status", NOT_OPEN)
+def test_no_step_is_created_on_a_case_that_is_not_open(env, status):
+    _set_case(env, status)
+    env.refused(env.create, "INVALID_STATUS", "case_status")
+
+
+@pytest.mark.parametrize("status", NOT_OPEN)
+def test_no_step_is_claimed_on_a_case_that_is_not_open(env, status):
+    item_id = env.step()
+    _set_case(env, status)
+    env.refused(lambda: env.claim(item_id), "INVALID_STATUS", "case_status")
+
+
+def test_an_expired_lease_is_not_reclaimed_on_a_case_that_is_not_open(env):
+    item_id = env.step()
+    env.claim(item_id)
+    env.clock.advance(timedelta(minutes=21))
+    _set_case(env, "on_hold")
+    env.refused(lambda: env.claim(item_id, run_id="run-2"), "INVALID_STATUS", "case_status")
+
+
+@pytest.mark.parametrize("case_id", [None, "no-such-case"])
+def test_a_step_whose_case_cannot_be_read_is_not_claimed(env, case_id):
+    fields = {"process_id": "o2c", "step_id": "inquiry", "role": "sales"}
+    if case_id is not None:
+        fields["case_id"] = case_id
+    item_id = env.adapter.create("step", fields, "orphan").item["id"]
+    env.refused(lambda: env.claim(item_id), "INVALID_STATUS", "case_status", chain_case=case_id or "_platform")
+
+
+@pytest.mark.parametrize("status", NOT_OPEN)
+def test_exceptions_are_still_opened_on_a_case_that_is_not_open(env, status):
+    _set_case(env, status)
+    for expected in (True, False):  # the repeat is still answered too
+        result = env.create(type="exception", fields={"exception_type": "other"})
+        assert (result["created"], result["item"]["status"]) == (expected, "open")
+
+
+def test_a_case_that_is_open_again_takes_step_work(env):
+    _set_case(env, "on_hold")
+    env.refused(env.create, "INVALID_STATUS", "case_status")
+    _set_case(env, "open")
+    assert env.claim(env.create()["item"]["id"])["status"] == "in_progress"
+
+
+def test_a_case_put_on_hold_between_two_claim_attempts_stops_the_claim(env, monkeypatch):
+    item_id = env.step()
+    real = env.adapter.transition
+
+    def transition(target, *args, **kwargs):
+        if target != item_id:
+            return real(target, *args, **kwargs)
+        _set_case(env, "on_hold")
+        raise ToolError("CONFLICT", "someone else wrote first")
+
+    monkeypatch.setattr(env.adapter, "transition", transition)
+    _fails(lambda: env.claim(item_id), "INVALID_STATUS")
+    assert env.adapter.get(item_id)["status"] == "ready"
+
+
+def test_repeated_create_on_a_held_case_recovers_the_record_and_is_refused(env, monkeypatch):
+    _timeout_once(monkeypatch, "work_item_change")
+    _fails(env.create, "TIMEOUT")
+    _set_case(env, "on_hold")
+    before = env.snapshot()
+    _fails(env.create, "INVALID_STATUS")
+    assert env.snapshot() == before
+    assert _kinds(env) == ["work_item_change", "guard_denial"]
+    assert env.records(kind="work_item_change")[0]["data"]["recovered"] is True
+    env.refused(env.create, "INVALID_STATUS", "case_status")  # nothing left to recover
+
+
+def test_repeated_claim_on_a_held_case_recovers_the_record_and_is_refused(env, monkeypatch):
+    item_id = env.step()
+    _timeout_once(monkeypatch, "work_item_change")
+    _fails(lambda: env.claim(item_id), "TIMEOUT")
+    _set_case(env, "on_hold")
+    before = env.snapshot()
+    _fails(lambda: env.claim(item_id), "INVALID_STATUS")
+    assert env.snapshot() == before
+    assert _kinds(env) == ["work_item_change", "guard_denial"]
+    assert env.records(kind="work_item_change")[0]["data"]["recovered"] is True
+    env.refused(lambda: env.claim(item_id), "INVALID_STATUS", "case_status")
+
+
+def test_a_failed_recovery_does_not_replace_the_refusal(env, monkeypatch):
+    env.create()
+    _set_case(env, "closed")
+
+    def broken(*args, **kwargs):
+        raise OSError("disk")
+
+    monkeypatch.setattr(chain, "_append_missing", broken)
+    env.refused(env.create, "INVALID_STATUS", "case_status")
+
+
 # --- concurrent claim ------------------------------------------------------------------------
 # Each child reads the step, then waits until the other has read it too before writing, so the
 # two claims really overlap.
