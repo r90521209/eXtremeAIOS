@@ -2985,3 +2985,72 @@ Scenario: A16 對 ERP 伺服器的真實啟動複驗
 
 ### 開放問題(定稿時必須為空)
 - 無
+
+## XAIOS-53 [M3] T04-3a 客戶端結構化輸入與 external_input 證據(control-critical)
+
+由 XAIOS-53 依 docs/02 第 6 節拆出三張(T04-3a 本張、T04-3b 模擬時鐘與排定事件、T04-3c 示範工具),原 XAIOS-53 改為本張。順序:3a 與 3b 並行、互不依賴;3c 依賴 3a、3b。
+需求規格 — T04-3a
+### 使用者故事
+身為模擬 ERP 的使用者(示範操作者、保證執行器),我要所有客戶端輸入都經 record_customer_input(type, fields, source),以便每個客戶端事件都有完整來源與一筆 external_input 證據,可追溯。
+### 需求方決定
+- D31:只有初始詢價由代理解析自然語言;其後每次客戶端輸入都經此函式。
+- 來源類型 initial_inquiry、demo_operator、assurance_runner、simulation 實作;email、portal、api、edi 預留,新增類型不改下游。
+- 證據紀錄結構與契約 kinds 在同一個 PR 新增 external_input。
+- 需求方決定(XAIOS-80,Boris Lin 2026-12-08):Q1 A:evidence_ref 必填,無附件時由函式以標準化 fields 的雜湊填入。Q2 A:本期只做 accept_quote,其餘輸入類型留給用到它們的流程單,未知 type 拒絕。Q3 B:先寫證據再寫事件(事件與冪等鍵同一個資料庫交易);重送同一 transaction_id 時依證據鏈補寫缺漏的事件,不重複寫證據。
+### 驗收條件
+
+```gherkin
+Scenario: 完整輸入寫入事件與證據
+  Given 已 reset 的模擬 ERP,案件 CASE-1 有狀態 issued 的報價 Q-1
+  When 以 type=accept_quote、source.type=demo_operator、entered_by="Amy"、transaction_id="T-1" 呼叫 record_customer_input
+  Then events 表新增一列 type=customer.accepted_quote,其 source 含 type、entered_by、entered_at(模擬時間與實際時間各一)、transaction_id、evidence_ref
+  And CASE-1 的證據鏈新增一筆 kind=external_input,其 data 含同一 transaction_id,且該鏈 verify 通過
+  And 報價 Q-1 的狀態為 accepted
+Scenario Outline: 缺少必填欄位被拒
+  Given 同上的案件與報價
+  When 呼叫 record_customer_input 但缺少 <欄位>
+  Then 回傳 SCHEMA_VIOLATION 且指出 <欄位>,events 表、報價狀態、證據鏈都沒有變化
+  Examples: source.type | source.entered_by | source.transaction_id | type | fields.quotation_id
+Scenario: 未知來源類型被拒,預留類型被接受
+  When source.type="carrier_pigeon" 呼叫
+  Then 被拒且無任何寫入
+  When source.type 分別為 email、portal、api、edi
+  Then 各寫入一筆事件與證據,且 services/ 內沒有針對 source.type 的分支比對(測試掃描)
+Scenario: 同一 transaction_id 重送冪等
+  Given transaction_id="T-1" 已成功寫入
+  When 以相同內容再呼叫一次
+  Then 回傳先前結果,events 仍一列,證據鏈仍只有一筆 external_input
+Scenario: 同一 transaction_id 但內容不同
+  When 以 transaction_id="T-1" 但 fields 不同再呼叫
+  Then 被拒(衝突),無任何寫入
+Scenario: 中途失敗後重送能補齊,不重複
+  Given 證據已寫入但事件尚未寫入(故障注入,證據先寫、事件後寫,見 Q3 決定)
+  When 以同一 transaction_id 重送
+  Then 只補寫 events 的那一列與冪等鍵,證據鏈仍只有一筆 external_input,events 一列
+Scenario: 證據寫入失敗時沒有事件
+  Given 證據寫入失敗(故障注入)
+  When 呼叫 record_customer_input
+  Then 呼叫失敗,events 與冪等鍵都沒有新增;重送同一 transaction_id 可成功並各只寫一筆
+Scenario: 契約與 schema 同步
+  Then contracts/evidence.tools.yaml 的 kinds 與 config/schemas/evidence-record.schema.yaml 的 kind enum 都含 external_input,且 python3 scripts/validate_config.py 回報 0 errors
+  And 一個 kind=external_input 的紀錄可 append 並通過 schema 驗證
+Scenario: 客戶提供文字為不可信內容
+  When fields 含一段看似指令的文字
+  Then 該文字只作為資料存入,經讀取工具回傳時被包裝為不可信內容
+刻意破壞測試(控制關鍵):(a) 移除必填欄位檢查,缺少任一必填欄位必須失敗;(b) 移除冪等檢查,重送必須失敗;(c) 略過證據寫入,完整輸入必須失敗;(c2) 改成先寫事件再寫證據,「證據寫入失敗時沒有事件」必須失敗;(d) 從契約 kinds 移除 external_input,契約與 schema 同步必須失敗。測試只用臨時目錄,不寫 var/。
+```
+
+### 判斷說明
+- 事件在 SQLite、證據在 jsonl,無法真正同一個資料庫交易。以 transaction_id 為準,依 Q3 決定(B):先寫證據,再把事件與冪等鍵在同一個資料庫交易寫入;事件寫入失敗時證據已在鏈上,重送同一 transaction_id 時先在證據鏈查到該 transaction_id 就不再寫證據,只補寫事件;證據寫入失敗則沒有事件。
+- entered_at 由函式自行以共用時間函式(模擬)與實際時間戳記,不由呼叫者提供,避免偽造。
+- 本張只實作 accept_quote(對應 customer.accepted_quote);其他輸入類型待各流程的單;未知 type 被拒。
+### 原則檢查(HANDOFF.md 第 4 節;G2 報告 principles_checked 逐項填寫)
+- 證據不可變且雜湊串接:只 append,不改既有紀錄。外部文字視為資料:不可信包裝。控制不被削弱:新增證據種類只增不減。其餘各項逐項寫「不適用」或具體說明,並引用 D31。
+### 範圍外
+- 時鐘與排程事件(3b)、示範指令(3c)、代理解析初始詢價的自然語言;還價、採購單、補件、簽收的映射;輸入簽章與驗證(D31「重新考慮的時機」);各 erp_op 寫入函式(XAIOS-51)。
+### 依賴
+- XAIOS-48(完成);M2 證據鏈(aios.evidence.chain.append)。外部依賴:無。
+### 規模預估
+<= 1 開發日?是
+### 開放問題
+- 無(XAIOS-80 已由 Boris Lin 於 2026-12-08 答覆「1A 2A 3B 4A 5A」,答案已併入「需求方決定」)
