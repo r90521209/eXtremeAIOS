@@ -20,18 +20,23 @@ tools:
   get_customer:
     input: {customer_id: string}
     output: {customer: object}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
   find_customers:
     input: {query: string, limit: "integer?"}
     output: {customers: array}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
   get_product:
     input: {product_id: string}
     output: {product: object}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
   find_products:
     input: {query: string, limit: "integer?"}
     output: {products: array}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
   get_price:
     input: {product_id: string, qty: number, customer_id: "string?"}
     output: {unit_price: number, currency: string, price_break_min_qty: number}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
   get_credit_status:
     input: {customer_id: string}
     output: {limit_twd: number, open_twd: number, overdue_twd: number, overdue_days_max: integer}
@@ -44,9 +49,11 @@ tools:
   get_document:
     input: {doc_type: "see doc_types below", doc_id: string}
     output: {document: object}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
   search_documents:
     input: {doc_type: string, filters: object, limit: "integer?"}
     output: {documents: array}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
   get_ar_items:
     input: {customer_id: "string?", invoice_id: "string?", only_open: "boolean?"}
     output: {items: array}
@@ -59,6 +66,7 @@ tools:
   get_events:
     input: {case_id: "string?", since: "string?", types: "array?"}
     output: {events: array}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
     notes: External-world events (customer replies, signatures, production, delivery, bank receipts).
 
   # ---- P2P reads
