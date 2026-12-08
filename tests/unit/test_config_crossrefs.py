@@ -9,7 +9,8 @@ deliberate break, and checks that
   report of the unbroken repository;
 * the thin shell scripts/validate_config.py and the frozen legacy script print byte-identical
   stdout and return the same exit code (1 for an error class; 0 for a W class, which only adds a
-  warning).
+  warning). A rule added on purpose after the baseline names its decision (``Case.added_by``);
+  for it the only difference between the two outputs is that one error.
 
 ``CASES`` is the registry that tests/unit/test_config_rule_coverage.py checks against the AST of
 config.py, so a new rule without a case there fails the build.
@@ -163,14 +164,17 @@ class Case:
     mutate: Mutator
     kind: str = "error"  # "error" or "warn"
     tokens: tuple[str, ...] = ()  # concrete values (pid, step, ...) that must be in the same line
+    added_by: str = ""  # decision (docs/decisions.md) of an error rule the legacy script does not have
 
 
 CASES: list[Case] = []
 
 
-def case(cid: str, site: str, fragment: str, mutate: Mutator, kind: str = "error", *tokens: str) -> None:
+def case(
+    cid: str, site: str, fragment: str, mutate: Mutator, kind: str = "error", *tokens: str, added_by: str = ""
+) -> None:
     assert all(c.id != cid for c in CASES), f"duplicate case id {cid}"
-    CASES.append(Case(cid, site, fragment, mutate, kind, tokens))
+    CASES.append(Case(cid, site, fragment, mutate, kind, tokens, added_by))
 
 
 # loading
@@ -315,6 +319,20 @@ case("tenant.gate_uses_undeclared_fact", "tenant {}: gate '{}' uses fact '{}' th
      "that the action does not declare",
      _yaml(APPROVALS, lambda d: d["gates"]["quote.issue"]["when"]["any"][0].update(fact="derived.no_such_fact")), "error",
      "'quote.issue'", "'derived.no_such_fact'")
+case("tenant.off_gate_with_escalations", "tenant {}: gate '{}' mode 'off' must not declare escalations",
+     "must not declare escalations",
+     _yaml(APPROVALS, lambda d: d["gates"]["stock.reserve"].update(
+         escalations=[{"when": {"any": [{"fact": "case.quote.amount_twd", "op": "gt", "value": 1}]},
+                       "approver_role": "finance_manager"}])),
+     "error", "'stock.reserve'", added_by="D30")
+case("tenant.escalation_role_not_human_role",
+     "tenant {}: gate '{}' escalation approver_role '{}' is not a tenant human role", "escalation approver_role",
+     _yaml(APPROVALS, lambda d: d["gates"]["quote.issue"]["escalations"][0].update(approver_role="nobody")), "error",
+     "'quote.issue'", "'nobody'", added_by="D30")
+case("tenant.escalation_uses_undeclared_fact",
+     "tenant {}: gate '{}' escalation uses fact '{}' that the action does not declare", "escalation uses fact",
+     _yaml(APPROVALS, lambda d: d["gates"]["quote.issue"]["escalations"][0]["when"]["any"][0].update(
+         fact="derived.no_such_fact")), "error", "'quote.issue'", "'derived.no_such_fact'", added_by="D30")
 case("tenant.gate_for_unknown_action", "tenant {}: gate for unknown action '{}'", "gate for unknown action",
      _yaml(APPROVALS, lambda d: _clone_gate_and_grant(d, "gates")), "error", "'no.such.action'")
 case("tenant.grant_for_unknown_action", "tenant {}: autonomy grant for unknown action '{}'", "autonomy grant for unknown action",
@@ -421,9 +439,19 @@ def test_break_is_caught(c: Case, both: Path, baseline: Report) -> None:
 
     new = _run(both / "scripts" / "validate_config.py")
     old = _run(both / "scripts" / "validate_config_legacy.py")
-    assert new == old, "shell and legacy script differ"
     code, out = new
     text = out.decode("utf-8").replace("\r\n", "\n")
+    if c.added_by:
+        # A rule added on purpose after the frozen baseline: the legacy script accepts the break,
+        # and the only difference is this one error (every other message is unchanged).
+        def messages(output: str) -> list[str]:
+            return [line for line in output.split("\n") if line.startswith(("ERROR ", "WARN  "))]
+
+        legacy = old[1].decode("utf-8").replace("\r\n", "\n")
+        assert old[0] == 0
+        assert sorted(messages(text)) == sorted([*messages(legacy), f"ERROR {hits[0]}"])
+    else:
+        assert new == old, "shell and legacy script differ"
     if is_error:
         assert code == 1
         assert f"ERROR {hits[0]}\n" in text
@@ -431,3 +459,12 @@ def test_break_is_caught(c: Case, both: Path, baseline: Report) -> None:
         assert report.errors == [], "a W case must only add a warning"
         assert code == 0
         assert f"WARN  {hits[0]}\n" in text
+
+
+def test_only_the_d30_escalation_rules_differ_from_the_legacy_script() -> None:
+    """Another rule may leave the byte-identical comparison only by changing this list."""
+    assert {c.id: c.added_by for c in CASES if c.added_by} == {
+        "tenant.off_gate_with_escalations": "D30",
+        "tenant.escalation_role_not_human_role": "D30",
+        "tenant.escalation_uses_undeclared_fact": "D30",
+    }

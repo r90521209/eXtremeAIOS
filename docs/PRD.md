@@ -3220,3 +3220,54 @@ Scenario: 出貨設定
 
 ### 開放問題
 - 無(XAIOS-82 已回覆)
+
+## XAIOS-78 [M3] T04-3b 模擬時鐘與排定事件(control-critical)
+
+由 XAIOS-53 依 docs/02 第 6 節拆出(姊妹單:XAIOS-53 即 T04-3a、T04-3c 示範工具)。
+### 使用者故事
+身為保證執行器與示範操作者,我要模擬時鐘只在被推進時前進,推進時到期的排定事件依序寫入 events,以便流程的到期日與等待事件可重現。
+### 需求方決定
+- clock: simulated 時,時間只在被推進時前進;所有服務透過共用時間函式取得現在時間(docs/specs/mock-erp.md 第 5 節)。
+- 需求方決定(XAIOS-80,Boris Lin 2026-12-08):Q4 A:3b 新增 scheduled_events 表與 schedule_event,XAIOS-51 只負責呼叫。
+### 驗收條件
+
+```gherkin
+Scenario: 時間不會自行前進
+  Given 模擬時鐘設為 2026-01-01T00:00:00Z
+  When 實際時間經過數秒(測試中等待或更換系統時鐘)
+  Then aios.common.clock.now() 仍為 2026-01-01T00:00:00Z
+Scenario: 只有 advance 能前進
+  When 呼叫 advance(hours=2)
+  Then now() 為 2026-01-01T02:00:00Z,clock 表的 sim_time 同為此值,另一個新程序讀到同一個時間
+Scenario: 不可倒退
+  When advance 給負值或零
+  Then 被拒且時間不變
+Scenario: 到期事件依序寫入
+  Given 排定事件 E1(+1h)、E2(+3h)、E3(+5h),寫入排程的順序故意與時間不同
+  When advance(hours=4)
+  Then events 依到期時間(同時間依排定順序)新增 E1、E2,每列 occurred_at 為其到期時間
+  And E3 尚未寫入,之後也不會重複寫入已寫入者
+Scenario: 重複推進不重複寫入
+  When 再 advance(hours=0.5) 而沒有新到期事件
+  Then events 沒有新增
+Scenario: 服務不直接讀系統時間
+  Then 測試掃描 services/aios/(clock.py 除外)不含 datetime.now、datetime.utcnow、time.time 的呼叫
+Scenario: 實際時鐘模式
+  Given clock: real
+  Then now() 回傳系統時間,advance 被拒
+刻意破壞測試(控制關鍵):(a) 讓 now() 加入實際經過時間,「不會自行前進」必須失敗;(b) 讓 advance 寫入未到期事件,「到期事件依序寫入」必須失敗;(c) 加入一個直接呼叫 datetime.now() 的檔案,「服務不直接讀系統時間」必須失敗。測試只用臨時目錄,不寫 var/。
+```
+
+### 判斷說明
+- 現有 FixedClock.advance 只在單一程序內有效,示範工具每次是新程序,所以模擬時間必須存在 clock 表。本張新增以 clock 表為底的 Clock 實作,經 use_clock 掛入,既有 now() 介面與 aware 時間檢查不變。
+- 新增排程表與 schedule_event 供 XAIOS-51 呼叫;觸發規則不在本張。
+### 原則檢查(HANDOFF.md 第 4 節)
+- 事件與證據的時間來源一致(共用時間函式);控制不被削弱:不改既有 now() 的 aware 檢查;其餘各項逐項寫。
+### 範圍外
+- 各寫入操作排定事件的觸發(XAIOS-51)、錯誤注入、示範指令(3c)、客戶端輸入(3a)。
+### 依賴
+- XAIOS-48(完成);與 3a 無相依。外部依賴:無。
+### 規模預估
+<= 1 開發日?是
+### 開放問題
+- 無(XAIOS-80 已由 Boris Lin 於 2026-12-08 答覆「1A 2A 3B 4A 5A」,答案已併入「需求方決定」)

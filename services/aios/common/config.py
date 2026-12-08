@@ -337,7 +337,28 @@ def validate_roster(ck: _Check, processes: dict, contracts: dict):
     return by_id
 
 
-def validate_tenant(ck: _Check, tenant_dir: Path, processes: dict, tracker_contract: dict):
+def _check_escalations(ck: _Check, tid: str, aid: str, gate: dict, human_roles: set, declared: set) -> None:
+    """Cross checks of a gate's ``escalations`` (D30); their shape is the schema's job."""
+    if "escalations" not in gate:
+        return
+    if gate["mode"] == "off":
+        ck.err(f"tenant {tid}: gate '{aid}' mode 'off' must not declare escalations")
+    escalations = gate["escalations"]
+    for escalation in escalations if isinstance(escalations, list) else []:
+        if not isinstance(escalation, dict):
+            continue
+        role = escalation.get("approver_role")
+        if isinstance(role, str) and role not in human_roles:
+            ck.err(f"tenant {tid}: gate '{aid}' escalation approver_role '{role}' is not a tenant human role")
+        when = escalation.get("when")
+        for clauses in when.values() if isinstance(when, dict) else []:
+            for clause in clauses if isinstance(clauses, list) else []:
+                f = clause.get("fact") if isinstance(clause, dict) else None
+                if isinstance(f, str) and not f.startswith("case.") and f not in declared:
+                    ck.err(f"tenant {tid}: gate '{aid}' escalation uses fact '{f}' that the action does not declare")
+
+
+def validate_tenant(ck: _Check,tenant_dir: Path, processes: dict, tracker_contract: dict):
     tid = tenant_dir.name
     tenant = load(ck, tenant_dir / "tenant.yaml")
     if not tenant:
@@ -390,6 +411,7 @@ def validate_tenant(ck: _Check, tenant_dir: Path, processes: dict, tracker_contr
                     f = clause["fact"]
                     if not f.startswith("case.") and f not in declared:
                         ck.err(f"tenant {tid}: gate '{aid}' uses fact '{f}' that the action does not declare")
+                _check_escalations(ck, tid, aid, gate, human_roles, declared)
                 if gate["mode"] == "off" and adef["risk"] == "high":
                     ck.warn(f"tenant {tid}: gate for high-risk action '{aid}' is off")
         known = {a for p in processes.values() for a in p["actions"]}
