@@ -1,0 +1,235 @@
+"""Persistent store and state machine of action requests (docs/specs/gateway.md section 7).
+
+SQLite file ``<data root>/<tenant>/gateway/actions.sqlite`` with two tables: ``action_requests``
+(one validated record per action, ``config/schemas/action-request.schema.yaml``) and
+``state_history`` (one row per state change). Both are written in one transaction.
+
+Rules, all enforced here so that no caller can get around them:
+
+- A record is created in ``simulated`` or ``rejected`` only; every later change follows
+  :data:`TRANSITIONS`. ``submitted`` stays in the schema enum but has no way in or out (D34).
+- :meth:`ActionStore.transition` is a compare-and-set: the caller names the state it decided on
+  (``from_state``); if the record has moved on meanwhile the transition is refused, even if the
+  target would be legal from the new state.
+- Everything bound at creation stays as created (payload, payload_hash, actor, case, derived,
+  ...). A transition may only set the fields in :data:`MUTABLE_FIELDS`.
+- ``tenant_id`` must be the tenant of the run context; there is no tenant parameter.
+
+This module writes no evidence; the callers of :meth:`transition` do (D34, XAIOS-60 to 62).
+All refusals are internal exceptions (:class:`ActionStoreError`), not tool error codes.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from datetime import datetime
+from pathlib import Path
+from types import MappingProxyType
+from typing import Any
+
+import yaml
+from jsonschema import Draft202012Validator, FormatChecker
+
+from aios.common import clock
+from aios.common.context import REPO_ROOT, get_context
+from aios.common.ids import canonical_json
+
+__all__ = [
+    "DB_NAME",
+    "INITIAL_STATES",
+    "MUTABLE_FIELDS",
+    "TRANSITIONS",
+    "ActionStore",
+    "ActionStoreError",
+    "DuplicateAction",
+    "IllegalTransition",
+    "InvalidRecord",
+    "UnknownActionRequest",
+]
+
+DB_NAME = "actions.sqlite"
+SCHEMA_PATH = Path("config") / "schemas" / "action-request.schema.yaml"
+
+INITIAL_STATES = frozenset({"simulated", "rejected"})
+# Every state change that exists. A state that is not a key is terminal (or, for ``submitted``,
+# unreachable and without a way out).
+TRANSITIONS: Mapping[str, frozenset[str]] = MappingProxyType(
+    {
+        "simulated": frozenset({"approved", "pending_approval", "expired"}),
+        "pending_approval": frozenset({"approved", "denied", "expired"}),
+        "approved": frozenset({"executing", "expired"}),
+        "executing": frozenset({"executed", "failed"}),
+        "executed": frozenset({"verified", "failed"}),
+        "failed": frozenset({"compensated"}),
+    }
+)
+MUTABLE_FIELDS = frozenset({"gate", "approval", "execution", "verification"})
+
+_BUSY_TIMEOUT_SECONDS = 30.0
+_DDL = (
+    """CREATE TABLE IF NOT EXISTS action_requests (
+        action_id TEXT PRIMARY KEY, state TEXT NOT NULL, record TEXT NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS state_history (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        action_id TEXT NOT NULL REFERENCES action_requests(action_id),
+        from_state TEXT, to_state TEXT NOT NULL, at TEXT NOT NULL)""",
+)
+
+
+class ActionStoreError(Exception):
+    """The store refused the operation; nothing was changed."""
+
+
+class InvalidRecord(ActionStoreError):
+    """The record does not satisfy the schema, or a change touches a bound field."""
+
+
+class DuplicateAction(ActionStoreError):
+    """A record with this action_id already exists."""
+
+
+class UnknownActionRequest(ActionStoreError):
+    """No record with this action_id."""
+
+
+class IllegalTransition(ActionStoreError):
+    """The state change is not in the table, or the record is not in the expected state."""
+
+
+_FORMATS = FormatChecker(formats=())
+
+
+@_FORMATS.checks("date-time")
+def _is_date_time(value: object) -> bool:
+    if not isinstance(value, str):
+        return True  # the "type" keyword reports this
+    try:
+        return "T" in value and datetime.fromisoformat(value).tzinfo is not None
+    except ValueError:
+        return False
+
+
+class ActionStore:
+    """The action requests of the context's tenant. One short connection per operation."""
+
+    def __init__(self, root: Path | None = None) -> None:
+        context = get_context()
+        self._tenant = context.tenant
+        schema_text = ((REPO_ROOT if root is None else root) / SCHEMA_PATH).read_text(encoding="utf-8")
+        self._validator = Draft202012Validator(yaml.safe_load(schema_text), format_checker=_FORMATS)
+        self.path = context.data_dir / "gateway" / DB_NAME
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self._transaction() as db:
+            for statement in _DDL:
+                db.execute(statement)
+
+    @contextmanager
+    def _transaction(self) -> Iterator[sqlite3.Connection]:
+        """A write transaction: the write lock is taken before anything is read."""
+        db = sqlite3.connect(self.path, timeout=_BUSY_TIMEOUT_SECONDS, isolation_level=None)
+        try:
+            db.execute("PRAGMA foreign_keys = ON")
+            db.execute("BEGIN IMMEDIATE")
+            try:
+                yield db
+                db.execute("COMMIT")
+            except BaseException:
+                if db.in_transaction:
+                    db.execute("ROLLBACK")
+                raise
+        finally:
+            db.close()
+
+    def _serialize(self, record: Mapping[str, Any]) -> str:
+        errors = sorted(self._validator.iter_errors(record), key=lambda e: list(map(str, e.path)))
+        if errors:
+            detail = "; ".join(f"{'/'.join(map(str, e.path)) or '<root>'}: {e.message}" for e in errors)
+            raise InvalidRecord(f"action request does not match the schema: {detail}")
+        if record["tenant_id"] != self._tenant:
+            raise InvalidRecord("action request belongs to another tenant")
+        try:
+            return canonical_json(dict(record))
+        except (TypeError, ValueError) as exc:
+            raise InvalidRecord(f"action request is not JSON data: {exc}") from exc
+
+    def create(self, record: Mapping[str, Any]) -> dict[str, Any]:
+        """Store a new request in ``simulated`` or ``rejected`` and its first history row."""
+        new = dict(record)
+        if "updated_at" not in new and "created_at" in new:
+            new["updated_at"] = new["created_at"]
+        text = self._serialize(new)
+        if new["state"] not in INITIAL_STATES:
+            raise IllegalTransition(f"an action request cannot start in state '{new['state']}'")
+        with self._transaction() as db:
+            if db.execute("SELECT 1 FROM action_requests WHERE action_id = ?", (new["action_id"],)).fetchone():
+                raise DuplicateAction(f"action request '{new['action_id']}' already exists")
+            db.execute(
+                "INSERT INTO action_requests (action_id, state, record) VALUES (?, ?, ?)",
+                (new["action_id"], new["state"], text),
+            )
+            self._add_history(db, new["action_id"], None, new["state"], new["updated_at"])
+        return json.loads(text)
+
+    def transition(
+        self,
+        action_id: str,
+        from_state: str,
+        to_state: str,
+        changes: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Move a request from ``from_state`` to ``to_state`` and return the new record."""
+        changes = dict(changes or {})
+        bound = sorted(set(changes) - MUTABLE_FIELDS)
+        if bound:
+            raise InvalidRecord(f"a transition cannot change {', '.join(bound)}")
+        if to_state not in TRANSITIONS.get(from_state, frozenset()):
+            raise IllegalTransition(f"'{from_state}' -> '{to_state}' is not a state transition")
+        with self._transaction() as db:
+            record = self._read(db, action_id)
+            if record["state"] != from_state:
+                raise IllegalTransition(
+                    f"action request '{action_id}' is '{record['state']}', not '{from_state}'"
+                )
+            at = clock.now().isoformat()
+            record.update(changes)
+            record.update(state=to_state, updated_at=at)
+            text = self._serialize(record)
+            db.execute(
+                "UPDATE action_requests SET state = ?, record = ? WHERE action_id = ?",
+                (to_state, text, action_id),
+            )
+            self._add_history(db, action_id, from_state, to_state, at)
+        return json.loads(text)
+
+    def get(self, action_id: str) -> dict[str, Any]:
+        with self._transaction() as db:
+            return self._read(db, action_id)
+
+    def history(self, action_id: str) -> list[dict[str, Any]]:
+        """State changes of one request, oldest first."""
+        with self._transaction() as db:
+            self._read(db, action_id)
+            rows = db.execute(
+                "SELECT from_state, to_state, at FROM state_history WHERE action_id = ? ORDER BY seq",
+                (action_id,),
+            ).fetchall()
+        return [{"from_state": f, "to_state": t, "at": at} for f, t, at in rows]
+
+    @staticmethod
+    def _read(db: sqlite3.Connection, action_id: str) -> dict[str, Any]:
+        row = db.execute("SELECT record FROM action_requests WHERE action_id = ?", (action_id,)).fetchone()
+        if row is None:
+            raise UnknownActionRequest(f"no action request '{action_id}'")
+        return json.loads(row[0])
+
+    @staticmethod
+    def _add_history(
+        db: sqlite3.Connection, action_id: str, from_state: str | None, to_state: str, at: str
+    ) -> None:
+        db.execute(
+            "INSERT INTO state_history (action_id, from_state, to_state, at) VALUES (?, ?, ?, ?)",
+            (action_id, from_state, to_state, at),
+        )
