@@ -156,7 +156,7 @@ def test_initialize_only_once(erp: Path) -> None:
 def test_aware_time_check_is_kept(erp: Path) -> None:
     class Naive:
         def now(self) -> datetime:
-            return datetime(2026, 1, 1)  # noqa: DTZ001
+            return datetime(2026, 1, 1)
 
     with clock.use_clock(Naive()), pytest.raises(ValueError, match="naive"):
         clock.now()
