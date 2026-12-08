@@ -104,6 +104,12 @@ def test_a_missing_fact_takes_the_higher_tier(gateway: engine.Gateway, fact: str
     assert clause["actual"] is None
 
 
+def test_a_fact_missing_only_from_when_still_requires_approval(gateway: engine.Gateway) -> None:
+    decision = _quote(gateway, amount_twd=None)  # no escalation reads the amount
+    assert (decision.approval_required, decision.approver_role) == (True, "sales_manager")
+    assert decision.data["matched_escalations"] == []
+
+
 def test_decimal_boundary(gateway: engine.Gateway) -> None:
     discount = (1 - Decimal("5.85") / Decimal("6.5")) * 100
     assert discount == 10
