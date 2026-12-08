@@ -26,7 +26,11 @@ from aios.tools import demo
 
 REPO = Path(__file__).resolve().parents[2]
 SERVICES = REPO / "services"
-WRITE_MODULES = {"aios.adapters.erp.mock.writes", "aios.adapters.erp.mock.write_framework"}
+WRITE_MODULES = {
+    "aios.adapters.erp.mock.writes",
+    "aios.adapters.erp.mock.write_framework",
+    "aios.adapters.erp.mock.customer_input",
+}
 
 
 def _module_file(services: Path, name: str) -> Path | None:

@@ -30,10 +30,12 @@ import json
 import sqlite3
 from contextlib import closing
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 from aios.adapters.erp.mock import db
 from aios.common import clock
+from aios.common.context import get_context
 from aios.common.errors import ToolError
 from aios.common.ids import canonical_json
 from aios.evidence import chain
@@ -83,7 +85,10 @@ def _validate(input_type: Any, fields: Any, source: Any) -> None:
     if not isinstance(fields, dict) or not _text(fields.get("quotation_id")):
         raise ToolError("SCHEMA_VIOLATION", "missing required field: fields.quotation_id")
     try:
-        canonical_json(fields)
+        canonical_json(fields).encode("utf-8")  # a lone surrogate cannot be stored
+        for value in (input_type, transaction_id, source["type"], source["entered_by"], ref):
+            if value is not None:
+                value.encode("utf-8")
     except (TypeError, ValueError, RecursionError) as exc:
         raise ToolError("SCHEMA_VIOLATION", f"fields is not plain JSON data: {exc}") from exc
 
@@ -147,11 +152,39 @@ def _load_quotation(con: sqlite3.Connection, req: _Request) -> None:
     req.case_id = row[0]
 
 
+def _record_data(record: dict[str, Any]) -> dict[str, Any]:
+    """The record's data; a blob-stored record (data over 8192 bytes) is read back from its blob file."""
+    data = record.get("data")
+    if not isinstance(data, dict):
+        return {}
+    ref = data.get("_blob")
+    if not isinstance(ref, dict):
+        return data
+    digest = ref.get("sha256")
+    if not isinstance(digest, str) or not digest.isalnum():
+        return {}
+    blob = get_context().data_dir / "evidence" / "blobs" / digest
+    try:
+        loaded = json.loads(blob.read_bytes().decode("utf-8"))
+    except (OSError, ValueError):
+        return {}  # a missing or unreadable blob is reported by chain.verify, not here
+    return loaded if isinstance(loaded, dict) else {}
+
+
+def _case_ids(own_case: str) -> list[str]:
+    """The target case first, then every other case that has a chain file (a transaction_id is global)."""
+    directory: Path = get_context().data_dir / "evidence"
+    others = sorted(p.stem for p in directory.glob("*.jsonl")) if directory.is_dir() else []
+    return [own_case, *(c for c in others if c != own_case)]
+
+
 def _evidence_on_chain(req: _Request) -> dict[str, Any] | None:
-    for record in chain.read(req.case_id, kinds=["external_input"]):
-        data = record.get("data") or {}
-        if data.get("transaction_id") == req.transaction_id:
-            return record
+    """Find this transaction_id's external_input record on ANY case chain; return it with data expanded."""
+    for case_id in _case_ids(req.case_id):
+        for record in chain.read(case_id, kinds=["external_input"]):
+            data = _record_data(record)
+            if data.get("transaction_id") == req.transaction_id:
+                return {**record, "data": data}
     return None
 
 
