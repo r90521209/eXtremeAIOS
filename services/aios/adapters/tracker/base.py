@@ -110,8 +110,19 @@ class TrackerAdapter(ABC):
         """Replace the given fields (not ``status``); return the item."""
 
     @abstractmethod
-    def transition(self, item_id: str, to_status: str, expected_version: int) -> dict[str, Any]:
-        """Set the status; return the item. Whether the move is legal is the rules layer's job."""
+    def transition(
+        self,
+        item_id: str,
+        to_status: str,
+        expected_version: int,
+        fields: Mapping[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Set the status and replace the given fields (as ``update``) in ONE write; return the item.
+
+        Status and fields (e.g. ``lease``, ``outcome``, ``wake_on``, ``wake_at``) are stored
+        together or not at all, adding one to ``version``. Whether the move is legal is the
+        rules layer's job.
+        """
 
     @abstractmethod
     def comment(self, item_id: str, body: str, *, author: str) -> str:
