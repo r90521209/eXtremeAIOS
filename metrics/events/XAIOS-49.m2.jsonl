@@ -3,3 +3,4 @@
 {"ts":"2026-12-08T05:52:35Z","event":"gate_review","ticket":"XAIOS-49","agent":"m2/orch-20261208-pt24","machine":"m2","session":"orch-20261208-pt24","data":{"gate":"G1","decision":"auto-ok"}}
 {"ts":"2026-12-08T07:17:21Z","event":"ready_for_gate","ticket":"XAIOS-49","agent":"m2/orch-20261208-pt24","machine":"m2","session":"orch-20261208-pt24","data":{"gate":"G2"}}
 {"ts":"2026-12-08T07:37:34Z","event":"gate_review","ticket":"XAIOS-49","agent":"m2/orch-20261208-pt24","machine":"m2","session":"orch-20261208-pt24","data":{"gate":"G2","decision":"auto-ok"}}
+{"ts":"2026-12-08T08:48:47Z","event":"claim_reaped","ticket":"XAIOS-49","agent":"m2/orch-20261208-vcz9","machine":"m2","session":"orch-20261208-vcz9","data":{"owner":"m1"}}
