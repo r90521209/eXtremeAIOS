@@ -2871,3 +2871,352 @@ Scenario: 刻意破壞(A12,控制關鍵)
 <= 1 開發日?是,但接近上限。若實作超出,拆為 (a) 框架與錯誤注入、(b) create/cancel_quotation 與 MCP 掃描。
 ### 開放問題
 - 無(XAIOS-74 已由 Boris Lin 答覆「1A 2A 3A 4A」,全部照建議;答案已併入「需求方決定」)
+
+## XAIOS-50 [M3] T03-3 ERP MCP 伺服器與契約測試(control-critical)
+
+判定:FINALIZED
+
+### 使用者故事
+As a 執行 O2C 切片 A 的流程代理(及保證驗證者), I want 透過 `erp` MCP 伺服器只看得到並呼叫已實作、符合契約的讀取工具, so that 代理不會碰到半成品,工具行為也與 `contracts/erp.tools.yaml` 一致。
+
+### 範圍
+- `services/aios/servers/erp.py`,以 `python -m aios.servers.erp` 啟動(stdio),包裝 XAIOS-49 的 8 個工具:`get_customer`、`find_customers`、`get_product`、`find_products`、`get_price`、`get_document`、`search_documents`、`get_events`。
+- `contracts/erp.tools.yaml`:`tools` 下的**每一個**工具都有明確的子集標記(只有「已宣告」「未宣告」兩個值),語意寫在契約內;上述 8 個為已宣告,其餘為未宣告。欄位名稱由開發者決定。
+- `tests/contract/` 的 ERP 契約測試;`backlog/STATUS.md` 的 A16 複驗紀錄。
+
+### 驗收條件
+通則:以 MCP 用戶端函式庫連到真實子程序;只用臨時目錄,不寫 `var/`;Linux 與 Windows CI 都要通過。
+
+```gherkin
+Scenario: 工具清單等於已宣告子集
+  Given demo-tw-mfg 的有效設定
+  When MCP 用戶端啟動伺服器並列出工具
+  Then 工具名稱集合與契約中「已宣告」的集合完全相等(目前為上述 8 個)
+  And 呼叫任一未宣告工具(例如 get_credit_status)不回任何 ERP 資料,伺服器仍可服務下一個呼叫
+
+Scenario: 已宣告工具與契約嚴格比對
+  Then 每個工具的輸入參數名稱、型別、必填與選填(`?`)與契約一致,沒有 tenant 之類的額外參數
+  And 以種子資料成功呼叫時,頂層鍵與型別等於契約的 output,且有 structuredContent
+  And 回傳的錯誤碼都在該工具的 errors 清單內
+
+Scenario Outline: 子集標記不完整或不實時失敗(fail-closed)
+  Given 契約複本中 <狀況>
+  When 執行契約測試,並以該契約啟動伺服器
+  Then 測試失敗,伺服器以非 0 結束並在 stderr 指出工具名稱
+  Examples:
+    | 狀況 |
+    | 新增一個沒有子集標記的工具 |
+    | 某工具的標記值不是兩個合法值之一 |
+    | 標記為已宣告但沒有對應實作 |
+
+Scenario: 後續切片只需改標記即可公開工具
+  Given 一個未宣告工具已有實作(測試用替身)
+  When 只把它的標記改為已宣告
+  Then 它出現在工具清單並受同一套嚴格比對,不需另改手寫的工具名單
+
+Scenario: 輸入不符契約時錯誤是資料
+  When 缺少必填參數、型別錯誤,或帶有契約沒有的參數(例如 tenant_id)
+  Then 回 {"error": {"code": "SCHEMA_VIOLATION", ...}},不是 isError,沒有任何資料,參數不被默默忽略
+  And search_documents 省略 filters 同樣回 SCHEMA_VIOLATION;filters={} 為合法
+
+Scenario: ERP 無法讀取與未預期例外
+  Given 資料庫不存在
+  When 呼叫任一已宣告工具
+  Then 回 ERP_UNAVAILABLE、retryable=true,且伺服器不建立任何檔案
+  When 工具內部發生未預期例外
+  Then 回 INTERNAL_ERROR、retryable=false,訊息只含「內部錯誤」與錯誤識別碼;堆疊與同一識別碼寫到 stderr
+
+Scenario: 啟動檢查比照 evidence 伺服器
+  Given AIOS_MODE 不合法、設定驗證失敗,或 ERP adapter 的 storage 設定無法使用
+  When 啟動伺服器
+  Then 以狀態 1 結束,原因寫到 stderr,stdout 沒有非協定輸出,磁碟上沒有新建任何東西
+
+Scenario: 經 MCP 回傳時控制仍成立
+  Given 客戶名稱與事件內容含指令式文字
+  When 經 MCP 呼叫 get_customer、find_customers、get_events
+  Then XAIOS-49 規定的欄位仍以 {"untrusted": ...} 原文包裝
+  And 呼叫全部 8 個工具後資料庫雜湊不變,伺服器使用的連線無法寫入
+
+Scenario Outline: 刻意破壞(控制關鍵)
+  When 測試停用 <控制>
+  Then 對應情境的斷言必須失敗,復原後通過
+  Examples:
+    | 控制 |
+    | 子集過濾(註冊全部工具) |
+    | 「每個工具都必須有合法標記」的檢查 |
+    | 額外參數的拒絕 |
+    | 不可信內容包裝 |
+    | 唯讀連線(換成讀寫連線) |
+
+Scenario: 設定驗證仍通過
+  When 執行 scripts/validate_config.py 與錯誤碼雙向比對
+  Then 0 errors,沒有差異;契約中沒有工具被刪除,input、output、errors、doc_types 不變
+
+Scenario: A16 對 ERP 伺服器的真實啟動複驗
+  Given Windows(m2)與 Linux(m1)各一台,依 README 把虛擬環境執行檔目錄放在 PATH 最前面,.mcp.json 不修改
+  When 各執行一次 `claude -p "Reply with the single word OK." --model haiku --output-format stream-json --verbose --strict-mcp-config --mcp-config .mcp.json`
+  Then init 事件顯示 erp=connected,且不呼叫任何工具
+  And backlog/STATUS.md 的 A16-Linux、A16-Windows 列各附加版本、指令、結果、日期(不刪改舊紀錄)
+```
+
+### 判斷說明
+- 子集標記依據:本票範圍文字與 XAIOS-49 已核准的範圍(8 個工具,其餘留給後續切片)。`docs/decisions.md` 沒有對應編號;本票不刪工具、不改形狀,也不放寬既有控制或預期。
+- `mock-erp.md` 第 2、8 節與 BACKLOG T03 的「全部讀取工具」仍是最終要求,本票不修改;「未宣告」不代表已完成,T03 acceptance sweep 不得把它當作通過。
+- 標記不合法時拒絕啟動、額外參數回 SCHEMA_VIOLATION:依 CONSTITUTION 第 5 條(預設拒絕)與 services-overview 第 3 節規則 2、3。
+- filters 必填:以契約為準(CONSTITUTION 第 2 條);現有函式容許省略,伺服器層不得放行。
+- INTERNAL_ERROR 格式:現有 `read_common.tool` 未附識別碼、未寫堆疊;經伺服器回傳時須符合 services-overview 第 3 節規則 3。
+- A16 任一平台未實測就不得記為通過,本票也不得 Done(機器離線時轉 Blocked)。A16 整列仍為「需調整」,因 tracker、gateway 的複驗不在本票。
+
+### 原則檢查
+- G2 的 `principles_checked` 逐項寫 HANDOFF.md 第 4 節九項原則(本票改 contracts/)。重點:ERP 伺服器沒有寫入工具、租戶只來自環境、預設不公開、外部文字不可信、不修改 `.mcp.json`、gates、topology、agents.yaml。
+
+### 範圍外(明示不做什麼)
+- 實作其他讀取工具(`get_credit_status`、`get_stock`、`get_atp`、AR、收款、GL、P2P、R2R)。
+- 寫入、預覽、冪等、模擬時鐘、外部世界事件(T04);新增資料表或種子資料。
+- PostToolUse 證據鏡射(既有 hook 的職責);修改代理定義或 hooks。
+- tracker、gateway 伺服器及其 A16 複驗;遷移到 mcp 2.x(維持 `mcp==1.30.0`)。
+
+### 依賴
+- 工單依賴:XAIOS-49(T03-2,已合併)。
+- 外部依賴:Claude Code(A16)、m1 與 m2 兩台機器;不新增套件。
+
+### 規模預估
+<= 1 開發日?是。若超出,切點為(甲)伺服器、子集標記、契約測試;(乙)雙平台 A16 複驗。
+
+### 開放問題(定稿時必須為空)
+- 無
+
+## XAIOS-53 [M3] T04-3a 客戶端結構化輸入與 external_input 證據(control-critical)
+
+由 XAIOS-53 依 docs/02 第 6 節拆出三張(T04-3a 本張、T04-3b 模擬時鐘與排定事件、T04-3c 示範工具),原 XAIOS-53 改為本張。順序:3a 與 3b 並行、互不依賴;3c 依賴 3a、3b。
+需求規格 — T04-3a
+### 使用者故事
+身為模擬 ERP 的使用者(示範操作者、保證執行器),我要所有客戶端輸入都經 record_customer_input(type, fields, source),以便每個客戶端事件都有完整來源與一筆 external_input 證據,可追溯。
+### 需求方決定
+- D31:只有初始詢價由代理解析自然語言;其後每次客戶端輸入都經此函式。
+- 來源類型 initial_inquiry、demo_operator、assurance_runner、simulation 實作;email、portal、api、edi 預留,新增類型不改下游。
+- 證據紀錄結構與契約 kinds 在同一個 PR 新增 external_input。
+- 需求方決定(XAIOS-80,Boris Lin 2026-12-08):Q1 A:evidence_ref 必填,無附件時由函式以標準化 fields 的雜湊填入。Q2 A:本期只做 accept_quote,其餘輸入類型留給用到它們的流程單,未知 type 拒絕。Q3 B:先寫證據再寫事件(事件與冪等鍵同一個資料庫交易);重送同一 transaction_id 時依證據鏈補寫缺漏的事件,不重複寫證據。
+### 驗收條件
+
+```gherkin
+Scenario: 完整輸入寫入事件與證據
+  Given 已 reset 的模擬 ERP,案件 CASE-1 有狀態 issued 的報價 Q-1
+  When 以 type=accept_quote、source.type=demo_operator、entered_by="Amy"、transaction_id="T-1" 呼叫 record_customer_input
+  Then events 表新增一列 type=customer.accepted_quote,其 source 含 type、entered_by、entered_at(模擬時間與實際時間各一)、transaction_id、evidence_ref
+  And CASE-1 的證據鏈新增一筆 kind=external_input,其 data 含同一 transaction_id,且該鏈 verify 通過
+  And 報價 Q-1 的狀態為 accepted
+Scenario Outline: 缺少必填欄位被拒
+  Given 同上的案件與報價
+  When 呼叫 record_customer_input 但缺少 <欄位>
+  Then 回傳 SCHEMA_VIOLATION 且指出 <欄位>,events 表、報價狀態、證據鏈都沒有變化
+  Examples: source.type | source.entered_by | source.transaction_id | type | fields.quotation_id
+Scenario: 未知來源類型被拒,預留類型被接受
+  When source.type="carrier_pigeon" 呼叫
+  Then 被拒且無任何寫入
+  When source.type 分別為 email、portal、api、edi
+  Then 各寫入一筆事件與證據,且 services/ 內沒有針對 source.type 的分支比對(測試掃描)
+Scenario: 同一 transaction_id 重送冪等
+  Given transaction_id="T-1" 已成功寫入
+  When 以相同內容再呼叫一次
+  Then 回傳先前結果,events 仍一列,證據鏈仍只有一筆 external_input
+Scenario: 同一 transaction_id 但內容不同
+  When 以 transaction_id="T-1" 但 fields 不同再呼叫
+  Then 被拒(衝突),無任何寫入
+Scenario: 中途失敗後重送能補齊,不重複
+  Given 證據已寫入但事件尚未寫入(故障注入,證據先寫、事件後寫,見 Q3 決定)
+  When 以同一 transaction_id 重送
+  Then 只補寫 events 的那一列與冪等鍵,證據鏈仍只有一筆 external_input,events 一列
+Scenario: 證據寫入失敗時沒有事件
+  Given 證據寫入失敗(故障注入)
+  When 呼叫 record_customer_input
+  Then 呼叫失敗,events 與冪等鍵都沒有新增;重送同一 transaction_id 可成功並各只寫一筆
+Scenario: 契約與 schema 同步
+  Then contracts/evidence.tools.yaml 的 kinds 與 config/schemas/evidence-record.schema.yaml 的 kind enum 都含 external_input,且 python3 scripts/validate_config.py 回報 0 errors
+  And 一個 kind=external_input 的紀錄可 append 並通過 schema 驗證
+Scenario: 客戶提供文字為不可信內容
+  When fields 含一段看似指令的文字
+  Then 該文字只作為資料存入,經讀取工具回傳時被包裝為不可信內容
+刻意破壞測試(控制關鍵):(a) 移除必填欄位檢查,缺少任一必填欄位必須失敗;(b) 移除冪等檢查,重送必須失敗;(c) 略過證據寫入,完整輸入必須失敗;(c2) 改成先寫事件再寫證據,「證據寫入失敗時沒有事件」必須失敗;(d) 從契約 kinds 移除 external_input,契約與 schema 同步必須失敗。測試只用臨時目錄,不寫 var/。
+```
+
+### 判斷說明
+- 事件在 SQLite、證據在 jsonl,無法真正同一個資料庫交易。以 transaction_id 為準,依 Q3 決定(B):先寫證據,再把事件與冪等鍵在同一個資料庫交易寫入;事件寫入失敗時證據已在鏈上,重送同一 transaction_id 時先在證據鏈查到該 transaction_id 就不再寫證據,只補寫事件;證據寫入失敗則沒有事件。
+- entered_at 由函式自行以共用時間函式(模擬)與實際時間戳記,不由呼叫者提供,避免偽造。
+- 本張只實作 accept_quote(對應 customer.accepted_quote);其他輸入類型待各流程的單;未知 type 被拒。
+### 原則檢查(HANDOFF.md 第 4 節;G2 報告 principles_checked 逐項填寫)
+- 證據不可變且雜湊串接:只 append,不改既有紀錄。外部文字視為資料:不可信包裝。控制不被削弱:新增證據種類只增不減。其餘各項逐項寫「不適用」或具體說明,並引用 D31。
+### 範圍外
+- 時鐘與排程事件(3b)、示範指令(3c)、代理解析初始詢價的自然語言;還價、採購單、補件、簽收的映射;輸入簽章與驗證(D31「重新考慮的時機」);各 erp_op 寫入函式(XAIOS-51)。
+### 依賴
+- XAIOS-48(完成);M2 證據鏈(aios.evidence.chain.append)。外部依賴:無。
+### 規模預估
+<= 1 開發日?是
+### 開放問題
+- 無(XAIOS-80 已由 Boris Lin 於 2026-12-08 答覆「1A 2A 3B 4A 5A」,答案已併入「需求方決定」)
+
+## XAIOS-59 [M3] T06-2 閘道核准點評估與分層核准者(D30,control-critical)
+
+判定:FINALIZED(XAIOS-82:需求方 Boris Lin 2026-12-08 選 A,本張不做任何交期設定)
+
+### 使用者故事
+As a 控制鏈的負責人, I want 閘道依租戶政策決定「是否需要人工核准」與「由哪個角色核准」, so that 大折扣或低毛利的報價不會由權限不足的人放行。
+
+### 範圍
+- 核准點評估(`gateway.md` 第 5 節):有效模式、`when`、`escalations`、`approver_role`、核准者資格判定,以及 `policy_evaluation` 證據的 `data` 內容。
+- `config/schemas/approvals.schema.yaml` 加 `escalations`(非空清單;每項只有 `when` 與 `approver_role`,兩者必填)。
+- 驗證(`aios.common.config`,`validate_config.py` 與閘道啟動共用):升級角色須為租戶 `human_roles`;升級條件引用的事實須由該動作宣告(`case.*` 比照 `when`);`mode: off` 不得有 `escalations`。
+- `approvals.yaml` 的 `quote.issue` 加一個升級項:`derived.discount_pct gt 20` 或 `derived.margin_pct lt 10` → `finance_manager`;`when` 三條與 `approver_role: sales_manager` 不變;更新 `policy_version`。
+- 數值比較改為十進位精確比較(見下)。
+- `.claude/skills/o2c-playbook/SKILL.md` 中「折扣高或毛利低一律給業務主管」的敘述改為與新政策一致(只改敘述,不寫門檻數字)。
+
+### 判斷(依既有文件,審查時請確認)
+- 證據寫入:本張只產出 `data` 內容;寫入由 `simulate_action` 的 Story 負責(`gateway.md` 第 2 節第 8 步、D34(5))。
+- 核准者資格:本張提供判定;接到 `execute_action` 與核准單屬後續 Story(XAIOS-60 至 62)。判定為「決定者具備選定的 `approver_role`」,角色之間沒有隱含的上下級:只有 `finance_manager` 的人不能核准選定為 `sales_manager` 的單。自我核准等其他檢查不在本張。
+- `business-rules.yaml`:既有的 10 與 15 仍是「免核准」界線,與 D30 一致,不改值、不新增沒有讀取者的鍵;加測試確保它們與 `quote.issue.when` 的門檻相等(`docs/09-extension-guide.md`)。
+- 條件求值錯誤(`ConditionError`):評估整體失敗,不產生「免核准」或任何核准者(CONSTITUTION 第 5 節)。
+
+### 金額與比率(Decimal 與捨入)
+- 現行 `common/conditions.py` 把 `Decimal` 事實視為不可比較;本張要讓它接受有限的 `Decimal`。`NaN` 與無限大仍是錯誤。
+- 比較前,事實與門檻一律轉成 `Decimal`;`float` 經 `str()` 轉換,不可直接以二進位值建構。
+- 門檻判斷**不做任何業務捨入**(不先捨到小數兩位或整數元),以免 10.004% 被捨成 10.00% 而免核准。除不盡時只受 `Decimal` 精度限制(至少 28 位,`ROUND_HALF_EVEN`)。
+- 顯示用的捨入不得回流到判斷。證據中的 `Decimal` 以字串保存原值。
+- 衍生值本身須以 `Decimal` 計算,屬動作模組(XAIOS-64);本張無法修正上游已算成 10.000000000000005 的浮點值。
+- `skip_when` 的既有行為(含缺資料不略過)不變。
+
+### 驗收條件(Gherkin)
+```gherkin
+Scenario Outline: quote.issue 分層與邊界
+  Given 示範租戶政策,amount_twd=500000,discount_pct=<d>,margin_pct=<m>
+  When 評估核准點
+  Then approval_required 為 <req>,approver_role 為 <role>
+  Examples:
+    | d     | m     | req   | role            |
+    | 10    | 15    | false | (不適用)        |
+    | 10.01 | 30    | true  | sales_manager   |
+    | 15    | 30    | true  | sales_manager   |
+    | 20    | 10    | true  | sales_manager   |
+    | 20.01 | 30    | true  | finance_manager |
+    | 0     | 14.99 | true  | sales_manager   |
+    | 0     | 9.99  | true  | finance_manager |
+    | 15    | 9     | true  | finance_manager |
+
+Scenario: 金額條件維持現有
+  Given discount_pct=0,margin_pct=30
+  When amount_twd 分別為 1000000 與 1000001
+  Then 前者免核准;後者需要 sales_manager
+
+Scenario: 缺少事實取較高層
+  Given discount_pct 或 margin_pct 缺少或為 null
+  When 評估 quote.issue
+  Then 需要核准,approver_role 為 finance_manager,該子句標示 missing
+
+Scenario Outline: 有效模式
+  Given 核准點模式 <mode>,有效等級 <level>
+  When 評估且 when 與升級條件皆不成立
+  Then approval_required 為 <req>
+  Examples:
+    | mode        | level | req   |
+    | required    | 3     | true  |
+    | conditional | 3     | false |
+    | conditional | 2     | true  |
+    | conditional | 1     | true  |
+    | off         | 4     | false |
+    | off         | 3     | true  |
+
+Scenario: required 模式仍依升級條件選角色
+  Given 一個 required 核准點帶有成立的升級條件
+  When 評估
+  Then 需要核准,角色為該升級項的 approver_role
+
+Scenario: 升級條件單獨成立,以及多項成立
+  Given 一個 conditional 核准點,when 不成立,兩個升級項皆成立
+  When 評估
+  Then 需要核准,角色取檔案順序第一個,證據列出兩個成立項
+
+Scenario Outline: 核准者資格
+  Given 選定的 approver_role 為 <selected>
+  When 決定者只具備 <decider>
+  Then 判定為 <result>
+  Examples:
+    | selected        | decider         | result |
+    | sales_manager   | sales_manager   | 通過   |
+    | finance_manager | finance_manager | 通過   |
+    | finance_manager | sales_manager   | 拒絕   |
+    | sales_manager   | finance_manager | 拒絕   |
+
+Scenario: policy_evaluation 的內容
+  Given 任一次評估
+  When 取得證據 data
+  Then 含設定模式、有效模式、有效等級、policy_version、approval_required、選定角色
+  And 逐子句列出 when 與每個升級條件的事實、運算子、門檻、實際值、結果、是否缺少
+  And 列出成立的升級條件,且 data 可序列化為 JSON
+
+Scenario: 十進位邊界
+  Given 牌價 6.5、報價 5.85,以 Decimal 算得 discount_pct 恰為 10,margin_pct=30
+  When 評估
+  Then 免核准
+  And discount_pct 為 Decimal("10.0000001") 時需要 sales_manager
+
+Scenario Outline: 不可比較的值不放行
+  Given discount_pct 為 <bad>
+  When 評估
+  Then 評估失敗,沒有 approval_required=false 的結果
+  Examples:
+    | bad    |
+    | NaN    |
+    | 無限大 |
+    | "15"   |
+
+Scenario Outline: 不合規的設定被驗證與閘道啟動拒絕
+  Given 臨時目錄中的設定副本被改成 <break>
+  When 執行驗證並啟動閘道
+  Then 兩者皆回報錯誤,閘道不啟動
+  Examples:
+    | break                                     |
+    | stock.reserve(mode off)宣告 escalations   |
+    | 升級角色不在 human_roles                  |
+    | 升級條件引用動作未宣告的 derived/payload  |
+    | 升級項缺 approver_role 或 when            |
+    | escalations 為空清單或含未知鍵            |
+
+Scenario: 出貨設定
+  Given 本 PR 的設定
+  When 執行 python3 scripts/validate_config.py
+  Then 回報 0 errors
+```
+
+### 刻意破壞測試(拿掉下列任一檢查或行為,至少一個測試必須失敗)
+- `off` 加 `escalations` 的拒絕;升級角色檢查;升級事實檢查。
+- 缺少事實視為成立(改傳 `on_missing=False`)。
+- 超出等級視為 `required`。
+- 角色取自升級結果(改回 `gate.approver_role`)。
+- 升級條件單獨成立也要求核准(`or escalated`)。
+- 核准者資格比對(改為恆通過)。
+- 十進位比較(改回二進位浮點,或加入比較前捨入)。
+- 移除 `approvals.yaml` 的 `quote.issue` 升級項。
+
+### 原則檢查(HANDOFF 第 4 節;G2 `principles_checked` 逐項寫)
+- 1、5、6、7:不新增寫入路徑、私有狀態、Jira 名稱或租戶代號參數。
+- 2、3:只決定核准要求與角色;代理不能改政策或等級;升級只改「誰」,不降低要求。
+- 4:判斷用閘道衍生值,以十進位比較。
+- 8:本張沒有寫入;證據由模擬的 Story 寫入。
+- 9:門檻只在租戶設定,程式不寫死 10、15、20 或角色名。
+- P2P、R2R 額外項目:其核准點設定不變。
+
+### 範圍外
+- `simulate_action`、`submit_action`、`execute_action`、核准單建立、證據寫入。
+- 衍生事實計算(XAIOS-64);ERP 儲存型別不改。
+- 交期承諾的任何設定、事實、動作、驗證與接線(M4 規格 PR 與 Story,D30、XAIOS-82)。
+- `quote.issue` 的信用條件;其他動作的升級項;超過 D30 的核准層級;自動降級計數。
+
+### 依賴
+- 工單依賴:XAIOS-58(T06-1);M2 條件求值(XAIOS-24);XAIOS-64 須以 Decimal 產生衍生值。
+- 外部依賴:無。
+- 測試:放 `tests/unit/`、`tests/contract/` 或 `tests/integration/`;只用臨時目錄與動態埠,不寫 `var/`;Windows 與 Linux 皆可執行。
+
+### 規模預估
+<= 1 開發日:是,不拆。
+
+### 開放問題
+- 無(XAIOS-82 已回覆)
