@@ -390,6 +390,7 @@ def _failing_append(monkeypatch, error: Exception) -> None:
         raise error
 
     monkeypatch.setattr(chain, "append", fail)
+    monkeypatch.setattr(chain, "_append_missing", fail)
 
 
 @pytest.mark.parametrize("error", [OSError("disk full"), ToolError("TIMEOUT", "busy")])
@@ -423,7 +424,7 @@ def test_change_then_evidence_then_comment_and_the_item_is_read_again(env, monke
     """The shared tail of every write (transition notes use it in XAIOS-72)."""
     item = env.adapter.get(env.step(status="in_progress"))
     order: list[str] = []
-    real_append, real_comment = chain.append, env.adapter.comment
+    real_append, real_comment = chain._append_missing, env.adapter.comment
 
     def append(*args, **kwargs):
         order.append("evidence")
@@ -433,7 +434,7 @@ def test_change_then_evidence_then_comment_and_the_item_is_read_again(env, monke
         order.append("comment")
         return real_comment(*args, **kwargs)
 
-    monkeypatch.setattr(chain, "append", append)
+    monkeypatch.setattr(chain, "_append_missing", append)
     monkeypatch.setattr(env.adapter, "comment", comment)
     result = env.rules._record_change("claim_item", item, SALES, "r", note="備註")
     assert order == ["evidence", "comment"]
@@ -475,6 +476,99 @@ def test_contract_lists_the_codes_of_the_two_write_tools(env):
               "TRACKER_UNAVAILABLE", "TIMEOUT", "INTERNAL_ERROR"}
     assert set(tools["create_item"]["errors"]) == shared | {"UNKNOWN_STEP", "DEPENDENCIES_NOT_MET"}
     assert set(tools["claim_item"]["errors"]) == shared | {"ROLE_MISMATCH", "ALREADY_CLAIMED", "INVALID_STATUS"}
+
+
+# --- evidence that failed once is completed by the retry -------------------------------------
+def _timeout_once(monkeypatch, kind: str) -> None:
+    """The next write of a ``kind`` record times out; everything else goes through."""
+    real, failed = chain._commit_record, []
+
+    def commit(path, record, **kwargs):
+        if record["kind"] == kind and not failed:
+            failed.append(kind)
+            raise ToolError("TIMEOUT", "chain lock busy")
+        return real(path, record, **kwargs)
+
+    monkeypatch.setattr(chain, "_commit_record", commit)
+
+
+def _fails(call, code: str) -> None:
+    with pytest.raises(ToolError) as caught:
+        call()
+    assert caught.value.code == code, caught.value
+
+
+def _kinds(env) -> list[str]:
+    assert chain.verify(env.case_id).ok
+    return [r["kind"] for r in env.records()]
+
+
+@pytest.mark.parametrize("path", ["existing_step", "adapter_replay"])
+def test_retry_records_a_step_whose_evidence_timed_out(env, monkeypatch, path):
+    _timeout_once(monkeypatch, "work_item_change")
+    _fails(env.create, "TIMEOUT")
+    [item] = env.adapter.search(type="step")
+    if path == "adapter_replay":  # the search misses it, so the adapter answers created=False
+        monkeypatch.setattr(env.adapter, "search", lambda **kwargs: [])
+    env.adapter.transition(item["id"], "in_progress", item["version"])  # it has moved on since
+    _timeout_once(monkeypatch, "work_item_change")
+    _fails(env.create, "TIMEOUT")  # a repeat that cannot record must fail too
+    assert env.create()["created"] is False
+    assert env.create()["created"] is False
+    assert _kinds(env) == ["work_item_change"]
+    data = env.records()[0]["data"]
+    assert (data["operation"], data["item_id"], data["to_status"], data["recovered"]) == (
+        "create_item", item["id"], "ready", True,
+    )
+
+
+@pytest.mark.parametrize("failing", ["work_item_change", "exception"])  # both, or only the second
+def test_retry_records_an_exception_whose_evidence_timed_out(env, monkeypatch, failing):
+    def create():
+        return env.create(type="exception", fields={"exception_type": "other"})
+
+    _timeout_once(monkeypatch, failing)
+    _fails(create, "TIMEOUT")
+    assert _kinds(env) == ([] if failing == "work_item_change" else ["work_item_change"])
+    assert create()["created"] is False
+    assert create()["created"] is False
+    assert _kinds(env) == ["work_item_change", "exception"]
+
+
+def test_a_record_stored_as_a_blob_is_not_written_twice(env):
+    run_id = "r" * (chain.BLOB_THRESHOLD_BYTES + 1)
+    env.create(run_id=run_id)
+    env.create(run_id=run_id)
+    assert _kinds(env) == ["work_item_change"]
+
+
+def test_retry_records_a_claim_whose_evidence_timed_out_and_is_still_refused(env, monkeypatch):
+    item_id = env.step()
+    _timeout_once(monkeypatch, "work_item_change")
+    _fails(lambda: env.claim(item_id), "TIMEOUT")
+    leased = env.adapter.get(item_id)
+    env.clock.advance(timedelta(minutes=5))
+    # Not the holder's run: only the denial is added.
+    env.refused(lambda: env.claim(item_id, run_id="another-run"), "ALREADY_CLAIMED", "claim")
+    _timeout_once(monkeypatch, "work_item_change")
+    for _ in range(3):  # the first of these cannot record; the refusal stands all the same
+        _fails(lambda: env.claim(item_id), "ALREADY_CLAIMED")
+    assert env.adapter.get(item_id) == leased  # the lease was not extended
+    assert sorted(_kinds(env)) == ["guard_denial"] * 4 + ["work_item_change"]
+    [record] = env.records(kind="work_item_change")
+    assert (record["data"]["operation"], record["data"]["run_id"], record["step_id"]) == (
+        "claim_item", "run-arg", "inquiry",
+    )
+
+
+def test_a_later_lease_of_the_same_run_gets_its_own_claim_record(env, monkeypatch):
+    item_id = env.step()
+    env.claim(item_id)
+    env.clock.advance(timedelta(minutes=21))
+    _timeout_once(monkeypatch, "work_item_change")
+    _fails(lambda: env.claim(item_id), "TIMEOUT")
+    _fails(lambda: env.claim(item_id), "ALREADY_CLAIMED")
+    assert sorted(_kinds(env)) == ["guard_denial", "work_item_change", "work_item_change"]
 
 
 # --- concurrent claim ------------------------------------------------------------------------

@@ -17,6 +17,11 @@ Common behaviour of the write tools:
   recorded as ``work_item_change`` evidence (plus ``exception`` for a new exception item), and
   only then commented. If the evidence cannot be written the call fails; the change is NOT
   rolled back. The returned item is read again after the comment.
+- Change records are written once per item and operation (per lease for a claim), checked and
+  appended under the chain lock. A repeated ``create_item`` appends whatever is missing and
+  fails if it cannot. A repeated claim by the lease holder's own run appends a missing claim
+  record and is still refused with ``ALREADY_CLAIMED``. Records added by such a repeat carry
+  ``data.recovered`` and name the caller that added them.
 - Nothing the caller sends reaches the adapter unless it is on the allow list of the item
   type; ``status``, ``role``, ``process_id`` and ``owner_role`` are decided here.
 - The evidence record's ``run_id`` is the run context's; the ``run_id`` argument is kept in
@@ -46,6 +51,7 @@ _CREATE_FIELDS: Mapping[str, tuple[str, ...]] = {
     "exception": ("exception_type", "step_id", "title", "summary_md"),
 }
 _PROTECTED_TYPES = frozenset({"case", "approval"})  # never created by agents
+_INITIAL_STATUS: Mapping[str, str] = {"step": "ready", "exception": "open"}
 _ECHO_MAX = 200  # how much of a caller's actor / run_id is copied into a denial record
 # Technical bound on re-reading after another writer got in first, not a business threshold.
 _CLAIM_ATTEMPTS = 5
@@ -153,14 +159,14 @@ class TrackerRules:
         steps = self._adapter.search(type="step", case_id=case["id"])
         for existing in steps:
             if existing["step_id"] == step_id:  # one work item per step of a case
-                return {"item": existing, "created": False}
+                return self._replayed(existing, actor, run_id)
         self._check_dependencies(definition, steps)
         stored = {
             **values,
             "case_id": case["id"],
             "process_id": case["process_id"],
             "role": definition["role"],
-            "status": "ready",
+            "status": _INITIAL_STATUS["step"],
         }
         # The key is derived from the step, not the caller's, so "one item per step" is atomic.
         key = content_key("tracker.step", {"case_id": case["id"], "step_id": step_id})
@@ -193,7 +199,7 @@ class TrackerRules:
             "case_id": case["id"],
             "process_id": case["process_id"],
             "owner_role": declared[exception_type]["default_owner_role"],
-            "status": "open",
+            "status": _INITIAL_STATUS["exception"],
         }
         key = content_key("tracker.exception", {"case_id": case["id"], "key": caller_key})
         return self._store_new("exception", stored, key, actor, run_id)
@@ -203,8 +209,15 @@ class TrackerRules:
     ) -> dict[str, Any]:
         result = self._adapter.create(item_type, stored, key)
         if not result.created:
-            return {"item": result.item, "created": False}
+            return self._replayed(result.item, actor, run_id)
         return {"item": self._record_change("create_item", result.item, actor, run_id), "created": True}
+
+    def _replayed(self, item: dict[str, Any], actor: str, run_id: str) -> dict[str, Any]:
+        """The item already exists: succeed only once its creation is on the chain."""
+        # The item may have moved on since; the record describes its creation.
+        created = {**item, "status": _INITIAL_STATUS[item["type"]], "outcome": None}
+        self._write_evidence("create_item", created, actor, run_id, recovered=True)
+        return {"item": item, "created": False}
 
     # --- claim_item --------------------------------------------------------------------
     def claim_item(self, actor: str, run_id: str, item_id: str, lease_minutes: int) -> dict[str, Any]:
@@ -219,7 +232,12 @@ class TrackerRules:
             lease = {"holder": actor, "run_id": run_id, "expires_at": self._expiry(lease_minutes)}
             for _attempt in range(_CLAIM_ATTEMPTS):
                 item = self._existing(item_id)
-                self._check_claim(entry, item)
+                try:
+                    self._check_claim(entry, item)
+                except Denied as denied:
+                    if denied.code == "ALREADY_CLAIMED":
+                        self._recover_claim(item, actor, run_id)
+                    raise
                 try:
                     claimed = self._adapter.transition(item_id, "in_progress", item["version"], {"lease": lease})
                 except ToolError as exc:
@@ -231,6 +249,16 @@ class TrackerRules:
         except Denied as denied:
             self._record_denial("claim_item", denied, actor, run_id, chain_case, step_id)
             raise
+
+    def _recover_claim(self, item: Mapping[str, Any], actor: str, run_id: str) -> None:
+        """Add the claim record the holder's own run is missing; the refusal stands regardless."""
+        lease = item["lease"]
+        if (lease.get("holder"), lease.get("run_id")) != (actor, run_id):
+            return
+        try:
+            self._write_evidence("claim_item", item, actor, run_id, recovered=True)
+        except ToolError as exc:
+            print(f"claim evidence still not written (item {item['id']}): {exc}", file=sys.stderr, flush=True)
 
     @staticmethod
     def _expiry(lease_minutes: Any) -> str:
@@ -376,6 +404,16 @@ class TrackerRules:
         self, operation: str, item: Mapping[str, Any], actor: str, run_id: str, note: str | None = None
     ) -> dict[str, Any]:
         """After the item was written: evidence, then the comment; return the item read again."""
+        self._write_evidence(operation, item, actor, run_id)
+        if note is not None:
+            self._adapter.comment(item["id"], note, author=actor)
+        return self._adapter.get(item["id"])
+
+    @staticmethod
+    def _write_evidence(
+        operation: str, item: Mapping[str, Any], actor: str, run_id: str, *, recovered: bool = False
+    ) -> None:
+        """Put the records of ``operation`` on the case's chain, skipping those already there."""
         data = {
             "operation": operation,
             "item_id": item["id"],
@@ -385,6 +423,12 @@ class TrackerRules:
             "actor": actor,
             "run_id": run_id,
         }
+        if recovered:
+            data["recovered"] = True
+        # What makes a record "the same one": item and operation, and for a claim the lease.
+        ref = {"type": "work_item", "id": item["id"], "operation": operation}
+        if operation == "claim_item" and item.get("lease"):
+            ref["lease_expires_at"] = item["lease"]["expires_at"]
         records = [("work_item_change", f"{operation}: {item['type']} {item['id']} is {item['status']}", data)]
         if operation == "create_item" and item["type"] == "exception":
             records.append(
@@ -395,10 +439,20 @@ class TrackerRules:
                 )
             )
         try:
-            for kind, summary, content in records:
-                chain.append(
-                    item["case_id"], kind, _agent(actor), summary, data=content, step_id=item.get("step_id")
-                )
+            chain._append_missing(
+                item["case_id"],
+                [
+                    {
+                        "kind": kind,
+                        "actor": _agent(actor),
+                        "summary": summary,
+                        "data": content,
+                        "step_id": item.get("step_id"),
+                        "refs": [ref],
+                    }
+                    for kind, summary, content in records
+                ],
+            )
         except ToolError:
             raise
         except Exception as exc:
@@ -408,6 +462,3 @@ class TrackerRules:
                 "The work item was changed but its evidence could not be written. Do not retry; "
                 "open an exception work item.",
             ) from exc
-        if note is not None:
-            self._adapter.comment(item["id"], note, author=actor)
-        return self._adapter.get(item["id"])
