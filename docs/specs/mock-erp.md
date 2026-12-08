@@ -8,10 +8,10 @@ SQLite `var/<tenant>/erp.sqlite`。
 
 | 表 | 主要欄位 |
 |---|---|
-| `customers` | id、名稱、統編、聯絡人、登記地址、付款條件、信用額度、狀態 |
+| `customers` | id、名稱、統編、聯絡人、登記地址、付款條件、信用額度、應收未收金額（`ar_open_twd`）、應收逾期金額（`ar_overdue_twd`）、狀態 |
 | `products` | id、名稱、單位、標準成本、前置天數 |
-| `price_breaks` | 產品、最小數量、單價 |
-| `inventory` | 產品、在庫量 |
+| `price_breaks` | 產品、最小數量、單價、幣別（`currency`） |
+| `inventory` | 產品、在庫量、保留量（`reserved`） |
 | `reservations` | 產品、訂單、數量 |
 | `quotations` | id、客戶、明細、付款條件、有效期限、狀態（issued、accepted、rejected、cancelled） |
 | `contracts` | id、報價、狀態（sent_for_signature、signed、cancelled）、簽署時間 |
@@ -31,6 +31,8 @@ SQLite `var/<tenant>/erp.sqlite`。
 | `clock` | 目前的模擬時間 |
 
 所有單據表都有 `case_id` 欄位，由閘道在寫入時帶入，方便依案件查詢。
+
+ERP 沒有遷移機制：後續切片新增資料表時，以 `demo reset` 重建作為遷移。
 
 ### P2P 的資料表
 
