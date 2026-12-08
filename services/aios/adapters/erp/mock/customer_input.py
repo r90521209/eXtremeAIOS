@@ -165,7 +165,10 @@ def _record_data(record: dict[str, Any]) -> dict[str, Any]:
         raise ToolError("INTERNAL_ERROR", "an external_input record has an invalid blob reference; evidence is damaged")
     blob = get_context().data_dir / "evidence" / "blobs" / digest
     try:
-        loaded = json.loads(blob.read_bytes().decode("utf-8"))
+        raw = blob.read_bytes()
+        if hashlib.sha256(raw).hexdigest() != digest or ("size" in ref and ref["size"] != len(raw)):
+            raise ValueError("blob content does not match its reference")
+        loaded = json.loads(raw.decode("utf-8"))
     except (OSError, ValueError) as exc:
         # Never treat a damaged blob as "no match": that would append a second record for the same transaction_id.
         raise ToolError("INTERNAL_ERROR", f"evidence blob {digest} is missing or unreadable; evidence is damaged") from exc
@@ -229,7 +232,9 @@ def _ensure_evidence(con: sqlite3.Connection, req: _Request) -> None:
         req.case_id,
         "external_input",
         _ACTOR,
-        f"customer input {req.type} from {req.source['type']} ({req.transaction_id})"[:500],
+        # Fixed text plus enumerated tokens only: caller free text (transaction_id, entered_by, ...) stays in data,
+        # because get_case_evidence wraps only data as untrusted.
+        f"customer input {req.type} from {req.source['type']}",
         data={
             "type": req.type,
             "fields": req.fields,
