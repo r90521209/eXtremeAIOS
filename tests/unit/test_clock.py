@@ -128,17 +128,34 @@ def _dotted(node):
 
 
 def find_wall_clock_calls(source, filename="<src>"):
-    """Return (line, text) for every forbidden way of reading the current time."""
+    """Return (line, text) for every forbidden way of reading the current time.
+
+    Known limit: star imports (``from datetime import *`` / ``from time import *``) and names
+    that are not bound directly by an import (``getattr``, re-exports through another module)
+    are not caught. The scan is a guard against accidents, not against deliberate evasion.
+    """
     tree = ast.parse(source, filename=filename)
+    aliases = {}  # local name -> real dotted name, from "import X as Y" / "from X import Y as Z"
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.asname:
+                    aliases[alias.asname] = alias.name
+        elif isinstance(node, ast.ImportFrom) and node.module and node.level == 0:
+            for alias in node.names:
+                if alias.asname:
+                    aliases[alias.asname] = f"{node.module}.{alias.name}"
     hits = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute):
             owner = _dotted(node.value)
             if owner is None:
                 continue
-            last = owner.split(".")[-1]
+            head, _, rest = owner.partition(".")
+            resolved = aliases.get(head, head) + ("." + rest if rest else "")
+            last = resolved.split(".")[-1]
             reads_datetime = node.attr in _DATETIME_NOW and last in {"datetime", "date"}
-            reads_time = node.attr in _TIME_FUNCS and owner == "time"
+            reads_time = node.attr in _TIME_FUNCS and resolved == "time"
             if reads_datetime or reads_time:
                 hits.append((node.lineno, f"{owner}.{node.attr}"))
         elif isinstance(node, ast.ImportFrom) and node.module == "time":
@@ -170,6 +187,16 @@ def test_scanner_detects_forbidden_calls():
             "time.time",
         ]
     )
+
+
+def test_scanner_resolves_import_aliases():
+    for src in (
+        "from datetime import datetime as dt\nx = dt.now()\n",
+        "import time as t\nx = t.time()\n",
+        "import datetime as d\nx = d.date.today()\n",
+    ):
+        assert find_wall_clock_calls(src), src
+    assert not find_wall_clock_calls("import time as t\nx = t.sleep(0)\n")
 
 
 def test_only_clock_module_reads_wall_clock():

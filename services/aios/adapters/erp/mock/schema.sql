@@ -103,3 +103,16 @@ CREATE TABLE clock (
     id       INTEGER PRIMARY KEY CHECK (id = 1),  -- at most one row
     sim_time TEXT NOT NULL
 ) STRICT;
+
+-- Events that become real when the simulated clock reaches due_at (docs/specs/mock-erp.md section 5).
+-- seq is the scheduling order; fired = 1 once advance has written the row to events (never twice).
+CREATE TABLE scheduled_events (
+    seq                 INTEGER PRIMARY KEY,  -- rows are never deleted, so it only grows
+    type                TEXT NOT NULL,
+    case_id             TEXT,
+    related_document_id TEXT,
+    content             TEXT,
+    due_at              TEXT NOT NULL,
+    source              TEXT,  -- JSON, copied to events.source
+    fired               INTEGER NOT NULL DEFAULT 0 CHECK (fired IN (0, 1))
+) STRICT;
