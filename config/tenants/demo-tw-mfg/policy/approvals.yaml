@@ -12,7 +12,7 @@
 #   - Condition facts: payload.* (action payload), derived.* (computed by the gateway,
 #     declared in actions.yaml), case.* (case facts).
 schema_version: 1
-policy_version: 2026-11-17.2
+policy_version: 2026-12-08.1
 
 defaults:
   approver_sla_hours: 8
@@ -35,6 +35,12 @@ gates:
         - {fact: derived.discount_pct, op: gt, value: 10}
         - {fact: derived.margin_pct, op: lt, value: 15}
     approver_role: sales_manager
+    escalations:               # changes who approves, never whether (D30)
+      - when:
+          any:
+            - {fact: derived.discount_pct, op: gt, value: 20}
+            - {fact: derived.margin_pct, op: lt, value: 10}
+        approver_role: finance_manager
 
   contract.finalize:
     mode: required
