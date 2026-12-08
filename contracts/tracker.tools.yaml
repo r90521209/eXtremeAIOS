@@ -58,14 +58,14 @@ tools:
     access: write
     input: {actor: string, run_id: string, type: "step | exception", case_id: string, fields: object, idempotency_key: string}
     output: {item: object, created: boolean}
-    errors: [FORBIDDEN_TYPE, UNKNOWN_STEP, DEPENDENCIES_NOT_MET, CONFLICT]
-    notes: For type=step the server checks step_id against the process definition and its depends_on.
+    errors: [FORBIDDEN_TYPE, UNKNOWN_STEP, DEPENDENCIES_NOT_MET, CONFLICT, INVALID_STATUS]
+    notes: For type=step the server checks step_id against the process definition and its depends_on. When the case status is not open, creating a step returns INVALID_STATUS; creating an exception is still allowed.
   claim_item:
     access: write
     input: {actor: string, run_id: string, item_id: string, lease_minutes: integer}
     output: {item: object}
     errors: [ROLE_MISMATCH, ALREADY_CLAIMED, INVALID_STATUS]
-    notes: Atomically sets lease and moves ready -> in_progress. Expired leases can be re-claimed.
+    notes: Atomically sets lease and moves ready -> in_progress. Expired leases can be re-claimed. When the case status is not open, returns INVALID_STATUS.
   transition_item:
     access: write
     input: {actor: string, run_id: string, item_id: string, to_status: string, expected_version: integer, outcome: "string?", wake_on: "array?", wake_at: "string?", note: string}
