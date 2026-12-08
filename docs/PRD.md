@@ -2580,3 +2580,77 @@ Scenario Outline: 缺少注入的內部介面即拒絕啟動
     | ERP 轉接器 |
     | tracker 規則層 |
 ```
+
+## XAIOS-55 [M3] T05-2a tracker 規則層:建立與認領
+
+### 範圍
+rules.py:規則 1 至 6,涵蓋 create_item、claim_item 的寫入邏輯,以及下列共同要求的框架。規則 7 至 14 移到後半張。
+
+### 共同要求(每條驗收都適用)
+1. 拒絕:回傳下表錯誤碼;工單狀態、欄位、version、留言不變;寫一筆 guard_denial 證據,data 含工具名、規則名、錯誤碼、actor、傳入的 run_id;對不到案件時記到 _platform。拒絕不得寫成 work_item_change。證據寫入失敗時仍然拒絕。
+2. 成功:寫 work_item_change,data 欄位名稱依 evidence/completeness.py(operation、to_status、outcome),含 step_id;開例外單另寫 exception 紀錄。
+3. 順序:先改工單,再寫證據,最後留言。證據寫入失敗時呼叫回傳錯誤、不回成功,也不回滾。回傳的 item 是留言之後重讀的版本。
+4. 原子性:狀態與隨附欄位(lease、outcome、wake_on、wake_at)在一次轉接器寫入內完成。transition() 目前不收欄位,需擴充介面、本機實作與契約測試。
+5. 輸入:不把呼叫方的 fields 原樣傳給轉接器,只取允許清單。step:step_id、title、summary_md;exception:exception_type、step_id、title、summary_md。其他鍵(含 status、case_id、lease、role、facts、decided_by、action_ids)一律 SCHEMA_VIOLATION。status、role、process_id、owner_role 由服務依設定決定。型別錯誤回 SCHEMA_VIOLATION,不得拋出未分類例外。
+6. 本機轉接器 changes_since 的超大游標改回 SCHEMA_VIOLATION。
+7. 各工具實際回傳的錯誤碼在同一 PR 補進 contracts/tracker.tools.yaml 的 errors。
+流程、角色、事件、事實結構、略過門檻一律取自設定。規格依據 docs/specs/tracker-service.md 第 2 節。
+
+### 規則表(每列至少一個違規測試;移除該列檢查時測試必須失敗)
+| # | 規則 | 違規案例 | 錯誤碼 |
+|---|---|---|---|
+| 1 | 身分 | actor 不在名冊,對任一寫入工具 | NOT_IN_ROSTER |
+| 2 | 類型限制 | create_item 建 approval 或 case | FORBIDDEN_TYPE |
+| 3 | 步驟存在 | step_id 不在案件流程中 | UNKNOWN_STEP |
+| 4 | 依賴 | 任一 depends_on 無工單、未 done,或 cancelled 但 outcome 非 skipped | DEPENDENCIES_NOT_MET |
+| 5 | 建立者 | 角色代理或他流程主代理建步驟 | FORBIDDEN_TYPE |
+| 6 | 認領 | 非 ready 且非租約過期的 in_progress / 租約有效中 / 角色或流程不符 | INVALID_STATUS / ALREADY_CLAIMED / ROLE_MISMATCH |
+
+### 驗收條件
+```gherkin
+Scenario Outline: 違規被拒並留下證據
+  Given 只違反規則表第 <n> 列、其他條件都合法的呼叫
+  When 呼叫規則層
+  Then 回傳該列錯誤碼,工單與 version 不變
+  And 案件證據鏈新增一筆 guard_denial,data 指出該列規則,鏈驗證通過
+
+Scenario: 合法建立與冪等
+  When 主代理建立依賴已滿足的步驟,再重複呼叫一次
+  Then 第一次 created=true、status=ready、role 取自流程;第二次回傳同一項目且 created=false
+  And 兩個案件使用相同 idempotency_key 時各自建立自己的項目
+
+Scenario: 同一步驟只有一張工單
+  When 同一案件以不同 idempotency_key 再建同一 step_id
+  Then 回傳原工單,created=false
+
+Scenario: 開例外單
+  When 該流程的主代理或角色代理以流程宣告的 exception_type 建例外單
+  Then status=open、owner_role=該類型的 default_owner_role,並有 exception 證據
+  And 未宣告的 exception_type 回 SCHEMA_VIOLATION
+
+Scenario: 認領與租約
+  When 角色相符的代理認領 ready 步驟,lease_minutes=20
+  Then 一次寫入即為 in_progress,lease 含持有者、run_id、到期時間(common.clock)
+  And 時鐘越過到期時間後可重新認領
+  And lease_minutes 非正整數或超出時間範圍回 SCHEMA_VIOLATION
+
+Scenario: 併發認領
+  Given 兩個子程序指向同一臨時資料目錄
+  When 同時認領同一個 ready 步驟
+  Then 恰有一個成功,另一個得到 ALREADY_CLAIMED,證據各一筆
+```
+
+### 依既有原則所做的判斷(揭露)
+- 步驟的轉接器冪等鍵由 case_id+step+step_id 組成(ids.idempotency_key),使「每步驟一張」是原子的;例外單用 case_id+exception+呼叫方鍵。
+- 「持有租約」指 actor 相同且未過期。
+- 證據紀錄的 run_id 取自執行脈絡,呼叫參數另記於 data。
+- inquiry 在 process.yaml 沒有 waits_for,與 docs/02-o2c-process.md 第 2 節不一致;以設定為準,本張不改設定。
+
+### 控制原則
+1、2、4 不觸及。3:代理不能建立核准,證據只追加。5:狀態只在工單。6:只用標準語彙。7:不收租戶參數。8:冪等與證據如上。9:規則取自設定。
+
+### 範圍外
+規則 7 至 14(後半張)、MCP 伺服器(XAIOS-56)、approve.py(XAIOS-57)、案件建立、派工、Jira 轉接器、租約時間上限。
+
+### 相依與規模
+相依 XAIOS-54(已併入)。約 1 開發日。無開放問題。
