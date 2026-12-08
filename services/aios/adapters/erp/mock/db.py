@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import sqlite3
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 import yaml
 
@@ -24,6 +25,7 @@ from aios.common.context import DATA_ROOT_NAME, REPO_ROOT, get_context
 
 __all__ = [
     "StorageConfigError",
+    "adapter_config",
     "connect_readonly",
     "connect_readwrite",
     "database_path",
@@ -37,15 +39,26 @@ class StorageConfigError(Exception):
     """The ERP adapter's ``storage`` configuration cannot be used."""
 
 
-def _storage() -> dict[str, str]:
+def adapter_config() -> dict[str, Any]:
+    """The tenant's ERP adapter config (``adapters/erp.mock.yaml``)."""
     tenant_dir = REPO_ROOT / "config" / "tenants" / get_context().tenant
     try:
         tenant = yaml.safe_load((tenant_dir / "tenant.yaml").read_text(encoding="utf-8"))
         adapter = tenant_dir / tenant["adapters"]["erp"]["config"]
-        storage = yaml.safe_load(adapter.read_text(encoding="utf-8"))["storage"]
-        return {"path": str(storage["path"]), "seed": str(storage["seed"])}
+        config = yaml.safe_load(adapter.read_text(encoding="utf-8"))
     except (OSError, yaml.YAMLError, KeyError, TypeError) as exc:
-        raise StorageConfigError(f"cannot read the ERP storage config in {tenant_dir}: {exc!r}") from exc
+        raise StorageConfigError(f"cannot read the ERP adapter config in {tenant_dir}: {exc!r}") from exc
+    if not isinstance(config, dict):
+        raise StorageConfigError(f"the ERP adapter config in {tenant_dir} is not a mapping")
+    return config
+
+
+def _storage() -> dict[str, str]:
+    try:
+        storage = adapter_config()["storage"]
+        return {"path": str(storage["path"]), "seed": str(storage["seed"])}
+    except (KeyError, TypeError) as exc:
+        raise StorageConfigError(f"cannot read the ERP storage config: {exc!r}") from exc
 
 
 def database_path() -> Path:
