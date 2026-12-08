@@ -12,6 +12,14 @@
 4. 檢查暫停旗標 `var/<tenant>/gateway/suspended.json`。存在時所有寫入工具回傳 `SUSPENDED`。
 5. 取得 ERP 轉接器（讀寫憑證）與 tracker 規則層的內部介面。
 
+啟動檢查與介面的細節（D34）：
+
+- 第 2 點的核准點模式檢查，閘道**一律執行**，不受租戶 `autonomy.enforce_ceiling` 影響；`validate_config` 的行為不變。比對的是設定檔等級；執行期降級使模式超出有效等級時仍可啟動，由第 5 節視為 `required`。
+- ERP 轉接器與 tracker 規則層是兩個注入點，缺任一個即拒絕啟動。本層不定義憑證機制。
+- 動作目錄、名冊、核准點、自主等級、業務規則任一檔案為空時拒絕啟動。
+- `autonomy_state.json` 是一個 JSON 物件，「動作類型 → 1 至 5 的整數」。檔案不存在代表沒有降級；內容讀不懂（不是合法 JSON、重複的鍵、等級超出範圍、目錄中不存在的動作類型）時拒絕啟動，啟動後的查詢則失敗，不退回設定檔等級。每次查詢重新讀取。
+- 暫停旗標只看是否存在（空檔、損毀皆算），每次呼叫重新檢查；契約中不是 `access: read` 的工具一律受其限制。
+
 ## 2. `simulate_action`
 
 1. 檢查：`actor` 在名冊且被授予此動作；步驟工單存在、屬於該案件、由此 `actor` 持有有效租約；此動作在該步驟的 `actions` 清單內。
@@ -151,6 +159,25 @@ R2R 的實作要點：
 ## 7. 儲存
 
 SQLite `var/<tenant>/gateway/actions.sqlite`，一張表存動作請求（結構見 `config/schemas/action-request.schema.yaml`），另一張表存狀態變更歷史。每次狀態變更在同一個交易中寫入兩張表，之後寫證據。
+
+狀態轉移只有下表，表外一律拒絕（D34）：
+
+| 從 | 可到 |
+|---|---|
+| （新建） | `simulated`、`rejected` |
+| `simulated` | `approved`、`pending_approval`、`expired` |
+| `pending_approval` | `approved`、`denied`、`expired` |
+| `approved` | `executing`、`expired` |
+| `executing` | `executed`、`failed` |
+| `executed` | `verified`、`failed` |
+| `failed` | `compensated` |
+
+- `rejected`、`denied`、`verified`、`compensated`、`expired` 是終態。
+- `submitted` 保留在結構的列舉值中，但狀態機不允許任何進出。
+- 取消等待核准的動作（`cancel_action`）轉為 `expired`。
+- 轉移時呼叫方要指明它所依據的原狀態；紀錄已被別人改變時拒絕。
+- 建立時綁定的欄位（含 `payload`、`payload_hash`、`actor`、`derived`）不能由轉移改變；轉移只能設定 `gate`、`approval`、`execution`、`verification`。
+- 儲存層不寫證據：由執行各個轉移的操作（模擬、送出、執行、取消）在轉移後寫入，並負責涵蓋「每次狀態變更都有證據」。
 
 ## 8. 驗收
 
