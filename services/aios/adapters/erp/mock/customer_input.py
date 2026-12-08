@@ -162,13 +162,16 @@ def _record_data(record: dict[str, Any]) -> dict[str, Any]:
         return data
     digest = ref.get("sha256")
     if not isinstance(digest, str) or not digest.isalnum():
-        return {}
+        raise ToolError("INTERNAL_ERROR", "an external_input record has an invalid blob reference; evidence is damaged")
     blob = get_context().data_dir / "evidence" / "blobs" / digest
     try:
         loaded = json.loads(blob.read_bytes().decode("utf-8"))
-    except (OSError, ValueError):
-        return {}  # a missing or unreadable blob is reported by chain.verify, not here
-    return loaded if isinstance(loaded, dict) else {}
+    except (OSError, ValueError) as exc:
+        # Never treat a damaged blob as "no match": that would append a second record for the same transaction_id.
+        raise ToolError("INTERNAL_ERROR", f"evidence blob {digest} is missing or unreadable; evidence is damaged") from exc
+    if not isinstance(loaded, dict):
+        raise ToolError("INTERNAL_ERROR", f"evidence blob {digest} is not a JSON object; evidence is damaged")
+    return loaded
 
 
 def _case_ids(own_case: str) -> list[str]:

@@ -143,10 +143,6 @@ def _blob_file(_tmp: Path) -> Path:
     return files[0]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="DEFECT: _record_data returns {} for a damaged blob, so the resend appends a second external_input",
-)
 @pytest.mark.parametrize(
     "damage", ["missing", "garbage", "truncated", "not_dict", "empty"]
 )
@@ -166,14 +162,21 @@ def test_damaged_blob_never_yields_second_record(erp, monkeypatch, damage):
     else:
         blob.write_bytes(b"")
     monkeypatch.setattr(ci, "_insert_event", real)
-    try:
-        out = _call(note="x" * 9000)
-    except Exception:  # loud failure is acceptable; silent duplication is not  # noqa: BLE001
-        out = {"error": "raised"}
-    assert _ext("CASE-1") <= 1, (
-        "second external_input written for the same transaction_id"
-    )
-    assert _count("events") == (0 if "error" in out else 1)
+    before = _state()
+    out = _call(note="x" * 9000)
+    assert out["error"]["code"] == "INTERNAL_ERROR"
+    assert _ext("CASE-1") == 1, "second external_input written for the same transaction_id"
+    assert _count("events") == 0 and _count("idempotency") == 0
+    assert _state() == before
+
+
+def test_intact_blob_record_is_still_found(erp, monkeypatch):
+    real = _fail_event(monkeypatch)
+    with pytest.raises(sqlite3.OperationalError):
+        _call(note="x" * 9000)
+    monkeypatch.setattr(ci, "_insert_event", real)
+    assert "error" not in _call(note="x" * 9000)
+    assert _ext("CASE-1") == 1 and _count("events") == 1
 
 
 # ---- (2) cross-case ------------------------------------------------------------------------
