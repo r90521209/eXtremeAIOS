@@ -474,7 +474,8 @@ def test_contract_lists_the_codes_of_the_two_write_tools(env):
     tools = yaml.safe_load((REPO / "contracts" / "tracker.tools.yaml").read_text(encoding="utf-8"))["tools"]
     shared = {"NOT_IN_ROSTER", "FORBIDDEN_TYPE", "SCHEMA_VIOLATION", "CONFLICT", "CHAIN_BROKEN",
               "TRACKER_UNAVAILABLE", "TIMEOUT", "INTERNAL_ERROR"}
-    assert set(tools["create_item"]["errors"]) == shared | {"UNKNOWN_STEP", "DEPENDENCIES_NOT_MET"}
+    # INVALID_STATUS: a step on a case that is not open (D36).
+    assert set(tools["create_item"]["errors"]) == shared | {"UNKNOWN_STEP", "DEPENDENCIES_NOT_MET", "INVALID_STATUS"}
     assert set(tools["claim_item"]["errors"]) == shared | {"ROLE_MISMATCH", "ALREADY_CLAIMED", "INVALID_STATUS"}
 
 
