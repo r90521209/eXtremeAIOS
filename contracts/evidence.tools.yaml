@@ -23,6 +23,7 @@ kinds:
   - independent_review   # written by assurance-verifier
   - config_change        # policy / autonomy / roster change by a human
   - guard_denial         # a hook or server refused something
+  - external_input       # a customer-side input recorded by the ERP (record_customer_input, D31)
 
 rules:
   - Records are immutable. There is no update or delete tool.

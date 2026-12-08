@@ -1,0 +1,253 @@
+"""The only door for customer-side input into the mock ERP (decision D31, docs/specs/mock-erp.md section 4).
+
+``record_customer_input(type, fields, source)`` writes, for one customer-side input:
+
+1. one ``external_input`` evidence record on the case's chain, then
+2. in ONE database transaction: the ``events`` row, the effect on the document (quotation ``accepted``)
+   and the idempotency key.
+
+Evidence is written FIRST (XAIOS-80 decision Q3 B). Events live in SQLite and evidence in a jsonl
+file, so one real transaction is impossible; the order guarantees that an event never exists without
+its evidence. If the event transaction fails after the evidence was written, the evidence stays on the
+chain; a resend with the same ``transaction_id`` finds it there and writes only the missing event and
+idempotency key. If the evidence write fails, nothing else is written.
+
+Control chain (tests break each guard on purpose): the required-field check (:func:`_validate`), the
+idempotency / conflict check (:func:`_find_prior`), the evidence write (:func:`_ensure_evidence`) and the
+write order. This module never branches on ``source.type``: it is only a member of a fixed set, so a new
+source type is one more member and changes nothing downstream.
+
+Only ``accept_quote`` is implemented (XAIOS-80 Q2 A); any other ``type`` is rejected. The function
+returns the result object, or ``{"error": {...}}`` for a rejected call (like the read tools); a failing
+evidence write raises. ``entered_at`` is stamped here (simulated time from the shared clock and real
+time), never supplied by the caller. Customer text in ``fields`` is stored as data only.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+from contextlib import closing
+from datetime import datetime
+from typing import Any
+
+from aios.adapters.erp.mock import db
+from aios.common import clock
+from aios.common.errors import ToolError
+from aios.common.ids import canonical_json
+from aios.evidence import chain
+
+__all__ = ["INPUT_EVENT_TYPES", "SOURCE_TYPES", "record_customer_input"]
+
+# type -> event type written to the events table. Only accept_quote this milestone.
+INPUT_EVENT_TYPES: dict[str, str] = {"accept_quote": "customer.accepted_quote"}
+# Implemented (D31) and reserved source types; membership only, never compared one by one.
+SOURCE_TYPES: frozenset[str] = frozenset(
+    {"initial_inquiry", "demo_operator", "assurance_runner", "simulation", "email", "portal", "api", "edi"}
+)
+_ACTOR = {"type": "service", "id": "erp-mock", "session_id": None}
+_MAX_ID = 128
+
+
+def _stamp(moment: datetime) -> str:
+    return moment.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _text(value: Any) -> bool:
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _validate(input_type: Any, fields: Any, source: Any) -> None:
+    """Reject a call that lacks a required field; names the first missing field."""
+    if not _text(input_type):
+        raise ToolError("SCHEMA_VIOLATION", "missing required field: type")
+    if input_type not in INPUT_EVENT_TYPES:
+        raise ToolError("SCHEMA_VIOLATION", f"unsupported input type for field type: {input_type!r}")
+    if not isinstance(source, dict):
+        raise ToolError("SCHEMA_VIOLATION", "missing required field: source")
+    if not _text(source.get("type")):
+        raise ToolError("SCHEMA_VIOLATION", "missing required field: source.type")
+    if source["type"] not in SOURCE_TYPES:
+        raise ToolError("SCHEMA_VIOLATION", f"unknown source.type: {source['type']!r}")
+    if not _text(source.get("entered_by")):
+        raise ToolError("SCHEMA_VIOLATION", "missing required field: source.entered_by")
+    transaction_id = source.get("transaction_id")
+    if not isinstance(transaction_id, str) or not transaction_id.strip():
+        raise ToolError("SCHEMA_VIOLATION", "missing required field: source.transaction_id")
+    if len(transaction_id) > _MAX_ID:
+        raise ToolError("SCHEMA_VIOLATION", f"source.transaction_id is longer than {_MAX_ID} characters")
+    ref = source.get("evidence_ref")
+    if ref is not None and not _text(ref):
+        raise ToolError("SCHEMA_VIOLATION", "source.evidence_ref must be a non-empty string when given")
+    if not isinstance(fields, dict) or not _text(fields.get("quotation_id")):
+        raise ToolError("SCHEMA_VIOLATION", "missing required field: fields.quotation_id")
+    try:
+        canonical_json(fields)
+    except (TypeError, ValueError, RecursionError) as exc:
+        raise ToolError("SCHEMA_VIOLATION", f"fields is not plain JSON data: {exc}") from exc
+
+
+def _digest(value: Any) -> str:
+    return hashlib.sha256(canonical_json(value).encode("utf-8")).hexdigest()
+
+
+def _fingerprint(input_type: str, fields: dict[str, Any], source: dict[str, Any]) -> str:
+    """Identity of a request: everything the caller supplied, no timestamps."""
+    return _digest(
+        {
+            "type": input_type,
+            "fields": fields,
+            "source_type": source["type"],
+            "entered_by": source["entered_by"],
+            "evidence_ref": source.get("evidence_ref"),
+        }
+    )
+
+
+class _Request:
+    """One validated call plus what is learned while it runs."""
+
+    def __init__(self, input_type: str, fields: dict[str, Any], source: dict[str, Any]) -> None:
+        self.type = input_type
+        self.fields = fields
+        self.source = source
+        self.transaction_id: str = source["transaction_id"]
+        self.key = f"customer_input:{self.transaction_id}"
+        self.fingerprint = _fingerprint(input_type, fields, source)
+        self.evidence_ref: str = source.get("evidence_ref") or _digest(fields)
+        self.case_id: str = ""
+        self.entered_at: dict[str, str] = {}
+        self.result: dict[str, Any] = {}
+
+
+def _find_prior(con: sqlite3.Connection, req: _Request) -> dict[str, Any] | None:
+    """Return the stored result of an earlier identical call; reject a same-id call with other content."""
+    row = con.execute(
+        "SELECT result FROM main.idempotency WHERE key = ?", (req.key,)
+    ).fetchone()
+    if row is None:
+        return None
+    stored = json.loads(row[0])
+    if stored["fingerprint"] != req.fingerprint:
+        raise ToolError("CONFLICT", f"transaction_id {req.transaction_id!r} was already used with other content")
+    result: dict[str, Any] = stored["result"]
+    return result
+
+
+def _load_quotation(con: sqlite3.Connection, req: _Request) -> None:
+    quotation_id = req.fields["quotation_id"]
+    row = con.execute("SELECT case_id, status FROM main.quotations WHERE id = ?", (quotation_id,)).fetchone()
+    if row is None:
+        raise ToolError("NOT_FOUND", f"quotation {quotation_id!r} does not exist")
+    if row[1] != "issued":
+        raise ToolError("INVALID_STATUS", f"quotation {quotation_id!r} is {row[1]!r}, not issued")
+    if not _text(row[0]):
+        raise ToolError("INVALID_STATUS", f"quotation {quotation_id!r} has no case")
+    req.case_id = row[0]
+
+
+def _evidence_on_chain(req: _Request) -> dict[str, Any] | None:
+    for record in chain.read(req.case_id, kinds=["external_input"]):
+        data = record.get("data") or {}
+        if data.get("transaction_id") == req.transaction_id:
+            return record
+    return None
+
+
+def _ensure_evidence(con: sqlite3.Connection, req: _Request) -> None:
+    """Make sure exactly one external_input record for this transaction_id is on the chain."""
+    existing = _evidence_on_chain(req)
+    if existing is not None:
+        data = existing["data"]
+        if data.get("fingerprint") != req.fingerprint:
+            raise ToolError("CONFLICT", f"transaction_id {req.transaction_id!r} is already on the chain with other content")
+        req.entered_at = data["entered_at"]
+        req.evidence_ref = data["evidence_ref"]
+        return
+    req.entered_at = {"simulated": _stamp(clock.now()), "real": _stamp(clock.SystemClock().now())}
+    chain.append(
+        req.case_id,
+        "external_input",
+        _ACTOR,
+        f"customer input {req.type} from {req.source['type']} ({req.transaction_id})"[:500],
+        data={
+            "type": req.type,
+            "fields": req.fields,
+            "source_type": req.source["type"],
+            "entered_by": req.source["entered_by"],
+            "entered_at": req.entered_at,
+            "transaction_id": req.transaction_id,
+            "evidence_ref": req.evidence_ref,
+            "fingerprint": req.fingerprint,
+        },
+        refs=[{"type": "erp_document", "id": req.fields["quotation_id"]}],
+    )
+
+
+def _insert_event(con: sqlite3.Connection, req: _Request) -> None:
+    """The events row, the document's new status and the idempotency key (the caller's transaction)."""
+    quotation_id = req.fields["quotation_id"]
+    source = {
+        "type": req.source["type"],
+        "entered_by": req.source["entered_by"],
+        "entered_at": req.entered_at,
+        "transaction_id": req.transaction_id,
+        "evidence_ref": req.evidence_ref,
+    }
+    cursor = con.execute(
+        "INSERT INTO main.events (type, case_id, related_document_id, content, occurred_at, processed, source) "
+        "VALUES (?, ?, ?, ?, ?, 0, ?)",
+        (
+            INPUT_EVENT_TYPES[req.type],
+            req.case_id,
+            quotation_id,
+            canonical_json(req.fields),
+            req.entered_at["simulated"],
+            canonical_json(source),
+        ),
+    )
+    con.execute("UPDATE main.quotations SET status = 'accepted' WHERE id = ?", (quotation_id,))
+    req.result = {
+        "seq": cursor.lastrowid,
+        "event_type": INPUT_EVENT_TYPES[req.type],
+        "case_id": req.case_id,
+        "related_document_id": quotation_id,
+        "transaction_id": req.transaction_id,
+        "evidence_ref": req.evidence_ref,
+    }
+    con.execute(
+        "INSERT INTO main.idempotency (key, operation, result) VALUES (?, ?, ?)",
+        (req.key, "record_customer_input", json.dumps({"fingerprint": req.fingerprint, "result": req.result})),
+    )
+
+
+def _apply(con: sqlite3.Connection, req: _Request) -> dict[str, Any]:
+    prior = _find_prior(con, req)
+    if prior is not None:
+        return prior
+    _load_quotation(con, req)
+    _ensure_evidence(con, req)  # evidence FIRST
+    _insert_event(con, req)  # then event + idempotency key, same transaction
+    return req.result
+
+
+def record_customer_input(type: str, fields: dict[str, Any], source: dict[str, Any]) -> dict[str, Any]:
+    """Record one customer-side input; see the module docstring."""
+    try:
+        _validate(type, fields, source)
+        req = _Request(type, fields, source)
+        with closing(db.connect_readwrite()) as con:
+            con.isolation_level = None  # explicit transaction control
+            # The write lock is held from here to COMMIT, so two calls with one transaction_id
+            # cannot both write evidence.
+            con.execute("BEGIN IMMEDIATE")
+            try:
+                result = _apply(con, req)
+            except BaseException:
+                con.execute("ROLLBACK")
+                raise
+            con.execute("COMMIT")
+            return result
+    except ToolError as exc:
+        return exc.to_envelope()
