@@ -60,6 +60,17 @@ CREATE TABLE sales_orders (
     status             TEXT
 ) STRICT;
 
+-- One row per journal line; the lines of one entry_no must balance (write_framework self-check).
+CREATE TABLE gl_entries (
+    entry_no     TEXT NOT NULL,
+    case_id      TEXT,
+    period       TEXT NOT NULL,
+    account_id   TEXT NOT NULL,
+    debit        REAL NOT NULL CHECK (debit >= 0),
+    credit       REAL NOT NULL CHECK (credit >= 0),
+    reference_id TEXT
+) STRICT;
+
 CREATE TABLE outbox (
     id                  TEXT PRIMARY KEY NOT NULL,
     case_id             TEXT,
