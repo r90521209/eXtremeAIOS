@@ -1,2 +1,3 @@
 {"ts":"2026-12-08T08:09:03Z","event":"ready_for_gate","ticket":"XAIOS-53","agent":"m2/orch-20261208-vcz9","machine":"m2","session":"orch-20261208-vcz9","data":{"gate":"G1"}}
 {"ts":"2026-12-08T08:28:51Z","event":"gate_review","ticket":"XAIOS-53","agent":"m2/orch-20261208-vcz9","machine":"m2","session":"orch-20261208-vcz9","data":{"gate":"G1","decision":"auto-ok"}}
+{"ts":"2026-12-08T10:30:14Z","event":"reopen","ticket":"XAIOS-53","agent":"m2/orch-20261208-vcz9","machine":"m2","session":"orch-20261208-vcz9","data":{"from":"awaiting_gate","reason":"review-checklist-failed"}}

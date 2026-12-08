@@ -17,12 +17,15 @@ import functools
 import inspect
 import math
 import sqlite3
+import sys
+import traceback
 from collections.abc import Callable
 from typing import Any
 
 import yaml
 
-from aios.common.errors import CONTRACTS_DIR, ToolError
+from aios.common.errors import CONTRACTS_DIR, ToolError, error_envelope
+from aios.common.ids import new_ulid
 
 __all__ = [
     "DEFAULT_LIMIT",
@@ -38,6 +41,7 @@ __all__ = [
     "check_str_or_empty",
     "contract_doc_types",
     "escape_like",
+    "internal_error",
     "q",
     "tool",
     "untrusted",
@@ -147,6 +151,16 @@ def check_filters(doc_type: str, filters: Any) -> dict[str, str]:
     return filters
 
 
+def internal_error(tool_name: str) -> dict[str, Any]:
+    """INTERNAL_ERROR for the exception being handled (services-overview section 3, rule 3).
+
+    The caller gets only the words and an incident id; the traceback goes to stderr under that id.
+    """
+    incident = new_ulid()
+    print(f"INTERNAL_ERROR {incident} in tool {tool_name}:\n{traceback.format_exc()}", file=sys.stderr, flush=True)
+    return error_envelope("INTERNAL_ERROR", f"內部錯誤 {incident}")
+
+
 def tool(function: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any]]:
     """Turn raised :class:`ToolError` and database failures into the standard error envelope."""
 
@@ -161,10 +175,13 @@ def tool(function: Callable[..., dict[str, Any]]) -> Callable[..., dict[str, Any
                 raise ToolError("SCHEMA_VIOLATION", f"bad arguments: {exc}") from exc
             return function(*args, **kwargs)
         except ToolError as exc:
+            if exc.code == "INTERNAL_ERROR":
+                return internal_error(function.__name__)
             return exc.to_envelope()
         except sqlite3.OperationalError as exc:
             return ToolError("ERP_UNAVAILABLE", f"ERP database cannot be read: {exc}; retry later").to_envelope()
-        except Exception as exc:  # noqa: BLE001 - a tool failure is data, not a stack trace
-            return ToolError("INTERNAL_ERROR", f"unexpected {type(exc).__name__} in read tool").to_envelope()
+        except Exception:  # noqa: BLE001 - a tool failure is data, not a stack trace
+            return internal_error(function.__name__)
 
+    wrapper.erp_read_tool = True  # how the MCP server recognises an implementation
     return wrapper
