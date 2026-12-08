@@ -30,7 +30,7 @@ def test_contracts_dir_points_at_repo():
 def test_error_codes_equal_contract_union():
     codes, _ = _union_from_contracts(CONTRACTS_DIR)
     assert set(errors.ERROR_CODES) == codes
-    assert len(errors.ERROR_CODES) == 27
+    assert len(errors.ERROR_CODES) == 28
 
 
 def test_retryable_equals_contract_union():

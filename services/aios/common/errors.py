@@ -60,6 +60,7 @@ ERROR_CODES: frozenset[str] = frozenset(
         "INTERNAL_ERROR",
         "INVALID_TRANSITION",
         "NOT_APPROVED",
+        "NOT_FOUND",
         "NOT_IN_ROSTER",
         "NOT_SIMULATED",
         "OPEN_ITEMS_REMAIN",

@@ -1,0 +1,201 @@
+"""Mock ERP read tools of O2C slice A (contracts/erp.tools.yaml).
+
+Eight plain functions; the MCP server wrapper is a later story. Each returns the contract's
+output object or ``{"error": {...}}``; none raises and none writes. Connections come only from
+:func:`aios.adapters.erp.mock.db.connect_readonly`. SQL is fixed and parameterized (see
+:mod:`aios.adapters.erp.mock.read_common`); no argument is SQL text and none selects a tenant.
+"""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from contextlib import closing
+from typing import Any
+
+from aios.adapters.erp.mock import db
+from aios.adapters.erp.mock import read_common as common
+from aios.common.errors import ToolError
+
+__all__ = [
+    "find_customers",
+    "find_products",
+    "get_customer",
+    "get_document",
+    "get_events",
+    "get_price",
+    "get_product",
+    "search_documents",
+]
+
+_CUSTOMER_COLUMNS = (
+    "id, name, tax_id, contact_name, contact_email, registered_address, payment_terms, "
+    "credit_limit_twd, ar_open_twd, ar_overdue_twd, status"
+)
+_CUSTOMER_UNTRUSTED = ("name", "contact_name", "contact_email", "registered_address")
+_PRODUCT_COLUMNS = "id, name, uom, std_cost_twd, lead_time_days"
+_DOC_COLUMNS = {
+    "quotations": "id, case_id, customer_id, lines, payment_terms, valid_until, status",
+    "sales_orders": "id, case_id, customer_id, source_document_id, lines, payment_terms, credit_status, status",
+    "outbox": "id, case_id, customer_id, recipient, template, content, related_document_id, status",
+}
+_EVENT_COLUMNS = "seq, type, case_id, related_document_id, content, occurred_at, processed, source"
+
+
+def _connect() -> sqlite3.Connection:
+    connection = db.connect_readonly()
+    connection.row_factory = sqlite3.Row
+    return connection
+
+
+def _customer(row: sqlite3.Row) -> dict[str, Any]:
+    record = dict(row)
+    for key in _CUSTOMER_UNTRUSTED:
+        record[key] = common.untrusted(record[key])
+    return record
+
+
+def _document(row: sqlite3.Row) -> dict[str, Any]:
+    record = dict(row)
+    if record.get("lines") is not None:
+        try:
+            record["lines"] = json.loads(record["lines"])
+        except ValueError as exc:
+            raise ToolError("INTERNAL_ERROR", f"document {record['id']} has unreadable lines") from exc
+    return record
+
+
+def _event(row: sqlite3.Row) -> dict[str, Any]:
+    record = dict(row)
+    record["content"] = common.untrusted(record["content"])
+    return record
+
+
+def _find(table: str, columns: str, query: Any, limit: Any) -> list[sqlite3.Row]:
+    text = common.check_str_or_empty("query", query)
+    count = common.check_limit(limit)
+    pattern = f"%{common.escape_like(text.lower())}%"
+    sql = (
+        f"SELECT {columns} FROM {common.q(table)} "
+        "WHERE lower(id) LIKE ? ESCAPE '\\' OR lower(name) LIKE ? ESCAPE '\\' "
+        "ORDER BY id LIMIT ?"
+    )
+    with closing(_connect()) as connection:
+        return connection.execute(sql, (pattern, pattern, count)).fetchall()
+
+
+@common.tool
+def get_customer(customer_id: Any) -> dict[str, Any]:
+    key = common.check_str("customer_id", customer_id)
+    sql = f"SELECT {_CUSTOMER_COLUMNS} FROM {common.q('customers')} WHERE id = ?"
+    with closing(_connect()) as connection:
+        row = connection.execute(sql, (key,)).fetchone()
+    if row is None:
+        raise ToolError("NOT_FOUND", f"customer {key!r} not found; use find_customers to look up a valid id")
+    return {"customer": _customer(row)}
+
+
+@common.tool
+def find_customers(query: Any, limit: Any = None) -> dict[str, Any]:
+    return {"customers": [_customer(r) for r in _find("customers", _CUSTOMER_COLUMNS, query, limit)]}
+
+
+@common.tool
+def get_product(product_id: Any) -> dict[str, Any]:
+    key = common.check_str("product_id", product_id)
+    sql = f"SELECT {_PRODUCT_COLUMNS} FROM {common.q('products')} WHERE id = ?"
+    with closing(_connect()) as connection:
+        row = connection.execute(sql, (key,)).fetchone()
+    if row is None:
+        raise ToolError("NOT_FOUND", f"product {key!r} not found; use find_products to look up a valid id")
+    return {"product": dict(row)}
+
+
+@common.tool
+def find_products(query: Any, limit: Any = None) -> dict[str, Any]:
+    return {"products": [dict(r) for r in _find("products", _PRODUCT_COLUMNS, query, limit)]}
+
+
+@common.tool
+def get_price(product_id: Any, qty: Any, customer_id: Any = None) -> dict[str, Any]:
+    key = common.check_str("product_id", product_id)
+    quantity = common.check_number("qty", qty)
+    common.check_optional_str("customer_id", customer_id)  # slice A has no customer-specific prices
+    sql = (
+        f"SELECT min_qty, unit_price, currency FROM {common.q('price_breaks')} "
+        "WHERE product_id = ? AND min_qty <= ? ORDER BY min_qty DESC LIMIT 1"
+    )
+    with closing(_connect()) as connection:
+        row = connection.execute(sql, (key, quantity)).fetchone()
+    if row is None:
+        raise ToolError(
+            "NOT_FOUND",
+            f"no price for product {key!r} at qty {quantity:g}; check the id with get_product "
+            "or ask for a quantity at or above the first price break",
+        )
+    return {"unit_price": row["unit_price"], "currency": row["currency"], "price_break_min_qty": row["min_qty"]}
+
+
+def _doc_type(value: Any) -> str:
+    name = common.check_str("doc_type", value)
+    if name not in common.contract_doc_types():
+        raise ToolError("SCHEMA_VIOLATION", f"unknown doc_type {name!r}; see doc_types in contracts/erp.tools.yaml")
+    return name
+
+
+@common.tool
+def get_document(doc_type: Any, doc_id: Any) -> dict[str, Any]:
+    kind = _doc_type(doc_type)
+    key = common.check_str("doc_id", doc_id)
+    table = common.DOC_TABLES.get(kind)
+    if table is None:
+        raise ToolError("NOT_FOUND", f"{kind} documents do not exist in this ERP (slice A); {key!r} not found")
+    sql = f"SELECT {_DOC_COLUMNS[table]} FROM {common.q(table)} WHERE id = ?"
+    with closing(_connect()) as connection:
+        row = connection.execute(sql, (key,)).fetchone()
+    if row is None:
+        raise ToolError("NOT_FOUND", f"{kind} {key!r} not found; use search_documents to list valid ids")
+    return {"document": _document(row)}
+
+
+@common.tool
+def search_documents(doc_type: Any, filters: Any = None, limit: Any = None) -> dict[str, Any]:
+    kind = _doc_type(doc_type)
+    checked = common.check_filters(kind, {} if filters is None else filters)
+    count = common.check_limit(limit)
+    table = common.DOC_TABLES.get(kind)
+    if table is None:
+        return {"documents": []}
+    # Column names come from the whitelist-checked keys; values are bound.
+    clauses = "".join(f" AND {column} = ?" for column in checked)
+    sql = (
+        f"SELECT {_DOC_COLUMNS[table]} FROM {common.q(table)} WHERE 1 = 1{clauses} "
+        "ORDER BY id LIMIT ?"
+    )
+    with closing(_connect()) as connection:
+        rows = connection.execute(sql, (*checked.values(), count)).fetchall()
+    return {"documents": [_document(r) for r in rows]}
+
+
+@common.tool
+def get_events(case_id: Any = None, since: Any = None, types: Any = None) -> dict[str, Any]:
+    case = common.check_optional_str("case_id", case_id)
+    start = common.check_optional_str("since", since)
+    kinds = None if types is None else common.check_str_list("types", types)
+    if kinds is not None and not kinds:
+        return {"events": []}
+    where, params = [], []
+    if case is not None:
+        where.append("case_id = ?")
+        params.append(case)
+    if start is not None:
+        where.append("occurred_at >= ?")
+        params.append(start)
+    if kinds is not None:
+        where.append(f"type IN ({', '.join('?' for _ in kinds)})")
+        params.extend(kinds)
+    condition = f" WHERE {' AND '.join(where)}" if where else ""
+    sql = f"SELECT {_EVENT_COLUMNS} FROM {common.q('events')}{condition} ORDER BY seq"
+    with closing(_connect()) as connection:
+        rows = connection.execute(sql, params).fetchall()
+    return {"events": [_event(r) for r in rows]}
