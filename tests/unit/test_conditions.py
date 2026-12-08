@@ -2,6 +2,7 @@
 
 import ast
 import builtins
+from decimal import Decimal, localcontext
 from pathlib import Path
 
 import pytest
@@ -345,3 +346,45 @@ def test_numeric_edge_cases_unchanged():
         run(one("eq", 0), {"payload": {"x": False}})
     with pytest.raises(ConditionError):
         run(one("gt", 0), {"payload": {"x": True}})
+
+
+# --- exact decimal comparison (XAIOS-59) ---------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("op", "threshold", "fact", "expected"),
+    [
+        ("gt", 10, Decimal(10), False),
+        ("gt", 10, Decimal("10.0000001"), True),
+        ("gt", 10, Decimal("10.004"), True),  # never rounded to 10.00 first
+        ("lt", 15, Decimal("14.9999999999999999999999999"), True),
+        ("gt", 10, Decimal("10.000000000000000000000000000000000001"), True),
+        ("eq", 0.1, Decimal("0.1"), True),  # a float threshold stands for its str() form
+        ("ne", 0.1, Decimal("0.1"), False),
+        ("in", [0.1, 0.2], Decimal("0.2"), True),
+        ("gte", 0.1, Decimal("0.1"), True),
+        ("lte", Decimal("0.3"), 0.3, True),
+        ("eq", 10**23, 1e23, True),  # the binary float 1e23 is not the integer 10**23
+    ],
+)
+def test_numbers_are_compared_as_exact_decimals(op, threshold, fact, expected):
+    assert run(one(op, threshold), {"payload": {"x": fact}}).result is expected
+
+
+def test_comparison_ignores_the_decimal_context():
+    with localcontext() as context:
+        context.prec = 3
+        assert run(one("gt", 10), {"payload": {"x": Decimal("10.001")}}).result is True
+
+
+@pytest.mark.parametrize("bad", ["NaN", "sNaN", "Infinity", "-Infinity"])
+@pytest.mark.parametrize(("op", "v"), OP_ROWS)
+def test_non_finite_decimal_fails_closed(bad, op, v):
+    with pytest.raises(ConditionError):
+        run(one(op, v), {"payload": {"x": Decimal(bad)}})
+
+
+@pytest.mark.parametrize(("op", "v"), [("eq", "1"), ("eq", True), ("gt", True)])
+def test_decimal_is_a_number_only(op, v):
+    with pytest.raises(ConditionError):
+        run(one(op, v), {"payload": {"x": Decimal(1)}})
