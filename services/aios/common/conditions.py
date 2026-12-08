@@ -20,6 +20,10 @@ exactly ``on_missing``, which the caller MUST pass (keyword-only, no default):
 
 Missing takes precedence over type and operator checks. 0, "" and False are real values.
 
+Numbers (int, float, ``Decimal``) are compared exactly as ``Decimal``; a float is converted
+through ``str()``, so it stands for its shortest decimal form and not its binary value. Nothing
+is rounded before a comparison. NaN and infinities are not comparable.
+
 Everything else that is wrong (illegal structure, unknown source or operator, unresolvable
 ``value_from``, type mismatch between fact and comparison value) raises ``ConditionError``
 regardless of ``on_missing``. The evaluator never turns such an error into True or False.
@@ -35,6 +39,7 @@ import math
 import re
 from collections.abc import Mapping
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import Any
 
 __all__ = ["ClauseResult", "ConditionError", "Evaluation", "evaluate"]
@@ -79,9 +84,18 @@ def _type_class(value: Any) -> str | None:
     if isinstance(value, float):
         # NaN and +-inf make ordering comparisons silently False: not comparable (fail closed).
         return "number" if math.isfinite(value) else None
+    if isinstance(value, Decimal):
+        return "number" if value.is_finite() else None
     if isinstance(value, str):
         return "str"
     return None
+
+
+def _exact(value: Any) -> Any:
+    """A number as ``Decimal`` (a float through ``str()``); strings and booleans unchanged."""
+    if _type_class(value) != "number":
+        return value
+    return Decimal(str(value)) if isinstance(value, float) else Decimal(value)
 
 
 def _check_path(path: Any, pattern: str, where: str, what: str) -> list[str]:
@@ -123,6 +137,7 @@ def _compare(op: str, actual: Any, expected: Any, where: str) -> bool:
     if op in _ORDERING_OPS:
         if acls != "number":
             raise ConditionError(f"{where}: {op} needs a numeric fact value")
+        actual, expected = _exact(actual), _exact(expected)
         if op == "gt":
             return bool(actual > expected)
         if op == "gte":
@@ -133,11 +148,9 @@ def _compare(op: str, actual: Any, expected: Any, where: str) -> bool:
     candidates = expected if op == "in" else [expected]
     if any(_type_class(c) != acls for c in candidates):
         raise ConditionError(f"{where}: fact value type does not match the comparison value")
-    if op == "in":
-        return any(actual == c for c in candidates)
-    if op == "eq":
-        return bool(actual == expected)
-    return bool(actual != expected)
+    actual = _exact(actual)
+    equal = any(actual == _exact(c) for c in candidates)
+    return not equal if op == "ne" else equal
 
 
 def _parse(condition: Any) -> tuple[str, list[Any]]:
