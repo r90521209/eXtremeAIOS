@@ -1,0 +1,3 @@
+{"ts":"2026-12-08T05:42:47Z","event":"claim_acquired","ticket":"XAIOS-53","agent":"m1/orch-20261208-000l","machine":"m1","session":"orch-20261208-000l","data":{"stage":"Refining"}}
+{"ts":"2026-12-08T05:46:29Z","event":"blocked","ticket":"XAIOS-53","agent":"m1/orch-20261208-000l","machine":"m1","session":"orch-20261208-000l","data":{"reason":"human_input","ref":"XAIOS-80"}}
+{"ts":"2026-12-08T08:04:09Z","event":"ready_for_gate","ticket":"XAIOS-53","agent":"m1/orch-20261208-000l","machine":"m1","session":"orch-20261208-000l","data":{"gate":"G1"}}
