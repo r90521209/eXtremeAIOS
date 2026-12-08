@@ -156,6 +156,14 @@ def test_a_write_needs_an_idempotency_key(erp: Path, key: Any):
     assert _dump() == before
 
 
+def test_a_key_recorded_for_another_operation_is_refused_even_if_the_request_matches(erp: Path):
+    _run(lambda _: None)
+    with closing(db.connect_readwrite()) as connection, connection:
+        connection.execute("UPDATE idempotency SET operation = 'another_operation'")
+    with pytest.raises(framework.IdempotencyConflict, match="another_operation"):
+        _run(lambda _: None)
+
+
 @pytest.mark.parametrize("stored", [None, "not json", '{"result": {}}', "[]"])
 def test_unreadable_idempotency_record_is_never_executed_again(erp: Path, stored: str | None):
     with closing(db.connect_readwrite()) as connection, connection:

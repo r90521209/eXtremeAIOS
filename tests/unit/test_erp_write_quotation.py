@@ -146,6 +146,15 @@ def test_previews_leave_no_trace_and_match_the_real_write(erp: Path):
     assert _rows("SELECT status FROM quotations") == [("cancelled",)]
 
 
+def test_preview_computes_the_change_even_for_a_used_key(erp: Path):
+    writer = writes.MockErpWriter()
+    _issue(writer)
+    before = _dump()
+    assert _issue(writer, preview=True)["document_id"] == "PREVIEW"
+    assert _issue(writer, preview=True, payment_terms="net30")["changes"][0]["row"]["payment_terms"] == "net30"
+    assert _dump() == before
+
+
 def _line(**changes: Any) -> dict[str, Any]:
     return {"lines": [{"product_id": "P-CN-0401", "qty": 1, **changes}]}
 
