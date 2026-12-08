@@ -89,7 +89,7 @@ def test_fault_on_second_event_insert_rolls_back_first(erp: Path, monkeypatch: p
         c.commit()
     try:
         sim_clock.advance(hours=3)
-    except Exception:
+    except Exception:  # noqa: BLE001 - any failure must leave time, events and fired flags unchanged
         assert _events() == []
         assert _time() == "2026-01-01T00:00:00Z"
         assert _fired() == [0, 0]
