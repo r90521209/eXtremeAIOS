@@ -37,9 +37,9 @@ services/
     ├── tracker/
     │   └── rules.py         狀態機、角色、依賴、略過、完成條件、樂觀鎖
     ├── gateway/
-    │   ├── engine.py        控制鏈與動作請求狀態機
+    │   ├── engine.py        控制鏈（啟動檢查、暫停）
     │   ├── policy.py        核准點與自主等級的評估
-    │   ├── store.py         動作請求的儲存
+    │   ├── store.py         動作請求的儲存與狀態機
     │   └── actions/         每個動作一個模組：derive()、check_invariants()、verify()
     ├── servers/
     │   ├── tracker.py       MCP 伺服器進入點（python -m aios.servers.tracker）
