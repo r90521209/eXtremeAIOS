@@ -27,7 +27,7 @@ Goal: issue a quotation the company can honour.
 - For each item: `get_price` for the quantity, `get_atp` for a realistic date.
 - Payment terms: the customer's ERP terms, else the tenant default.
 - Action `quote.issue`. The gateway computes amount, discount and margin; high discount or
-  low margin goes to the sales manager automatically.
+  low margin goes to a human approver automatically, and tenant policy decides which role.
 - After execution send the quotation with `message.send` template `quotation`, then wait for
   `customer.accepted_quote` / `customer.rejected_quote`.
 - On acceptance set `quote.outcome: accepted` and finish. On rejection set outcome

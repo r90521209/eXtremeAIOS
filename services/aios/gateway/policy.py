@@ -1,4 +1,4 @@
-"""Autonomy levels: the configured grant and the runtime downgrade (docs/specs/gateway.md).
+"""Autonomy levels and approval gate evaluation (docs/specs/gateway.md sections 1 and 5).
 
 ``<data root>/<tenant>/gateway/autonomy_state.json`` holds the runtime downgrades as one flat
 JSON object, action type to level::
@@ -11,18 +11,38 @@ cannot be understood exactly (not UTF-8 JSON, not an object, a repeated key, a l
 :class:`AutonomyStateError`; it is never taken to mean "not downgraded". The file is read on
 every call, so a new downgrade applies at once. The gateway only reads it here.
 
-The effective level is the lower of the configured and the runtime level. Approval gate
-evaluation (gateway.md section 5) is not part of this module yet (XAIOS-59).
+The effective level is the lower of the configured and the runtime level.
+
+:func:`evaluate_gate` decides whether a human must approve and which role. A gate mode that the
+effective level does not allow counts as ``required``. ``escalations`` choose the approver (the
+first matching one in file order); they never lower a requirement. A missing fact makes its
+clause true. A condition that cannot be evaluated raises
+:class:`~aios.common.conditions.ConditionError`: there is then no decision at all, neither
+"no approval needed" nor an approver. Nothing here writes evidence; the caller stores
+:attr:`GateDecision.data` as the ``policy_evaluation`` record.
 """
 
 from __future__ import annotations
 
 import json
 import os
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
+from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
+from typing import Any
 
-__all__ = ["AUTONOMY_STATE_NAME", "AutonomyStateError", "effective_level", "read_autonomy_state"]
+from aios.common.conditions import Evaluation, evaluate
+
+__all__ = [
+    "AUTONOMY_STATE_NAME",
+    "AutonomyStateError",
+    "GateDecision",
+    "effective_level",
+    "evaluate_gate",
+    "may_decide",
+    "read_autonomy_state",
+]
 
 AUTONOMY_STATE_NAME = "autonomy_state.json"
 
@@ -64,3 +84,99 @@ def read_autonomy_state(path: Path, action_types: Collection[str]) -> dict[str, 
 def effective_level(configured: int, downgrade: int | None) -> int:
     """The lower of the configured level and the runtime downgrade; a downgrade never raises."""
     return configured if downgrade is None else min(configured, downgrade)
+
+
+@dataclass(frozen=True)
+class GateDecision:
+    """Outcome of one gate evaluation."""
+
+    approval_required: bool
+    approver_role: str  # who must decide, when approval is required
+    data: dict[str, Any]  # content of the policy_evaluation evidence, JSON serialisable
+
+
+def _plain(value: Any) -> Any:
+    """A JSON value: a ``Decimal`` is kept as its exact string, a list is copied."""
+    if isinstance(value, Decimal):
+        return str(value)
+    if isinstance(value, list):
+        return [_plain(item) for item in value]
+    return value
+
+
+def _condition_data(evaluation: Evaluation) -> dict[str, Any]:
+    return {
+        "match": evaluation.mode,
+        "result": evaluation.result,
+        "clauses": [
+            {
+                "fact": c.fact,
+                "op": c.op,
+                "threshold": _plain(c.expected),
+                "actual": _plain(c.actual),
+                "result": c.result,
+                "missing": c.missing,
+            }
+            for c in evaluation.clauses
+        ],
+    }
+
+
+def evaluate_gate(
+    gate: Mapping[str, Any],
+    *,
+    level: int,
+    level_rules: Mapping[str, Any],
+    policy_version: str,
+    facts: Mapping[str, Any],
+) -> GateDecision:
+    """Evaluate one approval gate at the effective ``level`` (gateway.md section 5).
+
+    ``facts`` holds the three sources ``payload``, ``derived`` and ``case``. ``when`` and every
+    escalation are evaluated in every mode, so the evidence lists them and a bad fact is never
+    passed over.
+    """
+    mode = gate["mode"]
+    effective_mode = mode if mode in level_rules[str(level)]["allowed_gate_modes"] else "required"
+
+    when = None
+    if "when" in gate or effective_mode == "conditional":
+        when = evaluate(gate.get("when"), facts, on_missing=True)
+    escalations = [
+        (escalation["approver_role"], evaluate(escalation["when"], facts, on_missing=True))
+        for escalation in gate.get("escalations", ())
+    ]
+    escalated = [(index, role) for index, (role, result) in enumerate(escalations) if result.result]
+
+    approval_required = effective_mode == "required" or (
+        effective_mode == "conditional" and (when.result or bool(escalated))
+    )
+    approver_role = escalated[0][1] if escalated else gate["approver_role"]
+
+    data = {
+        "configured_mode": mode,
+        "effective_mode": effective_mode,
+        "effective_level": level,
+        "policy_version": policy_version,
+        "approval_required": approval_required,
+        "approver_role": approver_role,
+        "when": None if when is None else _condition_data(when),
+        "escalations": [
+            {"index": index, "approver_role": role, **_condition_data(result)}
+            for index, (role, result) in enumerate(escalations)
+        ],
+        "matched_escalations": [{"index": index, "approver_role": role} for index, role in escalated],
+    }
+    return GateDecision(approval_required, approver_role, data)
+
+
+def may_decide(approver_role: str, decider_roles: Collection[str]) -> bool:
+    """Whether a decider holding ``decider_roles`` has the selected ``approver_role``.
+
+    Exact membership only: no role implies another. ``approver_role`` is the one the gate
+    evaluation selected, not ``gate.approver_role``. Other approval checks (self approval,
+    payload hash) are not made here.
+    """
+    if isinstance(decider_roles, str):  # "in" on a string would match a substring
+        return False
+    return approver_role in decider_roles

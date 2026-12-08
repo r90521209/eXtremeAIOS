@@ -143,6 +143,24 @@ class Gateway:
             self.autonomy["grants"][action_type]["level"], downgrades.get(action_type)
         )
 
+    def evaluate_gate(
+        self,
+        action_type: str,
+        *,
+        payload: Mapping[str, Any],
+        derived: Mapping[str, Any],
+        case: Mapping[str, Any],
+    ) -> policy.GateDecision:
+        """Does this action need a human, and which role? Uses the level that applies now."""
+        level = self.effective_level(action_type)  # refuses an unknown action first
+        return policy.evaluate_gate(
+            self.approvals["gates"][action_type],
+            level=level,
+            level_rules=self.autonomy["level_rules"],
+            policy_version=self.approvals["policy_version"],
+            facts={"payload": payload, "derived": derived, "case": case},
+        )
+
     def check_not_suspended(self, tool: str) -> None:
         """Raise ``SUSPENDED`` if ``tool`` can write and the suspend flag is there.
 
