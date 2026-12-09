@@ -32,7 +32,12 @@
 8. 儲存動作請求（狀態 `simulated` 或 `rejected`），寫 `simulation` 與 `policy_evaluation` 證據。
 9. 回傳結果。被拒時，`invariant_results` 中每條失敗都附一句人看得懂的說明。
 
-同一步驟、同一動作類型、同一 `payload_hash` 的重複模擬，回傳既有的動作請求。
+同一步驟、同一動作類型、同一 `payload_hash` 的重複模擬，依既有動作請求的狀態處理（D39）：
+
+- `simulated` 且未超過 60 分鐘：回傳既有請求。
+- `simulated` 但已超過 60 分鐘：先轉為 `expired`（寫證據），再建立新請求。
+- `rejected`、`expired`：建立新請求。
+- 其他狀態（含 `pending_approval`、`approved`、`executing`、`executed`、`denied`、`verified`、`failed`、`compensated`）：回傳既有請求與其實際狀態，不建立新請求。因此被人駁回的內容不能原封不動重送，已執行過的內容也不會再寫一次 ERP。
 
 ## 3. `submit_action`
 

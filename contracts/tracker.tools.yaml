@@ -70,8 +70,8 @@ tools:
     access: write
     input: {actor: string, run_id: string, item_id: string, to_status: string, expected_version: integer, outcome: "string?", wake_on: "array?", wake_at: "string?", note: string}
     output: {item: object}
-    errors: [INVALID_TRANSITION, FORBIDDEN_TYPE, CONFLICT, EXIT_CRITERIA_EVIDENCE_MISSING]
-    notes: Moving a step to done requires that every action_id on the step is in state verified.
+    errors: [NOT_IN_ROSTER, FORBIDDEN_TYPE, INVALID_TRANSITION, EXIT_CRITERIA_EVIDENCE_MISSING, CONFLICT, SCHEMA_VIOLATION, CHAIN_BROKEN, TRACKER_UNAVAILABLE, TIMEOUT, INTERNAL_ERROR]
+    notes: Moving a step to done requires that every action_id on the step whose state is not rejected, denied or expired is verified, that a step with action_ids has at least one verified (an action the gateway store cannot find counts as unverified), and that the step's produces_facts exist in the case facts (a null value counts where the facts schema allows null).
   patch_case_facts:
     access: write
     input: {actor: string, run_id: string, case_id: string, patch: object, expected_version: integer}

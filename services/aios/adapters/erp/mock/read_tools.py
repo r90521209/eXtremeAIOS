@@ -74,6 +74,27 @@ def _event(row: sqlite3.Row) -> dict[str, Any]:
     return record
 
 
+def case_events(connection: sqlite3.Connection, case_id: str) -> list[dict[str, Any]]:
+    """Every event of a case ordered by seq, ``content`` and ``source`` JSON-parsed (demo ``show``).
+
+    Not an ERP tool: it is not in ``__all__`` or the contract, and it does no untrusted wrapping.
+    Takes a read-only connection (``db.connect_readonly``) from the caller.
+    """
+    events = []
+    for row in connection.execute(
+        "SELECT * FROM events WHERE case_id = ? ORDER BY seq", (case_id,)
+    ):
+        event = dict(row)
+        for name in ("content", "source"):
+            if event[name] is not None:
+                try:
+                    event[name] = json.loads(event[name])
+                except ValueError:
+                    pass  # keep the stored text
+        events.append(event)
+    return events
+
+
 def _find(table: str, columns: str, query: Any, limit: Any) -> list[sqlite3.Row]:
     text = common.check_str_or_empty("query", query)
     count = common.check_limit(limit)

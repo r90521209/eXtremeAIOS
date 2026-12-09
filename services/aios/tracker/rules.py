@@ -1,13 +1,22 @@
-"""Work-tracker rules layer (docs/specs/tracker-service.md section 2): create, claim, facts, comments, case status.
+"""Work-tracker rules layer (docs/specs/tracker-service.md section 2): create, claim, transition, facts, comments, case status.
 
 Product-neutral: every check lives here, the adapter only translates and stores. Roles,
-processes, steps, dependencies and exception types come from the configuration passed in
-(``Config.roster`` and ``Config.processes``); the tenant comes only from the run context.
+processes, steps, dependencies, events, skip conditions and exception types come from the
+configuration passed in (``Config.roster``, ``Config.processes`` and, for thresholds, the
+tenant's ``business_rules``); the step transition table is read from the tracker contract and
+the facts schemas from the paths the processes name. The tenant comes only from the run context.
 
-``TrackerRules(adapter, roster=..., processes=...)`` offers the write tools of
-``contracts/tracker.tools.yaml``: ``create_item``, ``claim_item``, ``patch_case_facts``,
-``add_comment`` and ``set_case_status``. Failures are raised as
+``TrackerRules(adapter, roster=..., processes=..., business_rules=..., action_state=...)``
+offers the write tools of ``contracts/tracker.tools.yaml``: ``create_item``, ``claim_item``,
+``transition_item``, ``patch_case_facts``, ``add_comment`` and ``set_case_status``.
+``action_state(action_id)`` is the gateway store's answer for one action; without it, or when it
+fails, an action counts as unverified. Failures are raised as
 :class:`~aios.common.errors.ToolError`.
+
+A lease exists only while a step is ``in_progress`` (D35): every transition clears it, and a
+resumed step is claimed again. ``wake_on`` and ``wake_at`` exist only while it is ``waiting``.
+The reads of other items (case facts, exceptions) are not atomic with the write; only the
+version of the item being written is guaranteed.
 
 Common behaviour of the write tools:
 
@@ -18,8 +27,8 @@ Common behaviour of the write tools:
   recorded as ``work_item_change`` evidence (plus ``exception`` for a new exception item), and
   only then commented. If the evidence cannot be written the call fails; the change is NOT
   rolled back. The returned item is read again after the comment.
-- Change records are written once per item and operation (per lease for a claim), checked and
-  appended under the chain lock. A repeated ``create_item`` appends whatever is missing and
+- Change records are written once per item and operation (per lease for a claim, per written
+  version for a transition), checked and appended under the chain lock. A repeated ``create_item`` appends whatever is missing and
   fails if it cannot. A repeated claim by the lease holder's own run appends a missing claim
   record and is still refused with ``ALREADY_CLAIMED``. Records added by such a repeat carry
   ``data.recovered`` and name the caller that added them.
@@ -40,13 +49,14 @@ import copy
 import sys
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any, NoReturn, TypeVar
 
 import yaml
 from jsonschema import Draft202012Validator, FormatChecker
 
 from aios.adapters.tracker.base import TrackerAdapter
-from aios.common import clock
+from aios.common import clock, conditions
 from aios.common.context import REPO_ROOT
 from aios.common.errors import ToolError
 from aios.common.ids import idempotency_key as content_key
@@ -65,6 +75,10 @@ _CREATE_FIELDS: Mapping[str, tuple[str, ...]] = {
 }
 _PROTECTED_TYPES = frozenset({"case", "approval"})  # never created by agents
 _INITIAL_STATUS: Mapping[str, str] = {"step": "ready", "exception": "open"}
+# The only moves a role agent makes without holding the step's lease (D35).
+_RESUMES = frozenset({("waiting", "in_progress"), ("awaiting_approval", "in_progress")})
+# Gateway action states that do not count against completing a step (D37).
+_IGNORED_ACTION_STATES = frozenset({"rejected", "denied", "expired"})
 _ECHO_MAX = 200  # how much of a caller's actor / run_id is copied into a denial record
 # Technical bound on re-reading after another writer got in first, not a business threshold.
 _CLAIM_ATTEMPTS = 5
@@ -106,6 +120,23 @@ def _echo(value: Any) -> str:
     return value[:_ECHO_MAX].encode("utf-8", "backslashreplace").decode("utf-8")
 
 
+def _check_wake_fields(to_status: str, wake_on: Any, wake_at: Any) -> None:
+    if to_status != "waiting":
+        if wake_on is not None or wake_at is not None:
+            _deny("input", "SCHEMA_VIOLATION", "wake_on and wake_at are only allowed when moving to waiting.")
+        return
+    if wake_on is not None and not (isinstance(wake_on, list) and all(_is_text(event) for event in wake_on)):
+        _deny("input", "SCHEMA_VIOLATION", "wake_on must be a list of event ids.")
+    if wake_at is None:
+        return
+    try:
+        aware = "T" in wake_at and datetime.fromisoformat(wake_at).tzinfo is not None
+    except (TypeError, ValueError):
+        aware = False
+    if not aware:
+        _deny("input", "SCHEMA_VIOLATION", "wake_at must be an ISO 8601 time with a timezone.")
+
+
 def _agent(actor: str) -> dict[str, str]:
     return {"type": "agent", "id": actor}
 
@@ -117,13 +148,6 @@ def _lease_expiry(lease: Any) -> datetime | None:
     except (KeyError, TypeError, ValueError):
         return None
     return expiry if expiry.tzinfo is not None else None
-
-
-def _load_case_transitions() -> Mapping[str, list[str]]:
-    """The case transition table of the contract (the only place it is written down)."""
-    path = REPO_ROOT / "contracts" / "tracker.tools.yaml"
-    contract = yaml.safe_load(path.read_text(encoding="utf-8"))
-    return contract["model"]["transitions"]["case"]
 
 
 def _allows_null(schema: Any) -> bool:
@@ -165,12 +189,25 @@ class TrackerRules:
         *,
         roster: Mapping[str, Mapping[str, Any]],
         processes: Mapping[str, Mapping[str, Any]],
+        business_rules: Mapping[str, Any] | None = None,
+        action_state: Callable[[str], str] | None = None,
+        root: Path | None = None,
         case_transitions: Mapping[str, list[str]] | None = None,
     ) -> None:
         self._adapter = adapter
         self._roster = roster
         self._processes = processes
-        self._case_transitions = _load_case_transitions() if case_transitions is None else case_transitions
+        self._business_rules = business_rules
+        self._action_state = action_state
+        base = REPO_ROOT if root is None else root
+
+        def read(path: str) -> Any:
+            return yaml.safe_load((base / path).read_text(encoding="utf-8"))
+
+        contract = read("contracts/tracker.tools.yaml")["model"]["transitions"]
+        self._transitions = contract["step"]
+        self._case_transitions = contract["case"] if case_transitions is None else case_transitions
+        self._facts_schemas = {pid: read(p["proc"]["case"]["facts_schema"]) for pid, p in processes.items()}
 
     # --- create_item -------------------------------------------------------------------
     def create_item(
@@ -305,8 +342,10 @@ class TrackerRules:
                         self._check_case_open(item["case_id"])
                     raise
                 self._check_case_open(item["case_id"])
+                # The version this write produces tells two leases with equal expiry apart.
+                fields = {"lease": {**lease, "claimed_version": item["version"] + 1}}
                 try:
-                    claimed = self._adapter.transition(item_id, "in_progress", item["version"], {"lease": lease})
+                    claimed = self._adapter.transition(item_id, "in_progress", item["version"], fields)
                 except ToolError as exc:
                     if exc.code != "CONFLICT":
                         raise
@@ -347,7 +386,7 @@ class TrackerRules:
             or entry.get("process_id") != item["process_id"]
         ):
             _deny("claim", "ROLE_MISMATCH", "this step belongs to another role or process; do not work on it.")
-        if item["status"] == "ready":
+        if item["status"] == "ready" or (item["status"] == "in_progress" and item["lease"] is None):
             return
         expiry = _lease_expiry(item["lease"]) if item["status"] == "in_progress" else None
         if expiry is None:
@@ -398,6 +437,7 @@ class TrackerRules:
                 f"the facts would not match the process facts schema: {'; '.join(problems)[:_ECHO_MAX * 3]}.",
             )
         return facts
+
 
     # --- add_comment -------------------------------------------------------------------
     def add_comment(self, actor: str, run_id: str, item_id: str, body_md: str) -> dict[str, Any]:
@@ -468,6 +508,177 @@ class TrackerRules:
         open_items += [f"exception {item['id']} is open" for item in exceptions]
         if open_items:
             _deny("close", "OPEN_ITEMS_REMAIN", f"the case cannot be closed yet: {'; '.join(open_items)}.")
+
+    # --- transition_item ---------------------------------------------------------------
+    def transition_item(
+        self,
+        actor: str,
+        run_id: str,
+        item_id: str,
+        to_status: str,
+        expected_version: int,
+        outcome: str | None = None,
+        wake_on: list[str] | None = None,
+        wake_at: str | None = None,
+        note: str | None = None,
+    ) -> dict[str, Any]:
+        """Move a step to ``to_status``; return ``{"item"}``. ``note`` is required."""
+        target = self._peek(item_id)
+        chain_case = (target or {}).get("case_id") or PLATFORM_CASE
+        step_id = (target or {}).get("step_id")
+        try:
+            entry = self._identify(actor)
+            _text("run_id", run_id)
+            _text("item_id", item_id)
+            _text("to_status", to_status)
+            if type(expected_version) is not int:
+                _deny("input", "SCHEMA_VIOLATION", "expected_version must be an integer.")
+            _text("note", note)
+            if outcome is not None:
+                _text("outcome", outcome)
+            _check_wake_fields(to_status, wake_on, wake_at)
+            item = self._existing(item_id)
+            if item["type"] != "step":
+                _deny("type_restriction", "FORBIDDEN_TYPE", f"agents cannot transition {item['type']} items.")
+            stale = "the item has changed since you read it; call get_case and decide again."
+            if item["version"] != expected_version:
+                _deny("version", "CONFLICT", stale)
+            if to_status not in self._transitions.get(item["status"], ()):
+                _deny("transition", "INVALID_TRANSITION", f"a step in status {item['status']} cannot move there.")
+            self._check_mover(actor, entry, item, to_status, outcome)
+            if outcome == "skipped":
+                self._check_skip(item, to_status)
+            if wake_on:
+                self._check_wake_events(item, wake_on)
+            if to_status == "done":
+                self._check_completion(item)
+            fields = {"lease": None, "wake_on": wake_on, "wake_at": wake_at}
+            if outcome is not None:
+                fields["outcome"] = outcome
+            try:
+                moved = self._adapter.transition(item_id, to_status, expected_version, fields)
+            except ToolError as exc:
+                if exc.code != "CONFLICT":
+                    raise
+                _deny("version", "CONFLICT", stale)
+            return {"item": self._record_change("transition_item", moved, actor, run_id, note)}
+        except Denied as denied:
+            self._record_denial("transition_item", denied, actor, run_id, chain_case, step_id)
+            raise
+
+    def _check_mover(
+        self, actor: str, entry: Mapping[str, Any], item: Mapping[str, Any], to_status: str, outcome: str | None
+    ) -> None:
+        move = (item["status"], to_status)
+        same_process = entry.get("process_id") == item["process_id"]
+        if entry.get("kind") == "agents" and same_process and entry.get("role") == item["role"]:
+            if move in _RESUMES:
+                return
+            # A lease only counts on an in_progress step (D35).
+            expiry = _lease_expiry(item["lease"]) if item["status"] == "in_progress" else None
+            if expiry is not None and item["lease"].get("holder") == actor and clock.now() <= expiry:
+                return
+        elif entry.get("kind") == "orchestrators" and same_process:
+            if move == ("ready", "cancelled") and outcome == "skipped":
+                return
+            if move == ("blocked", "ready") and self._exceptions_resolved(item):
+                return
+        _deny(
+            "actor",
+            "FORBIDDEN_TYPE",
+            "you may not make this move: a role agent needs its own valid lease on the step (claim_item); "
+            "the orchestrator only skips a ready step or reopens a blocked one whose exceptions are resolved.",
+        )
+
+    def _exceptions_resolved(self, item: Mapping[str, Any]) -> bool:
+        """At least one exception names this step of this case, and every one is resolved."""
+        if not item["case_id"] or not item["step_id"]:
+            return False
+        found = [
+            exception
+            for exception in self._adapter.search(type="exception", case_id=item["case_id"])
+            if exception["step_id"] == item["step_id"]
+        ]
+        return bool(found) and all(exception["status"] == "resolved" for exception in found)
+
+    def _definition_of(self, item: Mapping[str, Any]) -> Mapping[str, Any] | None:
+        return self._processes.get(item["process_id"], {}).get("steps", {}).get(item["step_id"])
+
+    def _case_facts(self, case_id: Any) -> Mapping[str, Any]:
+        """The facts as the tracker stores them; ``{}`` when there is no readable case."""
+        if not _is_text(case_id):
+            return {}
+        try:
+            facts = self._adapter.get(case_id).get("facts")
+        except ToolError as exc:
+            if exc.code != "SCHEMA_VIOLATION":
+                raise
+            return {}
+        return facts if isinstance(facts, Mapping) else {}
+
+    def _check_skip(self, item: Mapping[str, Any], to_status: str) -> None:
+        condition = (self._definition_of(item) or {}).get("skip_when")
+        holds = False
+        if (item["status"], to_status) == ("ready", "cancelled") and condition is not None:
+            facts = {"case": self._case_facts(item["case_id"])}
+            try:
+                holds = conditions.evaluate(condition, facts, on_missing=False, rules=self._business_rules).result
+            except conditions.ConditionError as exc:
+                print(f"skip_when not evaluated (item {item['id']}): {exc}", file=sys.stderr, flush=True)
+        if not holds:
+            _deny("skip", "INVALID_TRANSITION", "this step may not be skipped; carry it out.")
+
+    def _check_wake_events(self, item: Mapping[str, Any], wake_on: list[str]) -> None:
+        declared = ((self._definition_of(item) or {}).get("waits_for") or {}).get("events", [])
+        if not set(wake_on) <= set(declared):
+            _deny(
+                "waiting",
+                "INVALID_TRANSITION",
+                f"wake_on may only name these events: {', '.join(declared) or '(none)'}.",
+            )
+
+    def _check_completion(self, item: Mapping[str, Any]) -> None:
+        def missing_evidence(message: str) -> NoReturn:
+            _deny("completion", "EXIT_CRITERIA_EVIDENCE_MISSING", message)
+
+        # Only an unset field means "no actions"; any other non-list is corrupt, falsy or not.
+        action_ids = [] if item["action_ids"] is None else item["action_ids"]
+        if not isinstance(action_ids, list):
+            missing_evidence("the step's action_ids cannot be read.")
+        states = [self._state_of(action_id) for action_id in action_ids]
+        unsettled = any(state != "verified" and state not in _IGNORED_ACTION_STATES for state in states)
+        if unsettled or (states and "verified" not in states):
+            missing_evidence("the step's actions are not verified; check each with get_action, or open an exception.")
+        definition = self._definition_of(item)
+        if definition is None:
+            missing_evidence("the step has no definition in its process.")
+        facts = self._case_facts(item["case_id"])
+        absent = [
+            path for path in definition["produces_facts"] if not self._has_fact(item["process_id"], facts, path)
+        ]
+        if absent:
+            missing_evidence(f"record these case facts first: {', '.join(absent)}.")
+
+    def _state_of(self, action_id: Any) -> str | None:
+        """The gateway's state of an action; None (unverified) when it cannot be told."""
+        if self._action_state is None:
+            return None
+        try:
+            state = self._action_state(action_id)
+        except Exception as exc:  # noqa: BLE001 - whatever goes wrong, the action is not verified
+            print(f"action state not read ({_echo(action_id)}): {exc}", file=sys.stderr, flush=True)
+            return None
+        return state if isinstance(state, str) else None
+
+    def _has_fact(self, process_id: str, facts: Mapping[str, Any], path: str) -> bool:
+        group, _, name = path.partition(".")
+        values = facts.get(group)
+        if not isinstance(values, Mapping) or name not in values:
+            return False
+        if values[name] is not None:
+            return True
+        schema = self._facts_schemas[process_id]["properties"][group]["properties"][name]
+        return Draft202012Validator(schema).is_valid(None)
 
     # --- checks ------------------------------------------------------------------------
     def _identify(self, actor: Any) -> Mapping[str, Any]:
@@ -667,12 +878,17 @@ class TrackerRules:
         if recovered:
             data["recovered"] = True
         data.update(data_extra or {})
-        # What makes a record "the same one": item and operation, and for a claim the lease.
-        # A case can be patched, moved or commented many times: those writes add the version
-        # they produced (or the comment id), so that each one is its own record.
+        # What makes a record "the same one": item and operation; for a claim the lease (which
+        # later comments do not change), for a transition the version it wrote. A case can be
+        # patched, moved or commented many times: those writes add the version they produced
+        # (or the comment id), so that each one is its own record.
         ref = {"type": "work_item", "id": item["id"], "operation": operation, **(ref_extra or {})}
         if operation == "claim_item" and item.get("lease"):
             ref["lease_expires_at"] = item["lease"]["expires_at"]
+            if "claimed_version" in item["lease"]:
+                ref["claimed_version"] = item["lease"]["claimed_version"]
+        if operation == "transition_item":
+            ref["version"] = item["version"]
         records = [("work_item_change", f"{operation}: {item['type']} {item['id']} is {item['status']}", data)]
         if operation == "create_item" and item["type"] == "exception":
             records.append(
