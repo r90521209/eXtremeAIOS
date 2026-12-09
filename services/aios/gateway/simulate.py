@@ -23,9 +23,12 @@ Order, and what each step may use:
    the data (:class:`PreviewRejected`) rejects the request.
 5. ``payload_hash`` is the SHA-256 of the canonical JSON of the payload.
 6. The request is stored as ``simulated`` or ``rejected``, then the ``simulation`` and
-   ``policy_evaluation`` evidence is written. If the evidence cannot be written the call fails;
-   a ``simulated`` request that has no evidence is expired again (best effort), so that nothing
-   without a trace can be submitted.
+   ``policy_evaluation`` evidence is written (store first, as the spec orders). If the evidence
+   cannot be written the call fails with the same error as before; a ``simulated`` request is
+   then moved to ``expired`` (tried twice; ``expired`` is excluded from the step completeness
+   check), a ``rejected`` one stays. If both attempts fail the request stays ``simulated``
+   without evidence; that is logged as ``SIMULATED-WITHOUT-EVIDENCE <action_id>`` and is closed
+   by XAIOS-61 (submit refuses a simulated request without simulation evidence).
 
 Failures before the request exists create nothing: ``ERP_UNAVAILABLE`` (also ``TIMEOUT`` and
 ``TRACKER_UNAVAILABLE``) is passed on; anything else, including a missing action module, becomes
@@ -247,6 +250,29 @@ def _gate_summary(decision: GateDecision) -> tuple[dict[str, Any], list[str]]:
     return gate, reasons
 
 
+def _expire_untraced(gateway: Gateway, action_id: str) -> None:
+    """Expire a ``simulated`` request whose evidence failed; the transition is tried twice.
+
+    ``expired`` is excluded from the step completeness check, so the request cannot be used. If
+    both attempts fail the request stays ``simulated`` without evidence: a known gap, closed by
+    XAIOS-61 (submit must refuse a simulated request that has no simulation evidence). It is
+    reported on stderr with the fixed marker ``SIMULATED-WITHOUT-EVIDENCE``.
+    """
+    last: Exception | None = None
+    for _ in range(2):
+        try:
+            gateway.store.transition(action_id, "simulated", "expired")
+            return
+        except Exception as exc:  # noqa: BLE001
+            last = exc
+    print(
+        f"SIMULATED-WITHOUT-EVIDENCE action_id={action_id}: evidence failed and the request could not "
+        f"be expired ({type(last).__name__}: {last})",
+        file=sys.stderr,
+        flush=True,
+    )
+
+
 def _hash(payload: Mapping[str, Any]) -> str:
     return hashlib.sha256(canonical_json(payload).encode("utf-8")).hexdigest()
 
@@ -404,11 +430,15 @@ def _simulate(
         "gate": gate,
         "created_at": now,
     }
-    # Evidence first: a request that exists in the store always has its evidence, so a second
-    # fault cannot leave a usable ``simulated`` record without a trace. If the store then fails,
-    # the evidence names an action_id that does not exist, which nothing can submit.
-    _write_evidence(step, record, run_id, policy_data, policy_ok, preview_rejection)
-    stored = gateway.store.create(record)
+    stored = gateway.store.create(record)  # store first, then evidence (gateway.md section 2 step 8, D34)
+    try:
+        _write_evidence(step, stored, run_id, policy_data, policy_ok, preview_rejection)
+    except Exception as exc:
+        if stored["state"] == "simulated":
+            _expire_untraced(gateway, stored["action_id"])
+        if isinstance(exc, ToolError):
+            raise
+        raise _internal(exc) from exc
 
     return {
         "action_id": stored["action_id"],
