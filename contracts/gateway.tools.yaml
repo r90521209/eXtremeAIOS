@@ -41,7 +41,7 @@ tools:
     access: read
     input: {actor: string, run_id: string, case_id: string, step_item_id: string, action_type: string, payload: object}
     output: {action_id: string, state: "simulated | rejected", payload_hash: string, derived: object, invariant_results: array, approval_required: boolean, approval_reason: array, effect_preview: object}
-    errors: [UNKNOWN_ACTION, NOT_IN_ROSTER, STEP_NOT_CLAIMED, SCHEMA_VIOLATION]
+    errors: [UNKNOWN_ACTION, NOT_IN_ROSTER, STEP_NOT_CLAIMED, SCHEMA_VIOLATION, TRACKER_UNAVAILABLE, TIMEOUT, INTERNAL_ERROR]
   submit_action:
     access: write
     input: {actor: string, run_id: string, action_id: string, rationale: string}
