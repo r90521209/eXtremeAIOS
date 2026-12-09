@@ -410,17 +410,36 @@ def both(repo_copy: Path) -> Path:
     return repo_copy
 
 
-def _run(script: Path) -> tuple[int, bytes]:
-    proc = subprocess.run(
-        [sys.executable, "-I", str(script)], cwd=script.parents[1], capture_output=True, timeout=180, check=False
+def _start(script: Path) -> subprocess.Popen[bytes]:
+    return subprocess.Popen(
+        [sys.executable, "-I", str(script)], cwd=script.parents[1], stdout=subprocess.PIPE, stderr=subprocess.PIPE
     )
-    return proc.returncode, proc.stdout
+
+
+def _finish(proc: subprocess.Popen[bytes]) -> tuple[int, bytes]:
+    try:
+        out, _ = proc.communicate(timeout=180)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.communicate()
+        raise
+    return proc.returncode, out
 
 
 @pytest.mark.parametrize("c", CASES, ids=[c.id for c in CASES])
 def test_break_is_caught(c: Case, both: Path, baseline: Report) -> None:
     c.mutate(both)
-    report = validate(both)
+    # The two scripts and the in-process validate are independent read-only runs of the same
+    # mutated tree: start both scripts first so the three take turns on different cores.
+    procs = [_start(both / "scripts" / "validate_config.py"), _start(both / "scripts" / "validate_config_legacy.py")]
+    try:
+        report = validate(both)
+        new, old = (_finish(p) for p in procs)
+    finally:
+        for p in procs:
+            if p.poll() is None:
+                p.kill()
+                p.communicate()
     is_error = c.kind == "error"
     lines = report.errors if is_error else report.warnings
     known = baseline.errors if is_error else baseline.warnings
@@ -437,8 +456,6 @@ def test_break_is_caught(c: Case, both: Path, baseline: Report) -> None:
     ]
     assert hits, f"{c.id}: no new {c.kind} from site {c.site!r} with {c.fragment!r} {c.tokens}; got {lines}"
 
-    new = _run(both / "scripts" / "validate_config.py")
-    old = _run(both / "scripts" / "validate_config_legacy.py")
     code, out = new
     text = out.decode("utf-8").replace("\r\n", "\n")
     if c.added_by:
