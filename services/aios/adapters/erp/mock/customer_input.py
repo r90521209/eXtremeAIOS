@@ -17,7 +17,9 @@ idempotency / conflict check (:func:`_find_prior`), the evidence write (:func:`_
 write order. This module never branches on ``source.type``: it is only a member of a fixed set, so a new
 source type is one more member and changes nothing downstream.
 
-Only ``accept_quote`` is implemented (XAIOS-80 Q2 A); any other ``type`` is rejected. The function
+Implemented types: ``accept_quote`` (XAIOS-80 Q2 A) and ``inquiry`` (XAIOS-101, decision D38): the initial
+inquiry opens a new case. Its case id ``CASE-NNNN`` is assigned inside the same transaction as the event
+(highest existing sequence in ``events`` and in the evidence chain files, plus one); the customer must exist. Any other ``type`` is rejected. The function
 returns the result object, or ``{"error": {...}}`` for a rejected call (like the read tools); a failing
 evidence write raises. ``entered_at`` is stamped here (simulated time from the shared clock and real
 time), never supplied by the caller. Customer text in ``fields`` is stored as data only.
@@ -27,6 +29,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 from contextlib import closing
 from datetime import datetime
@@ -43,7 +46,11 @@ from aios.evidence import chain
 __all__ = ["INPUT_EVENT_TYPES", "SOURCE_TYPES", "record_customer_input"]
 
 # type -> event type written to the events table. Only accept_quote this milestone.
-INPUT_EVENT_TYPES: dict[str, str] = {"accept_quote": "customer.accepted_quote"}
+INPUT_EVENT_TYPES: dict[str, str] = {
+    "accept_quote": "customer.accepted_quote",
+    "inquiry": "customer.inquiry_received",
+}
+_CASE_SEQ = re.compile(r"CASE-(\d+)")
 # Implemented (D31) and reserved source types; membership only, never compared one by one.
 SOURCE_TYPES: frozenset[str] = frozenset(
     {"initial_inquiry", "demo_operator", "assurance_runner", "simulation", "email", "portal", "api", "edi"}
@@ -82,8 +89,10 @@ def _validate(input_type: Any, fields: Any, source: Any) -> None:
     ref = source.get("evidence_ref")
     if ref is not None and not _text(ref):
         raise ToolError("SCHEMA_VIOLATION", "source.evidence_ref must be a non-empty string when given")
-    if not isinstance(fields, dict) or not _text(fields.get("quotation_id")):
-        raise ToolError("SCHEMA_VIOLATION", "missing required field: fields.quotation_id")
+    required = ("customer_id", "text") if input_type == "inquiry" else ("quotation_id",)
+    for name in required:
+        if not isinstance(fields, dict) or not _text(fields.get(name)):
+            raise ToolError("SCHEMA_VIOLATION", f"missing required field: fields.{name}")
     try:
         canonical_json(fields).encode("utf-8")  # a lone surrogate cannot be stored
         for value in (input_type, transaction_id, source["type"], source["entered_by"], ref):
@@ -150,6 +159,25 @@ def _load_quotation(con: sqlite3.Connection, req: _Request) -> None:
     if not _text(row[0]):
         raise ToolError("INVALID_STATUS", f"quotation {quotation_id!r} has no case")
     req.case_id = row[0]
+
+
+def _assign_case(con: sqlite3.Connection, req: _Request) -> None:
+    """Check the customer exists and give the inquiry the next case id (same transaction as the event)."""
+    customer_id = req.fields["customer_id"]
+    if con.execute("SELECT 1 FROM main.customers WHERE id = ?", (customer_id,)).fetchone() is None:
+        raise ToolError("NOT_FOUND", f"customer {customer_id!r} does not exist")
+    # Highest sequence over events AND evidence chain files: an orphan chain (evidence written, event failed)
+    # must not have its case id handed to another customer. A resend finds its own chain in _ensure_evidence.
+    names = [case_id for (case_id,) in con.execute("SELECT DISTINCT case_id FROM main.events WHERE case_id IS NOT NULL")]
+    directory: Path = get_context().data_dir / "evidence"
+    if directory.is_dir():
+        names.extend(p.stem for p in directory.glob("*.jsonl") if _is_case_name(p.stem))
+    highest = 0
+    for name in names:
+        match = _CASE_SEQ.fullmatch(name)
+        if match is not None:
+            highest = max(highest, int(match.group(1)))
+    req.case_id = f"CASE-{highest + 1:04d}"
 
 
 def _record_data(record: dict[str, Any]) -> dict[str, Any]:
@@ -226,6 +254,8 @@ def _ensure_evidence(con: sqlite3.Connection, req: _Request) -> None:
             raise ToolError("CONFLICT", f"transaction_id {req.transaction_id!r} is already on the chain with other content")
         req.entered_at = data["entered_at"]
         req.evidence_ref = data["evidence_ref"]
+        if req.type == "inquiry":
+            req.case_id = existing["case_id"]  # the chain that already holds this transaction
         return
     req.entered_at = {"simulated": _stamp(clock.now()), "real": _stamp(clock.SystemClock().now())}
     chain.append(
@@ -245,13 +275,14 @@ def _ensure_evidence(con: sqlite3.Connection, req: _Request) -> None:
             "evidence_ref": req.evidence_ref,
             "fingerprint": req.fingerprint,
         },
-        refs=[{"type": "erp_document", "id": req.fields["quotation_id"]}],
+        # An inquiry has no document yet; its customer id stays in data (caller text is never in refs).
+        refs=[] if req.type == "inquiry" else [{"type": "erp_document", "id": req.fields["quotation_id"]}],
     )
 
 
 def _insert_event(con: sqlite3.Connection, req: _Request) -> None:
     """The events row, the document's new status and the idempotency key (the caller's transaction)."""
-    quotation_id = req.fields["quotation_id"]
+    quotation_id = None if req.type == "inquiry" else req.fields["quotation_id"]
     source = {
         "type": req.source["type"],
         "entered_by": req.source["entered_by"],
@@ -271,7 +302,8 @@ def _insert_event(con: sqlite3.Connection, req: _Request) -> None:
             canonical_json(source),
         ),
     )
-    con.execute("UPDATE main.quotations SET status = 'accepted' WHERE id = ?", (quotation_id,))
+    if req.type == "accept_quote":
+        con.execute("UPDATE main.quotations SET status = 'accepted' WHERE id = ?", (quotation_id,))
     req.result = {
         "seq": cursor.lastrowid,
         "event_type": INPUT_EVENT_TYPES[req.type],
@@ -290,7 +322,10 @@ def _apply(con: sqlite3.Connection, req: _Request) -> dict[str, Any]:
     prior = _find_prior(con, req)
     if prior is not None:
         return prior
-    _load_quotation(con, req)
+    if req.type == "inquiry":
+        _assign_case(con, req)
+    else:
+        _load_quotation(con, req)
     _ensure_evidence(con, req)  # evidence FIRST
     _insert_event(con, req)  # then event + idempotency key, same transaction
     return req.result
