@@ -334,3 +334,112 @@ def inproc(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     state._context._reset_for_tests()
 
 
+
+
+# --- XAIOS-105: shared, pre-seeded erp data for the contract tests ----------------------------
+@pytest.fixture(scope="session")
+def erp_template(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """Seed the demo ERP database once per worker (the demo reset plus the test rows).
+
+    Tests copy this directory into their own ``tmp_path`` instead of running a ``demo reset``
+    subprocess each. The template itself is never handed to a test, so nothing can change it.
+    """
+    import test_erp_server
+
+    seeded = test_erp_server.Erp(tmp_path_factory.mktemp("erp-template")).seed_from_scratch()
+    return seeded.data_root
+
+
+class SharedSession:
+    """One long-lived MCP client session (one server subprocess) driven from a helper thread.
+
+    The session is entered and left by the same task, on its own event loop, so it shuts down
+    cleanly on Windows too. Only tests that never write may use it (see ``erp_readonly``).
+    """
+
+    def __init__(self, args: list[str], env: dict[str, str], stderr_file: Path, server_name: str) -> None:
+        self._args, self._env, self._stderr_file, self._server_name = args, env, stderr_file, server_name
+        self._ready = threading.Event()
+        self._loop: Any = None
+        self._stop: Any = None
+        self._error: BaseException | None = None
+        self._thread = threading.Thread(target=self._run, daemon=True)
+        self._session: ClientSession | None = None
+
+    def start(self) -> None:
+        self._thread.start()
+        assert self._ready.wait(SESSION_TIMEOUT), "shared session did not start"
+        if self._error is not None:
+            raise self._error
+
+    def _run(self) -> None:
+        try:
+            anyio.run(self._main)
+        except BaseException as exc:  # noqa: BLE001 - reported to the starting thread
+            self._error = exc
+            self._ready.set()
+
+    async def _main(self) -> None:
+        import asyncio
+
+        params = StdioServerParameters(command=sys.executable, args=self._args, env=self._env)
+        with self._stderr_file.open("w", encoding="utf-8") as errlog:
+            async with stdio_client(params, errlog=errlog) as (read, write), ClientSession(read, write) as session:
+                assert (await session.initialize()).serverInfo.name == self._server_name
+                self._session = session
+                self._loop = asyncio.get_running_loop()
+                self._stop = asyncio.Event()
+                self._ready.set()
+                await self._stop.wait()
+
+    def run(self, body: Callable[[ClientSession], Any]) -> Any:
+        import asyncio
+
+        assert self._session is not None and self._loop is not None
+
+        async def go() -> Any:
+            with anyio.fail_after(SESSION_TIMEOUT):
+                return await body(self._session)
+
+        return asyncio.run_coroutine_threadsafe(go(), self._loop).result(SESSION_TIMEOUT + 5)
+
+    def close(self) -> None:
+        if self._loop is not None and self._stop is not None:
+            self._loop.call_soon_threadsafe(self._stop.set)
+        self._thread.join(SESSION_TIMEOUT)
+        assert not self._thread.is_alive(), "shared session did not shut down"
+
+
+@pytest.fixture(scope="module")
+def _shared_erp(tmp_path_factory: pytest.TempPathFactory, erp_template: Path) -> Any:
+    """A seeded erp data directory and one server session for the read-only tests of a module."""
+    import test_erp_server
+
+    base = tmp_path_factory.mktemp("erp-shared")
+    shared = test_erp_server.Erp(base)
+    shared.seed(erp_template)
+    args, env = shared.launch_args("", None, None)
+    session = SharedSession(args, env, shared.stderr_file, "erp")
+    session.start()
+    shared.shared_session = session
+    try:
+        yield shared
+    finally:
+        session.close()
+
+
+@pytest.fixture
+def erp_readonly(_shared_erp: Any) -> Any:
+    """The shared erp server for a test that only reads.
+
+    Isolation guard: the database bytes and the data directory listing must be identical before
+    and after the test, so a test that writes cannot silently change what the next one sees.
+    """
+    import hashlib
+
+    def state() -> tuple[str, list[str]]:
+        return hashlib.sha256(_shared_erp.database.read_bytes()).hexdigest(), _shared_erp.files()
+
+    before = state()
+    yield _shared_erp
+    assert state() == before, "a test using the shared read-only erp server changed its data"
