@@ -31,7 +31,8 @@ import yaml
 from aios.common.config import REPO_ROOT, Config, ConfigInvalid, load_for_service
 from aios.common.context import get_context
 from aios.common.errors import ToolError
-from aios.gateway import policy
+from aios.gateway import policy, prechecks
+from aios.gateway.prechecks import TrackerRules
 from aios.gateway.store import ActionStore
 
 __all__ = [
@@ -49,10 +50,6 @@ SUSPEND_FLAG_NAME = "suspended.json"
 
 class ErpAdapter(Protocol):
     """Injection point for the ERP adapter that can write. Only the gateway holds one."""
-
-
-class TrackerRules(Protocol):
-    """Injection point for the in-process tracker rules layer."""
 
 
 class GatewayStartupError(Exception):
@@ -159,6 +156,33 @@ class Gateway:
             level_rules=self.autonomy["level_rules"],
             policy_version=self.approvals["policy_version"],
             facts={"payload": payload, "derived": derived, "case": case},
+        )
+
+    def precheck_simulation(
+        self, actor: str, run_id: str, case_id: str, step_item_id: str, action_type: str, payload: Mapping[str, Any]
+    ) -> Mapping[str, Any]:
+        """Refuse an illegal ``simulate_action`` call, else return its step item (see prechecks)."""
+        self.check_not_suspended(prechecks.TOOL)
+        return prechecks.check_simulation(
+            tracker=self.tracker,
+            roster=self.roster,
+            processes=self.config.processes,
+            actor=actor,
+            run_id=run_id,
+            case_id=case_id,
+            step_item_id=step_item_id,
+            action_type=action_type,
+            payload=payload,
+        )
+
+    def simulate_action(
+        self, actor: str, run_id: str, case_id: str, step_item_id: str, action_type: str, payload: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """Pre-checks only for now: a legal call fails too, because nothing can be simulated yet."""
+        self.precheck_simulation(actor, run_id, case_id, step_item_id, action_type, payload)
+        raise ToolError(
+            "INTERNAL_ERROR",
+            "Simulation is not implemented yet; nothing was simulated. Open an exception work item.",
         )
 
     def check_not_suspended(self, tool: str) -> None:
