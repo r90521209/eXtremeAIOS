@@ -147,8 +147,8 @@ def test_cli_with_empty_env_is_heavy():
 
 # ---- workflow wiring -------------------------------------------------------------------
 
-QUALITY_SHA256 = "4e09d63f1bd244d34f493ac44c57184bc1d6126be78242024489f3b2df0a4b97"
-WINDOWS_SHA256 = "30742bbae40c8d1757757cf6532b52b6312e70363f7b2006d05b78fa44091842"
+QUALITY_SHA256 = "8225d44cf8d859f56e3b91e133eba702f0fbb7957abb5b8d85406e147d8df8fa"
+WINDOWS_SHA256 = "ffb3d3b737fb9d9d68e77b46c4389d7d3b556b221bd7b635cc751c00512c2dba"
 
 
 def jobs():
