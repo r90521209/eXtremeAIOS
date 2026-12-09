@@ -26,7 +26,9 @@ mistakes in operations, not against code that removes the guard or opens its own
 
 Any ``sqlite3`` error is reported as an :class:`ErpWriteError` with the original as
 ``__cause__``: a constraint violation as :class:`IntegrityRejected`, everything else (lock
-timeout, missing database, a denied statement) as :class:`DatabaseFailure`.
+timeout, missing database, a denied statement) as :class:`DatabaseFailure`. A failure caused by
+``sqlite3.OperationalError`` is also an instance of that class, so callers that tell a locked
+database apart by its sqlite3 type keep working.
 
 Fault injection is read from ``fault_injection`` of the ERP adapter config::
 
@@ -95,6 +97,10 @@ class InjectedFailure(ErpWriteError):
 
 class DatabaseFailure(ErpWriteError):
     """The database could not carry out the write, or refused a statement of the operation."""
+
+
+class _OperationalFailure(DatabaseFailure, sqlite3.OperationalError):
+    """A :class:`DatabaseFailure` (lock timeout, missing file) that keeps its sqlite3 category."""
 
 
 class FaultConfigError(Exception):
@@ -274,4 +280,5 @@ def execute(
     except sqlite3.IntegrityError as exc:
         raise IntegrityRejected("constraint", str(exc)) from exc
     except sqlite3.Error as exc:
-        raise DatabaseFailure(f"{operation} failed in the database: {exc}") from exc
+        failure = _OperationalFailure if isinstance(exc, sqlite3.OperationalError) else DatabaseFailure
+        raise failure(f"{operation} failed in the database: {exc}") from exc
