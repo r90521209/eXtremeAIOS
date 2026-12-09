@@ -24,3 +24,4 @@
 {"ts":"2026-12-08T08:00:41Z","event":"session_start","ticket":null,"agent":"m2/orch-20261208-vcz9","machine":"m2","session":"orch-20261208-vcz9","data":{}}
 {"ts":"2026-12-09T01:54:09Z","event":"session_end","ticket":null,"agent":"m2/orch-20261208-vcz9","machine":"m2","session":"orch-20261208-vcz9","data":{"reason":"restarted-by-supervisor"}}
 {"ts":"2026-12-09T01:54:58Z","event":"session_start","ticket":null,"agent":"m2/orch-20261209-14c5","machine":"m2","session":"orch-20261209-14c5","data":{"role":"lead+worker"}}
+{"ts":"2026-12-09T06:51:15Z","event":"session_end","ticket":null,"agent":"m2/orch-20261209-14c5","machine":"m2","session":"orch-20261209-14c5","data":{"stories":4}}
