@@ -198,7 +198,8 @@ def test_second_caller_with_a_stale_state_changes_nothing(winner: str, loser: st
     first, second = ActionStore(), ActionStore()
     first.create(_record())
     assert second.get("A1")["state"] == "simulated"
-    first.transition("A1", "simulated", winner)
+    won = {"approval": {"decision": "auto_by_policy"}} if winner == "approved" else None
+    first.transition("A1", "simulated", winner, won)
     before = (first.get("A1"), first.history("A1"))
     with pytest.raises(IllegalTransition):
         second.transition("A1", "simulated", loser, {"approval": {"decision": "auto_by_policy"}})
