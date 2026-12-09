@@ -777,6 +777,14 @@ def test_g1_human_approval_must_keep_the_item(item: str | None) -> None:
     )
 
 
+def test_g1_pending_to_approved_needs_an_item_even_if_pending_had_none() -> None:
+    # No API call leaves pending_approval without an item (G3); a damaged record must still not pass.
+    store = _store_at("pending_approval")
+    _inject(store, "pending_approval", approval={})
+    human = {k: v for k, v in HUMAN.items() if k != "item_id"}
+    _refuse(store, "pending_approval", "approved", {"approval": human}, "pending_approval -> approved needs approval.item_id")
+
+
 def test_g1_pending_to_approved_needs_decision_approved() -> None:
     _refuse(
         _store_at("pending_approval"),
