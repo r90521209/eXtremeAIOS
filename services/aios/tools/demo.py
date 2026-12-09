@@ -117,8 +117,11 @@ def _issued_quotations(case_id: str) -> list[str]:
     return [row[0] for row in rows]
 
 
-def _prior_quotation(transaction_id: str | None) -> str | None:
-    """The quotation an earlier accept-quote with this transaction_id recorded, or None."""
+def _prior_quotation(transaction_id: str | None) -> tuple[str, str] | None:
+    """(quotation, case) an earlier accept-quote with this transaction_id recorded, or None.
+
+    Raises ValueError if the stored idempotency record is damaged.
+    """
     if transaction_id is None:
         return None
     with closing(db.connect_readonly()) as con:
@@ -128,14 +131,32 @@ def _prior_quotation(transaction_id: str | None) -> str | None:
         ).fetchone()
     if row is None:
         return None
-    related = json.loads(row[0]).get("result", {}).get("related_document_id")
-    return related if isinstance(related, str) else None
+    try:
+        result = json.loads(row[0]).get("result", {})
+        related = result.get("related_document_id")
+        case = result.get("case_id")
+    except (ValueError, AttributeError, TypeError) as exc:
+        raise ValueError(
+            f"idempotency record of transaction id {transaction_id!r} is damaged"
+        ) from exc
+    if not isinstance(related, str):
+        return None
+    return related, case if isinstance(case, str) else ""
 
 
 def _cmd_accept_quote(args: argparse.Namespace) -> int:
     issued = _issued_quotations(args.case)  # checked before any write
-    prior = _prior_quotation(args.transaction_id)
-    if prior is not None:
+    try:
+        found = _prior_quotation(args.transaction_id)
+    except ValueError as exc:
+        return _fail(str(exc))
+    if found is not None:
+        prior, prior_case = found
+        if prior_case != args.case:
+            return _fail(
+                f"transaction id {args.transaction_id!r} was already used for case {prior_case!r}, "
+                f"not {args.case!r}"
+            )
         # A resend: the quotation is no longer issued. record_customer_input answers it from its own
         # idempotency record (or rejects the same id with other content); nothing new is written.
         if args.quotation is not None and args.quotation != prior:

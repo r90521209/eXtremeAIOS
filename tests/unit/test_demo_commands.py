@@ -189,6 +189,54 @@ def test_same_transaction_id_twice_writes_once(erp: Path) -> None:
     assert len(chain.read(case, kinds=["external_input"])) == count
 
 
+def test_transaction_id_reused_across_cases_is_refused_and_writes_nothing(
+    erp: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _new_case(erp)
+    _quote("Q-1")
+    _quote("Q-2", case_id="CASE-0002")
+    assert _accept("--transaction-id", "TX-1") == 0
+    before = _state()
+    capsys.readouterr()
+    assert _accept("--transaction-id", "TX-1", case="CASE-0002") == 1
+    captured = capsys.readouterr()
+    assert len(captured.err.strip().splitlines()) == 1
+    assert "CASE-0001" in captured.err
+    assert _state() == before
+    assert _status("Q-2") == "issued"
+
+
+def test_transaction_id_first_used_by_new_case_follows_the_normal_checks(
+    erp: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _new_case(erp)  # transaction id N-1
+    assert _accept("--transaction-id", "N-1") == 1  # no issued quotation
+    assert "no issued quotation" in capsys.readouterr().err
+    _quote("Q-1")
+    assert (
+        _accept("--transaction-id", "N-1") == 1
+    )  # same id, other content: refused by the tool
+    assert _status("Q-1") == "issued"
+
+
+def test_damaged_idempotency_record_fails_in_one_line(
+    erp: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    _new_case(erp)
+    _quote("Q-1")
+    with closing(db.connect_readwrite()) as con, con:
+        con.execute(
+            "INSERT INTO idempotency (key, operation, result) VALUES (?, 'record_customer_input', ?)",
+            ("customer_input:BAD", "[1, 2"),
+        )
+    capsys.readouterr()
+    assert _accept("--transaction-id", "BAD") == 1
+    err = capsys.readouterr().err
+    assert len(err.strip().splitlines()) == 1
+    assert "Traceback" not in err
+    assert _status("Q-1") == "issued"
+
+
 def test_accept_quote_writes_only_through_record_customer_input(
     erp: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
