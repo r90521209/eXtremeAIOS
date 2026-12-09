@@ -64,3 +64,28 @@ def test_exit_code_and_stdout_survive_and_big_stderr_does_not_deadlock() -> None
     code, out = xr._finish(_spawn(_NOISY))
     assert code == 3
     assert out == b"o" * 2_000_000
+
+
+def test_pipes_of_an_already_exited_child_are_closed_when_validate_raises(
+    repo_copy: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    shutil.copy(xr.LEGACY, repo_copy / "scripts" / "validate_config_legacy.py")
+    started: list[subprocess.Popen[bytes]] = []
+
+    def fake_start(script: Path) -> subprocess.Popen[bytes]:
+        proc = _spawn("pass")
+        proc.wait(timeout=60)  # already exited before validate() raises: poll() is not None
+        started.append(proc)
+        return proc
+
+    def boom(root: Path, tenant: str | None = None) -> None:
+        raise RuntimeError("validate exploded")
+
+    monkeypatch.setattr(xr, "_start", fake_start)
+    monkeypatch.setattr(xr, "validate", boom)
+    with pytest.raises(RuntimeError, match="validate exploded"):
+        xr.test_break_is_caught(xr.CASES[0], repo_copy, None)  # type: ignore[arg-type]
+    assert len(started) == 2
+    for proc in started:
+        assert proc.stdout is not None and proc.stdout.closed
+        assert proc.stderr is not None and proc.stderr.closed

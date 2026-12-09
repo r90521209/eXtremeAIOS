@@ -439,7 +439,10 @@ def test_break_is_caught(c: Case, both: Path, baseline: Report) -> None:
         for p in procs:
             if p.poll() is None:
                 p.kill()
-                p.communicate()
+            try:
+                p.communicate()  # always: closes both pipes, also of a child that already exited
+            except (OSError, ValueError):
+                pass
     is_error = c.kind == "error"
     lines = report.errors if is_error else report.warnings
     known = baseline.errors if is_error else baseline.warnings
