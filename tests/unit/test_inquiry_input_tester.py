@@ -157,13 +157,14 @@ def test_evidence_written_before_event_and_resend_completes_after_event_failure(
     def boom(con: Any, req: Any) -> None:
         raise RuntimeError("event transaction failed")
 
+    real_insert_event = ci._insert_event
     monkeypatch.setattr(ci, "_insert_event", boom)
     with pytest.raises(RuntimeError):
         inquiry()
     assert count("events") == 0
     assert count("idempotency") == 0
     assert len(chain.read("CASE-0001", kinds=["external_input"])) == 1  # evidence is already there
-    monkeypatch.undo()
+    monkeypatch.setattr(ci, "_insert_event", real_insert_event)
     result = inquiry()
     assert result["case_id"] == "CASE-0001"
     assert count("events") == 1
@@ -191,12 +192,13 @@ def test_reset_without_clock_start_exit_1_one_line_nothing_changed(
     before = snapshot(erp)
     config = yaml.safe_load(ADAPTER.read_text(encoding="utf-8"))
     del config["world_simulation"]["clock_start"]
+    real_adapter_config = db.adapter_config
     monkeypatch.setattr(db, "adapter_config", lambda: config)
     capsys.readouterr()
     assert demo.main(["reset"]) == 1
     captured = capsys.readouterr()
     assert len(captured.err.strip().splitlines()) == 1
-    monkeypatch.undo()
+    monkeypatch.setattr(db, "adapter_config", real_adapter_config)
     assert snapshot(erp) == before
     assert sim_clock.ErpClock().now() == clock_before
 

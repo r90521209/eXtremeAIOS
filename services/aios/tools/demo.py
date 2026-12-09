@@ -51,6 +51,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         start = _clock_start()  # checked first: a missing clock_start must leave the database unchanged
+        # Note: reset() commits before the clock is initialized, so the two are not atomic; if
+        # initialize fails the database is rebuilt without a clock row and reset must be run again.
         counts = reset()
         if start is not None:
             sim_clock.initialize(start)

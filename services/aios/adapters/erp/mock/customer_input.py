@@ -19,7 +19,7 @@ source type is one more member and changes nothing downstream.
 
 Implemented types: ``accept_quote`` (XAIOS-80 Q2 A) and ``inquiry`` (XAIOS-101, decision D38): the initial
 inquiry opens a new case. Its case id ``CASE-NNNN`` is assigned inside the same transaction as the event
-(highest existing sequence in ``events`` plus one); the customer must exist. Any other ``type`` is rejected. The function
+(highest existing sequence in ``events`` and in the evidence chain files, plus one); the customer must exist. Any other ``type`` is rejected. The function
 returns the result object, or ``{"error": {...}}`` for a rejected call (like the read tools); a failing
 evidence write raises. ``entered_at`` is stamped here (simulated time from the shared clock and real
 time), never supplied by the caller. Customer text in ``fields`` is stored as data only.
@@ -166,9 +166,15 @@ def _assign_case(con: sqlite3.Connection, req: _Request) -> None:
     customer_id = req.fields["customer_id"]
     if con.execute("SELECT 1 FROM main.customers WHERE id = ?", (customer_id,)).fetchone() is None:
         raise ToolError("NOT_FOUND", f"customer {customer_id!r} does not exist")
+    # Highest sequence over events AND evidence chain files: an orphan chain (evidence written, event failed)
+    # must not have its case id handed to another customer. A resend finds its own chain in _ensure_evidence.
+    names = [case_id for (case_id,) in con.execute("SELECT DISTINCT case_id FROM main.events WHERE case_id IS NOT NULL")]
+    directory: Path = get_context().data_dir / "evidence"
+    if directory.is_dir():
+        names.extend(p.stem for p in directory.glob("*.jsonl") if _is_case_name(p.stem))
     highest = 0
-    for (case_id,) in con.execute("SELECT DISTINCT case_id FROM main.events WHERE case_id IS NOT NULL"):
-        match = _CASE_SEQ.fullmatch(case_id)
+    for name in names:
+        match = _CASE_SEQ.fullmatch(name)
         if match is not None:
             highest = max(highest, int(match.group(1)))
     req.case_id = f"CASE-{highest + 1:04d}"

@@ -146,12 +146,13 @@ def test_reset_without_clock_start_fails_and_changes_nothing(
     before = sim_clock.ErpClock().now()
     config = yaml.safe_load(ADAPTER.read_text(encoding="utf-8"))
     del config["world_simulation"]["clock_start"]
+    real_adapter_config = db.adapter_config
     monkeypatch.setattr(db, "adapter_config", lambda: config)
     capsys.readouterr()
     assert demo.main(["reset"]) == 1
     err = capsys.readouterr().err
     assert len(err.strip().splitlines()) == 1
-    monkeypatch.undo()
+    monkeypatch.setattr(db, "adapter_config", real_adapter_config)
     assert _count("events") == 1
     assert sim_clock.ErpClock().now() == before
 
