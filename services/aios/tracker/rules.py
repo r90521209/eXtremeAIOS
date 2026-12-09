@@ -489,7 +489,8 @@ class TrackerRules:
         def missing_evidence(message: str) -> NoReturn:
             _deny("completion", "EXIT_CRITERIA_EVIDENCE_MISSING", message)
 
-        action_ids = item["action_ids"] or []
+        # Only an unset field means "no actions"; any other non-list is corrupt, falsy or not.
+        action_ids = [] if item["action_ids"] is None else item["action_ids"]
         if not isinstance(action_ids, list):
             missing_evidence("the step's action_ids cannot be read.")
         states = [self._state_of(action_id) for action_id in action_ids]

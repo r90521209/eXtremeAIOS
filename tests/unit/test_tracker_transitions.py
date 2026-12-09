@@ -317,9 +317,10 @@ def test_not_done_when_the_gateway_cannot_be_asked(t, source):
     t.refused(lambda: move(t, item_id, "done"), "EXIT_CRITERIA_EVIDENCE_MISSING", "completion")
 
 
-def test_unreadable_action_ids_block_completion(t):
+@pytest.mark.parametrize("action_ids", ["act-0", "", {}, 0, False, {"act-0": "verified"}, 1, True], ids=repr)
+def test_unreadable_action_ids_block_completion(t, action_ids):
     set_facts(t, {"inquiry": INQUIRY})
-    item_id = leased(t, action_ids="act-0")
+    item_id = leased(t, action_ids=action_ids)
     t.refused(lambda: move(t, item_id, "done"), "EXIT_CRITERIA_EVIDENCE_MISSING", "completion")
 
 
