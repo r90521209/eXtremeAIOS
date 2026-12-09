@@ -193,10 +193,21 @@ def _case_facts(gateway: Gateway, case_id: str) -> Mapping[str, Any]:
     return facts
 
 
+def _shown(clause: Mapping[str, Any]) -> bool:
+    """Only gateway-computed values may be shown to a person: payload and case text is not ours."""
+    return str(clause["fact"]).startswith("derived.")
+
+
+def _safe(clause: Mapping[str, Any]) -> dict[str, Any]:
+    return dict(clause) if _shown(clause) else {**clause, "actual": None}
+
+
 def _clause_text(source: str, clause: Mapping[str, Any]) -> str:
     text = f"{source}: {clause['fact']} {clause['op']} {clause['threshold']}"
     if clause["missing"]:
         return f"{text} (the fact is missing, which counts as met)"
+    if not _shown(clause):
+        return f"{text} (the value is not shown here)"
     return f"{text} (actual {clause['actual']})"
 
 
@@ -217,14 +228,14 @@ def _gate_summary(decision: GateDecision) -> tuple[dict[str, Any], list[str]]:
         elif data["when"] is not None:
             for clause in data["when"]["clauses"]:
                 if clause["result"]:
-                    matched.append({"source": "when", **clause})
+                    matched.append({"source": "when", **_safe(clause)})
                     reasons.append(_clause_text("when", clause))
         for escalation in data["matched_escalations"]:
             detail = data["escalations"][escalation["index"]]
             for clause in detail["clauses"]:
                 if clause["result"]:
                     source = f"escalation[{escalation['index']}] -> {escalation['approver_role']}"
-                    matched.append({"source": source, **clause})
+                    matched.append({"source": source, **_safe(clause)})
                     reasons.append(_clause_text(source, clause))
     gate = {
         "mode": data["effective_mode"],
@@ -393,19 +404,11 @@ def _simulate(
         "gate": gate,
         "created_at": now,
     }
+    # Evidence first: a request that exists in the store always has its evidence, so a second
+    # fault cannot leave a usable ``simulated`` record without a trace. If the store then fails,
+    # the evidence names an action_id that does not exist, which nothing can submit.
+    _write_evidence(step, record, run_id, policy_data, policy_ok, preview_rejection)
     stored = gateway.store.create(record)
-
-    try:
-        _write_evidence(step, stored, run_id, policy_data, policy_ok, preview_rejection)
-    except Exception as exc:
-        if stored["state"] == "simulated":
-            try:  # a simulation without a trace must not stay usable
-                gateway.store.transition(stored["action_id"], "simulated", "expired")
-            except Exception as inner:  # noqa: BLE001
-                print(f"{TOOL}: could not expire {stored['action_id']}: {inner}", file=sys.stderr, flush=True)
-        if isinstance(exc, ToolError):
-            raise
-        raise _internal(exc) from exc
 
     return {
         "action_id": stored["action_id"],

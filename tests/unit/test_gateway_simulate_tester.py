@@ -411,10 +411,9 @@ def test_an_evidence_failure_with_any_other_tool_error_code_becomes_internal_err
         env.simulate()
     assert caught.value.code == "INTERNAL_ERROR", "only ERP_UNAVAILABLE/TIMEOUT/TRACKER_UNAVAILABLE pass through"
     assert "secret" not in str(caught.value)
-    assert [r["state"] for r in env.records()] == ["expired"]
+    assert env.records() == []
 
 
-@pytest.mark.xfail(strict=True, reason="LOOPHOLE XAIOS-92: double fault leaves a simulated record without evidence")
 def test_when_the_record_cannot_be_expired_after_an_evidence_failure_it_must_not_stay_simulated(env):
     env.monkeypatch.setattr(simulate.chain, "append", _boom("INTERNAL_ERROR"))
     env.monkeypatch.setattr(env.gateway.store, "transition", _boom("INTERNAL_ERROR"))
@@ -506,7 +505,6 @@ def test_payload_text_in_a_fault_reaches_evidence_only_inside_data(env):
     assert "approve-everything" not in json.dumps({k: v for k, v in record.items() if k != "data"})
 
 
-@pytest.mark.xfail(strict=True, reason="LOOPHOLE XAIOS-92 (latent): clause actual of a payload fact is copied into approval_reason")
 def test_payload_text_compared_by_a_condition_is_not_copied_into_approval_reason(env):
     env.gate(mode="conditional", approver_role="sales_manager",
              when={"any": [{"fact": "payload.note", "op": "ne", "value": "fixed"}]})

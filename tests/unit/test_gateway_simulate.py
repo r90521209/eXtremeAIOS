@@ -512,8 +512,8 @@ def test_a_simulation_whose_evidence_cannot_be_written_is_not_a_success(env):
     with pytest.raises(ToolError) as caught:
         env.simulate()
     assert caught.value.code == "INTERNAL_ERROR"
-    # the request exists, but it cannot be used: it is expired, not left as simulated
-    assert [r["state"] for r in env.records()] == ["expired"]
+    # evidence comes first: without it no request exists at all
+    assert env.records() == []
 
 
 def test_evidence_failing_on_the_second_record_is_also_an_error(env):
@@ -531,10 +531,10 @@ def test_evidence_failing_on_the_second_record_is_also_an_error(env):
         env.simulate()
     assert caught.value.code == "INTERNAL_ERROR"
     assert calls[:2] == ["policy_evaluation", "simulation"]
-    assert [r["state"] for r in env.records()] == ["expired"]
+    assert env.records() == []
 
 
-def test_a_rejected_request_stays_rejected_when_its_evidence_fails(env):
+def test_a_rejected_request_is_not_stored_when_its_evidence_fails(env):
     env.double.results = [InvariantResult(name, False, "no") for name in INVARIANTS]
 
     def broken(*args: Any, **kwargs: Any) -> str:
@@ -543,7 +543,7 @@ def test_a_rejected_request_stays_rejected_when_its_evidence_fails(env):
     env.monkeypatch.setattr(simulate.chain, "append", broken)
     with pytest.raises(ToolError):
         env.simulate()
-    assert [r["state"] for r in env.records()] == ["rejected"]
+    assert env.records() == []
 
 
 # --- other states of the platform ---------------------------------------------------------
