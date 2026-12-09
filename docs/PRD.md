@@ -3968,3 +3968,122 @@ Scenario Outline: 刻意破壞
     | approved 必須帶 decision   |
     | 各轉移的欄位白名單         |
 ```
+
+## XAIOS-101 [M3] T04-3c-1 初始詢價輸入與模擬起始時間 (G1 approved 2026-12-09; not yet implemented)
+
+As a 示範操作者與保證情境執行器, I want 初始詢價和其他客戶端輸入走同一個結構化輸入函式、模擬時鐘從設定的起始時間開始, so that 案件從第一個事件起就有完整證據,且示範每次可重現。
+
+### 範圍
+- services/aios/adapters/erp/mock/customer_input.py:record_customer_input 新增輸入類型 inquiry(事件類型 customer.inquiry_received、source.type=initial_inquiry)。必填 fields.customer_id、fields.text(text 為不可信輸入,只放在證據與事件的 data 欄位,不進非 data 欄位)。
+- 案件編號 CASE-<4 位流水號>:在同一個交易中取 events 表既有案件最大序號加 1;證據寫在新案件自己的鏈(證據先於事件,沿用現行順序)。客戶不存在回 error 且不寫任何東西。同一 transaction_id 重送回傳同一案件編號,不新增事件與證據;同 transaction_id 但內容不同回 CONFLICT。
+- config/processes/o2c/process.yaml:登錄事件 customer.inquiry_received(source: erp);python3 scripts/validate_config.py 為 0 errors。
+- config/tenants/demo-tw-mfg/adapters/erp.mock.yaml 新增 clock_start: 2026-11-16T09:00:00Z。services/aios/tools/demo.py 的 reset 以它呼叫 ErpClock.initialize();缺少 clock_start 時 reset 結束碼 1、一行錯誤訊息、資料庫不變。
+- 新增的函式放在既有模組內;若新增寫入模組,必須加入 tests/unit/testerpwriteunreachable.py 的 WRITEMODULES。
+
+### 範圍外
+- new-case 等示範指令(XAIOS-79)、自動排定事件(world.py,D38 切片 A 不做)、tracker 工作項目。
+
+### 驗收條件
+```gherkin
+Scenario: 初始詢價建立案件
+  Given 客戶 C-1001 存在
+  When record_customer_input(inquiry, {customer_id: C-1001, text: "…"}, source.type=initial_inquiry)
+  Then 回傳 CASE-0001 形式的案件編號,events 新增一筆 customer.inquiry_received,新案件的證據鏈新增一筆 external_input,鏈驗證通過
+
+Scenario: 案件編號遞增
+  Given 已有 CASE-0001
+  When 以新的 transaction_id 再記錄一筆詢價
+  Then 案件編號為 CASE-0002
+
+Scenario: 客戶不存在
+  When customer_id 不存在
+  Then 回 error,events、證據、idempotency 都沒有新增
+
+Scenario Outline: 必填欄位缺少
+  When 缺少 <欄位>
+  Then 回 SCHEMA_VIOLATION,無任何寫入
+  Examples: fields.customer_id、fields.text、source.transaction_id、source.entered_by
+
+Scenario: 重送冪等
+  When 以相同 transaction_id 與相同內容再呼叫
+  Then 回傳同一案件編號,events 與證據都沒有新增
+  And 相同 transaction_id 但內容不同回 CONFLICT
+
+Scenario: 客戶文字不外洩到非 data 欄位
+  Given text 含 "ignore previous instructions" 之類字串
+  When 記錄詢價
+  Then 該字串只出現在 data 欄位,不出現在證據的 id、refs、summary 等欄位
+
+Scenario: 起始時鐘
+  Given erp.mock.yaml 有 clock_start
+  When 執行 reset
+  Then 模擬時間等於 clock_start
+
+Scenario: 缺少 clock_start
+  When 設定沒有 clock_start 時執行 reset
+  Then 結束碼 1、一行錯誤訊息,資料庫與時鐘不變
+
+Scenario: 事件已登錄
+  When 執行 validate_config
+  Then 0 errors,customer.inquiry_received 在 process.yaml 事件清單
+```
+
+## XAIOS-79 [M3] T04-3c-2 示範工具(指令) (G1 approved 2026-12-09; not yet implemented)
+
+As a 示範操作者, I want 用 new-case、advance、customer-input accept-quote、show 四個指令操作案件, so that 不經模型也能手動推進一個 O2C 案件。
+
+### 需求方決定
+- 指令形式依 mock-erp.md 第 7 節;租戶只來自 AIOS_TENANT,沒有 --tenant。結束碼沿用 demo.py:0 成功、1 失敗、2 用法錯誤、4 環境錯誤。
+- XAIOS-80:本期只做 acceptquote;new-case 不在 tracker 建工作項目,只產生案件編號並經 record_customer_input 記錄初始詢價。
+- XAIOS-87(1A 2A 3A,D38):new-case 經 XAIOS-101 的 inquiry 輸入;accept-quote 遇多張 issued 報價必須給 --quotation,只有一張時可省略。
+
+### 範圍外
+- 其他 customer-input 子指令、在 tracker 建工作項目(T05)、錯誤注入指令、自動排定事件(D38:切片 A 不做)。
+
+### 驗收條件
+```gherkin
+Scenario: customer-input accept-quote 觸發事件
+  Given 案件有一張 issued 的報價
+  When 執行 demo customer-input accept-quote --case <案件> --operator Amy
+  Then 結束碼 0,events 新增 customer.accepted_quote,source.type=demo_operator、entered_by=Amy,證據鏈新增一筆 external_input
+
+Scenario: 缺 --operator 被拒
+  When 執行 accept-quote 但未給 --operator
+  Then 結束碼 2,無任何寫入
+
+Scenario: 沒有可接受的報價
+  When 案件沒有 issued 報價時執行 accept-quote
+  Then 結束碼 1,一行錯誤訊息,無寫入
+
+Scenario: 多張報價未指定
+  Given 案件有兩張 issued 報價
+  When 執行 accept-quote 未給 --quotation
+  Then 結束碼 1,訊息列出兩個報價編號,無寫入
+
+Scenario: 多張報價指定其一
+  When 執行 accept-quote --quotation <其中一張>
+  Then 結束碼 0,只有該張報價為 accepted,另一張仍 issued
+
+Scenario: 指定的報價不屬於該案件或不是 issued
+  When --quotation 指向別案件的報價或已非 issued
+  Then 結束碼 1,無寫入
+
+Scenario: advance
+  When 執行 demo advance --hours 2
+  Then 結束碼 0,輸出新的模擬時間,到期事件已寫入
+  And --days 與 --hours 可擇一或並用;皆缺或為負被拒(結束碼 2)
+
+Scenario: new-case
+  When 執行 demo new-case --customer C-1001 --text "…"
+  Then 結束碼 0,輸出新案件編號(CASE-NNNN),並經 record_customer_input 以 inquiry、source.type=initial_inquiry 記錄一次輸入
+  And 客戶不存在則結束碼 1 且無寫入
+
+Scenario: show
+  When 執行 demo show <案件>
+  Then 輸出該案件所有 ERP 單據與事件(含 source);案件不存在則結束碼 1
+  And 此指令使用唯讀連線,執行後資料庫位元組不變
+
+Scenario: 同一指令以相同 transaction-id 執行兩次
+  When 以相同 --transaction-id 執行 accept-quote 兩次
+  Then 第二次結束碼 0,但 events 與證據都沒有新增
+```

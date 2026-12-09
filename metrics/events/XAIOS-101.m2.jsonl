@@ -1,0 +1,2 @@
+{"ts":"2026-12-09T07:49:58Z","event":"gate_report","ticket":"XAIOS-101","agent":"m2/orch-20261209-3ec8","machine":"m2","session":"orch-20261209-3ec8","data":{"gate":"G1"}}
+{"ts":"2026-12-09T08:01:56Z","event":"gate_review","ticket":"XAIOS-101","agent":"m2/orch-20261209-3ec8","machine":"m2","session":"orch-20261209-3ec8","data":{"gate":"G1","decision":"auto-ok"}}
