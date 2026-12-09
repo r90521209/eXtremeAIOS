@@ -137,7 +137,7 @@ def test_a_swallowed_refusal_fails_the_write_even_with_valid_data(erp: Path, att
     [
         ROW.replace("?", "'Q-LATER'"),
         # No implicit BEGIN precedes these two, only the guard stops them from autocommitting.
-        "WITH n(id) AS (SELECT 'Q-LATER') INSERT INTO quotations (id) SELECT id FROM n",
+        "WITH n(id) AS (SELECT 'Q-LATER') INSERT INTO quotations (id, customer_id) SELECT id, 'C-1001' FROM n",
         "CREATE TABLE leftover (x)",
     ],
     ids=["insert", "with_insert", "ddl"],
@@ -247,8 +247,8 @@ def test_an_operation_that_closes_the_connection_leaves_nothing(erp: Path):
     assert _dump() == before
 
 
-# The precondition of the limitation documented in write_framework: keep the clause out of ERP sources.
-ROLLBACK_CLAUSE = re.compile(r"\b(?:OR|ON\s+CONFLICT)\s+ROLLBACK\b", re.IGNORECASE)
+# The precondition of the limitation documented in write_framework: keep it out of ERP sources.
+ROLLBACK_CLAUSE = re.compile(r"\b(?:OR|ON\s+CONFLICT)\s+ROLLBACK\b|\bRAISE\s*\(\s*ROLLBACK\b", re.IGNORECASE)
 ERP_SOURCES = Path(framework.__file__).resolve().parents[1]
 
 
@@ -273,6 +273,7 @@ def test_no_erp_source_uses_a_rollback_conflict_clause():
         ("op.py", 'connection.execute("""update or\n    rollback quotations set status = 1""")'),
         ("schema.sql", "CREATE TABLE t (id TEXT PRIMARY KEY On Conflict\tRollback);"),
         ("schema.sql", "CREATE TABLE t (id TEXT, UNIQUE (id) ON\nCONFLICT  ROLLBACK);"),
+        ("schema.sql", "CREATE TRIGGER g BEFORE INSERT ON t BEGIN SELECT raise (\n  Rollback, 'no'); END;"),
     ],
 )
 def test_the_rollback_clause_scan_finds_a_planted_example(tmp_path: Path, name: str, text: str):

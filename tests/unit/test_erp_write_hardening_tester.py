@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+import sys
 from collections.abc import Callable, Iterator
 from contextlib import closing, suppress
 from pathlib import Path
@@ -67,6 +68,11 @@ OTHER_ROUTES: dict[str, Callable[[sqlite3.Connection], object]] = {
 }
 
 
+# Connection.autocommit exists from Python 3.12; below that there is no such route.
+NEEDS_312 = pytest.mark.skipif(sys.version_info < (3, 12), reason="Connection.autocommit is new in Python 3.12")
+ROUTES = [pytest.param(name, marks=[NEEDS_312] if name == "autocommit_true" else []) for name in sorted(OTHER_ROUTES)]
+
+
 def _raise_inside_with(connection: sqlite3.Connection) -> None:
     with connection:
         raise ValueError("body failed")
@@ -74,7 +80,7 @@ def _raise_inside_with(connection: sqlite3.Connection) -> None:
 
 @MODES
 @pytest.mark.parametrize("swallow", [False, True], ids=["raised", "swallowed"])
-@pytest.mark.parametrize("route", sorted(OTHER_ROUTES))
+@pytest.mark.parametrize("route", ROUTES)
 def test_other_routes_to_end_the_transaction_fail_the_write(erp: Path, route: str, swallow: bool, preview: bool):
     def apply(connection: sqlite3.Connection) -> None:
         if swallow:
@@ -187,7 +193,7 @@ def test_a7_a_constraint_violation_is_integrity_rejected(erp: Path, sql: str):
     assert _dump() == before
 
 
-# Known gaps: after a caught OR ROLLBACK, writes that SQLite's authorizer is not asked about again
+# Accepted limitation (XAIOS-96): after a caught OR ROLLBACK, writes that SQLite's authorizer is not asked about again
 # run in autocommit mode. The call fails, but the data stays, in preview too.
 
 
@@ -208,11 +214,15 @@ def _blob_write(connection: sqlite3.Connection) -> None:
 
 
 @MODES
-@pytest.mark.xfail(strict=True, reason="XAIOS-90 defect: write escapes the transaction after OR ROLLBACK")
+@pytest.mark.xfail(
+    strict=True,
+    raises=AssertionError,
+    reason="Accepted limitation tracked in XAIOS-96: a write after a caught OR ROLLBACK escapes the transaction",
+)
 @pytest.mark.parametrize("route", [_executemany_generator, _blob_write], ids=["executemany", "blobopen"])
 def test_nothing_is_left_when_a_write_follows_a_caught_or_rollback(erp: Path, route, preview: bool):
     with closing(sqlite3.connect(db.database_path())) as connection:
-        connection.execute("INSERT INTO quotations (id, status) VALUES ('Q-SEED', 'seeded')")
+        connection.execute("INSERT INTO quotations (id, customer_id, status) VALUES ('Q-SEED', 'C-1001', 'seeded')")
         connection.commit()
     before = _dump()
     with pytest.raises(framework.ErpWriteError):

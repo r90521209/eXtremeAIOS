@@ -15,7 +15,7 @@ concurrent writers are serialized:
 
 With ``preview=True`` steps 2 and 3 run unchanged and the transaction is rolled back; the
 idempotency table is neither read nor written and no fault is injected. Every failure rolls the
-whole transaction back.
+whole transaction back; the one exception is the known limitation below.
 
 While an operation runs, SQLite's authorizer denies every transaction and savepoint statement,
 which covers ``commit()``, ``rollback()``, ``with connection:``, ``executescript()`` and
@@ -29,7 +29,8 @@ prepared afterwards are denied. But if the operation catches that error and goes
 through something that is not authorized again, namely an ``executemany()`` already running
 (the rollback happens inside its parameter generator) or ``blobopen()``, that write runs in
 autocommit mode and STAYS in the database, in preview too, although the call raises. ERP sources
-therefore must not use a ROLLBACK conflict clause (tests/unit/test_erp_write_hardening.py).
+therefore must not use ROLLBACK conflict resolution in either form
+(tests/unit/test_erp_write_hardening.py).
 
 Any ``sqlite3`` error is reported as an :class:`ErpWriteError` with the original as
 ``__cause__``: a constraint violation as :class:`IntegrityRejected`, everything else (lock
@@ -79,7 +80,10 @@ _NOT_IMPLEMENTED_FAULTS = ("write_failure_rate", "duplicate_event_rate", "delaye
 
 
 class ErpWriteError(Exception):
-    """A write was refused or failed; nothing was changed."""
+    """A write was refused or failed; nothing was changed.
+
+    The one exception is the known limitation in the module docstring.
+    """
 
 
 class IntegrityRejected(ErpWriteError):
