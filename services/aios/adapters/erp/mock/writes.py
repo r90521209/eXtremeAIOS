@@ -23,6 +23,7 @@ from typing import Any
 
 from aios.adapters.erp.mock import db
 from aios.adapters.erp.mock.write_framework import (
+    DatabaseFailure,
     ErpWriteError,
     FaultConfigError,
     FaultInjector,
@@ -37,6 +38,7 @@ from aios.common.ids import canonical_json, new_ulid
 __all__ = [
     "OPERATIONS",
     "PREVIEW_ID",
+    "DatabaseFailure",
     "ErpWriteError",
     "FaultConfigError",
     "IdempotencyConflict",
