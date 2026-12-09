@@ -17,13 +17,19 @@ With ``preview=True`` steps 2 and 3 run unchanged and the transaction is rolled 
 idempotency table is neither read nor written and no fault is injected. Every failure rolls the
 whole transaction back.
 
-An operation cannot end, replace or nest the transaction: while it runs, SQLite's authorizer
-denies every transaction and savepoint statement, which covers ``commit()``, ``rollback()``,
-``with connection:``, ``executescript()`` and ``isolation_level = None``. A conflict clause or
-trigger can still roll the transaction back (``OR ROLLBACK``); every later statement is then
-denied, so nothing is written outside the transaction, and the write fails. This guards against
-mistakes in operations, not against code that removes the guard or opens its own connection.
-A write in which any statement was refused fails, even if the operation caught the refusal.
+While an operation runs, SQLite's authorizer denies every transaction and savepoint statement,
+which covers ``commit()``, ``rollback()``, ``with connection:``, ``executescript()`` and
+``isolation_level = None``. A write in which any statement was refused fails, even if the
+operation caught the refusal. This guards against mistakes in operations, not against code that
+removes the guard or opens its own connection.
+
+Known limitation: the authorizer does not see a rollback made by SQLite's ROLLBACK conflict
+resolution (a conflict clause, or ``RAISE`` in a trigger). The write then fails, and statements
+prepared afterwards are denied. But if the operation catches that error and goes on writing
+through something that is not authorized again, namely an ``executemany()`` already running
+(the rollback happens inside its parameter generator) or ``blobopen()``, that write runs in
+autocommit mode and STAYS in the database, in preview too, although the call raises. ERP sources
+therefore must not use a ROLLBACK conflict clause (tests/unit/test_erp_write_hardening.py).
 
 Any ``sqlite3`` error is reported as an :class:`ErpWriteError` with the original as
 ``__cause__``: a constraint violation as :class:`IntegrityRejected`, everything else (lock

@@ -8,6 +8,7 @@ wrapping must fail the A5 tests.
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from collections.abc import Callable, Iterator
 from contextlib import closing
@@ -244,3 +245,37 @@ def test_an_operation_that_closes_the_connection_leaves_nothing(erp: Path):
     with pytest.raises(framework.DatabaseFailure):
         _run(lambda c: c.close())
     assert _dump() == before
+
+
+# The precondition of the limitation documented in write_framework: keep the clause out of ERP sources.
+ROLLBACK_CLAUSE = re.compile(r"\b(?:OR|ON\s+CONFLICT)\s+ROLLBACK\b", re.IGNORECASE)
+ERP_SOURCES = Path(framework.__file__).resolve().parents[1]
+
+
+def _rollback_clauses(root: Path) -> list[str]:
+    return sorted(
+        path.relative_to(root).as_posix()
+        for path in root.rglob("*")
+        if path.suffix.lower() in (".py", ".sql") and ROLLBACK_CLAUSE.search(path.read_text(encoding="utf-8"))
+    )
+
+
+def test_no_erp_source_uses_a_rollback_conflict_clause():
+    assert ERP_SOURCES.name == "erp"
+    assert (ERP_SOURCES / "mock" / "schema.sql").is_file()  # the scan looks at the real sources
+    assert _rollback_clauses(ERP_SOURCES) == []
+
+
+@pytest.mark.parametrize(
+    ("name", "text"),
+    [
+        ("op.py", 'connection.execute("INSERT OR ROLLBACK INTO quotations (id) VALUES (1)")'),
+        ("op.py", 'connection.execute("""update or\n    rollback quotations set status = 1""")'),
+        ("schema.sql", "CREATE TABLE t (id TEXT PRIMARY KEY On Conflict\tRollback);"),
+        ("schema.sql", "CREATE TABLE t (id TEXT, UNIQUE (id) ON\nCONFLICT  ROLLBACK);"),
+    ],
+)
+def test_the_rollback_clause_scan_finds_a_planted_example(tmp_path: Path, name: str, text: str):
+    (tmp_path / "mock").mkdir()
+    (tmp_path / "mock" / name).write_text(text, encoding="utf-8")
+    assert _rollback_clauses(tmp_path) == [f"mock/{name}"]
