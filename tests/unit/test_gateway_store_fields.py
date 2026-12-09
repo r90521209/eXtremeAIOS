@@ -17,6 +17,8 @@ from aios.gateway.store import ActionStore, InvalidRecord
 
 START = datetime(2026, 12, 9, 9, 0, tzinfo=UTC)
 GATE = {"mode": "required", "approval_required": True, "autonomy_level": 2}
+AUTO_GATE = {"mode": "off", "approval_required": False, "autonomy_level": 3}
+AUTO = {"item_id": None, "decided_by": "policy", "decision": "auto_by_policy", "decided_at": START.isoformat()}
 HUMAN = {"item_id": "AP-1", "decided_by": "boss", "decision": "approved", "decided_at": START.isoformat()}
 EXEC = {"erp_op": "create_quote", "idempotency_key": "A1", "attempts": 1}
 VERIFY = {"passed": True, "detail": "read back"}
@@ -75,7 +77,8 @@ def _store_at(steps: Steps) -> ActionStore:
 
 
 PENDING: Steps = [("pending_approval", {"approval": {"item_id": "AP-1"}})]
-APPROVED: Steps = [("approved", {"approval": dict(HUMAN)})]
+# A human approval goes through pending_approval (XAIOS-108); simulated -> approved is automatic only.
+APPROVED: Steps = [*PENDING, ("approved", {"approval": dict(HUMAN)})]
 EXECUTING: Steps = [*APPROVED, ("executing", {"execution": EXEC})]
 EXECUTED: Steps = [*EXECUTING, ("executed", None)]
 
@@ -147,7 +150,8 @@ def test_approved_needs_a_valid_decision(steps: Steps, source: str, approval: di
 
 
 def test_auto_by_policy_is_a_valid_decision() -> None:
-    result = _store_at([]).transition("A1", "simulated", "approved", {"approval": {"decision": "auto_by_policy"}})
+    changes = {"gate": AUTO_GATE, "approval": dict(AUTO)}
+    result = _store_at([]).transition("A1", "simulated", "approved", changes)
     assert result["state"] == "approved"
 
 
@@ -156,11 +160,13 @@ def test_gate_cannot_change_after_approval() -> None:
     _refused(store, "approved", "executing", {"gate": {**GATE, "mode": "off"}})
 
 
-@pytest.mark.parametrize("target", ["approved", "pending_approval"])
-def test_gate_may_be_written_when_leaving_simulated(target: str) -> None:
-    approval = dict(HUMAN) if target == "approved" else {"item_id": "AP-1"}
-    result = _store_at([]).transition("A1", "simulated", target, {"gate": GATE, "approval": approval})
-    assert result["gate"] == GATE
+@pytest.mark.parametrize(
+    ("target", "gate", "approval"),
+    [("approved", AUTO_GATE, AUTO), ("pending_approval", GATE, {"item_id": "AP-1"})],
+)
+def test_gate_may_be_written_when_leaving_simulated(target: str, gate: dict, approval: dict) -> None:
+    result = _store_at([]).transition("A1", "simulated", target, {"gate": gate, "approval": approval})
+    assert result["gate"] == gate
 
 
 def test_gate_not_allowed_when_simulated_expires() -> None:
@@ -171,7 +177,7 @@ def test_gate_not_allowed_when_simulated_expires() -> None:
     ("steps", "source", "target", "field", "extra"),
     [
         ([], "simulated", "pending_approval", "execution", {"approval": {"item_id": "AP-1"}}),
-        ([], "simulated", "approved", "verification", {"approval": dict(HUMAN)}),
+        ([], "simulated", "approved", "verification", {"gate": AUTO_GATE, "approval": dict(AUTO)}),
         (APPROVED, "approved", "executing", "approval", {}),
         (EXECUTING, "executing", "executed", "verification", {}),
         (APPROVED, "approved", "expired", "approval", {}),
