@@ -26,7 +26,7 @@ MCP 工具 ──> rules.py（規則層，與產品無關） ──> 轉接器�
 | 轉移 | 在契約的 `transitions` 表內 | `INVALID_TRANSITION` |
 | 轉移者 | 角色代理只能轉移自己持有租約的步驟；例外：`waiting → in_progress` 與 `awaiting_approval → in_progress` 由角色與流程相符的代理執行，不需租約。主代理只能做兩種轉移：`ready → cancelled`（略過，見下）與 `blocked → ready`（其例外單已解決） | `FORBIDDEN_TYPE` |
 | 略過 | `outcome=skipped` 時，由服務自己以案件事實重新求值 `skip_when`；不成立則拒絕。條件引用的事實不存在時視為不成立（不略過，D28） | `INVALID_TRANSITION` |
-| 完成 | 轉為 `done` 時，步驟上所有 `action_ids` 的狀態為 `verified`（向閘道的儲存查詢）；步驟宣告的 `produces_facts` 欄位已存在於案件事實（事實結構允許 `null` 的欄位，值為 `null` 也算存在） | `EXIT_CRITERIA_EVIDENCE_MISSING` |
+| 完成 | 轉為 `done` 時，步驟上的 `action_ids` 中，狀態不是 `rejected`、`denied`、`expired` 的每一個都為 `verified`；步驟有 `action_ids` 時至少一個為 `verified`（向閘道的儲存查詢；查不到的動作視為未驗證）（D37）；步驟宣告的 `produces_facts` 欄位已存在於案件事實（事實結構允許 `null` 的欄位，值為 `null` 也算存在） | `EXIT_CRITERIA_EVIDENCE_MISSING` |
 | 等待 | 轉為 `waiting` 時，`wake_on` 必須是流程為該步驟定義的事件的子集 | `INVALID_TRANSITION` |
 | 樂觀鎖 | `expected_version` 等於目前版本 | `CONFLICT` |
 | 事實結構 | 合併後的案件事實符合流程的事實結構 | `SCHEMA_VIOLATION` |

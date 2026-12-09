@@ -78,9 +78,9 @@ You do not wait, poll, remind, or ask again.
 
 - First time: add nothing further. Return `awaiting_approval` (section 10).
 - Woken later: `get_action`. If `approved`, transition the step to `in_progress`, claim it
-  (section 2) and go to section 7. If `denied`, read the approver's note on the approval
-  item and go to section 9 with exception type `approval_rejected`. If still pending,
-  return `awaiting_approval`.
+  (section 2) and go to section 7. If `denied`, transition the step to `in_progress`, claim
+  it (section 2), read the approver's note on the approval item and go to section 9 with
+  exception type `approval_rejected`. If still pending, return `awaiting_approval`.
 
 Never resubmit a denied action with reworded rationale or a slightly changed payload to get
 a different answer. A changed business proposal is allowed only if the approver's note
@@ -112,6 +112,9 @@ Do not mark a step `done` because you ran out of ideas, time or turns. Leave it
 ## 9. Exceptions
 
 When you cannot complete the step correctly:
+
+If your step is `awaiting_approval` or `waiting`, first transition it to `in_progress` and
+claim it (section 2).
 
 1. `mcp__tracker__create_item` type `exception`, with `exception_type` from the process
    list, the step id, what you found, what you tried, and what a human needs to decide.
