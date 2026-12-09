@@ -61,6 +61,8 @@ PATHS = {
     "compensated": ["simulated", "approved", "executing", "failed", "compensated"],
 }
 START = datetime(2026, 12, 8, 9, 0, tzinfo=UTC)
+# Entering `approved` needs a decision (XAIOS-94); the other transitions here write nothing.
+DECISION = {"decided_by": "u1", "decision": "approved", "decided_at": START.isoformat()}
 
 
 @pytest.fixture(autouse=True)
@@ -95,7 +97,11 @@ def _reach(store: ActionStore, state: str, action_id: str = "A1") -> None:
     path = PATHS[state]
     store.create(_record(action_id, path[0]))
     for source, target in itertools.pairwise(path):
-        store.transition(action_id, source, target)
+        store.transition(action_id, source, target, _legal(target))
+
+
+def _legal(target: str) -> dict[str, Any] | None:
+    return {"approval": dict(DECISION)} if target == "approved" else None
 
 
 def _dump(store: ActionStore) -> tuple[list, list]:
@@ -121,7 +127,7 @@ def test_allowed_transition_updates_state_history_and_time(source: str, target: 
         _reach(store, source)
         before = store.history("A1")
         fixed.advance(timedelta(minutes=5))
-        result = store.transition("A1", source, target)
+        result = store.transition("A1", source, target, _legal(target))
     later = (START + timedelta(minutes=5)).isoformat()
     assert result == store.get("A1")
     assert result["state"] == target

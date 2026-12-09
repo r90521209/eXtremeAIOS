@@ -31,7 +31,8 @@ import yaml
 from aios.common.config import REPO_ROOT, Config, ConfigInvalid, load_for_service
 from aios.common.context import get_context
 from aios.common.errors import ToolError
-from aios.gateway import policy
+from aios.gateway import policy, prechecks, simulate
+from aios.gateway.prechecks import TrackerRules
 from aios.gateway.store import ActionStore
 
 __all__ = [
@@ -50,9 +51,16 @@ SUSPEND_FLAG_NAME = "suspended.json"
 class ErpAdapter(Protocol):
     """Injection point for the ERP adapter that can write. Only the gateway holds one."""
 
+    def preview(
+        self, erp_op: str, payload: Mapping[str, Any], derived: Mapping[str, Any], *, case_id: str
+    ) -> Mapping[str, Any]:
+        """What ``erp_op`` would change, without changing anything (gateway.md section 2, step 6).
 
-class TrackerRules(Protocol):
-    """Injection point for the in-process tracker rules layer."""
+        ``case_id`` is the case the pre-checks verified. Raises
+        :class:`~aios.gateway.simulate.PreviewRejected` when the ERP refuses the data for an
+        integrity reason, ``ToolError`` ``ERP_UNAVAILABLE`` when it cannot be reached.
+        """
+        ...
 
 
 class GatewayStartupError(Exception):
@@ -160,6 +168,29 @@ class Gateway:
             policy_version=self.approvals["policy_version"],
             facts={"payload": payload, "derived": derived, "case": case},
         )
+
+    def precheck_simulation(
+        self, actor: str, run_id: str, case_id: str, step_item_id: str, action_type: str, payload: Mapping[str, Any]
+    ) -> Mapping[str, Any]:
+        """Refuse an illegal ``simulate_action`` call, else return its step item (see prechecks)."""
+        self.check_not_suspended(prechecks.TOOL)
+        return prechecks.check_simulation(
+            tracker=self.tracker,
+            roster=self.roster,
+            processes=self.config.processes,
+            actor=actor,
+            run_id=run_id,
+            case_id=case_id,
+            step_item_id=step_item_id,
+            action_type=action_type,
+            payload=payload,
+        )
+
+    def simulate_action(
+        self, actor: str, run_id: str, case_id: str, step_item_id: str, action_type: str, payload: Mapping[str, Any]
+    ) -> dict[str, Any]:
+        """Run the whole simulation (see :mod:`aios.gateway.simulate`); pre-check refusals pass unchanged."""
+        return simulate.simulate(self, actor, run_id, case_id, step_item_id, action_type, payload)
 
     def check_not_suspended(self, tool: str) -> None:
         """Raise ``SUSPENDED`` if ``tool`` can write and the suspend flag is there.

@@ -237,7 +237,12 @@ def validate_processes(ck: _Check, platform: dict):
                 ck.err(f"{pid}: action '{aid}' verify.read '{a['verify']['read']}' is not an ERP read tool")
             if a["risk"] == "high" and a["compensation"] is None and not a["external_effect"]:
                 ck.warn(f"{pid}: high-risk internal action '{aid}' has no compensation")
-        processes[pid] = {"proc": proc, "steps": steps, "actions": actions["actions"]}
+        processes[pid] = {
+            "proc": proc,
+            "steps": steps,
+            "actions": actions["actions"],
+            "facts_schema": facts_schema,
+        }
     return processes
 
 

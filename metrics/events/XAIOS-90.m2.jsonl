@@ -1,0 +1,10 @@
+{"ts":"2026-12-09T02:01:09Z","event":"ready_for_gate","ticket":"XAIOS-90","agent":"m2/orch-20261209-14c5","machine":"m2","session":"orch-20261209-14c5","data":{"gate":"G1"}}
+{"ts":"2026-12-09T02:12:12Z","event":"gate_review","ticket":"XAIOS-90","agent":"m2/orch-20261209-14c5","machine":"m2","session":"orch-20261209-14c5","data":{"gate":"G1","decision":"auto-ok"}}
+{"ts":"2026-12-09T02:12:29Z","event":"claim_acquired","ticket":"XAIOS-90","agent":"m2/orch-20261209-14c5","machine":"m2","session":"orch-20261209-14c5","data":{"stage":"in_progress"}}
+{"ts":"2026-12-09T02:12:30Z","event":"stage_enter","ticket":"XAIOS-90","agent":"m2/orch-20261209-14c5","machine":"m2","session":"orch-20261209-14c5","data":{"stage":"in_progress"}}
+{"ts":"2026-12-09T03:15:40Z","event":"stage_enter","ticket":"XAIOS-90","agent":"m2/orch-20261209-14c5","machine":"m2","session":"orch-20261209-14c5","data":{"stage":"testing"}}
+{"ts":"2026-12-09T03:22:15Z","event":"stage_enter","ticket":"XAIOS-90","agent":"m2/orch-20261209-14c5","machine":"m2","session":"orch-20261209-14c5","data":{"stage":"in_review"}}
+{"ts":"2026-12-09T03:24:49Z","event":"reopen","ticket":"XAIOS-90","agent":"m2/orch-20261209-14c5","machine":"m2","session":"orch-20261209-14c5","data":{"from":"in_review","reason":"review-request-changes"}}
+{"ts":"2026-12-09T03:27:11Z","event":"stage_enter","ticket":"XAIOS-90","agent":"m2/orch-20261209-14c5","machine":"m2","session":"orch-20261209-14c5","data":{"stage":"in_review"}}
+{"ts":"2026-12-09T04:32:17Z","event":"gate_review","ticket":"XAIOS-90","agent":"m2/orch-20261209-14c5","machine":"m2","session":"orch-20261209-14c5","data":{"gate":"G2","decision":"approved"}}
+{"ts":"2026-12-09T04:32:20Z","event":"stage_enter","ticket":"XAIOS-90","agent":"m2/orch-20261209-14c5","machine":"m2","session":"orch-20261209-14c5","data":{"stage":"done"}}
