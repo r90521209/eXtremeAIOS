@@ -118,6 +118,17 @@ def _check_frozen(name: str, old: Any, new: Any, attempts_may_grow: bool) -> Non
             raise InvalidRecord(f"{name}.{key} is already set and cannot change")
 
 
+def _need_decider_and_time(approval: Mapping[str, Any], key: str, state: str) -> None:
+    """``decided_by`` a non-blank string, ``decided_at`` a timezone-aware ISO-8601 time (XAIOS-108)."""
+    value = approval.get(key)
+    if value is None:
+        raise InvalidRecord(f"{state} needs approval.{key}")
+    if key == "decided_by" and not (isinstance(value, str) and value.strip()):
+        raise InvalidRecord("approval.decided_by must be a non-empty string")
+    if key == "decided_at" and not (isinstance(value, str) and _is_date_time(value)):
+        raise InvalidRecord("approval.decided_at must be an ISO-8601 timestamp")
+
+
 class ActionStoreError(Exception):
     """The store refused the operation; nothing was changed."""
 
@@ -283,8 +294,7 @@ class ActionStore:
                     raise InvalidRecord(f"pending_approval cannot carry approval.{key}")
         elif to_state == "approved":
             for key in ("decided_by", "decided_at"):
-                if approval.get(key) is None:
-                    raise InvalidRecord(f"approved needs approval.{key}")
+                _need_decider_and_time(approval, key, "approved")
             if from_state == "simulated":
                 if approval.get("decision") != "auto_by_policy":
                     raise InvalidRecord("simulated -> approved needs approval.decision 'auto_by_policy'")
@@ -302,8 +312,7 @@ class ActionStore:
             if approval.get("decision") != "rejected":
                 raise InvalidRecord("denied needs approval.decision 'rejected'")
             for key in ("decided_by", "decided_at"):
-                if approval.get(key) is None:
-                    raise InvalidRecord(f"denied needs approval.{key}")
+                _need_decider_and_time(approval, key, "denied")
 
     def get(self, action_id: str) -> dict[str, Any]:
         with self._transaction() as db:

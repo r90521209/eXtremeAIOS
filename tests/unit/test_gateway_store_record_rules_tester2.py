@@ -105,21 +105,22 @@ def _refuse(store: ActionStore, frm: str, to: str, changes: Any, exc: type[Excep
 
 
 # ---- finding: a blank decider or a non-timestamp still passes ---------------------------------
-@pytest.mark.xfail(strict=True, reason="XAIOS-108 finding: decided_by '' or blank is accepted, so 'who approved' is not enforced")
 @pytest.mark.parametrize("who", ["", "   "])
 def test_blank_decided_by_must_be_refused(who: str) -> None:
     _refuse(_pending(), "pending_approval", "approved", {"approval": {**HUMAN, "decided_by": who}})
 
 
-@pytest.mark.xfail(strict=True, reason="XAIOS-108 finding: decided_at is any string ('' or 'not a time') ")
 @pytest.mark.parametrize("when", ["", "yesterday"])
 def test_non_timestamp_decided_at_must_be_refused(when: str) -> None:
     _refuse(_pending(), "pending_approval", "approved", {"approval": {**HUMAN, "decided_at": when}})
 
 
-@pytest.mark.xfail(strict=True, reason="XAIOS-108 finding: blank decided_by also accepted on denial and auto_by_policy")
-def test_blank_decided_by_on_denial_and_auto_must_be_refused() -> None:
+def test_blank_decided_by_on_denial_must_be_refused() -> None:
     _refuse(_pending(), "pending_approval", "denied", {"approval": {**REJECTED, "decided_by": ""}})
+
+
+def test_blank_decided_by_on_auto_must_be_refused() -> None:
+    # split from the denial case: both build record A1 in the same store, so they cannot share a test
     _refuse(_auto(), "simulated", "approved", {"approval": {**AUTO, "decided_by": ""}})
 
 

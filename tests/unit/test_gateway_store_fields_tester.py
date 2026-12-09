@@ -186,17 +186,11 @@ def test_matrix_field_write(field: str, frm: str, to: str) -> None:
     store = _store_at(frm)
     before = _dump(store)
     changes = {**_extra_for(frm, to), field: _value(store, field, frm, to)}
-    existing_approval = store.get("A1").get("approval")
     if _allowed(field, frm, to):
-        try:
-            store.transition("A1", frm, to, changes)
-        except InvalidRecord as exc:
-            # only the approval no-rewrite / decision rules may refuse an allowed field
-            assert field == "approval" and existing_approval is not None, str(exc)
-            assert _dump(store) == before
-        else:
-            assert store.get("A1")["state"] == to
-            assert len(_dump(store)[1]) == len(before[1]) + 1
+        # every allowed combination carries a legal value (_extra_for/_value), so it must succeed
+        store.transition("A1", frm, to, changes)
+        assert store.get("A1")["state"] == to
+        assert len(_dump(store)[1]) == len(before[1]) + 1
     else:
         with pytest.raises(InvalidRecord):
             store.transition("A1", frm, to, changes)
