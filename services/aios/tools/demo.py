@@ -25,7 +25,7 @@ from collections.abc import Sequence
 from contextlib import closing
 from datetime import UTC, datetime
 
-from aios.adapters.erp.mock import db, sim_clock
+from aios.adapters.erp.mock import db, read_tools, sim_clock
 from aios.adapters.erp.mock.customer_input import record_customer_input
 from aios.adapters.erp.mock.db import StorageConfigError, database_path
 from aios.adapters.erp.mock.seed import SeedError, reset
@@ -206,18 +206,7 @@ def _cmd_show(args: argparse.Namespace) -> int:
             ]
             for table in _DOCUMENT_TABLES
         }
-        events = []
-        for row in con.execute(
-            "SELECT * FROM events WHERE case_id = ? ORDER BY seq", (args.case,)
-        ):
-            event = dict(row)
-            for name in ("content", "source"):
-                if event[name] is not None:
-                    try:
-                        event[name] = json.loads(event[name])
-                    except ValueError:
-                        pass  # keep the stored text
-            events.append(event)
+        events = read_tools.case_events(con, args.case)
     if not events and not any(documents.values()):
         return _fail(f"case {args.case!r} does not exist")
     print(
