@@ -1,2 +1,3 @@
 {"ts":"2026-12-08T14:18:49Z","event":"reopen","ticket":"XAIOS-79","agent":"m2/orch-20261208-vcz9","machine":"m2","session":"orch-20261208-vcz9","data":{"from":"awaiting_gate","reason":"spec-contradicts-code"}}
 {"ts":"2026-12-08T18:39:11Z","event":"blocked","ticket":"XAIOS-79","agent":"m2/orch-20261208-vcz9","machine":"m2","session":"orch-20261208-vcz9","data":{"reason":"spec-pending-XAIOS-88"}}
+{"ts":"2026-12-08T19:48:29Z","event":"claim_reaped","ticket":"XAIOS-79","agent":"m2/orch-20261208-vcz9","machine":"m2","session":"orch-20261208-vcz9","data":{"owner":"m1"}}
