@@ -37,6 +37,7 @@ properties:
       autonomy_level: {type: integer}
   approval:
     type: object
+    additionalProperties: false
     properties:
       item_id: {type: [string, "null"]}
       decided_by: {type: [string, "null"]}

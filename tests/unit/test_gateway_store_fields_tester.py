@@ -5,6 +5,7 @@ Independent of the developer's tests. All data lives in tmp_path.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 from collections.abc import Iterator
@@ -82,7 +83,8 @@ def _dump(store: ActionStore) -> tuple[list, list]:
 
 
 S_PENDING = [("pending_approval", {"approval": {"item_id": "AP-1"}})]
-S_APPROVED = [("approved", {"approval": dict(HUMAN)})]
+# A human approval goes through pending_approval (XAIOS-108); simulated -> approved is automatic only.
+S_APPROVED = [*S_PENDING, ("approved", {"approval": dict(HUMAN)})]
 S_EXECUTING = [*S_APPROVED, ("executing", {"execution": dict(EXEC)})]
 S_EXECUTED = [
     *S_EXECUTING,
@@ -125,8 +127,28 @@ def _allowed(field: str, frm: str, to: str) -> bool:
 PAIRS = [(f, t) for f, ts in TRANSITIONS.items() for t in sorted(ts)]
 
 
-def _extra_for(to: str) -> dict[str, Any]:
-    return {"approval": dict(HUMAN)} if to == "approved" else {}
+REJECTED = {**HUMAN, "decision": "rejected"}
+EXTRA: dict[tuple[str, str], dict[str, Any]] = {
+    ("simulated", "approved"): {"approval": dict(AUTO), "gate": GATE2},
+    ("simulated", "pending_approval"): {"approval": {"item_id": "AP-1"}},
+    ("pending_approval", "approved"): {"approval": dict(HUMAN)},
+    ("pending_approval", "denied"): {"approval": dict(REJECTED)},
+}
+
+
+def _extra_for(frm: str, to: str) -> dict[str, Any]:
+    """What the legal path of this transition carries (XAIOS-108: human approval only via pending)."""
+    return {k: dict(v) for k, v in EXTRA.get((frm, to), {}).items()}
+
+
+def _value(store: ActionStore, field: str, frm: str, to: str) -> dict[str, Any]:
+    """A value for ``field`` that is legal on this transition: it keeps what is already written."""
+    if field == "approval" and (frm, to) in EXTRA:
+        return dict(EXTRA[(frm, to)]["approval"])
+    value = dict(VALUE[field])
+    if field in ("execution", "verification"):
+        value = {**(store.get("A1").get(field) or {}), **value}
+    return value
 
 
 # ---- create ----------------------------------------------------------------------------------
@@ -163,7 +185,7 @@ def test_create_prefill_rejected_leaves_existing_untouched() -> None:
 def test_matrix_field_write(field: str, frm: str, to: str) -> None:
     store = _store_at(frm)
     before = _dump(store)
-    changes = {**_extra_for(to), field: dict(VALUE[field])}
+    changes = {**_extra_for(frm, to), field: _value(store, field, frm, to)}
     existing_approval = store.get("A1").get("approval")
     if _allowed(field, frm, to):
         try:
@@ -191,7 +213,7 @@ def test_matrix_forbidden_field_refused_even_if_null_or_empty(
         pytest.skip("allowed combination")
     store = _store_at(frm)
     before = _dump(store)
-    changes = {**_extra_for(to), field: empty}
+    changes = {**_extra_for(frm, to), field: empty}
     with pytest.raises(InvalidRecord):
         store.transition("A1", frm, to, changes)
     assert _dump(store) == before
@@ -416,24 +438,14 @@ def test_approved_refuses_missing_decision_key_or_missing_approval(frm: str) -> 
 
 
 def test_rejected_decision_cannot_be_flipped_to_approved() -> None:
-    store = ActionStore()
-    store.create(_record())
-    store.transition(
-        "A1",
-        "simulated",
-        "pending_approval",
-        {"approval": {"item_id": "AP-1", "decision": "rejected"}},
-    )
+    # A rejected decision cannot even wait in pending_approval any more (G3); what remains is that
+    # a pending request cannot be approved with a rejected or an incomplete decision.
+    store = _store_at("pending_approval")
     before = _dump(store)
-    with pytest.raises(InvalidRecord):
-        store.transition(
-            "A1",
-            "pending_approval",
-            "approved",
-            {"approval": {"item_id": "AP-1", "decision": "approved"}},
-        )
-    with pytest.raises(InvalidRecord):
-        store.transition("A1", "pending_approval", "approved", None)
+    incomplete = {"item_id": "AP-1", "decision": "approved"}
+    for changes in ({"approval": dict(REJECTED)}, {"approval": incomplete}, None):
+        with pytest.raises(InvalidRecord):
+            store.transition("A1", "pending_approval", "approved", changes)
     assert _dump(store) == before
 
 
@@ -494,7 +506,7 @@ def test_full_human_path_with_history() -> None:
         "A1",
         "approved",
         "executing",
-        {"execution": {"erp_op": "o", "idempotency_key": "A1"}},
+        {"execution": {"erp_op": EXEC["erp_op"], "idempotency_key": "A1"}},
     )
     store.transition(
         "A1", "executing", "executed", {"execution": {**EXEC, "erp_refs": {"q": "Q1"}}}
@@ -531,9 +543,8 @@ def test_failure_and_compensation_path() -> None:
         "failed",
         {"verification": {"passed": False, "detail": "mismatch"}},
     )
-    out = store.transition(
-        "A1", "failed", "compensated", {"execution": {**EXEC, "attempts": 2}}
-    )
+    carried = {**store.get("A1")["execution"], "attempts": 2}
+    out = store.transition("A1", "failed", "compensated", {"execution": carried})
     assert out["state"] == "compensated"
 
 
@@ -611,7 +622,8 @@ def test_two_connections_race_exactly_one_wins() -> None:
         ["IllegalTransition", "executing"],
         ["IllegalTransition", "expired"],
     )
-    assert len(_dump(store)[1]) == 3
+    # simulated, pending_approval, approved (the legal human path) and exactly one winner
+    assert len(_dump(store)[1]) == 4
 
 
 def test_concurrent_decision_writers_cannot_both_set_approval() -> None:
@@ -643,56 +655,258 @@ def test_concurrent_decision_writers_cannot_both_set_approval() -> None:
     assert store.get("A1")["approval"]["decided_by"] == winner
 
 
-# ---- spec gaps: these pass today and pin behaviour the spec does not forbid ---------------------
+# ---- fixed gaps (XAIOS-108): these used to pass and pin behaviour the spec did not forbid ---------
 def test_gap_gate_set_at_create_can_be_overwritten_when_leaving_simulated() -> None:
+    """Fixed gap (G6): the gate is set once; leaving simulated cannot overwrite it."""
     store = ActionStore()
     store.create(_record(gate=GATE))
-    out = store.transition(
-        "A1", "simulated", "approved", {"approval": dict(AUTO), "gate": GATE2}
+    _refuse(
+        store,
+        "simulated",
+        "approved",
+        {"approval": dict(AUTO), "gate": GATE2},
+        "gate is already set and cannot change",
     )
-    assert out["gate"] == GATE2
 
 
 def test_gap_approval_accepts_new_keys_after_decision() -> None:
-    store = _store_at("pending_approval")
-    out = store.transition(
-        "A1", "pending_approval", "approved", {"approval": {**HUMAN, "note": "x"}}
+    """Fixed gap (G5): the approval object takes no keys the schema does not name."""
+    _refuse(
+        _store_at("pending_approval"),
+        "pending_approval",
+        "approved",
+        {"approval": {**HUMAN, "note": "x"}},
+        "Additional properties are not allowed",
     )
-    assert out["approval"]["note"] == "x"
 
 
 def test_gap_execution_not_frozen_once_written() -> None:
-    store = _store_at("executing")
-    out = store.transition(
-        "A1",
+    """Fixed gap (G7): a written execution key cannot be changed."""
+    _refuse(
+        _store_at("executing"),
         "executing",
         "executed",
         {"execution": {**EXEC, "idempotency_key": "OTHER"}},
+        r"execution\.idempotency_key is already set and cannot change",
     )
-    assert out["execution"]["idempotency_key"] == "OTHER"
 
 
 def test_gap_denied_accepts_approved_decision() -> None:
-    store = _store_at("pending_approval")
-    out = store.transition(
-        "A1", "pending_approval", "denied", {"approval": dict(HUMAN)}
+    """Fixed gap (G4): a denial must carry the decision 'rejected'."""
+    _refuse(
+        _store_at("pending_approval"),
+        "pending_approval",
+        "denied",
+        {"approval": dict(HUMAN)},
+        "denied needs approval.decision 'rejected'",
     )
-    assert out["state"] == "denied" and out["approval"]["decision"] == "approved"
 
 
 def test_gap_pending_approval_may_carry_an_approved_decision() -> None:
+    """Fixed gap (G3): pending_approval carries an item and no decision."""
     store = ActionStore()
     store.create(_record())
-    out = store.transition(
-        "A1", "simulated", "pending_approval", {"approval": dict(HUMAN)}
+    _refuse(
+        store,
+        "simulated",
+        "pending_approval",
+        {"approval": dict(HUMAN)},
+        "pending_approval cannot carry approval.decision",
     )
-    assert out["approval"]["decision"] == "approved"
 
 
 def test_gap_approved_with_only_decision_accepted() -> None:
+    """Fixed gap (G1): approved needs a decider, a time and a legal decision."""
+    store = ActionStore()
+    store.create(_record(gate=AUTO_GATE))
+    _refuse(
+        store,
+        "simulated",
+        "approved",
+        {"approval": {"decision": "approved"}},
+        "approved needs approval.decided_by",
+    )
+
+
+# ---- XAIOS-108: rules G1 to G8 and the legal paths ------------------------------------------------
+AUTO_GATE = {"mode": "off", "approval_required": False}
+
+
+def _auto_store() -> ActionStore:
+    store = ActionStore()
+    store.create(_record(gate=AUTO_GATE))
+    return store
+
+
+def _refuse(store: ActionStore, frm: str, to: str, changes: Any, message: str) -> None:
+    before = _dump(store)
+    with pytest.raises(InvalidRecord, match=message):
+        store.transition("A1", frm, to, changes)
+    assert _dump(store) == before
+
+
+@pytest.mark.parametrize(
+    ("approval", "message"),
+    [
+        ({**AUTO, "decided_by": None}, "approved needs approval.decided_by"),
+        ({**AUTO, "decided_at": None}, "approved needs approval.decided_at"),
+        ({"decision": "auto_by_policy", "item_id": None}, "approved needs approval.decided_by"),
+        ({**AUTO, "decision": "approved"}, "simulated -> approved needs approval.decision 'auto_by_policy'"),
+        ({**AUTO, "item_id": "AP-1"}, "simulated -> approved needs approval.item_id null"),
+    ],
+)
+def test_g1_simulated_to_approved_needs_decider_time_and_auto_by_policy(
+    approval: dict[str, Any], message: str
+) -> None:
+    _refuse(_auto_store(), "simulated", "approved", {"approval": approval}, message)
+
+
+def test_g1_pending_to_approved_without_changes_is_refused() -> None:
+    store = _store_at("pending_approval")
+    _refuse(store, "pending_approval", "approved", None, "approved needs approval.decided_by")
+
+
+@pytest.mark.parametrize("item", ["AP-2", None])
+def test_g1_human_approval_must_keep_the_item(item: str | None) -> None:
+    _refuse(
+        _store_at("pending_approval"),
+        "pending_approval",
+        "approved",
+        {"approval": {**HUMAN, "item_id": item}},
+        "approval.item_id is already set and cannot change",
+    )
+
+
+def test_g1_pending_to_approved_needs_decision_approved() -> None:
+    _refuse(
+        _store_at("pending_approval"),
+        "pending_approval",
+        "approved",
+        {"approval": {**HUMAN, "decision": "auto_by_policy"}},
+        "pending_approval -> approved needs approval.decision 'approved'",
+    )
+
+
+@pytest.mark.parametrize("gate", [GATE, None], ids=["approval-required", "no-gate"])
+def test_g2_auto_by_policy_needs_a_gate_that_requires_no_approval(gate: dict[str, Any] | None) -> None:
+    store = ActionStore()
+    store.create(_record(**({} if gate is None else {"gate": gate})))
+    _refuse(
+        store,
+        "simulated",
+        "approved",
+        {"approval": dict(AUTO)},
+        "auto_by_policy needs gate.approval_required false",
+    )
+
+
+@pytest.mark.parametrize(
+    ("approval", "message"),
+    [
+        (None, "pending_approval needs approval.item_id"),
+        ({"item_id": None}, "pending_approval needs approval.item_id"),
+        ({"item_id": "AP-1", "decision": "approved"}, "pending_approval cannot carry approval.decision"),
+        ({"item_id": "AP-1", "decided_by": "boss"}, "pending_approval cannot carry approval.decided_by"),
+        ({"item_id": "AP-1", "decided_at": START.isoformat()}, "pending_approval cannot carry approval.decided_at"),
+    ],
+)
+def test_g3_pending_approval_needs_an_item_and_no_decision(approval: Any, message: str) -> None:
     store = ActionStore()
     store.create(_record())
-    out = store.transition(
-        "A1", "simulated", "approved", {"approval": {"decision": "approved"}}
+    changes = None if approval is None else {"approval": approval}
+    _refuse(store, "simulated", "pending_approval", changes, message)
+
+
+@pytest.mark.parametrize(
+    ("approval", "message"),
+    [
+        ({**REJECTED, "decided_by": None}, "denied needs approval.decided_by"),
+        ({**REJECTED, "decided_at": None}, "denied needs approval.decided_at"),
+        ({"item_id": "AP-1"}, "denied needs approval.decision 'rejected'"),
+    ],
+)
+def test_g4_denied_needs_a_rejection_with_decider_and_time(approval: dict[str, Any], message: str) -> None:
+    _refuse(_store_at("pending_approval"), "pending_approval", "denied", {"approval": approval}, message)
+
+
+def test_g6_gate_may_be_carried_again_unchanged() -> None:
+    changes = {"approval": dict(AUTO), "gate": dict(AUTO_GATE)}
+    assert _auto_store().transition("A1", "simulated", "approved", changes)["gate"] == AUTO_GATE
+
+
+def test_g6_gate_may_be_set_when_missing() -> None:
+    store = ActionStore()
+    store.create(_record())
+    changes = {"approval": dict(AUTO), "gate": AUTO_GATE}
+    assert store.transition("A1", "simulated", "approved", changes)["gate"] == AUTO_GATE
+
+
+def test_g7_execution_attempts_only_grow_and_keys_may_be_added() -> None:
+    store = _store_at("executing")
+    _refuse(store, "executing", "failed", {"execution": {**EXEC, "attempts": 0}}, "execution.attempts cannot decrease")
+    only_old = {"erp_op": EXEC["erp_op"], "idempotency_key": "A1"}
+    _refuse(store, "executing", "failed", {"execution": only_old}, "execution.attempts cannot decrease")
+    _refuse(store, "executing", "failed", {"execution": "x"}, "execution cannot be replaced by a non-object")
+    grown = {**EXEC, "attempts": 3, "erp_refs": {"q": "Q1"}}
+    assert store.transition("A1", "executing", "executed", {"execution": grown})["execution"] == grown
+
+
+def _inject(store: ActionStore, state: str, **fields: Any) -> None:
+    """Put a record into ``state`` with ``fields`` as no API call can (a verification before verified)."""
+    db = sqlite3.connect(store.path)
+    try:
+        with db:
+            record = json.loads(db.execute("SELECT record FROM action_requests").fetchone()[0])
+            record.update(fields, state=state)
+            db.execute("UPDATE action_requests SET state = ?, record = ?", (state, json.dumps(record)))
+    finally:
+        db.close()
+
+
+@pytest.mark.parametrize(("key", "value"), [("passed", False), ("detail", "other")])
+@pytest.mark.parametrize("to", ["verified", "failed"])
+def test_g8_verification_is_frozen_once_written(key: str, value: Any, to: str) -> None:
+    store = _store_at("executed")
+    _inject(store, "executed", verification=dict(VERIFY))
+    _refuse(
+        store,
+        "executed",
+        to,
+        {"verification": {**VERIFY, key: value}},
+        rf"verification\.{key} is already set and cannot change",
     )
-    assert out["approval"] == {"decision": "approved"}
+    _refuse(store, "executed", to, {"verification": "x"}, "verification cannot be replaced by a non-object")
+    _refuse(store, "executed", to, {"verification": {"passed": True}}, r"verification\.detail is already set")
+    out = store.transition("A1", "executed", to, {"verification": {**VERIFY, "extra": "added"}})
+    assert out["verification"] == {**VERIFY, "extra": "added"}
+
+
+def test_legal_paths_still_succeed_with_history() -> None:
+    auto = _auto_store()
+    auto.transition("A1", "simulated", "approved", {"approval": dict(AUTO)})
+    auto.transition("A1", "approved", "executing", {"execution": dict(EXEC)})
+    auto.transition("A1", "executing", "executed", {"execution": {**EXEC, "erp_refs": {"q": "Q1"}}})
+    assert auto.transition("A1", "executed", "verified", {"verification": dict(VERIFY)})["state"] == "verified"
+    assert [h["to_state"] for h in auto.history("A1")] == [
+        "simulated",
+        "approved",
+        "executing",
+        "executed",
+        "verified",
+    ]
+
+
+@pytest.mark.parametrize("state", ["simulated", "pending_approval", "approved"])
+def test_expiry_writes_no_control_field_and_keeps_the_approval(state: str) -> None:
+    store = _store_at(state)
+    kept = store.get("A1").get("approval")
+    out = store.transition("A1", state, "expired", None)
+    assert out["state"] == "expired"
+    assert out.get("approval") == kept
+
+
+def test_failed_with_execution_then_compensated_adding_keys() -> None:
+    store = _store_at("executing")
+    failed = store.transition("A1", "executing", "failed", {"execution": {**EXEC, "attempts": 2}})
+    out = store.transition("A1", "failed", "compensated", {"execution": {**failed["execution"], "compensation": "x"}})
+    assert out["state"] == "compensated"
