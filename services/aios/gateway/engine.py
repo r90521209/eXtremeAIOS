@@ -31,7 +31,7 @@ import yaml
 from aios.common.config import REPO_ROOT, Config, ConfigInvalid, load_for_service
 from aios.common.context import get_context
 from aios.common.errors import ToolError
-from aios.gateway import policy, prechecks
+from aios.gateway import policy, prechecks, simulate
 from aios.gateway.prechecks import TrackerRules
 from aios.gateway.store import ActionStore
 
@@ -50,6 +50,17 @@ SUSPEND_FLAG_NAME = "suspended.json"
 
 class ErpAdapter(Protocol):
     """Injection point for the ERP adapter that can write. Only the gateway holds one."""
+
+    def preview(
+        self, erp_op: str, payload: Mapping[str, Any], derived: Mapping[str, Any], *, case_id: str
+    ) -> Mapping[str, Any]:
+        """What ``erp_op`` would change, without changing anything (gateway.md section 2, step 6).
+
+        ``case_id`` is the case the pre-checks verified. Raises
+        :class:`~aios.gateway.simulate.PreviewRejected` when the ERP refuses the data for an
+        integrity reason, ``ToolError`` ``ERP_UNAVAILABLE`` when it cannot be reached.
+        """
+        ...
 
 
 class GatewayStartupError(Exception):
@@ -178,12 +189,8 @@ class Gateway:
     def simulate_action(
         self, actor: str, run_id: str, case_id: str, step_item_id: str, action_type: str, payload: Mapping[str, Any]
     ) -> dict[str, Any]:
-        """Pre-checks only for now: a legal call fails too, because nothing can be simulated yet."""
-        self.precheck_simulation(actor, run_id, case_id, step_item_id, action_type, payload)
-        raise ToolError(
-            "INTERNAL_ERROR",
-            "Simulation is not implemented yet; nothing was simulated. Open an exception work item.",
-        )
+        """Run the whole simulation (see :mod:`aios.gateway.simulate`); pre-check refusals pass unchanged."""
+        return simulate.simulate(self, actor, run_id, case_id, step_item_id, action_type, payload)
 
     def check_not_suspended(self, tool: str) -> None:
         """Raise ``SUSPENDED`` if ``tool`` can write and the suspend flag is there.
