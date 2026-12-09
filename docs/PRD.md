@@ -4487,3 +4487,62 @@ XAIOS-61 submit_action、XAIOS-62 execute_action 的邏輯與證據寫入;XAIOS-
 工單:XAIOS-108(相關:XAIOS-113 規格 PR;XAIOS-114 同類缺口;XAIOS-62 被本單阻擋)。外部:無。
 
 無
+
+## XAIOS-114 [Gateway] 儲存層控制缺口修補:verification、冪等鍵與封閉結構 (G1 approved 2026-12-10; implemented, PR #150 merged 2026-12-10)
+
+### 使用者故事
+身為閘道的控制鏈維護者,我要儲存層自己拒絕「未讀回通過卻標示 verified」、「與驗證結果矛盾的 failed」、「與 action_id 不同的冪等鍵」與「清單外的 gate、execution、verification 欄位」,以便 XAIOS-61/62 不論寫成怎樣,都不可能留下自相矛盾或不可稽核的執行紀錄(原則 2、3)。
+
+### 範圍
+- `services/aios/gateway/store.py`(`_check_decision` 加 R1 至 R5;模組 docstring 補上 XAIOS-114 規則)。
+- `config/schemas/action-request.schema.yaml`:`gate`、`execution`、`verification` 加 `additionalProperties: false`(欄位清單見 R6)。
+- 測試:翻轉三個既有測試(`test_failure_path_fields_are_allowed`、`test_g8_verification_is_frozen_once_written`、`test_failed_with_execution_then_compensated_adding_keys`),為既有夾具補上冪等鍵,新增約 15 至 20 個測試。不得刪除、不得放寬;每條規則 R1 至 R6 刻意破壞一次,測試必須失敗,PR 附證據。
+- 錯誤一律沿用現有風格:`InvalidRecord("<message>")`,被拒時不改紀錄與歷史。「合併後」指 `record.update(changes)` 之後。
+- 檢查順序:`_check_writes`(允許與凍結)→ `_check_decision`(R1 至 R5)→ `_serialize`(R6)。
+
+規則:
+- R1 `executed -> verified`:合併後 `verification.passed` 必須為布林 `True`(缺少、False、非布林皆拒)。錯誤:``verified needs verification.passed true``
+- R2 `executed -> failed`:合併後 `verification` 為物件且 `passed` 為布林 `False`(缺 verification、缺 passed、True 皆拒)。依據 gateway.md 4.4.7。錯誤:``executed -> failed needs verification.passed false``
+- R3 `executing -> failed` 不得帶 `verification`(合併後須缺少或 null);未執行完成沒有讀回結果,帶 passed:false 會把執行失敗誤記為驗證失敗。錯誤:``executing -> failed cannot carry verification``
+- R4 每個寫入 `execution` 的轉移(目標 executing、executed、failed、compensated):合併後若 `execution.idempotency_key` 存在,必須嚴格等於紀錄的 `action_id`。依據 4.3、4.5。錯誤:``execution.`idempotency_key` must equal action_id``
+- R5 `approved -> executing`:合併後 `execution.idempotency_key` 必須非 null(executed 以後因凍結一定保有)。錯誤:``executing needs execution.idempotency_key``
+- R6 schema:`gate`、`execution`、`verification` 各加 `additionalProperties: false`。允許欄位:
+  - `gate`:`mode`、`approval_required`、`approver_role`、`matched_clauses`、`autonomy_level`(共五欄,見共同約束 4;後備 gate `{"approval_required": true}` 仍合法)。
+  - `execution`:`erp_op`、`idempotency_key`、`erp_refs`、`attempts`(4.3 至 4.5 需要的全部)。
+  - `verification`:`passed`、`detail`(與 InvariantResult 同形)。
+  - 錯誤(沿用現有格式):`action request does not match the schema: execution: Additional properties are not allowed ('note' was unexpected)`(gate、verification 同)。
+
+### 驗收條件
+- Scenario: R1 verified 需要 passed true — Given 一筆 executed 紀錄,When 轉 verified 並帶 `{"verification":{"passed":false,"detail":"mismatch"}}`,Then InvalidRecord ``verified needs verification.passed true``,紀錄與歷史不變。另三案:不帶 verification、只帶 `{"detail":"x"}`、passed 為字串 `"true"`,皆被拒。
+- Scenario: R1 合法 — executed 轉 verified 帶 `{"passed":true,"detail":"read back"}` 成功,歷史多一列。
+- Scenario: R2 — Given executed 紀錄,When 轉 failed 帶 passed true,Then 被拒 ``executed -> failed needs verification.passed false``,紀錄與歷史不變;不帶 verification、缺 passed 亦被拒。合法:帶 `{"passed":false,"detail":"mismatch"}` 成功。
+- Scenario: R3 — Given executing 紀錄,When 轉 failed 帶合法 execution 加 verification `{"passed":false}`,Then 被拒 ``executing -> failed cannot carry verification``;只帶 execution 或不帶任何控制欄位時成功。
+- Scenario: R4 — Given approved 紀錄 `action_id` A1,When 轉 executing 帶 `idempotency_key` `"OTHER"`,Then 被拒 ``execution.`idempotency_key` must equal action_id``;帶 `"A1"` 成功。executed、failed、compensated 轉移各一案帶錯誤的鍵同樣被拒(既有值被改寫時可先被凍結檢查擋下,訊息為 ``execution.`idempotency_key` is already set and cannot change``)。
+- Scenario: R5 — Given approved 紀錄,When 轉 executing 帶 `{"erp_op":"create_quote","attempts":1}`(或不帶 execution),Then 被拒 ``executing needs execution.idempotency_key``。
+- Scenario: R6 — Given 任一允許寫入該物件的轉移,When gate、execution 或 verification 多帶 `"note"`,Then 被拒,訊息含 `Additional properties are not allowed ('note' was unexpected)`。另:三個物件的每個合法欄位逐一帶入皆成功。
+- Scenario: 建立時帶 gate — 後備 gate 與完整四欄位 gate 建立 simulated 皆成功(`test_create_still_accepts_gate` 維持通過)。
+- Scenario: config — 改 schema 後 `python3 scripts/validate_config.py` 回報 0 errors。
+- 合法路徑不變(逐一斷言成功並比對歷史,冪等鍵一律用 `action_id`):
+  - simulated -> approved(`auto_by_policy`,`gate.approval_required` false)-> executing(`erp_op`、`idempotency_key`==`action_id`、attempts)-> executed(加 `erp_refs`,attempts 不減)-> verified(passed true、detail)。
+  - simulated -> `pending_approval` -> approved(人工)-> executing -> executed -> verified。
+  - executing -> failed(只帶 execution 或不帶)-> compensated(只新增鍵);executed -> failed(passed false)-> compensated。
+  - simulated、`pending_approval`、approved 各自 -> expired(不帶控制欄位);`pending_approval` -> denied(rejected、`decided_by`、`decided_at`)。
+  - 建立時帶 gate 通過;XAIOS-108 的 G1 至 G8 規則與測試全部維持通過。
+
+### 共同約束
+1. 原則(HANDOFF.md 第 4 節):control-critical,原則 2、3。不得為了讓測試通過而放寬任何規則;被翻轉的既有測試改為「被拒」期望,不得刪除。
+2. 新決定 D1 至 D4(實作依此定案):
+   - D1(R5):執行前必須有冪等鍵。否則 executing 紀錄可無鍵,中斷後無法「以相同冪等鍵重試」(4.5)。XAIOS-62 轉 executing 時寫入,鍵即 action_id。
+   - D2(R3):executing -> failed 不得帶 verification,避免把執行失敗誤記為驗證失敗(影響降級計數判讀)。
+   - D3:補償不進 execution。規格以 compensation 證據與 compensated 狀態記錄補償,未指名任何 execution 補償欄位,故不增欄位。failed -> compensated 仍可寫 execution(新增合法鍵、attempts 增加)。
+   - D4:VerificationResult 結構規格未定義(第 6 節只有簽章),以 schema 現有 passed、detail 為封閉清單。
+3. 規格與程式先行:規格文字由 XAIOS-113 的 [SPEC-PR] 提出(`docs/specs/gateway.md` 第 7 節)。本單新規則全部只比規格更嚴,沒有與規格衝突,因此不掛 spec-pending。
+4. 修正(相對於規格文字):規格原列 gate 允許欄位為四個(mode、approval_required、matched_clauses、autonomy_level),漏列 `approver_role`。simulate.py 實際寫入 approver_role,為開發中發現。實際允許的 gate 欄位為五個:`mode`、`approval_required`、`approver_role`、`matched_clauses`、`autonomy_level`。
+5. 契約與設定:只改 `config/schemas/action-request.schema.yaml`;`contracts/gateway.tools.yaml` 不需改。改完必跑 `python3 scripts/validate_config.py`,必須 0 errors。
+
+### 範圍外
+XAIOS-62 execute_action 的邏輯、ERP 呼叫、重試、證據寫入;XAIOS-61 submit_action。executed 必須帶非空 `erp_refs`(屬 XAIOS-62 設計,需要時另開票)。attempts 上限、`erp_op` 對照動作目錄(儲存層不讀目錄)。為補償新增 execution 欄位(見 D3)。verification.detail 與 gate 內容的語意。XAIOS-93、XAIOS-109、XAIOS-113 的內容;不改 TRANSITIONS、`MUTABLE_FIELDS`、`GATE_FROM`、`APPROVAL_TO`、`EXECUTION_TO`、`VERIFICATION_TO`。
+
+工單:XAIOS-114(相關:XAIOS-113 規格 PR;XAIOS-108 前置;XAIOS-62 被本單阻擋)。外部:無。
+
+無
