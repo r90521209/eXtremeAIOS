@@ -40,6 +40,7 @@ import copy
 import hashlib
 import importlib
 import json
+import math
 import sys
 from collections.abc import Mapping
 from decimal import Decimal
@@ -93,7 +94,7 @@ def _json_value(value: Any, where: str) -> Any:
     if value is None or isinstance(value, (bool, int, str)):
         return value
     if isinstance(value, float):
-        if value != value or value in (float("inf"), float("-inf")):
+        if not math.isfinite(value):
             _fault(f"{where} is NaN or infinite")
         return value
     if isinstance(value, (list, tuple)):
@@ -303,7 +304,7 @@ def simulate(
             raise
         _log_exception(gateway, step, actor, run_id, action_type, exc)
         raise _internal(exc) from exc
-    except Exception as exc:  # noqa: BLE001 - nothing is ever let through
+    except Exception as exc:
         _log_exception(gateway, step, actor, run_id, action_type, exc)
         raise _internal(exc) from exc
 

@@ -16,7 +16,11 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from aios.adapters.erp.mock.write_framework import DatabaseFailure, ErpWriteError, IntegrityRejected
+from aios.adapters.erp.mock.write_framework import (
+    DatabaseFailure,
+    ErpWriteError,
+    IntegrityRejected,
+)
 from aios.adapters.erp.mock.writes import MockErpWriter
 from aios.common.errors import ToolError
 from aios.gateway.simulate import PreviewRejected
