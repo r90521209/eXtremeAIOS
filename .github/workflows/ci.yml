@@ -93,10 +93,10 @@ jobs:
         run: ruff check .
 
       - name: Unit tests with coverage gate
-        run: python3 -m pytest tests/unit --cov=services -q
+        run: python3 -m pytest tests/unit --cov=services -q -n auto --dist loadgroup
 
       - name: Contract tests (MCP servers as subprocesses)
-        run: python3 -m pytest tests/contract -q
+        run: python3 -m pytest tests/contract -q -n auto --dist loadgroup
 
       - name: Protected paths ratchet
         # XAIOS-27: fails when assurance expectations are relaxed, certification criteria lowered
@@ -171,7 +171,7 @@ jobs:
         run: ruff check .
 
       - name: Unit tests with coverage gate
-        run: python3 -m pytest tests/unit --cov=services -q
+        run: python3 -m pytest tests/unit --cov=services -q -n auto --dist loadgroup
 
       - name: Contract tests (MCP servers as subprocesses)
-        run: python3 -m pytest tests/contract -q
+        run: python3 -m pytest tests/contract -q -n auto --dist loadgroup

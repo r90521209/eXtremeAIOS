@@ -13,6 +13,11 @@ Rules, all enforced here so that no caller can get around them:
   target would be legal from the new state.
 - Everything bound at creation stays as created (payload, payload_hash, actor, case, derived,
   ...). A transition may only set the fields in :data:`MUTABLE_FIELDS`.
+- Each transition may write only the control fields allowed for it (:data:`GATE_FROM`,
+  :data:`APPROVAL_TO`, :data:`EXECUTION_TO`, :data:`VERIFICATION_TO`); a non-null ``approval``
+  field never changes or clears; ``approved`` needs ``approval.decision`` of ``approved`` or
+  ``auto_by_policy``; ``create`` takes no ``approval``, ``execution`` or ``verification``.
+  A refused transition changes neither the record nor the history (XAIOS-94).
 - ``tenant_id`` must be the tenant of the run context; there is no tenant parameter.
 
 This module writes no evidence; the callers of :meth:`transition` do (D34, XAIOS-60 to 62).
@@ -38,10 +43,14 @@ from aios.common.context import REPO_ROOT, get_context
 from aios.common.ids import canonical_json
 
 __all__ = [
+    "APPROVAL_TO",
     "DB_NAME",
+    "EXECUTION_TO",
+    "GATE_FROM",
     "INITIAL_STATES",
     "MUTABLE_FIELDS",
     "TRANSITIONS",
+    "VERIFICATION_TO",
     "ActionStore",
     "ActionStoreError",
     "DuplicateAction",
@@ -67,6 +76,14 @@ TRANSITIONS: Mapping[str, frozenset[str]] = MappingProxyType(
     }
 )
 MUTABLE_FIELDS = frozenset({"gate", "approval", "execution", "verification"})
+# Which transitions may write which control field (XAIOS-94). ``gate`` is also allowed at create.
+GATE_FROM: Mapping[str, frozenset[str]] = MappingProxyType(
+    {"simulated": frozenset({"approved", "pending_approval"})}
+)
+APPROVAL_TO = frozenset({"pending_approval", "approved", "denied"})
+EXECUTION_TO = frozenset({"executing", "executed", "failed", "compensated"})
+VERIFICATION_TO = frozenset({"verified", "failed"})
+_DECISIONS_FOR_APPROVED = ("approved", "auto_by_policy")
 
 _BUSY_TIMEOUT_SECONDS = 30.0
 _DDL = (
@@ -160,6 +177,9 @@ class ActionStore:
         new = dict(record)
         if "updated_at" not in new and "created_at" in new:
             new["updated_at"] = new["created_at"]
+        prefilled = sorted({"approval", "execution", "verification"} & set(new))
+        if prefilled:
+            raise InvalidRecord(f"an action request cannot be created with {', '.join(prefilled)}")
         text = self._serialize(new)
         if new["state"] not in INITIAL_STATES:
             raise IllegalTransition(f"an action request cannot start in state '{new['state']}'")
@@ -193,9 +213,11 @@ class ActionStore:
                 raise IllegalTransition(
                     f"action request '{action_id}' is '{record['state']}', not '{from_state}'"
                 )
+            self._check_writes(record, from_state, to_state, changes)
             at = clock.now().isoformat()
             record.update(changes)
             record.update(state=to_state, updated_at=at)
+            self._check_decision(record, to_state)
             text = self._serialize(record)
             db.execute(
                 "UPDATE action_requests SET state = ?, record = ? WHERE action_id = ?",
@@ -203,6 +225,37 @@ class ActionStore:
             )
             self._add_history(db, action_id, from_state, to_state, at)
         return json.loads(text)
+
+    @staticmethod
+    def _check_writes(
+        record: Mapping[str, Any], from_state: str, to_state: str, changes: Mapping[str, Any]
+    ) -> None:
+        """Refuse control fields this transition may not write, and any rewrite of a decision."""
+        allowed = {
+            "gate": to_state in GATE_FROM.get(from_state, frozenset()),
+            "approval": to_state in APPROVAL_TO,
+            "execution": to_state in EXECUTION_TO,
+            "verification": to_state in VERIFICATION_TO,
+        }
+        for field in sorted(changes):
+            if not allowed[field]:
+                raise InvalidRecord(f"'{from_state}' -> '{to_state}' cannot write {field}")
+        if "approval" in changes:
+            old, new = record.get("approval"), changes["approval"]
+            if isinstance(old, Mapping):
+                if not isinstance(new, Mapping):
+                    raise InvalidRecord("approval cannot be replaced by a non-object")
+                for key, value in old.items():
+                    if value is not None and new.get(key, None) != value:
+                        raise InvalidRecord(f"approval.{key} is already set and cannot change")
+
+    @staticmethod
+    def _check_decision(record: Mapping[str, Any], to_state: str) -> None:
+        if to_state == "approved":
+            approval = record.get("approval")
+            decision = approval.get("decision") if isinstance(approval, Mapping) else None
+            if decision not in _DECISIONS_FOR_APPROVED:
+                raise InvalidRecord("approved needs approval.decision 'approved' or 'auto_by_policy'")
 
     def get(self, action_id: str) -> dict[str, Any]:
         with self._transaction() as db:

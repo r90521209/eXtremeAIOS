@@ -32,7 +32,9 @@ def erp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     monkeypatch.setenv("AIOS_DATA_DIR", str(tmp_path))
     monkeypatch.delenv("AIOS_MODE", raising=False)
     context._reset_for_tests()
-    assert demo.main(["reset"]) == 0
+    assert demo.main(["reset"]) == 0  # reset already set the clock to clock_start (D38)
+    with closing(db.connect_readwrite()) as con, con:
+        con.execute("DELETE FROM clock")  # these tests choose their own start time
     sim_clock.initialize(T0)
     yield tmp_path
     context._reset_for_tests()
@@ -323,6 +325,8 @@ def test_initialize_rejects_naive(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     monkeypatch.setenv("AIOS_DATA_DIR", str(tmp_path))
     context._reset_for_tests()
     assert demo.main(["reset"]) == 0
+    with closing(db.connect_readwrite()) as con, con:
+        con.execute("DELETE FROM clock")  # reset sets clock_start (D38); this test needs an uninitialized clock
     with pytest.raises(sim_clock.ClockError):
         sim_clock.initialize(datetime(2026, 1, 1))
     with pytest.raises(sim_clock.ClockError):
@@ -337,6 +341,8 @@ def test_erpclock_before_initialize_fails_loudly(tmp_path: Path, monkeypatch: py
     monkeypatch.setenv("AIOS_DATA_DIR", str(tmp_path))
     context._reset_for_tests()
     assert demo.main(["reset"]) == 0
+    with closing(db.connect_readwrite()) as con, con:
+        con.execute("DELETE FROM clock")  # reset sets clock_start (D38); this test needs an uninitialized clock
     with clock.use_clock(sim_clock.ErpClock()), pytest.raises(sim_clock.ClockError):
         clock.now()
     context._reset_for_tests()
@@ -386,7 +392,8 @@ def test_reset_clears_clock_and_schedule(erp: Path) -> None:
     sim_clock.advance(hours=2)
     assert demo.main(["reset"]) == 0
     with closing(db.connect_readonly()) as c:
-        assert c.execute("SELECT count(*) FROM clock").fetchone()[0] == 0
+        # reset starts the clock again at clock_start (D38), not at the old advanced time
+        assert c.execute("SELECT sim_time FROM clock").fetchall() == [("2026-11-16T09:00:00.000000Z",)]
         assert c.execute("SELECT count(*) FROM scheduled_events").fetchone()[0] == 0
 
 
