@@ -1,0 +1,7 @@
+{"ts":"2026-12-08T14:08:31Z","event":"ready_for_gate","ticket":"XAIOS-79","agent":"m1/orch-20261208-000l","machine":"m1","session":"orch-20261208-000l","data":{"gate":"G1"}}
+{"ts":"2026-12-08T14:20:27Z","event":"blocked","ticket":"XAIOS-79","agent":"m1/orch-20261208-000l","machine":"m1","session":"orch-20261208-000l","data":{"reason":"human-input"}}
+{"ts":"2026-12-08T18:44:41Z","event":"claim_released","ticket":"XAIOS-79","agent":"m1/orch-20261208-000l","machine":"m1","session":"orch-20261208-000l","data":{"reason":"spec-pending"}}
+{"ts":"2026-12-09T05:39:05Z","event":"ready_for_gate","ticket":"XAIOS-79","agent":"m1/orch-20261208-000l","machine":"m1","session":"orch-20261208-000l","data":{"gate":"G1"}}
+{"ts":"2026-12-09T10:56:55Z","event":"stage_transition","ticket":"XAIOS-79","agent":"m1/orch-20261208-000l","machine":"m1","session":"orch-20261208-000l","data":{"from":"進行中","to":"測試中"}}
+{"ts":"2026-12-09T10:59:17Z","event":"stage_transition","ticket":"XAIOS-79","agent":"m1/orch-20261208-000l","machine":"m1","session":"orch-20261208-000l","data":{"from":"測試中","to":"審核中"}}
+{"ts":"2026-12-09T12:35:58Z","event":"ready_for_gate","ticket":"XAIOS-79","agent":"m1/orch-20261208-000l","machine":"m1","session":"orch-20261208-000l","data":{"gate":"G2"}}
