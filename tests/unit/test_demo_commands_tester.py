@@ -344,11 +344,6 @@ def test_accept_quote_same_transaction_id_twice_is_idempotent(erp: Path) -> None
     assert len(chain.read(CASE)) == 1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="DEFECT demo.py _cmd_accept_quote: with a prior transaction_id, --quotation is ignored and the "
-    "earlier quotation is replayed (exit 0) instead of refusing the different quotation",
-)
 def test_accept_quote_same_transaction_id_different_quotation_refused(
     erp: Path,
 ) -> None:

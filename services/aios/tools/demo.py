@@ -138,6 +138,11 @@ def _cmd_accept_quote(args: argparse.Namespace) -> int:
     if prior is not None:
         # A resend: the quotation is no longer issued. record_customer_input answers it from its own
         # idempotency record (or rejects the same id with other content); nothing new is written.
+        if args.quotation is not None and args.quotation != prior:
+            return _fail(
+                f"transaction id {args.transaction_id!r} already accepted quotation {prior!r}, "
+                f"not {args.quotation!r}"
+            )
         quotation = prior
     elif args.quotation is not None:
         if args.quotation not in issued:
