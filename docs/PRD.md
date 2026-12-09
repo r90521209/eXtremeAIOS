@@ -4087,3 +4087,343 @@ Scenario: 同一指令以相同 transaction-id 執行兩次
   When 以相同 --transaction-id 執行 accept-quote 兩次
   Then 第二次結束碼 0,但 events 與證據都沒有新增
 ```
+
+## XAIOS-103 [CI] 去掉重複的 CI 跑次 (G1 approved 2026-12-09; not yet implemented)
+
+### 使用者故事
+As a 需求方（負擔 GitHub Free 的 Actions 額度）, I want CI 在能證明「合併進 main 的內容與 PR 已完整測過的內容逐位元相同」時，不再為同一份內容重跑完整測試，而任何無法證明的情況一律走完整測試, so that 一個典型 PR 的計費分鐘下降，且沒有任何原本會被抓到的問題因此漏掉。
+
+### 範圍
+本票只新增一條縮小規則。
+
+N1 合併後 push 重跑的略過規則。在 changes 工作內，對 push 到 main 的事件，只有同時滿足以下全部條件才輸出 heavy=false：
+ a. 該 push 的提交 S 對應到恰好一個已合併的 PR，其最後頭提交為 H。
+ b. S 的 tree 與 H 的 tree 完全相同。
+ c. push 前的 main 頂端（github.event.before）是 H 的祖先。這代表 PR 測試當下的基底已包含在 H 內，所以 PR 測試所用的合併結果 tree 等於 H 的 tree。
+ d. 針對 H 的 CI，quality 與 quality-windows 兩者都已完成且結論為 success（不是 skipped、cancelled、failure，也不是未完成），而且該次的 heavy 判定為 true，也就是真的測過。若 H 當時是 R-D32-1 的略過，本規則不適用，走原本 D32 對該 push 的判定。
+ e. 取得 a 至 d 所需的資料時發生任何錯誤、逾時、結果不唯一或不完整（API 失敗、找不到 PR、多個 PR、直接推送、強制推送、檔案清單過長），視為不成立。
+ 任一條件不成立或無法判定，輸出 heavy=true（完整 quality 照跑，與今天相同）。
+
+### 實作限制（細節由認領的 session 決定）
+- 不改 quality 工作的名稱、if 條件、runs-on、steps，也不改 quality-windows 的條件與 steps。實作只動 changes 工作、scripts/（擴充 `ci_scope.py` 或新增相鄰腳本）、tests/、docs/decisions.md。
+- 判定邏輯放在可單元測試的腳本，資料（PR 編號、各 tree、祖先關係、檢查結論）以參數或標準輸入注入，測試不連網。
+- 事件值只經 env 傳入，不直接插入腳本文字。不新增第三方 action（D32 放棄項 2）。
+- 在 docs/decisions.md 新增一則決定（下一個可用編號，目前為 D40），記錄 N1 的條件、代價與重新考慮的時機，並註記它補強 D32 的 R-D32-2 理由。假設：此變更隨本票 PR 提出；若需求方要改走人工撰寫的規格 PR，認領者依 CLAUDE.md 的 spec-pr 流程處理。
+
+### 人工把關步驟（前置步驟，不是開放問題）
+- H1 若認領的 session 發現必須改 quality 的名稱或內容（含加 cache、改步驟、改 if），必須先停止，在票上寫出要改什麼與理由，取得需求方明確同意後才可動。本規格預設不改。
+- H2 本票改 .github/，依 D33 其 G2 為 auto 加 10 分鐘 hold；D33 已記載 CI 變更屬「沒人看就會合併」的類別。因此 G2 報告必須逐條列出 N1 的 a 至 e 與對應測試，供 hold 窗口內審查。
+
+### 驗收條件
+
+Scenario: 內容相同且 PR 已在兩個作業系統測過，略過重跑
+  Given 一個 push 到 main 的提交 S，對應唯一的已合併 PR，頭提交 H
+  And S 的 tree 等於 H 的 tree
+  And push 前的 main 頂端是 H 的祖先
+  And H 的 quality 與 quality-windows 都是 success 且實際執行過
+  When 判定 push 的範圍
+  Then 輸出 heavy=false
+
+Scenario Outline: 任一條件不成立時走完整測試
+  Given 一個 push 到 main 的提交 S，其他條件都成立，只有 <情況> 不成立
+  When 判定 push 的範圍
+  Then 輸出 heavy=true
+  Examples:
+    | 情況 |
+    | S 的 tree 與 H 的 tree 不同（合併時基底已前進） |
+    | push 前的 main 頂端不是 H 的祖先 |
+    | 找不到對應的 PR（直接推送） |
+    | 對應到多個 PR |
+    | H 的 quality 為 failure |
+    | H 的 quality 為 cancelled 或尚未完成 |
+    | H 的 quality-windows 為 skipped |
+    | H 的 quality-windows 缺少（沒有該檢查） |
+    | H 當時是 D32 白名單略過（heavy=false） |
+
+Scenario Outline: 取得資料失敗時走完整測試
+  Given 取得 <資料> 時發生錯誤、逾時或回傳不完整
+  When 判定 push 的範圍
+  Then 輸出 heavy=true
+  And 工作流程不因此失敗，也不輸出 heavy 以外的值
+  Examples:
+    | 資料 |
+    | 對應 PR 的查詢 |
+    | 兩個 tree 的比對 |
+    | 祖先關係 |
+    | 檢查結論 |
+
+Scenario: `pull_request` 事件的行為不變
+  Given 一個 `pull_request` 事件，變更檔含白名單以外的檔案
+  When 判定範圍
+  Then 輸出 heavy=true，quality 與 quality-windows 都執行
+  And 既有 D32 的白名單測試全部維持通過
+
+Scenario: Windows 涵蓋範圍沒有縮小
+  Given 解析 .github/workflows/ci.yml
+  Then quality-windows 仍在 heavy=true 的 `pull_request` 事件執行
+  And quality-windows 的步驟清單與修改前逐項相同
+  And quality 工作的名稱、條件與步驟與修改前逐項相同
+
+Scenario: 直接推送不被略過
+  Given 一次直接推送到 main（沒有對應 PR），不論提交者是誰
+  When push 事件觸發 CI
+  Then quality 照常執行（heavy=true）
+
+Scenario: 棘輪檢查不因略過而失去涵蓋
+  Given N1 讓某次 push 略過 quality（其中含 `check_protected_paths.py`）
+  Then 該 PR 在 quality 的 PR 模式已對同一份內容執行過 `check_protected_paths.py` 並通過
+  And 條件 d 要求那次 quality 為 success，因此不存在「棘輪沒跑過就略過」的路徑
+
+Scenario: 實測下降並記錄
+  Given 本票的 PR 合併後（其合併 push 是新規則第一次實際運作）
+  When 比對修改前後同類 PR（動到契約或程式）的計費分鐘
+  Then 票上記錄修改前數字（PR #135：約 30 + 88 + 30 = 150）與修改後數字（預期約 118）
+  And 若修改後 push 實際仍跑了完整 quality，票上記錄原因（哪一個條件不成立）
+
+Scenario Outline: 刻意破壞（每一項移除後，至少一個測試失敗）
+  Given 移除 <限制>
+  When 執行測試套件
+  Then 至少一個測試失敗
+  Examples:
+    | 限制 |
+    | tree 相等檢查（只看有對應 PR 就略過） |
+    | 祖先關係檢查 |
+    | quality-windows 必須 success 的檢查 |
+    | quality 必須 success 的檢查 |
+    | 「實際執行過、非 skipped」的檢查 |
+    | 取得資料失敗時改為 heavy=false（fail-open） |
+    | 對應到多個 PR 時走略過 |
+    | quality-windows 的 `pull_request` 執行條件 |
+    | 白名單放寬（既有 `test_ci_scope.py` 守住） |
+
+### 範圍外
+- 縮小 Windows 的涵蓋範圍或略過 Windows 的任何步驟（由需求方在 A、B 做完後另決）。
+- 依路徑縮小 PR 的測試範圍；擴大 D32 白名單。
+- 加快測試本身（平行化、改子程序啟動方式、慢測試調整、pip cache）：屬 A、B 兩張；其中任何會改 quality 內容的項目另需 H1。
+- 改 quality 或 quality-windows 的名稱、條件、步驟（H1 前不做）。
+- draft PR 或 push 頻率的流程調整；付費升級方案。
+- 改 `merge_pr.py`、`check_protected_paths.py`、config/gates.yaml、topology.yaml、agents.yaml。
+
+## XAIOS-104 [CI] 102-1 CI 平行執行基礎與量測 (G1 approved 2026-12-09; not yet implemented)
+
+### 使用者故事
+As a 專案維護者, I want CI 的 unit 與 contract 測試能在 runner 上平行執行且競爭型測試仍穩定, so that 每個 PR 的 quality 與 quality-windows 耗時與計費分鐘下降,且不減任何測試。
+
+### 範圍
+- requirements.txt 以精確版本新增 pytest-xdist(依實作當下官方文件確認與 pytest 9.2.0、pytest-cov 7.1.0 相容);.github/workflows/ci.yml 兩個 job 的 unit 與 contract 步驟改平行執行。
+- 覆蓋率仍以 --cov=services 合併計算,`fail_under` 不變。
+- 競爭型測試(名稱含 filelock、evidence_spool、evidence_workers、spool_workers、gateway_workers 的測試,以及 `test_tracker_local_atomicity`、`test_two_processes_append_1000_each`)以標記分到不平行批次,或證明平行下穩定(實作者決定並寫入 PR);須有測試防止「被標記集合」被默默縮小。
+- 在票上記錄基準:unit/contract 收集數、--durations 前 25 名、CI 兩個 job 實測分鐘。
+- 本機仍可不加參數循序執行;commands.test/coverage 若需加旗標須同步更新。worker 數依核心數自動決定,不硬編碼超額值。
+- 不改 quality 與 quality-windows 的名稱;改它們的步驟內容屬 .github/ 變更,PR 須列出 ci.yml 每個變更供 G2 hold 窗口審查。若需要改 quality 的名稱或 if 條件,先停下取得需求方同意。
+
+### 驗收條件
+Scenario: 測試數不減
+  Given 分支點 main 的 unit 與 contract 收集數為 U0 與 C0
+  When 套用變更後重新收集
+  Then unit >= U0 且 contract >= C0
+  And 平行執行的實際測試數等於收集數,skipped 與 xfailed 不多於基準
+
+Scenario: 覆蓋率門檻不降且平行下仍有效
+  Given `fail_under` 與 `coverage_threshold` 皆為 70
+  When 平行執行 pytest tests/unit --cov=services
+  Then 覆蓋率為合併結果並以 70 為門檻,且 `test_quality_config.py` 通過
+
+Scenario Outline: 刻意破壞
+  Given <破壞>
+  When 執行 CI 的 unit 步驟
+  Then 該步驟失敗
+  Examples:
+    | 破壞 |
+    | `fail_under` 改為 71 並使實際覆蓋率低於 71 |
+    | 平行模式下讓單一 worker 內一個測試失敗 |
+    | 移除競爭型測試標記或清空被標記集合,使集合檢查測試失敗 |
+
+Scenario: 競爭型測試在平行下穩定
+  Given 多程序寫入與檔案鎖類測試
+  When 在 Linux 與 Windows 連續執行完整平行套件 5 次
+  Then 5 次皆通過,無逾時、鎖衝突或資料毀損
+
+Scenario: 無共用資源衝突
+  Given 平行 worker 同時執行
+  When 檢查測試寫入位置與監聽埠
+  Then 沒有測試寫入 var/ 或使用固定埠
+
+Scenario: 實測紀錄
+  Given 本張 PR 的 CI 完成
+  When 查看票的留言
+  Then 有基準與修改後的 quality、quality-windows 實測分鐘與測試數,且 unit+contract 步驟耗時至少下降 25%(未達須說明實測核心數與原因,不得以減少測試達成)
+
+Scenario: Windows 涵蓋不變
+  Given ci.yml
+  When 比較變更前後
+  Then quality-windows 仍在每個 heavy PR 執行全部步驟
+
+### 共同約束(即需求方原文驗收,語意不變)
+1. 以收集數為準,不得低於基準;不得刪除、略過、xfail 或放寬斷言。
+2. 被修改的測試,原本能抓到的破壞仍須抓到(刻意破壞案例仍失敗,PR 提供實際執行並失敗的證據)。
+3. 覆蓋率門檻不降(`fail_under` 與 `coverage_threshold` 維持 70 且相等)。
+4. 多程序寫入、檔案鎖等競爭測試不得變得不穩定。
+5. 測試只用暫存目錄與動態埠,不寫 var/、不用固定埠。
+6. 不縮小 Windows 涵蓋範圍。
+7. 基準取該張分支點的 main;PR 與票上記錄 unit、contract 的測試數、牆鐘時間、CI 兩個 job 的實測分鐘。
+
+### 範圍外
+縮小 Windows 涵蓋;修改個別測試內容;改 scripts/`ci_scope.py`(D32);換 runner、升級方案、改公開儲存庫。
+
+工單:無前置(102-2、102-3 依賴本張的基準與機制)。外部:pytest-xdist(PyPI)、GitHub Actions runner。
+
+無(兩項假設已揭露)。
+
+## XAIOS-105 [CI] 102-2 contract 套件加速 (G1 approved 2026-12-09; not yet implemented)
+
+### 使用者故事
+As a 專案維護者, I want tests/contract 不再為每個測試重複做可共用的啟動與播種工作, so that 588 個 contract 測試時間顯著下降且每個測試檢查的行為不變。
+
+### 範圍
+針對 tests/contract/conftest.py(evidence `Harness.run_session`)、`test_erp_server.py`(Erp.seed/session/start)與其他 contract 檔,擇優實作,不改被測行為:
+a. 唯讀測試共用 module 範圍的已播種資料目錄與同一工作階段(同一子程序多次 `call_tool`);寫入、故障注入(`AIOS_TEST_FAULT`(S))、壞資料庫、壞設定、啟動失敗測試仍各自獨立。
+b. 以預先播種的範本資料庫複製到每測試 `tmp_path`,取代每次 demo reset 子程序。
+c. 同一測試內彼此獨立的多次 h.call 合併進同一工作階段。
+啟動類測試(拒絕啟動、stdout 乾淨度、關閉行為)保持每測試全新子程序。共用只用於已確認不寫入的工具。若為共用而必須改伺服器程式或 services/,停止並開 HUMAN-INPUT。
+
+### 驗收條件
+Scenario: 測試數不減
+  Given 分支點 contract 收集數為 C0
+  When 套用變更
+  Then 收集數 >= C0,無測試被刪除、略過、xfail 或放寬斷言(PR 列出每個被改測試的斷言前後對照,斷言只增不減)
+
+Scenario: 與執行順序無關
+  Given contract 套件
+  When 以隨機順序與逐檔單獨各跑一次
+  Then 全部通過且與預設順序一致
+
+Scenario Outline: 刻意破壞仍被抓到
+  Given <破壞>
+  When 執行 tests/contract
+  Then 至少一個測試失敗
+  Examples:
+    | 破壞 |
+    | evidence 伺服器 stdout 混入非 JSON 行 |
+    | erp 伺服器發布未宣告的工具(移除 contract 標記) |
+    | erp 伺服器不再拒絕額外參數 |
+    | erp 伺服器不再包裝不可信文字 |
+    | erp 資料庫連線不再唯讀 |
+    | evidence 伺服器對內部錯誤回傳堆疊或路徑 |
+    | 共用伺服器被前一測試寫入而影響後一測試(後續唯讀測試須失敗或被隔離機制擋住) |
+  (PR 對每一列提供實際執行並失敗的證據。)
+
+Scenario: 故障注入與啟動失敗測試不受共用影響
+  Given 使用 `AIOS_TEST_FAULT`(S) 或壞設定的測試
+  When 套件執行
+  Then 每個都使用全新子程序與全新資料目錄
+
+Scenario: 暫存目錄與動態埠
+  Given 修改後的套件
+  When 檢查新增的共用資源
+  Then 皆在 pytest 管理的暫存目錄,不用固定埠,不寫 var/
+
+Scenario: 速度
+  Given 同一 main 基準與同一環境
+  When 比較 tests/contract 前後牆鐘時間(循序,不含 102-1 平行)
+  Then 下降至少 30%,前後數字與測試數寫入票上
+
+Scenario: Windows 通過
+  Given quality-windows
+  When 執行 contract 步驟
+  Then 通過,共用伺服器與暫存檔能正常關閉清理,無殘留子程序或被占用檔案
+
+### 共同約束(即需求方原文驗收,語意不變)
+1. 以收集數為準,不得低於基準;不得刪除、略過、xfail 或放寬斷言。
+2. 被修改的測試,原本能抓到的破壞仍須抓到(刻意破壞案例仍失敗,PR 提供實際執行並失敗的證據)。
+3. 覆蓋率門檻不降(`fail_under` 與 `coverage_threshold` 維持 70 且相等)。
+4. 多程序寫入、檔案鎖等競爭測試不得變得不穩定。
+5. 測試只用暫存目錄與動態埠,不寫 var/、不用固定埠。
+6. 不縮小 Windows 涵蓋範圍。
+7. 基準取該張分支點的 main;PR 與票上記錄 unit、contract 的測試數、牆鐘時間、CI 兩個 job 的實測分鐘。
+
+不改產品行為;contract 測試守護唯讀連線、不可信文字包裝、證據鏈、標準語彙、租戶代號等原則,故禁止為加速放寬任何斷言。證據伺服器寫入測試維持各自獨立資料。
+
+假設:循序時間下降 >= 30%。共用範圍僅限唯讀測試,實際可能偏低,屆時如實記錄,不得弱化測試。
+
+### 範圍外
+改伺服器或產品程式、改 contracts/;平行化與 CI 設定(102-1);tests/unit(102-3);縮小 Windows 涵蓋。
+
+工單:XAIOS-102-1(基準紀錄方式;未合併前自行在分支點收集,合併前以最新 main 重測)。外部:無。
+
+無
+
+## XAIOS-106 [CI] 102-3 unit 套件加速 (G1 approved 2026-12-09; not yet implemented)
+
+### 使用者故事
+As a 專案維護者, I want 兩組參數化「刻意破壞」測試與三個個別慢測試用更少的重複工作完成同樣檢查, so that unit 套件總時間顯著下降(先處理約 14 分鐘的兩組參數化測試)且每個破壞案例仍被同樣的斷言抓到。
+
+### 範圍
+- tests/unit/`test_config_crossrefs.py::test_break_is_caught`(87 案,約 5.5 秒/案):可行手法(實作者擇優):module 範圍準備唯讀原始複本,每案只複製或覆寫會被改動的部分並在案後還原;新舊驗證器兩個獨立子程序並行;services 以連結或共用(驗證器只讀)。不得改變:進程內 validate 的 hits 比對、新舊完整輸出比對(new == old,或 `added_by` 案例的差異集合比對)、POSIX 形式比對。
+- tests/unit/`test_gateway_approval_gate.py::test_broken_escalations_fail_validation_and_startup`(64 案,以收集數為準):降低每案 `repo_copy` 成本;每案仍須驗證 validate 錯誤、閘道啟動失敗的 reasons、且 actions.sqlite 未被建立。
+- 共用 `repo_copy`(tests/unit/conftest.py):優先新增新 fixture,不改既有語意;若修改須讓其他使用者行為不變。
+- 三個慢測試(`test_append_success_reads_only_tail`、`test_every_byte_of_every_line_first_break`、`test_two_processes_append_1000_each`):先以 --durations 確認成本來源;只可縮短與被測行為無關的設定成本,不得減少迭代次數、位元組覆蓋、1000 筆寫入量或程序數。成本來自被測行為本身則保持原樣並記錄。
+- 若加速需改 scripts/`validate_config.py`、services、config,停止並開 HUMAN-INPUT。
+
+### 驗收條件
+Scenario: 案例數不減
+  Given 分支點收集到 `test_break_is_caught` 為 N1 案、`test_broken_escalations_fail_validation_and_startup` 為 N2 案、unit 總數 U0
+  When 套用變更
+  Then 兩組各 >= N1、N2,unit 總數 >= U0,無案例被合併、刪除、略過或 xfail
+
+Scenario Outline: 每個破壞案例仍被抓到
+  Given <破壞>
+  When 執行對應的參數化測試
+  Then 至少一個案例失敗
+  Examples:
+    | 破壞 |
+    | 移除任一條驗證規則,該案例失敗 |
+    | 讓 `validate_config.py` 輸出多一行,new == old 的案例失敗 |
+    | 移除 `added_by` 案例對應的新規則,該案例失敗 |
+    | 故意讓 mutation 還原失敗(後續案例讀到前一案例的改動),至少一個案例失敗 |
+    | 閘道啟動不再因 escalations 設定錯誤而拒絕,`test_broken_escalations_fail_validation_and_startup` 失敗 |
+    | validate 不再回報其中一種 BROKEN 錯誤文字,對應案例失敗 |
+  (PR 對每一列提供實際破壞並失敗的證據。)
+
+Scenario: 案例之間不互相污染
+  Given 共用原始複本與案後還原機制
+  When 以隨機順序與單案獨立執行(-k)各跑一次
+  Then 結果與完整執行一致
+
+Scenario: 競爭測試穩定
+  Given `test_two_processes_append_1000_each` 與其他多程序測試
+  When 在 Linux 與 Windows 連續執行 5 次
+  Then 皆通過,無新增逾時或鎖衝突
+
+Scenario: 暫存目錄與動態埠
+  Given 修改後的測試
+  When 檢查共用複本位置
+  Then 位於 pytest 管理的暫存目錄(module 範圍用 `tmp_path_factory`),不寫 var/ 或儲存庫工作樹,不用固定埠
+
+Scenario: 速度
+  Given 同一 main 基準與同一環境
+  When 比較兩組參數化測試合計牆鐘時間(基準約 14 分鐘)
+  Then 下降至少 40%,前後數字與測試數寫入票上;三個慢測試若未縮短,票上說明原因
+
+Scenario: Windows 通過
+  Given quality-windows
+  When 執行 unit 步驟
+  Then 通過;連結、暫存目錄還原與子程序並行在 Windows 無檔案占用或殘留
+
+### 共同約束(即需求方原文驗收,語意不變)
+1. 以收集數為準,不得低於基準;不得刪除、略過、xfail 或放寬斷言。
+2. 被修改的測試,原本能抓到的破壞仍須抓到(刻意破壞案例仍失敗,PR 提供實際執行並失敗的證據)。
+3. 覆蓋率門檻不降(`fail_under` 與 `coverage_threshold` 維持 70 且相等)。
+4. 多程序寫入、檔案鎖等競爭測試不得變得不穩定。
+5. 測試只用暫存目錄與動態埠,不寫 var/、不用固定埠。
+6. 不縮小 Windows 涵蓋範圍。
+7. 基準取該張分支點的 main;PR 與票上記錄 unit、contract 的測試數、牆鐘時間、CI 兩個 job 的實測分鐘。
+
+這兩組測試守護「規則在設定」「只認標準語彙」與核准閘門設定錯誤不得繞過;任何讓輸出比對變弱、案例合併成一次驗證、或只驗證部分案例的做法都違反「控制不可弱化」。寫入冪等且留證據:多程序寫入測試不縮小、不減寫入量。其餘不涉及。
+
+### 範圍外
+其餘約 3300 個 unit 測試的重構(除非 --durations 顯示可無風險消除的共通成本,且先在票上回報);contract(102-2)與 CI 設定(102-1);修改驗證器、閘道、config、contracts;縮小 Windows 涵蓋。
+
+工單:XAIOS-102-1(基準與紀錄方式;未合併前自行收集,合併前以最新 main 重測)。外部:無。
+
+無
