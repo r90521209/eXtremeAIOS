@@ -16,7 +16,6 @@ import textwrap
 from contextlib import closing
 from pathlib import Path
 
-import pytest
 from test_erp_server import TENANT, Erp
 
 HERE = Path(__file__).resolve().parent
