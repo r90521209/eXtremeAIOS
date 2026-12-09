@@ -204,8 +204,9 @@ def test_claim_in_a_status_that_cannot_be_claimed(env, status):
     env.refused(lambda: env.claim(item_id), "INVALID_STATUS", "claim")
 
 
+# No lease at all is claimable since D35 (test_tracker_transitions.py); an unreadable one is not.
 @pytest.mark.parametrize(
-    "lease", [None, {}, {"expires_at": "soon"}, {"expires_at": "2025-01-01T00:00:00"}]
+    "lease", [{}, {"expires_at": "soon"}, {"expires_at": "2025-01-01T00:00:00"}]
 )
 def test_in_progress_without_a_readable_expired_lease_is_not_claimable(env, lease):
     item_id = env.step(status="in_progress", lease=lease)
@@ -309,6 +310,7 @@ def test_claim_sets_lease_and_status_in_one_write(env, monkeypatch):
     assert (item["status"], item["version"]) == ("in_progress", 2)
     assert item["lease"] == {
         "holder": SALES, "run_id": "run-arg", "expires_at": (NOW + timedelta(minutes=20)).isoformat(),
+        "claimed_version": 2,
     }
     assert item == env.adapter.get(item_id)
     [record] = env.records()
