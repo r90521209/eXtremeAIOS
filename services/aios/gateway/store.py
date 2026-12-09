@@ -20,6 +20,11 @@ Rules, all enforced here so that no caller can get around them:
   from ``simulated`` on a gate with ``approval_required`` false, a human ``approved`` only from
   ``pending_approval`` with its item; ``denied`` needs ``rejected`` with decider and time
   (XAIOS-108); ``create`` takes no ``approval``, ``execution`` or ``verification``.
+- The merged record may not contradict itself (XAIOS-114): ``verified`` needs ``verification.passed``
+  true, ``executed -> failed`` needs it false, ``executing -> failed`` carries no ``verification``;
+  ``execution.idempotency_key``, when present, equals the ``action_id`` (gateway.md 4.3), and
+  ``approved -> executing`` needs it. ``gate``, ``approval``, ``execution`` and ``verification``
+  are closed objects in the schema: a key outside its list is refused.
   A refused transition changes neither the record nor the history (XAIOS-94).
 - ``tenant_id`` must be the tenant of the run context; there is no tenant parameter.
 
@@ -313,6 +318,27 @@ class ActionStore:
                 raise InvalidRecord("denied needs approval.decision 'rejected'")
             for key in ("decided_by", "decided_at"):
                 _need_decider_and_time(approval, key, "denied")
+        ActionStore._check_execution_and_verification(record, from_state, to_state)
+
+    @staticmethod
+    def _check_execution_and_verification(record: Mapping[str, Any], from_state: str, to_state: str) -> None:
+        """XAIOS-114: the idempotency key is the action_id; verification agrees with the state."""
+        execution = record.get("execution")
+        execution = execution if isinstance(execution, Mapping) else {}
+        verification = record.get("verification")
+        passed = verification.get("passed") if isinstance(verification, Mapping) else None
+        if to_state == "verified" and passed is not True:
+            raise InvalidRecord("verified needs verification.passed true")
+        if (from_state, to_state) == ("executed", "failed") and passed is not False:
+            raise InvalidRecord("executed -> failed needs verification.passed false")
+        if (from_state, to_state) == ("executing", "failed") and verification is not None:
+            raise InvalidRecord("executing -> failed cannot carry verification")
+        if to_state in EXECUTION_TO:
+            key = execution.get("idempotency_key")
+            if key is not None and key != record["action_id"]:
+                raise InvalidRecord("execution.idempotency_key must equal action_id")
+        if to_state == "executing" and execution.get("idempotency_key") is None:
+            raise InvalidRecord("executing needs execution.idempotency_key")
 
     def get(self, action_id: str) -> dict[str, Any]:
         with self._transaction() as db:

@@ -15,7 +15,7 @@ def race_to_executing(data_root: str, action_ids: list[str], barrier, results) -
     for action_id in action_ids:
         barrier.wait(timeout=60)
         try:
-            store.transition(action_id, "approved", "executing")
+            store.transition(action_id, "approved", "executing", {"execution": {"idempotency_key": action_id}})
         except IllegalTransition:
             results.put((action_id, "refused"))
         except Exception as exc:  # noqa: BLE001 - reported to the parent, which fails on it

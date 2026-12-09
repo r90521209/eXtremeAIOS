@@ -40,6 +40,7 @@ AUTO = {
 }
 EXEC = {"erp_op": "create_quote", "idempotency_key": "A1", "attempts": 1}
 VERIFY = {"passed": True, "detail": "read back"}
+FAIL_VERIFY = {"passed": False, "detail": "mismatch"}
 VALUE = {"gate": GATE2, "approval": HUMAN, "execution": EXEC, "verification": VERIFY}
 
 
@@ -133,6 +134,8 @@ EXTRA: dict[tuple[str, str], dict[str, Any]] = {
     ("simulated", "pending_approval"): {"approval": {"item_id": "AP-1"}},
     ("pending_approval", "approved"): {"approval": dict(HUMAN)},
     ("pending_approval", "denied"): {"approval": dict(REJECTED)},
+    # XAIOS-114: a failure after execution carries a verification that says it failed.
+    ("executed", "failed"): {"verification": dict(FAIL_VERIFY)},
 }
 
 
@@ -143,9 +146,11 @@ def _extra_for(frm: str, to: str) -> dict[str, Any]:
 
 def _value(store: ActionStore, field: str, frm: str, to: str) -> dict[str, Any]:
     """A value for ``field`` that is legal on this transition: it keeps what is already written."""
-    if field == "approval" and (frm, to) in EXTRA:
+    if field == "approval" and "approval" in EXTRA.get((frm, to), {}):
         return dict(EXTRA[(frm, to)]["approval"])
     value = dict(VALUE[field])
+    if field == "verification" and (frm, to) == ("executed", "failed"):
+        value = dict(FAIL_VERIFY)
     if field in ("execution", "verification"):
         value = {**(store.get("A1").get(field) or {}), **value}
     return value
@@ -186,7 +191,12 @@ def test_matrix_field_write(field: str, frm: str, to: str) -> None:
     store = _store_at(frm)
     before = _dump(store)
     changes = {**_extra_for(frm, to), field: _value(store, field, frm, to)}
-    if _allowed(field, frm, to):
+    if (field, frm, to) == ("verification", "executing", "failed"):
+        # allowed by the field matrix, but an unfinished execution has no read-back (XAIOS-114 R3)
+        with pytest.raises(InvalidRecord, match="executing -> failed cannot carry verification"):
+            store.transition("A1", frm, to, changes)
+        assert _dump(store) == before
+    elif _allowed(field, frm, to):
         # every allowed combination carries a legal value (_extra_for/_value), so it must succeed
         store.transition("A1", frm, to, changes)
         assert store.get("A1")["state"] == to
@@ -869,18 +879,28 @@ def _inject(store: ActionStore, state: str, **fields: Any) -> None:
 @pytest.mark.parametrize("to", ["verified", "failed"])
 def test_g8_verification_is_frozen_once_written(key: str, value: Any, to: str) -> None:
     store = _store_at("executed")
-    _inject(store, "executed", verification=dict(VERIFY))
+    # XAIOS-114 R2: what is written before `failed` says passed false, before `verified` passed true
+    base = dict(VERIFY if to == "verified" else FAIL_VERIFY)
+    if key == "passed" and to == "failed":
+        value = True  # the other value, so that it is a change
+    _inject(store, "executed", verification=base)
     _refuse(
         store,
         "executed",
         to,
-        {"verification": {**VERIFY, key: value}},
+        {"verification": {**base, key: value}},
         rf"verification\.{key} is already set and cannot change",
     )
     _refuse(store, "executed", to, {"verification": "x"}, "verification cannot be replaced by a non-object")
-    _refuse(store, "executed", to, {"verification": {"passed": True}}, r"verification\.detail is already set")
-    out = store.transition("A1", "executed", to, {"verification": {**VERIFY, "extra": "added"}})
-    assert out["verification"] == {**VERIFY, "extra": "added"}
+    _refuse(store, "executed", to, {"verification": {"passed": base["passed"]}}, r"verification\.detail is already set")
+    # XAIOS-114: the verification object is closed, so an added key is refused by the schema.
+    _refuse(
+        store,
+        "executed",
+        to,
+        {"verification": {**base, "extra": "added"}},
+        r"Additional properties are not allowed \('extra' was unexpected\)",
+    )
 
 
 def test_legal_paths_still_succeed_with_history() -> None:
@@ -910,5 +930,16 @@ def test_expiry_writes_no_control_field_and_keeps_the_approval(state: str) -> No
 def test_failed_with_execution_then_compensated_adding_keys() -> None:
     store = _store_at("executing")
     failed = store.transition("A1", "executing", "failed", {"execution": {**EXEC, "attempts": 2}})
-    out = store.transition("A1", "failed", "compensated", {"execution": {**failed["execution"], "compensation": "x"}})
+    out = store.transition("A1", "failed", "compensated", {"execution": {**failed["execution"], "erp_refs": {"q": "Q1"}}})
     assert out["state"] == "compensated"
+    assert out["execution"]["erp_refs"] == {"q": "Q1"}
+
+
+def test_compensation_cannot_add_a_key_outside_the_execution_list() -> None:
+    # XAIOS-114 D3: a compensation is recorded as evidence and the compensated state, not in execution.
+    store = _store_at("executing")
+    failed = store.transition("A1", "executing", "failed", {"execution": {**EXEC, "attempts": 2}})
+    before = _dump(store)
+    with pytest.raises(InvalidRecord, match=r"Additional properties are not allowed \('compensation' was unexpected\)"):
+        store.transition("A1", "failed", "compensated", {"execution": {**failed["execution"], "compensation": "x"}})
+    assert _dump(store) == before

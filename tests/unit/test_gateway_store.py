@@ -74,6 +74,10 @@ LEGAL_CHANGES = {
     ("pending_approval", "approved"): {"approval": HUMAN},
     ("pending_approval", "denied"): {"approval": REJECTED},
 }
+# XAIOS-114: the idempotency key (the action_id) is set on the way into `executing`; a record that
+# reaches `verified` or fails after execution carries a verification result that agrees with it.
+VERIFIED = {"passed": True, "detail": "read back"}
+VERIFY_FAILED = {"passed": False, "detail": "mismatch"}
 
 
 @pytest.fixture(autouse=True)
@@ -108,12 +112,20 @@ def _reach(store: ActionStore, state: str, action_id: str = "A1") -> None:
     path = PATHS[state]
     store.create(_record(action_id, path[0], gate=AUTO_GATE))
     for source, target in itertools.pairwise(path):
-        store.transition(action_id, source, target, _legal(source, target))
+        store.transition(action_id, source, target, _legal(source, target, action_id))
 
 
-def _legal(source: str, target: str) -> dict[str, Any] | None:
+def _legal(source: str, target: str, action_id: str = "A1") -> dict[str, Any] | None:
     changes = LEGAL_CHANGES.get((source, target))
-    return None if changes is None else {"approval": dict(changes["approval"])}
+    if changes is not None:
+        return {"approval": dict(changes["approval"])}
+    if (source, target) == ("approved", "executing"):
+        return {"execution": {"idempotency_key": action_id}}
+    if (source, target) == ("executed", "verified"):
+        return {"verification": dict(VERIFIED)}
+    if (source, target) == ("executed", "failed"):
+        return {"verification": dict(VERIFY_FAILED)}
+    return None
 
 
 def _dump(store: ActionStore) -> tuple[list, list]:
@@ -213,7 +225,7 @@ def test_history_failure_rolls_back_the_transition() -> None:
     _fail_history(store)
     before = _dump(store)
     with pytest.raises(sqlite3.DatabaseError, match="history write failed"):
-        store.transition("A1", "approved", "executing")
+        store.transition("A1", "approved", "executing", _legal("approved", "executing"))
     assert _dump(store) == before
 
 
@@ -314,8 +326,9 @@ def test_transition_stores_mutable_fields_and_validates_them() -> None:
     with pytest.raises(InvalidRecord):
         store.transition("A1", "approved", "executing", {"execution": {"attempts": "one"}})
     assert store.get("A1")["state"] == "approved"
-    result = store.transition("A1", "approved", "executing", {"execution": {"attempts": 1}})
-    assert result["execution"] == {"attempts": 1}
+    changes = {"execution": {"idempotency_key": "A1", "attempts": 1}}
+    result = store.transition("A1", "approved", "executing", changes)
+    assert result["execution"] == {"idempotency_key": "A1", "attempts": 1}
     assert result["payload"] == _record()["payload"]
     assert result["payload_hash"] == "hash-1"
 
