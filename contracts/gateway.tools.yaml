@@ -29,6 +29,7 @@ state_rules:
   - execute_action is idempotent per action_id. Calling it twice never writes twice.
   - After the ERP write the gateway runs the action's verify read-back. Mismatch => failed, then compensation if defined.
   - Autonomy level 1 actions can be simulated but not submitted (error AUTONOMY_LEVEL).
+  - Simulating the same content again never creates a second request while the earlier one is in a state other than rejected, expired or a simulated one older than 60 minutes.
   - Every state change appends an evidence record.
 
 tools:
@@ -40,8 +41,9 @@ tools:
   simulate_action:
     access: read
     input: {actor: string, run_id: string, case_id: string, step_item_id: string, action_type: string, payload: object}
-    output: {action_id: string, state: "simulated | rejected", payload_hash: string, derived: object, invariant_results: array, approval_required: boolean, approval_reason: array, effect_preview: object}
-    errors: [UNKNOWN_ACTION, NOT_IN_ROSTER, STEP_NOT_CLAIMED, SCHEMA_VIOLATION]
+    output: {action_id: string, state: "simulated | rejected | pending_approval | approved | executing | executed | verified | failed | compensated | denied", payload_hash: string, derived: object, invariant_results: array, approval_required: boolean, approval_reason: array, effect_preview: object}
+    errors: [UNKNOWN_ACTION, NOT_IN_ROSTER, STEP_NOT_CLAIMED, SCHEMA_VIOLATION, TRACKER_UNAVAILABLE, TIMEOUT, INTERNAL_ERROR]
+    notes: A repeated simulation (same step, action type and payload_hash) returns the existing request with its actual state, except that a request in state rejected or expired, or a simulated one older than 60 minutes, is replaced by a new request. A fresh simulation returns simulated or rejected.
   submit_action:
     access: write
     input: {actor: string, run_id: string, action_id: string, rationale: string}

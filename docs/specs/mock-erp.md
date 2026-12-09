@@ -15,7 +15,7 @@ SQLite `var/<tenant>/erp.sqlite`。
 | `reservations` | 產品、訂單、數量 |
 | `quotations` | id、客戶、明細、付款條件、有效期限、狀態（issued、accepted、rejected、cancelled） |
 | `contracts` | id、報價、狀態（sent_for_signature、signed、cancelled）、簽署時間 |
-| `sales_orders` | id、客戶、來源單據、明細、付款條件、信用狀態（credit_hold、released）、狀態 |
+| `sales_orders` | id、客戶、來源單據、明細、付款條件、要求交期（`requested_date`，可為空）、信用狀態（credit_hold、released）、狀態（open、cancelled） |
 | `production_orders` | id、訂單、明細、到期日、狀態（released、completed、cancelled） |
 | `shipments` | id、訂單、明細、收貨地址、狀態（released、delivered）、時間 |
 | `invoices` | id、發票號碼、訂單、出貨單、未稅金額、稅額、到期日、狀態 |
@@ -31,6 +31,8 @@ SQLite `var/<tenant>/erp.sqlite`。
 | `clock` | 目前的模擬時間 |
 
 所有單據表都有 `case_id` 欄位，由閘道在寫入時帶入，方便依案件查詢。
+
+銷售訂單建立時信用狀態為 `credit_hold`、狀態為 `open`，取消後狀態為 `cancelled`。`requested_date` 與信用狀態、狀態一併由讀取工具回傳（D38）。
 
 ERP 沒有遷移機制：後續切片新增資料表時，以 `demo reset` 重建作為遷移。
 
@@ -195,7 +197,11 @@ P2P 的外部世界：
 
 `source` 欄位：`type`（`initial_inquiry`、`demo_operator`、`assurance_runner`、`simulation`；預留 `email`、`portal`、`api`、`edi`，新增類型不改下游）、`entered_by`、`entered_at`（模擬時間與實際時間各一）、`transaction_id`（同一輸入重送時冪等）、`evidence_ref`（附件或原文的雜湊）。缺少任一必填欄位則拒絕。客戶提供的文字與附件一律視為不可信輸入（第 3 節回傳時包裝）。
 
+初始詢價也經同一個函式記錄：輸入類型 `inquiry`，事件類型 `customer.inquiry_received`，`source.type = initial_inquiry`，必填欄位 `fields.customer_id`、`fields.text`（`text` 是不可信輸入，只放在資料欄位）。案件編號格式為 `CASE-<4 位流水號>`，由 ERP 在同一個交易中取 `events` 表既有案件的最大序號加 1 產生；證據寫在新案件自己的鏈。客戶不存在時拒絕且不寫入。同一 `transaction_id` 重送時回傳同一個案件編號，不新增事件與證據。（上一段第一句「只有初始詢價由代理解析自然語言」不變：代理仍負責解析，這裡只記錄原文。）
+
 上表的客戶端事件（`customer.accepted_quote` 等）在示範模式由操作者以 `demo customer-input` 觸發，在保證情境由執行器呼叫同一個函式；自動排定只用於非客戶端事件（`production.completed`、`delivery.confirmed`、`bank.receipt` 等），或在 `source.type = simulation` 下明確標示。
+
+**切片 A 不做自動排定（D38）。** `world.py` 尚未實作，在它實作之前 `erp.mock.yaml` 的 `world_simulation.auto_events` 不生效，上表的自動排定一律不發生，包含客戶端事件。客戶端輸入一律由示範操作者或保證執行器經 `record_customer_input` 呼叫。`world.py` 實作時另開工單；屆時由模擬事件排定的客戶端輸入要以 `source.type = simulation` 經同一個函式記錄。
 
 事件在模擬時間到達排定時間時才寫入 `events` 表。情境可以覆寫行為（例如短付、客戶拒絕報價、重複事件）。
 
@@ -205,6 +211,7 @@ P2P 的外部世界：
 - `python -m aios.tools.demo advance --days 5` 或保證執行器呼叫推進函式。
 - 推進時，到期的排定事件依序寫入 `events` 表。
 - 所有服務透過共用的時間函式取得現在時間，所以到期日、催收時點、租約都跟著模擬時鐘走。
+- 起始模擬時間來自租戶的 `adapters/erp.mock.yaml` 欄位 `clock_start`（ISO 8601，UTC）；`demo reset` 以它初始化時鐘，缺少時 `reset` 失敗（結束碼 1）。示範租戶的值為 `2026-11-16T09:00:00Z`：種子資料有一家供應商的銀行帳號 `changed_at` 是 2026-11-07，用來測 30 天冷靜期（`bank_account_cooling_off_days`），時鐘要落在 2026-11-07 到 2026-12-06 之間才測得到。
 
 ## 6. 錯誤注入
 
@@ -216,9 +223,11 @@ P2P 的外部世界：
 python -m aios.tools.demo reset                 # 清空並載入種子資料
 python -m aios.tools.demo new-case --customer C-1001 --text "…"
 python -m aios.tools.demo advance --hours 2     # 推進模擬時鐘
-python -m aios.tools.demo customer-input accept-quote --case <案件編號> --operator <姓名>   # 客戶端輸入，欄位依類型
+python -m aios.tools.demo customer-input accept-quote --case <案件編號> --operator <姓名> [--quotation <報價編號>]   # 客戶端輸入，欄位依類型
 python -m aios.tools.demo show <案件編號>        # 案件的所有 ERP 單據
 ```
+
+案件有多張 `issued` 報價而未給 `--quotation` 時，結束碼 1 並列出報價編號，不寫入；只有一張時可省略。
 
 ## 8. 驗收
 
