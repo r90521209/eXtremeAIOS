@@ -23,6 +23,7 @@ case:
 
 # Events that can wake a waiting step. Sources: erp adapter event table, tracker, timer.
 events:
+  - {id: customer.inquiry_received, source: erp}
   - {id: customer.accepted_quote, source: erp}
   - {id: customer.rejected_quote, source: erp}
   - {id: contract.signed, source: erp}
