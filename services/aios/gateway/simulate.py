@@ -27,8 +27,8 @@ Order, and what each step may use:
    cannot be written the call fails with the same error as before; a ``simulated`` request is
    then moved to ``expired`` (tried twice; ``expired`` is excluded from the step completeness
    check), a ``rejected`` one stays. If both attempts fail the request stays ``simulated``
-   without evidence; that is logged as ``SIMULATED-WITHOUT-EVIDENCE <action_id>`` and is closed
-   by XAIOS-61 (submit refuses a simulated request without simulation evidence).
+   without evidence; that is logged as ``SIMULATED-WITHOUT-EVIDENCE action_id=<id>`` and stays
+   open until XAIOS-109, where submit must refuse a simulated record without simulation evidence.
 
 Failures before the request exists create nothing: ``ERP_UNAVAILABLE`` (also ``TIMEOUT`` and
 ``TRACKER_UNAVAILABLE``) is passed on; anything else, including a missing action module, becomes
@@ -255,8 +255,8 @@ def _expire_untraced(gateway: Gateway, action_id: str) -> None:
 
     ``expired`` is excluded from the step completeness check, so the request cannot be used. If
     both attempts fail the request stays ``simulated`` without evidence: a known gap, closed by
-    XAIOS-61 (submit must refuse a simulated request that has no simulation evidence). It is
-    reported on stderr with the fixed marker ``SIMULATED-WITHOUT-EVIDENCE``.
+    XAIOS-109 (submit must refuse a simulated record without simulation evidence); open until
+    then. It is reported on stderr as ``SIMULATED-WITHOUT-EVIDENCE action_id=<id>``.
     """
     last: Exception | None = None
     for _ in range(2):

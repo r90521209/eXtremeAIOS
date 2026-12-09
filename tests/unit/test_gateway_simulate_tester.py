@@ -448,17 +448,25 @@ def test_the_expire_is_retried_once(env):
     assert len(calls) == 2 and [r["state"] for r in env.records()] == ["expired"]
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="closed by XAIOS-61 submit refusing a simulated record without simulation evidence; see follow-up ticket",
-)
-def test_when_the_record_cannot_be_expired_after_an_evidence_failure_it_must_not_stay_simulated(env, capsys):
+def test_a_double_fault_raises_and_logs_the_unexpired_request(env, capsys):
     env.monkeypatch.setattr(simulate.chain, "append", _boom("INTERNAL_ERROR"))
     env.monkeypatch.setattr(env.gateway.store, "transition", _boom("INTERNAL_ERROR"))
     with pytest.raises(ToolError):
         env.simulate()
     (record,) = env.records()
     assert f"SIMULATED-WITHOUT-EVIDENCE action_id={record['action_id']}" in capsys.readouterr().err
+
+
+@pytest.mark.xfail(
+    strict=True,
+    reason="open until XAIOS-109, where submit must refuse a simulated record without simulation evidence",
+)
+def test_when_the_record_cannot_be_expired_after_an_evidence_failure_it_must_not_stay_simulated(env):
+    env.monkeypatch.setattr(simulate.chain, "append", _boom("INTERNAL_ERROR"))
+    env.monkeypatch.setattr(env.gateway.store, "transition", _boom("INTERNAL_ERROR"))
+    with pytest.raises(ToolError):
+        env.simulate()
+    (record,) = env.records()
     # double fault: a simulated record with no evidence stays submittable (known gap)
     assert record["state"] != "simulated"
 
