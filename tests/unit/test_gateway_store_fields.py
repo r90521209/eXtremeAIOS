@@ -22,6 +22,7 @@ AUTO = {"item_id": None, "decided_by": "policy", "decision": "auto_by_policy", "
 HUMAN = {"item_id": "AP-1", "decided_by": "boss", "decision": "approved", "decided_at": START.isoformat()}
 EXEC = {"erp_op": "create_quote", "idempotency_key": "A1", "attempts": 1}
 VERIFY = {"passed": True, "detail": "read back"}
+FAIL_VERIFY = {"passed": False, "detail": "mismatch"}
 SAMPLE = {"gate": GATE, "approval": HUMAN, "execution": EXEC, "verification": VERIFY}
 
 Steps = list[tuple[str, dict[str, Any] | None]]
@@ -202,7 +203,7 @@ def test_legal_path_with_human_approval_succeeds() -> None:
     store.create(_record(gate=GATE))
     store.transition("A1", "simulated", "pending_approval", {"gate": GATE, "approval": {"item_id": "AP-1"}})
     store.transition("A1", "pending_approval", "approved", {"approval": dict(HUMAN)})
-    store.transition("A1", "approved", "executing", {"execution": {"erp_op": "create_quote"}})
+    store.transition("A1", "approved", "executing", {"execution": {"erp_op": "create_quote", "idempotency_key": "A1"}})
     store.transition("A1", "executing", "executed", {"execution": EXEC})
     result = store.transition("A1", "executed", "verified", {"verification": VERIFY})
     assert (result["state"], result["approval"], result["execution"]) == ("verified", HUMAN, EXEC)
@@ -217,16 +218,17 @@ def test_legal_path_with_human_approval_succeeds() -> None:
 
 
 @pytest.mark.parametrize(
-    ("steps", "source", "target", "field"),
+    ("steps", "source", "target", "changes"),
     [
-        (EXECUTING, "executing", "failed", "execution"),
-        (EXECUTED, "executed", "failed", "verification"),
-        (EXECUTED, "executed", "failed", "execution"),
+        (EXECUTING, "executing", "failed", {"execution": EXEC}),
+        (EXECUTED, "executed", "failed", {"verification": FAIL_VERIFY}),
+        # XAIOS-114 R2: a failure after execution must say the verification failed
+        (EXECUTED, "executed", "failed", {"execution": EXEC, "verification": FAIL_VERIFY}),
     ],
 )
-def test_failure_path_fields_are_allowed(steps: Steps, source: str, target: str, field: str) -> None:
+def test_failure_path_fields_are_allowed(steps: Steps, source: str, target: str, changes: dict) -> None:
     store = _store_at(steps)
-    assert store.transition("A1", source, target, {field: dict(SAMPLE[field])})["state"] == target
+    assert store.transition("A1", source, target, dict(changes))["state"] == target
 
 
 def test_compensation_may_write_execution() -> None:
