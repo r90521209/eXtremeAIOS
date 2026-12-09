@@ -152,6 +152,7 @@ class Harness:
     env: dict[str, str]
     stderr_file: Path = field(init=False)
     server_name: str = ""
+    shared_session: Any = None  # set only on the module-wide read-only server (``harness_readonly``)
 
     def __post_init__(self) -> None:
         self.stderr_file = self.tmp_path / "server-stderr.txt"
@@ -174,6 +175,15 @@ class Harness:
         fault: str | None = None,
         env: dict[str, str] | None = None,
     ) -> Any:
+        if self.shared_session is not None:
+            assert fault is None and not env, "the shared read-only server runs the plain server only"
+
+            async def shared_body() -> Any:
+                with anyio.fail_after(SESSION_TIMEOUT):
+                    return await body(self.shared_session.session)
+
+            self.server_name = self.shared_session.server_name
+            return self.shared_session.run_coroutine(shared_body())
         args, server_env = self.command(fault)
         if env:
             server_env.update(env)
@@ -273,8 +283,7 @@ class Harness:
         self.chain_path(case).write_bytes(b"\n".join(lines) + b"\n")
 
 
-@pytest.fixture
-def harness(tmp_path: Path) -> Harness:
+def make_harness(tmp_path: Path) -> Harness:
     data_root = tmp_path / "data"
     data_root.mkdir()
     env = {k: v for k, v in os.environ.items() if not k.startswith("AIOS_")}
@@ -287,6 +296,11 @@ def harness(tmp_path: Path) -> Harness:
         PYTHONIOENCODING="utf-8",
     )
     return Harness(tmp_path=tmp_path, data_root=data_root, env=env)
+
+
+@pytest.fixture
+def harness(tmp_path: Path) -> Harness:
+    return make_harness(tmp_path)
 
 
 # --- in-process access to the write tools (XAIOS-40) ----------------------------------------
@@ -359,6 +373,7 @@ class SharedSession:
 
     def __init__(self, args: list[str], env: dict[str, str], stderr_file: Path, server_name: str) -> None:
         self._args, self._env, self._stderr_file, self._server_name = args, env, stderr_file, server_name
+        self.server_name = ""
         self._ready = threading.Event()
         self._loop: Any = None
         self._stop: Any = None
@@ -385,23 +400,32 @@ class SharedSession:
         params = StdioServerParameters(command=sys.executable, args=self._args, env=self._env)
         with self._stderr_file.open("w", encoding="utf-8") as errlog:
             async with stdio_client(params, errlog=errlog) as (read, write), ClientSession(read, write) as session:
-                assert (await session.initialize()).serverInfo.name == self._server_name
+                self.server_name = (await session.initialize()).serverInfo.name
+                assert self.server_name == self._server_name
                 self._session = session
                 self._loop = asyncio.get_running_loop()
                 self._stop = asyncio.Event()
                 self._ready.set()
                 await self._stop.wait()
 
-    def run(self, body: Callable[[ClientSession], Any]) -> Any:
+    @property
+    def session(self) -> ClientSession:
+        assert self._session is not None
+        return self._session
+
+    def run_coroutine(self, coroutine: Any) -> Any:
+        """Run a coroutine on the session's own event loop and wait for its result."""
         import asyncio
 
-        assert self._session is not None and self._loop is not None
+        assert self._loop is not None
+        return asyncio.run_coroutine_threadsafe(coroutine, self._loop).result(SESSION_TIMEOUT + 5)
 
+    def run(self, body: Callable[[ClientSession], Any]) -> Any:
         async def go() -> Any:
             with anyio.fail_after(SESSION_TIMEOUT):
-                return await body(self._session)
+                return await body(self.session)
 
-        return asyncio.run_coroutine_threadsafe(go(), self._loop).result(SESSION_TIMEOUT + 5)
+        return self.run_coroutine(go())
 
     def close(self) -> None:
         if self._loop is not None and self._stop is not None:
@@ -443,3 +467,34 @@ def erp_readonly(_shared_erp: Any) -> Any:
     before = state()
     yield _shared_erp
     assert state() == before, "a test using the shared read-only erp server changed its data"
+
+
+@pytest.fixture(scope="module")
+def _shared_harness(tmp_path_factory: pytest.TempPathFactory) -> Any:
+    """An empty evidence data directory and one server session for the read-only tests of a module."""
+    shared = make_harness(tmp_path_factory.mktemp("evidence-shared"))
+    args, env = shared.command()
+    session = SharedSession(args[1:], env, shared.stderr_file, "evidence")
+    session.start()
+    shared.shared_session = session
+    try:
+        yield shared
+    finally:
+        session.close()
+
+
+@pytest.fixture
+def harness_readonly(_shared_harness: Harness) -> Any:
+    """The shared evidence server for a test that only reads (bad input, listings).
+
+    Isolation guard: the data directory must be exactly as empty after the test as before it,
+    so a test that writes cannot silently change what the next one sees.
+    """
+
+    def tree() -> list[str]:
+        return sorted(p.relative_to(_shared_harness.data_root).as_posix() for p in _shared_harness.data_root.rglob("*"))
+
+    before = tree()
+    assert before == [], "the shared evidence data directory must start empty"
+    yield _shared_harness
+    assert tree() == before, "a test using the shared read-only evidence server wrote data"

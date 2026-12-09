@@ -37,15 +37,15 @@ def check_envelope(result: dict[str, Any], code: str) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize("case_id", ["../x", "", "bad id", "a/b", "CON", "con", "NUL.txt", "COM1", "x" * 129, ".hidden"])
-def test_bad_case_id_is_schema_violation(harness: Harness, case_id: str) -> None:
-    error = check_envelope(harness.call("verify_chain", {"case_id": case_id}), "SCHEMA_VIOLATION")
+def test_bad_case_id_is_schema_violation(harness_readonly: Harness, case_id: str) -> None:
+    error = check_envelope(harness_readonly.call("verify_chain", {"case_id": case_id}), "SCHEMA_VIOLATION")
     assert error["retryable"] is False
     assert "case_id" in error["message"]
 
 
 @pytest.mark.parametrize("arguments", [{}, {"case_id": 5}, {"case_id": None}, {"case_id": ["C-1"]}, {"case_id": {"a": 1}}])
-def test_missing_or_non_string_case_id_is_schema_violation(harness: Harness, arguments: dict[str, Any]) -> None:
-    check_envelope(harness.call("verify_chain", arguments), "SCHEMA_VIOLATION")
+def test_missing_or_non_string_case_id_is_schema_violation(harness_readonly: Harness, arguments: dict[str, Any]) -> None:
+    check_envelope(harness_readonly.call("verify_chain", arguments), "SCHEMA_VIOLATION")
 
 
 def test_server_keeps_working_after_an_error(harness: Harness, monkeypatch: pytest.MonkeyPatch) -> None:
