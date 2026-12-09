@@ -166,11 +166,13 @@ def test_module_without_a_schema_adds_no_check(env, monkeypatch):
     env.untouched()
 
 
-def test_a_legal_call_to_simulate_action_still_creates_nothing(env):
+def test_a_legal_call_without_an_action_module_creates_nothing(env):
+    # XAIOS-92: the pre-checks pass, but message.send has no module yet: INTERNAL_ERROR, no
+    # request, one exception record (the simulation itself is tested in test_gateway_simulate.py).
     with pytest.raises(ToolError) as caught:
         env.gateway.simulate_action(**env.args())
     assert caught.value.code == "INTERNAL_ERROR"
-    assert chain.read(env.case_id) == []
+    assert [r["kind"] for r in chain.read(env.case_id)] == ["exception"]
     env.untouched()
 
 
