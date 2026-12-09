@@ -15,11 +15,11 @@ FORBIDDEN = re.compile("update|delete|edit|remove|truncate|repair|rewrite", re.I
 FORBIDDEN_PARAMS = {"tenant", "tenant_id", "data_dir", "run_id_override"}
 
 
-def test_tool_set_and_schemas_equal_the_contract(harness: Harness) -> None:
+def test_tool_set_and_schemas_equal_the_contract(harness_readonly: Harness) -> None:
     async def body(session: Any) -> list[Any]:
         return (await session.list_tools()).tools
 
-    tools = {t.name: t for t in harness.run_session(body)}
+    tools = {t.name: t for t in harness_readonly.run_session(body)}
     assert set(tools) == set(CONTRACT)
     assert len(CONTRACT) == 5
     assert not [name for name in tools if FORBIDDEN.search(name)]

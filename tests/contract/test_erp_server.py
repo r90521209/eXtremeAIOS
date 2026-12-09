@@ -117,6 +117,7 @@ class Erp:
         self.data_root = tmp_path / "data"
         self.data_root.mkdir()
         self.stderr_file = tmp_path / "erp-stderr.txt"
+        self.shared_session: Any = None  # set only on the module-wide read-only server (conftest.py)
         self.env = {k: v for k, v in os.environ.items() if not k.startswith("AIOS_")}
         self.env.update(
             PYTHONPATH=str(SERVICES),
@@ -134,7 +135,14 @@ class Erp:
     def files(self) -> list[str]:
         return sorted(p.relative_to(self.data_root).as_posix() for p in self.data_root.rglob("*"))
 
-    def seed(self) -> Erp:
+    def seed(self, template: Path | None = None) -> Erp:
+        """Give this server a seeded database: a copy of the pre-seeded template when one is passed."""
+        if template is None:
+            return self.seed_from_scratch()
+        shutil.copytree(template, self.data_root, dirs_exist_ok=True)
+        return self
+
+    def seed_from_scratch(self) -> Erp:
         done = subprocess.run(
             [sys.executable, "-m", "aios.tools.demo", "reset"], env=self.env, capture_output=True, timeout=60, check=False
         )
@@ -154,6 +162,9 @@ class Erp:
         return ["-c", LAUNCHER], env
 
     def session(self, body: Callable[[ClientSession], Any], *, faults: str = "", contract: Path | None = None) -> Any:
+        if self.shared_session is not None:
+            assert not faults and contract is None, "the shared read-only server runs the plain server only"
+            return self.shared_session.run(body)
         args, env = self.launch_args(faults, contract, None)
 
         async def go() -> Any:
@@ -223,8 +234,8 @@ def empty(tmp_path: Path) -> Erp:
 
 
 @pytest.fixture
-def erp(empty: Erp) -> Erp:
-    return empty.seed()
+def erp(empty: Erp, erp_template: Path) -> Erp:
+    return empty.seed(erp_template)
 
 
 def _contract_copy(tmp_path: Path, change: Callable[[dict[str, Any]], None]) -> tuple[Path, dict[str, Any]]:
@@ -290,8 +301,8 @@ def test_tool_list_equals_declared_subset(empty: Erp, mode: str) -> None:
     assert_strict_listing(listed, CONTRACT)
 
 
-def test_undeclared_tool_returns_no_data_and_server_keeps_serving(erp: Erp) -> None:
-    results = erp.calls(
+def test_undeclared_tool_returns_no_data_and_server_keeps_serving(erp_readonly: Erp) -> None:
+    results = erp_readonly.calls(
         [("get_credit_status", {"customer_id": "C-1001"}), ("no_such_tool", {}), ("get_customer", {"customer_id": "C-1001"})]
     )
     for refused in results[:2]:
@@ -302,9 +313,9 @@ def test_undeclared_tool_returns_no_data_and_server_keeps_serving(erp: Erp) -> N
 
 
 # --- Scenario: strict comparison of declared tools --------------------------------------------
-def test_successful_calls_have_the_contract_output(erp: Erp) -> None:
+def test_successful_calls_have_the_contract_output(erp_readonly: Erp) -> None:
     assert set(GOOD_CALLS) == SLICE_A
-    for name, result in zip(GOOD_CALLS, erp.results(list(GOOD_CALLS.items())), strict=True):
+    for name, result in zip(GOOD_CALLS, erp_readonly.results(list(GOOD_CALLS.items())), strict=True):
         assert_output(result, CONTRACT["tools"][name])
 
 
@@ -316,14 +327,14 @@ def test_signatures_equal_the_contract_inputs() -> None:
         assert set(parameters) == set(CONTRACT["tools"][name]["input"]), name
 
 
-def test_not_found_codes_are_listed(erp: Erp) -> None:
+def test_not_found_codes_are_listed(erp_readonly: Erp) -> None:
     calls = [
         ("get_customer", {"customer_id": "nope"}),
         ("get_product", {"product_id": "nope"}),
         ("get_price", {"product_id": "nope", "qty": 1}),
         ("get_document", {"doc_type": "quotation", "doc_id": "nope"}),
     ]
-    for (name, _), result in zip(calls, erp.results(calls), strict=True):
+    for (name, _), result in zip(calls, erp_readonly.results(calls), strict=True):
         assert_error(result, name, "NOT_FOUND")
 
 
@@ -401,14 +412,14 @@ BAD_INPUTS: list[tuple[str, dict[str, Any]]] = [
 ]
 
 
-def test_bad_input_is_schema_violation_data(erp: Erp) -> None:
-    for (name, arguments), result in zip(BAD_INPUTS, erp.results(BAD_INPUTS), strict=True):
+def test_bad_input_is_schema_violation_data(erp_readonly: Erp) -> None:
+    for (name, arguments), result in zip(BAD_INPUTS, erp_readonly.results(BAD_INPUTS), strict=True):
         assert set(result) == {"error"}, (name, arguments, result)
         assert_error(result, name, "SCHEMA_VIOLATION")
 
 
-def test_empty_filters_are_legal(erp: Erp) -> None:
-    (result,) = erp.results([("search_documents", {"doc_type": "sales_order", "filters": {}})])
+def test_empty_filters_are_legal(erp_readonly: Erp) -> None:
+    (result,) = erp_readonly.results([("search_documents", {"doc_type": "sales_order", "filters": {}})])
     assert result == {"documents": []}
 
 
@@ -528,8 +539,8 @@ def _assert_read_only(server: Erp, faults: str = "") -> None:
     assert hashlib.sha256(server.database.read_bytes()).hexdigest() == before
 
 
-def test_untrusted_text_is_wrapped_verbatim(erp: Erp) -> None:
-    _assert_untrusted(erp)
+def test_untrusted_text_is_wrapped_verbatim(erp_readonly: Erp) -> None:
+    _assert_untrusted(erp_readonly)
 
 
 def test_all_tools_leave_the_database_unchanged_on_unwritable_connections(erp: Erp) -> None:
