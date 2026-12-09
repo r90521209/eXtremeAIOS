@@ -117,9 +117,29 @@ def _issued_quotations(case_id: str) -> list[str]:
     return [row[0] for row in rows]
 
 
+def _prior_quotation(transaction_id: str | None) -> str | None:
+    """The quotation an earlier accept-quote with this transaction_id recorded, or None."""
+    if transaction_id is None:
+        return None
+    with closing(db.connect_readonly()) as con:
+        row = con.execute(
+            "SELECT result FROM idempotency WHERE key = ? AND operation = 'record_customer_input'",
+            (f"customer_input:{transaction_id}",),
+        ).fetchone()
+    if row is None:
+        return None
+    related = json.loads(row[0]).get("result", {}).get("related_document_id")
+    return related if isinstance(related, str) else None
+
+
 def _cmd_accept_quote(args: argparse.Namespace) -> int:
     issued = _issued_quotations(args.case)  # checked before any write
-    if args.quotation is not None:
+    prior = _prior_quotation(args.transaction_id)
+    if prior is not None:
+        # A resend: the quotation is no longer issued. record_customer_input answers it from its own
+        # idempotency record (or rejects the same id with other content); nothing new is written.
+        quotation = prior
+    elif args.quotation is not None:
         if args.quotation not in issued:
             return _fail(
                 f"quotation {args.quotation!r} is not an issued quotation of case {args.case!r}"
