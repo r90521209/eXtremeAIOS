@@ -13,6 +13,7 @@ storage:
 world_simulation:
   enabled: true
   clock: simulated              # simulated | real ; simulated clock is advanced by the demo driver
+  clock_start: 2026-11-16T09:00:00Z   # simulated time right after `demo reset` (D38); required with clock: simulated
   auto_events:
     customer_accepts_quote: {after: {hours: 2}, probability: 1.0}
     customer_signs_contract: {after: {hours: 4}, probability: 1.0}

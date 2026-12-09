@@ -32,7 +32,9 @@ def erp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
     monkeypatch.setenv("AIOS_DATA_DIR", str(tmp_path))
     monkeypatch.delenv("AIOS_MODE", raising=False)
     context._reset_for_tests()
-    assert demo.main(["reset"]) == 0
+    assert demo.main(["reset"]) == 0  # reset already set the clock to clock_start (D38)
+    with closing(db.connect_readwrite()) as con, con:
+        con.execute("DELETE FROM clock")  # these tests choose their own start time
     sim_clock.initialize(T0)
     yield tmp_path
     context._reset_for_tests()
