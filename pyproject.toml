@@ -24,3 +24,8 @@ extend-exclude = [
     "tests/unit/legacy/validate_config_legacy.py",
 ]
 # Rules: ruff's default rule set (no [tool.ruff.lint] select).
+
+[tool.ruff.lint.isort]
+# The repository-root conftest.py (XAIOS-104) would otherwise make ruff treat
+# `from conftest import ...` in tests/contract as first-party and re-sort those imports.
+known-third-party = ["conftest"]

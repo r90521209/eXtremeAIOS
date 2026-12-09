@@ -61,6 +61,19 @@ PATHS = {
     "compensated": ["simulated", "approved", "executing", "failed", "compensated"],
 }
 START = datetime(2026, 12, 8, 9, 0, tzinfo=UTC)
+# Entering `approved` needs a decision (XAIOS-94) and, since XAIOS-108, a legal path: automatic
+# (`auto_by_policy` on a gate that needs no approval) or human (through `pending_approval`).
+AUTO_GATE = {"mode": "off", "approval_required": False}
+AUTO = {"item_id": None, "decided_by": "policy", "decision": "auto_by_policy", "decided_at": START.isoformat()}
+PENDING = {"item_id": "AP-1"}
+HUMAN = {"item_id": "AP-1", "decided_by": "u1", "decision": "approved", "decided_at": START.isoformat()}
+REJECTED = {**HUMAN, "decision": "rejected"}
+LEGAL_CHANGES = {
+    ("simulated", "approved"): {"approval": AUTO},
+    ("simulated", "pending_approval"): {"approval": PENDING},
+    ("pending_approval", "approved"): {"approval": HUMAN},
+    ("pending_approval", "denied"): {"approval": REJECTED},
+}
 
 
 @pytest.fixture(autouse=True)
@@ -93,9 +106,14 @@ def _record(action_id: str = "A1", state: str = "simulated", **extra: Any) -> di
 
 def _reach(store: ActionStore, state: str, action_id: str = "A1") -> None:
     path = PATHS[state]
-    store.create(_record(action_id, path[0]))
+    store.create(_record(action_id, path[0], gate=AUTO_GATE))
     for source, target in itertools.pairwise(path):
-        store.transition(action_id, source, target)
+        store.transition(action_id, source, target, _legal(source, target))
+
+
+def _legal(source: str, target: str) -> dict[str, Any] | None:
+    changes = LEGAL_CHANGES.get((source, target))
+    return None if changes is None else {"approval": dict(changes["approval"])}
 
 
 def _dump(store: ActionStore) -> tuple[list, list]:
@@ -121,7 +139,7 @@ def test_allowed_transition_updates_state_history_and_time(source: str, target: 
         _reach(store, source)
         before = store.history("A1")
         fixed.advance(timedelta(minutes=5))
-        result = store.transition("A1", source, target)
+        result = store.transition("A1", source, target, _legal(source, target))
     later = (START + timedelta(minutes=5)).isoformat()
     assert result == store.get("A1")
     assert result["state"] == target

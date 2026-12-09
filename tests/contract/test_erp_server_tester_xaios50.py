@@ -24,15 +24,15 @@ from test_erp_server import CONTRACT, GOOD_CALLS, SLICE_A, Erp, assert_error
 
 
 @pytest.fixture
-def server(tmp_path: Path) -> Erp:
-    return Erp(tmp_path).seed()
+def server(tmp_path: Path, erp_template: Path) -> Erp:
+    return Erp(tmp_path).seed(erp_template)
 
 
 def _digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def test_no_name_variant_reaches_a_tool(server: Erp) -> None:
+def test_no_name_variant_reaches_a_tool(erp_readonly: Erp) -> None:
     names = [
         *[n for n, s in CONTRACT["tools"].items() if s["subset"] == "undeclared"],
         "GET_CUSTOMER",
@@ -50,17 +50,17 @@ def test_no_name_variant_reaches_a_tool(server: Erp) -> None:
         "__class__",
         "",
     ]
-    results = server.results([(n, {"customer_id": "C-1001"}) for n in names] + [("get_customer", {"customer_id": "C-1001"})])
+    results = erp_readonly.results([(n, {"customer_id": "C-1001"}) for n in names] + [("get_customer", {"customer_id": "C-1001"})])
     for name, result in zip(names, results[:-1], strict=True):
         assert set(result) == {"error"}, name
         assert result["error"]["code"] == "SCHEMA_VIOLATION", name
     assert results[-1]["customer"]["id"] == "C-1001"
 
 
-def test_forged_scope_arguments_are_refused_on_every_tool(server: Erp) -> None:
+def test_forged_scope_arguments_are_refused_on_every_tool(erp_readonly: Erp) -> None:
     keys = ["tenant", "Tenant_ID", "AIOS_TENANT", "AIOS_DATA_DIR", "data_dir", "db_path", "actor", "__proto__"]
     calls = [(name, {**good, key: "../other"}) for name, good in GOOD_CALLS.items() for key in keys]
-    for (name, _), result in zip(calls, server.results(calls), strict=True):
+    for (name, _), result in zip(calls, erp_readonly.results(calls), strict=True):
         assert_error(result, name, "SCHEMA_VIOLATION")
 
 
@@ -82,18 +82,18 @@ HOSTILE: list[tuple[str, dict[str, Any]]] = [
 ]
 
 
-def test_hostile_values_are_error_data_without_internals_and_write_nothing(server: Erp) -> None:
-    before, files = _digest(server.database), server.files()
-    results = server.results([*HOSTILE, ("get_product", {"product_id": "P-CN-0401"})])
+def test_hostile_values_are_error_data_without_internals_and_write_nothing(erp_readonly: Erp) -> None:
+    before, files = _digest(erp_readonly.database), erp_readonly.files()
+    results = erp_readonly.results([*HOSTILE, ("get_product", {"product_id": "P-CN-0401"})])
     for (name, _), result in zip(HOSTILE, results[:-1], strict=True):
         assert set(result) == {"error"}, name
         assert result["error"]["code"] in CONTRACT["tools"][name]["errors"], (name, result["error"]["code"])
         message = result["error"]["message"]
-        for internal in ("Traceback", 'File "', str(server.tmp_path), str(REPO), server.tmp_path.as_posix()):
+        for internal in ("Traceback", 'File "', str(erp_readonly.tmp_path), str(REPO), erp_readonly.tmp_path.as_posix()):
             assert internal not in message, (name, internal)
     assert results[-1]["product"]["id"] == "P-CN-0401"
-    assert _digest(server.database) == before
-    assert server.files() == files
+    assert _digest(erp_readonly.database) == before
+    assert erp_readonly.files() == files
 
 
 def test_locked_database_is_retryable_erp_unavailable(server: Erp) -> None:

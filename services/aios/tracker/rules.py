@@ -1,4 +1,4 @@
-"""Work-tracker rules layer (docs/specs/tracker-service.md section 2): create, claim, transition.
+"""Work-tracker rules layer (docs/specs/tracker-service.md section 2): create, claim, transition, facts, comments, case status.
 
 Product-neutral: every check lives here, the adapter only translates and stores. Roles,
 processes, steps, dependencies, events, skip conditions and exception types come from the
@@ -7,9 +7,10 @@ tenant's ``business_rules``); the step transition table is read from the tracker
 the facts schemas from the paths the processes name. The tenant comes only from the run context.
 
 ``TrackerRules(adapter, roster=..., processes=..., business_rules=..., action_state=...)``
-offers the write tools of ``contracts/tracker.tools.yaml``: ``create_item``, ``claim_item`` and
-``transition_item``. ``action_state(action_id)`` is the gateway store's answer for one action;
-without it, or when it fails, an action counts as unverified. Failures are raised as
+offers the write tools of ``contracts/tracker.tools.yaml``: ``create_item``, ``claim_item``,
+``transition_item``, ``patch_case_facts``, ``add_comment`` and ``set_case_status``.
+``action_state(action_id)`` is the gateway store's answer for one action; without it, or when it
+fails, an action counts as unverified. Failures are raised as
 :class:`~aios.common.errors.ToolError`.
 
 A lease exists only while a step is ``in_progress`` (D35): every transition clears it, and a
@@ -44,14 +45,15 @@ Common behaviour of the write tools:
 
 from __future__ import annotations
 
+import copy
 import sys
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any, NoReturn, TypeVar
 
 import yaml
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, FormatChecker
 
 from aios.adapters.tracker.base import TrackerAdapter
 from aios.common import clock, conditions
@@ -61,6 +63,8 @@ from aios.common.ids import idempotency_key as content_key
 from aios.evidence import chain
 
 __all__ = ["Denied", "TrackerRules"]
+
+_T = TypeVar("_T")
 
 PLATFORM_CASE = "_platform"
 # Fields a caller may give to create_item, per item type; the key set also is the set of types
@@ -146,6 +150,36 @@ def _lease_expiry(lease: Any) -> datetime | None:
     return expiry if expiry.tzinfo is not None else None
 
 
+def _allows_null(schema: Any) -> bool:
+    """Whether a (sub)schema accepts ``null`` as a value."""
+    if not isinstance(schema, Mapping):
+        return False
+    kind = schema.get("type")
+    if kind == "null" or (isinstance(kind, list) and "null" in kind):
+        return True
+    if "enum" in schema and None in schema["enum"]:
+        return True
+    return any(_allows_null(option) for key in ("anyOf", "oneOf") for option in schema.get(key) or [])
+
+
+def _merge_patch(current: Any, patch: Mapping[str, Any], schema: Any) -> dict[str, Any]:
+    """JSON merge patch (RFC 7386), except that ``null`` is stored where the schema allows it (D35)."""
+    merged = dict(current) if isinstance(current, Mapping) else {}
+    properties = schema.get("properties") if isinstance(schema, Mapping) else None
+    for name, value in patch.items():
+        sub = properties.get(name) if isinstance(properties, Mapping) else None
+        if value is None:
+            if _allows_null(sub):
+                merged[name] = None
+            else:
+                merged.pop(name, None)
+        elif isinstance(value, Mapping):
+            merged[name] = _merge_patch(merged.get(name), value, sub)
+        else:
+            merged[name] = value  # arrays and scalars replace the old value as a whole
+    return merged
+
+
 class TrackerRules:
     """The rules in front of one tracker adapter."""
 
@@ -158,6 +192,7 @@ class TrackerRules:
         business_rules: Mapping[str, Any] | None = None,
         action_state: Callable[[str], str] | None = None,
         root: Path | None = None,
+        case_transitions: Mapping[str, list[str]] | None = None,
     ) -> None:
         self._adapter = adapter
         self._roster = roster
@@ -169,7 +204,9 @@ class TrackerRules:
         def read(path: str) -> Any:
             return yaml.safe_load((base / path).read_text(encoding="utf-8"))
 
-        self._transitions = read("contracts/tracker.tools.yaml")["model"]["transitions"]["step"]
+        contract = read("contracts/tracker.tools.yaml")["model"]["transitions"]
+        self._transitions = contract["step"]
+        self._case_transitions = contract["case"] if case_transitions is None else case_transitions
         self._facts_schemas = {pid: read(p["proc"]["case"]["facts_schema"]) for pid, p in processes.items()}
 
     # --- create_item -------------------------------------------------------------------
@@ -356,6 +393,121 @@ class TrackerRules:
             _deny("claim", "INVALID_STATUS", f"a step in status {item['status']} cannot be claimed.")
         if clock.now() <= expiry:
             _deny("claim", "ALREADY_CLAIMED", "another lease on this step is still valid; leave the step alone.")
+
+    # --- patch_case_facts --------------------------------------------------------------
+    def patch_case_facts(
+        self, actor: str, run_id: str, case_id: str, patch: Mapping[str, Any], expected_version: int
+    ) -> dict[str, Any]:
+        """Merge ``patch`` into the facts of a case; return ``{"case"}``."""
+        target = self._peek(case_id)
+        chain_case = target["id"] if target and target["type"] == "case" else PLATFORM_CASE
+        try:
+            entry = self._identify(actor)
+            _text("run_id", run_id)
+            case, process = self._case_and_process(case_id)
+            self._check_writer(entry, case["process_id"])
+            if not isinstance(patch, Mapping):
+                _deny("input", "SCHEMA_VIOLATION", "patch must be an object.")
+            self._check_version(case, expected_version)
+            facts = self._merged_facts(case, process, patch)
+            stored = self._guarded_write(lambda: self._adapter.set_facts(case["id"], facts, expected_version))
+            self._write_evidence("patch_case_facts", stored, actor, run_id, ref_extra={"version": stored["version"]})
+            return {"case": stored}
+        except Denied as denied:
+            self._record_denial("patch_case_facts", denied, actor, run_id, chain_case)
+            raise
+
+    @staticmethod
+    def _merged_facts(case: Mapping[str, Any], process: Mapping[str, Any], patch: Mapping[str, Any]) -> dict[str, Any]:
+        schema = process.get("facts_schema")
+        if not schema:
+            _deny("facts_schema", "SCHEMA_VIOLATION", "the case's process has no facts schema.")
+        try:
+            facts = _merge_patch(copy.deepcopy(case["facts"]), copy.deepcopy(patch), schema)
+            problems = sorted(
+                f"{'/'.join(str(part) for part in error.absolute_path) or '<facts>'}: {error.message}"
+                for error in Draft202012Validator(schema, format_checker=FormatChecker()).iter_errors(facts)
+            )
+        except (RecursionError, TypeError, ValueError):
+            _deny("facts_schema", "SCHEMA_VIOLATION", "the patch cannot be merged into the facts; fix it.")
+        if problems:
+            _deny(
+                "facts_schema",
+                "SCHEMA_VIOLATION",
+                f"the facts would not match the process facts schema: {'; '.join(problems)[:_ECHO_MAX * 3]}.",
+            )
+        return facts
+
+
+    # --- add_comment -------------------------------------------------------------------
+    def add_comment(self, actor: str, run_id: str, item_id: str, body_md: str) -> dict[str, Any]:
+        """Comment on a work item as ``actor``; return ``{"comment_id"}``."""
+        target = self._peek(item_id)
+        chain_case = (target or {}).get("case_id") or PLATFORM_CASE
+        step_id = (target or {}).get("step_id")
+        try:
+            entry = self._identify(actor)
+            _text("run_id", run_id)
+            _text("item_id", item_id)
+            item = self._existing(item_id)
+            self._check_writer(entry, item["process_id"])
+            _text("body_md", body_md)
+            comment_id = self._guarded_write(lambda: self._adapter.comment(item_id, body_md, author=actor))
+            self._write_evidence(
+                "add_comment", item, actor, run_id, ref_extra={"comment_id": comment_id}, data_extra={"comment_id": comment_id}
+            )
+            return {"comment_id": comment_id}
+        except Denied as denied:
+            self._record_denial("add_comment", denied, actor, run_id, chain_case, step_id)
+            raise
+
+    # --- set_case_status ---------------------------------------------------------------
+    def set_case_status(
+        self, actor: str, run_id: str, case_id: str, to_status: str, expected_version: int, note: str
+    ) -> dict[str, Any]:
+        """Move a case to ``to_status`` (orchestrator only); return ``{"case"}`` read after the note."""
+        target = self._peek(case_id)
+        chain_case = target["id"] if target and target["type"] == "case" else PLATFORM_CASE
+        try:
+            entry = self._identify(actor)
+            _text("run_id", run_id)
+            _text("to_status", to_status)
+            _text("note", note)
+            case, process = self._case_and_process(case_id)
+            self._check_writer(entry, case["process_id"], orchestrator_only=True)
+            if to_status not in self._case_transitions.get(case["status"], []):
+                _deny("transition", "INVALID_TRANSITION", f"a case that is {case['status']} cannot become {to_status}.")
+            self._check_version(case, expected_version)
+            if to_status == "closed":
+                self._check_closable(case, process)
+            moved = self._guarded_write(lambda: self._adapter.transition(case["id"], to_status, expected_version))
+            return {
+                "case": self._record_change(
+                    "set_case_status", moved, actor, run_id, note, ref_extra={"version": moved["version"]}
+                )
+            }
+        except Denied as denied:
+            self._record_denial("set_case_status", denied, actor, run_id, chain_case)
+            raise
+
+    def _check_closable(self, case: Mapping[str, Any], process: Mapping[str, Any]) -> None:
+        steps = self._adapter.search(type="step", case_id=case["id"])
+        open_items = [
+            f"step {step_id} has no work item"
+            for step_id in process["steps"]
+            if not any(item["step_id"] == step_id for item in steps)
+        ]
+        open_items += [
+            f"step {item['step_id']} is {item['status']}"
+            for item in steps
+            if not (item["status"] == "done" or (item["status"] == "cancelled" and item["outcome"] == "skipped"))
+        ]
+        approvals = self._adapter.search(type="approval", status=["pending"], case_id=case["id"])
+        open_items += [f"approval {item['id']} is pending" for item in approvals]
+        exceptions = self._adapter.search(type="exception", status=["open"], case_id=case["id"])
+        open_items += [f"exception {item['id']} is open" for item in exceptions]
+        if open_items:
+            _deny("close", "OPEN_ITEMS_REMAIN", f"the case cannot be closed yet: {'; '.join(open_items)}.")
 
     # --- transition_item ---------------------------------------------------------------
     def transition_item(
@@ -557,6 +709,36 @@ class TrackerRules:
             )
         return {name: _text(f"fields.{name}", fields[name]) for name in allowed if name in fields}
 
+    @staticmethod
+    def _check_writer(entry: Mapping[str, Any], process_id: Any, *, orchestrator_only: bool = False) -> None:
+        kinds = ("orchestrators",) if orchestrator_only else ("orchestrators", "agents")
+        if entry.get("kind") not in kinds or entry.get("process_id") != process_id or process_id is None:
+            who = "the orchestrator" if orchestrator_only else "agents"
+            _deny("writer", "FORBIDDEN_TYPE", f"only {who} of the item's process may write here.")
+
+    @staticmethod
+    def _check_version(case: Mapping[str, Any], expected_version: Any) -> None:
+        if type(expected_version) is not int:
+            _deny("input", "SCHEMA_VIOLATION", "expected_version must be an integer.")
+        if case["version"] != expected_version:
+            _deny(
+                "optimistic_lock",
+                "CONFLICT",
+                f"the case is at version {case['version']}, not {expected_version}; read it again.",
+            )
+
+    @staticmethod
+    def _guarded_write(write: Callable[[], _T]) -> _T:
+        """Run one adapter write; a stale version or a refused value becomes a recorded refusal."""
+        try:
+            return write()
+        except ToolError as exc:
+            if exc.code == "CONFLICT":
+                _deny("optimistic_lock", "CONFLICT", "the item changed meanwhile; read it again.")
+            if exc.code == "SCHEMA_VIOLATION":
+                _deny("input", "SCHEMA_VIOLATION", str(exc))
+            raise
+
     def _existing(self, item_id: str) -> dict[str, Any]:
         try:
             return self._adapter.get(item_id)
@@ -657,17 +839,31 @@ class TrackerRules:
             )
 
     def _record_change(
-        self, operation: str, item: Mapping[str, Any], actor: str, run_id: str, note: str | None = None
+        self,
+        operation: str,
+        item: Mapping[str, Any],
+        actor: str,
+        run_id: str,
+        note: str | None = None,
+        *,
+        ref_extra: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
         """After the item was written: evidence, then the comment; return the item read again."""
-        self._write_evidence(operation, item, actor, run_id)
+        self._write_evidence(operation, item, actor, run_id, ref_extra=ref_extra)
         if note is not None:
             self._adapter.comment(item["id"], note, author=actor)
         return self._adapter.get(item["id"])
 
     @staticmethod
     def _write_evidence(
-        operation: str, item: Mapping[str, Any], actor: str, run_id: str, *, recovered: bool = False
+        operation: str,
+        item: Mapping[str, Any],
+        actor: str,
+        run_id: str,
+        *,
+        recovered: bool = False,
+        ref_extra: Mapping[str, Any] | None = None,
+        data_extra: Mapping[str, Any] | None = None,
     ) -> None:
         """Put the records of ``operation`` on the case's chain, skipping those already there."""
         data = {
@@ -681,9 +877,12 @@ class TrackerRules:
         }
         if recovered:
             data["recovered"] = True
+        data.update(data_extra or {})
         # What makes a record "the same one": item and operation; for a claim the lease (which
-        # later comments do not change), for a transition the version it wrote.
-        ref = {"type": "work_item", "id": item["id"], "operation": operation}
+        # later comments do not change), for a transition the version it wrote. A case can be
+        # patched, moved or commented many times: those writes add the version they produced
+        # (or the comment id), so that each one is its own record.
+        ref = {"type": "work_item", "id": item["id"], "operation": operation, **(ref_extra or {})}
         if operation == "claim_item" and item.get("lease"):
             ref["lease_expires_at"] = item["lease"]["expires_at"]
             if "claimed_version" in item["lease"]:
