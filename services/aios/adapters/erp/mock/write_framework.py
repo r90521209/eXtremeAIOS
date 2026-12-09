@@ -15,7 +15,18 @@ concurrent writers are serialized:
 
 With ``preview=True`` steps 2 and 3 run unchanged and the transaction is rolled back; the
 idempotency table is neither read nor written and no fault is injected. Every failure rolls the
-whole transaction back. Operations must not commit or roll back themselves.
+whole transaction back.
+
+An operation cannot end, replace or nest the transaction: while it runs, SQLite's authorizer
+denies every transaction and savepoint statement, which covers ``commit()``, ``rollback()``,
+``with connection:``, ``executescript()`` and ``isolation_level = None``. A conflict clause or
+trigger can still roll the transaction back (``OR ROLLBACK``); every later statement is then
+denied, so nothing is written outside the transaction, and the write fails. This guards against
+mistakes in operations, not against code that removes the guard or opens its own connection.
+
+Any ``sqlite3`` error is reported as an :class:`ErpWriteError` with the original as
+``__cause__``: a constraint violation as :class:`IntegrityRejected`, everything else (lock
+timeout, missing database, a denied statement) as :class:`DatabaseFailure`.
 
 Fault injection is read from ``fault_injection`` of the ERP adapter config::
 
@@ -43,6 +54,7 @@ from aios.adapters.erp.mock import db
 from aios.common.ids import canonical_json, idempotency_key
 
 __all__ = [
+    "DatabaseFailure",
     "ErpWriteError",
     "FaultConfigError",
     "FaultInjector",
@@ -79,6 +91,10 @@ class IdempotencyConflict(ErpWriteError):
 
 class InjectedFailure(ErpWriteError):
     """A configured, deliberate write failure."""
+
+
+class DatabaseFailure(ErpWriteError):
+    """The database could not carry out the write, or refused a statement of the operation."""
 
 
 class FaultConfigError(Exception):
@@ -191,6 +207,20 @@ def _replay(connection: sqlite3.Connection, key: str, operation: str, fingerprin
     return result
 
 
+def _guard_transaction(connection: sqlite3.Connection) -> None:
+    """Until the authorizer is removed, nothing may end, open or run outside the transaction."""
+
+    def authorize(action: int, *_: str | None) -> int:
+        if action in (sqlite3.SQLITE_TRANSACTION, sqlite3.SQLITE_SAVEPOINT) or not connection.in_transaction:
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    # executescript() commits first only when isolation_level is not None. Setting a non-None level
+    # executes nothing; with it every executescript() attempts a COMMIT, which is denied.
+    connection.isolation_level = "DEFERRED"
+    connection.set_authorizer(authorize)
+
+
 def execute(
     operation: str,
     key: str,
@@ -208,32 +238,40 @@ def execute(
     if not isinstance(key, str) or not key.strip():
         raise IntegrityRejected("input", f"idempotency_key must be a non-empty string, got {key!r}")
     fingerprint = _fingerprint(operation, request)
-    connection = db.connect_readwrite()
     try:
-        connection.isolation_level = None  # the transaction below is explicit
-        connection.execute("BEGIN IMMEDIATE")
-        if not preview:
-            previous = _replay(connection, key, operation, fingerprint)
-            if previous is not None:
-                return previous
-        result = apply(connection)
-        _self_check(connection)
-        encoded = canonical_json(result)
-        if preview:
-            return json.loads(encoded)  # the finally clause rolls everything back
-        if faults is not None:
-            faults.check(operation)
-        record = canonical_json({"request": fingerprint, "result": result})
-        connection.execute(
-            "INSERT INTO idempotency (key, operation, result) VALUES (?, ?, ?)", (key, operation, record)
-        )
-        connection.execute("COMMIT")
-        return json.loads(encoded)
+        connection = db.connect_readwrite()
+        try:
+            connection.isolation_level = None  # the transaction below is explicit
+            connection.execute("BEGIN IMMEDIATE")
+            if not preview:
+                previous = _replay(connection, key, operation, fingerprint)
+                if previous is not None:
+                    return previous
+            _guard_transaction(connection)
+            result = apply(connection)
+            connection.set_authorizer(None)
+            if not connection.in_transaction:
+                raise DatabaseFailure(f"the transaction of {operation} was ended while it ran")
+            _self_check(connection)
+            encoded = canonical_json(result)
+            if preview:
+                return json.loads(encoded)  # the finally clause rolls everything back
+            if faults is not None:
+                faults.check(operation)
+            record = canonical_json({"request": fingerprint, "result": result})
+            connection.execute(
+                "INSERT INTO idempotency (key, operation, result) VALUES (?, ?, ?)", (key, operation, record)
+            )
+            connection.execute("COMMIT")
+            return json.loads(encoded)
+        finally:
+            try:
+                connection.set_authorizer(None)
+                if connection.in_transaction:
+                    connection.execute("ROLLBACK")
+            finally:
+                connection.close()
     except sqlite3.IntegrityError as exc:
         raise IntegrityRejected("constraint", str(exc)) from exc
-    finally:
-        try:
-            if connection.in_transaction:
-                connection.execute("ROLLBACK")
-        finally:
-            connection.close()
+    except sqlite3.Error as exc:
+        raise DatabaseFailure(f"{operation} failed in the database: {exc}") from exc

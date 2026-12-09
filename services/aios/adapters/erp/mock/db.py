@@ -77,9 +77,9 @@ def seed_path() -> Path:
     return REPO_ROOT / _storage()["seed"].replace(_TENANT_FIELD, get_context().tenant)
 
 
-def _connect(mode: str) -> sqlite3.Connection:
+def _connect(mode: str, **options: Any) -> sqlite3.Connection:
     uri = f"{database_path().resolve().as_uri()}?mode={mode}"
-    return sqlite3.connect(uri, uri=True)
+    return sqlite3.connect(uri, uri=True, **options)
 
 
 def connect_readonly() -> sqlite3.Connection:
@@ -91,6 +91,7 @@ def connect_readonly() -> sqlite3.Connection:
 
 
 def connect_readwrite() -> sqlite3.Connection:
-    connection = _connect("rw")
+    # No statement cache: every statement is prepared anew, so an authorizer judges each execution.
+    connection = _connect("rw", cached_statements=0)
     connection.execute("PRAGMA foreign_keys = ON")
     return connection
