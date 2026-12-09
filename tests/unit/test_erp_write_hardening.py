@@ -1,7 +1,8 @@
 """XAIOS-90: operations cannot end the transaction; database errors are ERP write errors.
 
 The stand-in operations here exist only in tests. A8 (deliberate break): removing the
-``_guard_transaction`` call must fail the A1/A2/A3 tests; removing the ``sqlite3.Error``
+``_guard_transaction`` call must fail the A1/A2/A3 tests, removing the ``refused`` check must
+fail the swallowed-refusal tests, removing the ``sqlite3.Error``
 wrapping must fail the A5 tests.
 """
 
@@ -113,6 +114,20 @@ def test_a3_swallowing_the_refusal_does_not_commit_early(erp: Path, attempt: str
         _run(apply, preview=preview)
     assert caught.value.check == "inventory"
     assert _dump() == before
+
+
+@pytest.mark.parametrize("preview", [False, True], ids=["execute", "preview"])
+@pytest.mark.parametrize("attempt", sorted(ATTEMPTS))
+def test_a_swallowed_refusal_fails_the_write_even_with_valid_data(erp: Path, attempt: str, preview: bool):
+    def apply(connection: sqlite3.Connection) -> None:
+        with pytest.raises(sqlite3.DatabaseError):
+            ATTEMPTS[attempt](connection)
+
+    before = _dump()
+    with pytest.raises(framework.DatabaseFailure, match="refused"):
+        _run(apply, preview=preview)
+    assert _dump() == before
+    assert _count("idempotency") == 0
 
 
 @pytest.mark.parametrize("preview", [False, True], ids=["execute", "preview"])

@@ -23,6 +23,7 @@ denies every transaction and savepoint statement, which covers ``commit()``, ``r
 trigger can still roll the transaction back (``OR ROLLBACK``); every later statement is then
 denied, so nothing is written outside the transaction, and the write fails. This guards against
 mistakes in operations, not against code that removes the guard or opens its own connection.
+A write in which any statement was refused fails, even if the operation caught the refusal.
 
 Any ``sqlite3`` error is reported as an :class:`ErpWriteError` with the original as
 ``__cause__``: a constraint violation as :class:`IntegrityRejected`, everything else (lock
@@ -213,11 +214,16 @@ def _replay(connection: sqlite3.Connection, key: str, operation: str, fingerprin
     return result
 
 
-def _guard_transaction(connection: sqlite3.Connection) -> None:
-    """Until the authorizer is removed, nothing may end, open or run outside the transaction."""
+def _guard_transaction(connection: sqlite3.Connection) -> list[int]:
+    """Until the authorizer is removed, nothing may end, open or run outside the transaction.
+
+    The returned list receives the action code of every refusal.
+    """
+    refused: list[int] = []
 
     def authorize(action: int, *_: str | None) -> int:
         if action in (sqlite3.SQLITE_TRANSACTION, sqlite3.SQLITE_SAVEPOINT) or not connection.in_transaction:
+            refused.append(action)
             return sqlite3.SQLITE_DENY
         return sqlite3.SQLITE_OK
 
@@ -225,6 +231,7 @@ def _guard_transaction(connection: sqlite3.Connection) -> None:
     # executes nothing; with it every executescript() attempts a COMMIT, which is denied.
     connection.isolation_level = "DEFERRED"
     connection.set_authorizer(authorize)
+    return refused
 
 
 def execute(
@@ -253,12 +260,14 @@ def execute(
                 previous = _replay(connection, key, operation, fingerprint)
                 if previous is not None:
                     return previous
-            _guard_transaction(connection)
+            refused = _guard_transaction(connection)
             result = apply(connection)
             connection.set_authorizer(None)
             if not connection.in_transaction:
                 raise DatabaseFailure(f"the transaction of {operation} was ended while it ran")
             _self_check(connection)
+            if refused:  # the operation swallowed the refusal; it may believe it undid something
+                raise DatabaseFailure(f"{operation} attempted a refused transaction statement")
             encoded = canonical_json(result)
             if preview:
                 return json.loads(encoded)  # the finally clause rolls everything back
