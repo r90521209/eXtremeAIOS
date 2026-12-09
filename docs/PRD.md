@@ -3271,3 +3271,700 @@ Scenario: 實際時鐘模式
 <= 1 開發日?是
 ### 開放問題
 - 無(XAIOS-80 已由 Boris Lin 於 2026-12-08 答覆「1A 2A 3B 4A 5A」,答案已併入「需求方決定」)
+
+## XAIOS-72 [M3] T05-2b-A tracker 規則層:步驟轉移(control-critical) (G1 approved 2026-12-09; not yet implemented)
+
+### 使用者故事
+As a 流程代理與核准/稽核人員, I want tracker 規則層在伺服端強制檢查步驟轉移與步驟租約, so that 沒有代理能略過轉移者、略過條件、完成證據或租約而推進流程。
+
+### 驗收條件
+
+```gherkin
+Scenario Outline: 違規被拒並留下證據
+  Given 一個只違反規則表第 <n> 列、其他條件都合法的呼叫
+  When 呼叫 transition_item
+  Then 回該列錯誤碼,工單、facts、version、留言不變
+  And 新增一筆 guard_denial,data 指出該規則,鏈驗證通過
+  Examples:
+    | n  |
+    | 1  |
+    | 2  |
+    | 7  |
+    | 8  |
+    | 9  |
+    | 10 |
+    | 11 |
+    | 12 |
+
+Scenario Outline: 轉移者違規
+  Given <情境>
+  When 呼叫 transition_item
+  Then 回 FORBIDDEN_TYPE,工單不變,新增一筆 guard_denial
+  Examples:
+    | 情境 |
+    | 角色代理轉移 in_progress 步驟,但步驟沒有租約 |
+    | 角色代理轉移自己租約已過期的步驟 |
+    | 租約持有者是另一個 actor |
+    | 他角色或他流程代理做 waiting -> in_progress |
+    | 他角色或他流程代理做 awaiting_approval -> in_progress |
+    | 角色代理把沒有租約的 awaiting_approval 步驟直接轉 blocked(D37) |
+    | 角色代理把沒有租約的 waiting 步驟直接轉 blocked |
+    | 角色代理以 transition_item 做 ready -> in_progress |
+    | 主代理做 ready -> cancelled 但沒有 outcome=skipped |
+    | 主代理做兩種允許轉移以外的任一轉移 |
+    | assurance-verifier 做任一步驟轉移 |
+
+Scenario Outline: 離開 in_progress 清除租約
+  Given 持有有效租約的 in_progress 步驟
+  When 持有者轉為 <to>
+  Then 狀態與 lease=null 在同一次寫入完成
+  Examples:
+    | to                |
+    | waiting           |
+    | awaiting_approval |
+    | blocked           |
+    | done              |
+    | ready             |
+    | cancelled         |
+
+Scenario Outline: 恢復後再認領
+  Given <from> 步驟,案件 open
+  When 角色與流程相符的代理轉為 in_progress,再呼叫 claim_item
+  Then 轉移後 lease=null,認領後取得租約
+  Examples:
+    | from              |
+    | waiting           |
+    | awaiting_approval |
+
+Scenario: 核准被駁回後走例外
+  Given awaiting_approval 步驟,案件 open
+  When 角色代理依序轉為 in_progress、認領、建立 approval_rejected 例外單、轉為 blocked
+  Then 四次呼叫都成功,步驟為 blocked 且 lease=null
+
+Scenario: 沒有租約的 in_progress 可認領
+  Given 沒有租約的 in_progress 步驟,案件 open
+  When 角色與流程相符的代理呼叫 claim_item
+  Then 取得租約
+
+Scenario: 租約無法讀取
+  Given in_progress 步驟有 lease,但到期時間無法解讀
+  When 呼叫 claim_item
+  Then 仍回 INVALID_STATUS
+
+Scenario: 認領紀錄的去重
+  Given 時鐘固定
+  When 同一步驟先認領,經 waiting 恢復後以相同租約長度再認領
+  Then 兩次認領各有一筆認領紀錄
+
+Scenario: 認領紀錄補寫不重複
+  Given 認領紀錄已寫入,之後該步驟被加了一則留言
+  When 持有者以同一個 run 重複呼叫 claim_item
+  Then 回 ALREADY_CLAIMED,不新增第二筆認領紀錄
+
+Scenario: 略過
+  Given contract 步驟 ready,案件的 quote.amount_twd 不超過租戶門檻
+  When 主代理以 outcome=skipped 轉為 cancelled
+  Then 成功,之後 order 步驟可建立
+  And 服務以自己讀到的案件事實求值,不採信呼叫方的任何數值
+
+Scenario: blocked 回到 ready
+  Given blocked 步驟,同案件同 step_id 的例外單至少一張且全部 resolved
+  When 主代理轉為 ready
+  Then 成功
+
+Scenario Outline: 例外未解決時不得回到 ready
+  Given blocked 步驟,<例外單狀況>
+  When 主代理轉為 ready
+  Then 回 FORBIDDEN_TYPE
+  Examples:
+    | 例外單狀況 |
+    | 沒有任何例外單 |
+    | 任一張例外單仍 open |
+
+Scenario Outline: 完成成功
+  Given 持有租約,produces_facts 欄位都存在,步驟動作狀態為 <actions>
+  When 轉為 done
+  Then 成功
+  Examples:
+    | actions |
+    | 沒有 action_ids |
+    | verified |
+    | verified, verified |
+    | rejected, verified |
+    | denied, verified |
+    | expired, verified |
+    | rejected, denied, expired, verified |
+
+Scenario Outline: 完成被拒(動作)
+  Given 持有租約,produces_facts 欄位都存在,步驟動作狀態為 <actions>
+  When 轉為 done
+  Then 回 EXIT_CRITERIA_EVIDENCE_MISSING,步驟仍為 in_progress
+  Examples:
+    | actions |
+    | verified, simulated |
+    | verified, pending_approval |
+    | verified, approved |
+    | verified, executing |
+    | verified, executed |
+    | verified, failed |
+    | verified, compensated |
+    | verified, 查不到的動作 |
+    | 只有 denied |
+    | 只有 rejected |
+    | 只有 expired |
+    | rejected, denied, expired |
+
+Scenario Outline: 完成時閘道查詢不可用
+  Given 步驟有 action_ids,<狀況>
+  When 轉為 done
+  Then 回 EXIT_CRITERIA_EVIDENCE_MISSING,步驟不變
+  Examples:
+    | 狀況 |
+    | 未注入閘道查詢來源 |
+    | 查詢失敗 |
+
+Scenario: 沒有 action_ids 的步驟不需查詢來源
+  Given 步驟沒有 action_ids,未注入閘道查詢來源,produces_facts 欄位都存在
+  When 持有者轉為 done
+  Then 成功
+
+Scenario: 缺少產出事實
+  Given 持有租約,動作條件成立,缺任一 produces_facts 欄位
+  When 轉為 done
+  Then 回 EXIT_CRITERIA_EVIDENCE_MISSING
+
+Scenario: 可空值事實算存在
+  Given 事實結構允許 null 的 produces_facts 欄位值為 null,其他條件成立
+  When 轉為 done
+  Then 成功
+
+Scenario: 等待
+  Given 持有租約的步驟定義了 waits_for.events
+  When 以其子集作為 wake_on 轉為 waiting
+  Then 成功,狀態、wake_on、wake_at 一次寫入
+
+Scenario Outline: 喚醒欄位輸入錯誤
+  Given 持有租約的步驟
+  When <呼叫>
+  Then 回 SCHEMA_VIOLATION
+  Examples:
+    | 呼叫 |
+    | 非 waiting 的轉移帶 wake_on |
+    | 非 waiting 的轉移帶 wake_at |
+    | 轉為 waiting 但 wake_at 不是含時區的 ISO 8601 |
+
+Scenario: 離開 waiting 清除喚醒欄位
+  Given waiting 步驟有 wake_on 與 wake_at
+  When 步驟轉出 waiting
+  Then wake_on、wake_at 清除
+
+Scenario: 每次轉移各有一筆證據
+  When 同一步驟連續轉移兩次以上(含最後轉 done)
+  Then 每次各有一筆 work_item_change;去重鍵含寫入後 version 或等效值
+  And data 含 operation、to_status、outcome,紀錄含 step_id
+
+Scenario: note 與回傳版本
+  When transition_item 成功
+  Then 依序為寫工單、寫證據、留 note;回傳值是留言後重讀的版本,可直接作為下一次的 expected_version
+
+Scenario: note 必填
+  When note 缺少或空白
+  Then 回 SCHEMA_VIOLATION,工單不變
+
+Scenario: 證據寫入失敗
+  Given 證據鏈無法寫入
+  When 呼叫合法的 transition_item
+  Then 呼叫回錯誤、不回成功、工單變更不回滾、不留 note
+```
+
+## XAIOS-89 [M3] T05-2b-B tracker 規則層:事實、留言與結案(control-critical) (G1 approved 2026-12-09; not yet implemented)
+
+### 使用者故事
+As a 流程代理與核准/稽核人員, I want tracker 規則層在伺服端強制檢查案件事實更新、留言與案件狀態, so that 沒有代理能寫入不合結構的事實、跨流程寫入,或在仍有未決事項時結案。
+
+### 驗收條件
+
+```gherkin
+Scenario Outline: 違規被拒並留下證據
+  Given 一個只違反規則表第 <n> 列、其他條件都合法的呼叫
+  When 呼叫 <tool>
+  Then 回該列錯誤碼,工單、facts、version、留言不變
+  And 新增一筆 guard_denial,data 指出該規則,鏈驗證通過
+  Examples:
+    | n  | tool             |
+    | 1  | patch_case_facts |
+    | 1  | add_comment      |
+    | 1  | set_case_status  |
+    | 7  | set_case_status  |
+    | 12 | patch_case_facts |
+    | 12 | set_case_status  |
+    | 13 | patch_case_facts |
+    | 14 | set_case_status  |
+    | W  | patch_case_facts |
+    | W  | add_comment      |
+    | W  | set_case_status  |
+
+Scenario: 事實合併
+  Given 案件已有事實
+  When patch_case_facts 更新部分欄位
+  Then 以 JSON merge patch 合併,未提及欄位保留,陣列整個取代
+  And 回傳 case 的 version 可直接用於下一次寫入
+
+Scenario: 可空值欄位給 null
+  Given inquiry.requested_date 的事實結構允許 null
+  When patch 將它設為 null
+  Then 欄位存在且值為 null
+
+Scenario: 其他欄位給 null
+  Given 一個事實結構不允許 null 的既有欄位
+  When patch 將它設為 null
+  Then 該欄位被刪除
+
+Scenario: 格式不符
+  When patch 讓 date 格式的欄位成為不合法的日期
+  Then 回 SCHEMA_VIOLATION,facts 與 version 不變
+
+Scenario: 同流程代理寫入
+  Given 與案件同流程的角色代理或主代理
+  When 呼叫 patch_case_facts 或 add_comment
+  Then 成功,add_comment 回傳 comment_id,留言作者為該 actor
+
+Scenario: 結案
+  Given 流程每個步驟都有工單且為 done 或 cancelled/skipped,無 pending 核准與 open 例外
+  When 該流程主代理將 open 案件轉 closed
+  Then 成功
+
+Scenario Outline: 有未結事項時不得結案
+  Given 其他條件都滿足,但 <狀況>
+  When 主代理將 open 案件轉 closed
+  Then 回 OPEN_ITEMS_REMAIN,案件仍 open
+  Examples:
+    | 狀況 |
+    | 某個流程步驟沒有工單 |
+    | 某步驟尚未 done 或 cancelled |
+    | 某步驟 cancelled 但 outcome 不是 skipped |
+    | 有 pending 核准 |
+    | 有 open 例外 |
+
+Scenario Outline: 其他案件狀態轉移
+  Given 案件為 <from>,仍有未結事項
+  When 該流程主代理轉為 <to>
+  Then 成功
+  Examples:
+    | from    | to        |
+    | open    | on_hold   |
+    | on_hold | open      |
+    | open    | cancelled |
+    | on_hold | cancelled |
+
+Scenario Outline: 不允許的案件轉移
+  Given 案件為 <from>
+  When 該流程主代理轉為 <to>
+  Then 回 INVALID_TRANSITION
+  Examples:
+    | from      | to     |
+    | on_hold   | closed |
+    | closed    | open   |
+    | cancelled | open   |
+
+Scenario: 每次寫入各有一筆證據
+  When 同一案件連續 patch 兩次、set_case_status 兩次、add_comment 兩次
+  Then 每次各有一筆 work_item_change;去重鍵含寫入後 version(留言用 comment_id)或等效值
+  And data 含 operation、to_status、outcome,對步驟工單的紀錄含 step_id
+
+Scenario: set_case_status 的 note 與回傳版本
+  When set_case_status 成功
+  Then 依序為寫工單、寫證據、留 note;回傳值是留言後重讀的版本
+
+Scenario Outline: 必填文字
+  When <呼叫>
+  Then 回 SCHEMA_VIOLATION,什麼都不改變
+  Examples:
+    | 呼叫 |
+    | set_case_status 的 note 缺少或空白 |
+    | add_comment 的 body_md 缺少或空白 |
+
+Scenario Outline: 證據寫入失敗
+  Given 證據鏈無法寫入
+  When 呼叫合法的 <tool>
+  Then 呼叫回錯誤、不回成功、已寫入的變更不回滾、不再留 note
+  Examples:
+    | tool             |
+    | patch_case_facts |
+    | add_comment      |
+    | set_case_status  |
+```
+
+## XAIOS-90 XAIOS-52 (A) 寫入框架補強:禁止操作自行結束交易、包裝資料庫錯誤(control-critical) (G1 approved 2026-12-09; not yet implemented)
+
+### 使用者故事
+As the 閘道(唯一的 ERP 寫入呼叫者), I want 寫入框架保證任何寫入操作都不能自行結束交易,且資料庫層的失敗一律以 ERP 寫入錯誤回報, so that 預覽一定不留資料、自檢失敗一定能整筆撤回,閘道也能分辨寫入失敗而不收到未分類的例外。
+
+### 驗收條件
+
+```gherkin
+Scenario Outline: 操作自行結束或另開交易被拒(A1)
+  Given 資料庫快照 S0
+  And 替身操作先寫入一列,再嘗試 <手法>
+  When 以框架真實執行該操作
+  Then 呼叫失敗,錯誤屬於 ErpWriteError
+  And 資料庫與 S0 完全相同,idempotency 沒有該鍵
+  Examples:
+    | 手法 |
+    | with connection: 區塊 |
+    | connection.commit() |
+    | connection.rollback() |
+    | connection.executescript() |
+    | execute("COMMIT") 或 execute("END") |
+    | execute("ROLLBACK") |
+    | execute("BEGIN") |
+    | execute("SAVEPOINT s") 或 execute("RELEASE s") |
+    | 指定 connection.isolation_level = None |
+
+Scenario Outline: 預覽模式下同樣不留資料(A2)
+  Given 資料庫快照 S0
+  And A1 的各替身操作
+  When 以 preview 執行
+  Then 資料庫與 S0 完全相同
+
+Scenario: 操作吞掉拒絕例外也無法提前提交(A3)
+  Given 資料庫快照 S0
+  And 替身操作寫入一列,嘗試 commit() 並攔截例外,接著造成自檢失敗(例如庫存為負)
+  When 以框架執行
+  Then 呼叫失敗,資料庫與 S0 完全相同
+
+Scenario: 限制不影響框架自己與合法操作(A4)
+  Given 已 reset 的資料庫
+  When 執行 create_quotation、cancel_quotation,以及一個在同一交易中呼叫 sim_clock.schedule_event 的替身操作
+  Then 全部成功提交,XAIOS-51 與 XAIOS-78 的既有測試不修改即通過
+
+Scenario Outline: 資料庫錯誤包成 ERP 寫入錯誤(A5)
+  Given <失敗情境>
+  When 呼叫 create_quotation
+  Then 拋出 ErpWriteError 的子類別,可與 IntegrityRejected、IdempotencyConflict、InjectedFailure 區分
+  And 原始的 sqlite3 例外保留為 __cause__
+  And 資料庫沒有任何部分寫入,idempotency 沒有該鍵
+  Examples:
+    | 失敗情境 |
+    | 另一個連線持有寫入鎖直到逾時 |
+    | 提交(COMMIT)時因他方持有讀取鎖而逾時 |
+    | 資料庫檔案不存在 |
+
+Scenario: 鎖釋放後以同一冪等鍵重試成功(A6)
+  Given A5 的鎖逾時已發生,之後鎖已釋放
+  When 以同一冪等鍵與相同內容重試
+  Then 寫入成功且只有一列
+
+Scenario: 限制條件違反的分類不變(A7)
+  When 操作觸發 sqlite3.IntegrityError
+  Then 仍為 IntegrityRejected,check = constraint
+
+Scenario Outline: 刻意破壞(A8,控制關鍵)
+  Given 暫時移除 <保護>
+  Then <測試> 必須失敗
+  Examples:
+    | 保護 | 測試 |
+    | 交易結束的限制 | A1、A2、A3 |
+    | sqlite3 錯誤的包裝 | A5 |
+```
+
+## XAIOS-60 [M3] T06-3a 閘道 simulate_action:前置檢查與拒絕(control-critical) (G1 approved 2026-12-09; not yet implemented)
+
+### 使用者故事
+As a 控制鏈的負責人, I want simulate_action 在做任何計算之前,先確認呼叫者、步驟、動作與輸入都合法,不合法即拒絕並留下證據, so that 代理不能替別人、在不屬於自己的步驟上,或以名冊外的動作建立動作請求。
+
+### 驗收條件
+
+```gherkin
+Scenario Outline: 前置檢查不過即拒絕並留證據
+  Given 一個已啟動的閘道,以及 <情況>
+  When 呼叫 simulate_action
+  Then 回傳錯誤碼 <code>
+  And 證據鏈多一筆 guard_denial,含工具名、被違反的規則、錯誤碼、actor、run_id
+  And 動作儲存中沒有任何新紀錄
+  And ERP 轉接器與動作模組沒有被呼叫
+
+  Examples:
+    | 情況                                   | code              |
+    | actor 不在名冊                         | NOT_IN_ROSTER     |
+    | action_type 不在目錄                   | UNKNOWN_ACTION    |
+    | actor 未被授予此動作                   | NOT_IN_ROSTER     |
+    | actor 是主代理(actions 為空)           | NOT_IN_ROSTER     |
+    | 步驟工單不存在                         | STEP_NOT_CLAIMED  |
+    | step_item_id 指向非 step 的工單        | STEP_NOT_CLAIMED  |
+    | 步驟屬於另一個案件                     | STEP_NOT_CLAIMED  |
+    | 步驟狀態不是 in_progress               | STEP_NOT_CLAIMED  |
+    | 租約持有者是別人(冒用 actor)           | STEP_NOT_CLAIMED  |
+    | 租約已過期                             | STEP_NOT_CLAIMED  |
+    | 動作已授予但不在該步驟的 actions 清單  | SCHEMA_VIOLATION  |
+    | payload 不是物件                       | SCHEMA_VIOLATION  |
+    | payload 缺少 actions.yaml 宣告的欄位   | SCHEMA_VIOLATION  |
+    | payload 含 NaN 或 Infinity             | SCHEMA_VIOLATION  |
+    | payload 不符動作模組提供的結構         | SCHEMA_VIOLATION  |
+
+Scenario: 無法辨識案件時,拒絕紀錄寫到 _platform
+  Given case_id 不對應任何案件
+  When 呼叫 simulate_action 而被拒
+  Then guard_denial 寫在 _platform 鏈上
+
+Scenario: 證據寫不進去時仍然拒絕
+  Given 一個應被拒的呼叫,且證據寫入會失敗
+  When 呼叫 simulate_action
+  Then 仍回傳原本的錯誤碼,且沒有建立動作請求
+
+Scenario: 工單系統讀不到時不放行
+  Given 讀取步驟工單時 tracker 回報 TRACKER_UNAVAILABLE
+  When 呼叫 simulate_action
+  Then 回傳 TRACKER_UNAVAILABLE,沒有建立動作請求
+
+Scenario: 合法呼叫通過全部前置檢查
+  Given actor 在名冊且被授予動作,本人持有該步驟的有效租約,動作在步驟清單內,payload 合法
+  When 執行前置檢查
+  Then 通過,且沒有 guard_denial
+
+Scenario Outline: 刻意破壞 — 每項檢查都有測試守住
+  Given 移除或停用 <檢查>
+  When 執行測試套件
+  Then 至少一個測試失敗
+
+  Examples:
+    | 檢查               |
+    | 名冊成員檢查       |
+    | 動作授予檢查       |
+    | 步驟屬於案件檢查   |
+    | 租約持有者檢查     |
+    | 租約到期檢查       |
+    | 步驟 actions 清單檢查 |
+    | payload 驗證       |
+```
+
+## XAIOS-92 T06-3b 閘道 simulate_action:衍生、不變條件、核准點、預覽、儲存與證據(control-critical) (G1 approved 2026-12-09; not yet implemented)
+
+### 使用者故事
+As a 控制鏈的負責人, I want 模擬時由閘道自己計算事實、檢查不變條件、評估核准點並預覽效果,再把內容以雜湊綁定存下來, so that 後續的送出與執行只能依據閘道算出的事實,而模擬本身不改變任何業務資料。
+
+### 驗收條件
+
+```gherkin
+Scenario: 全部通過時建立 simulated 紀錄
+  Given 前置檢查通過,且所有不變條件通過
+  When 呼叫 simulate_action
+  Then 回傳 action_id、state simulated、payload_hash、derived、invariant_results、approval_required、approval_reason、effect_preview
+  And 儲存中有一筆 simulated 紀錄,含 actor、run_id、case_id、step_item_id、policy_version、gate
+  And 紀錄沒有 approval、execution、verification
+
+Scenario: 代理給錯金額,以閘道計算為準
+  Given 動作模組依 ERP 算出 amount_twd,超過核准門檻
+  And payload 另帶一個低於門檻的錯誤金額
+  When 呼叫 simulate_action
+  Then 回傳與儲存的 derived.amount_twd 等於閘道計算值
+  And 核准點以閘道計算值評估,approval_required 為 true
+
+Scenario: payload 不能注入衍生或案件事實
+  Given payload 含名為 derived 或 case 的欄位
+  When 呼叫 simulate_action
+  Then 核准點的 derived 只來自 derive,case 只來自 tracker 的案件事實
+
+Scenario: 衍生值不失精度
+  Given derive 回傳 Decimal 值
+  When 模擬並讀回紀錄與證據
+  Then 值與 derive 的結果完全相等,沒有浮點誤差
+
+Scenario: 不變條件失敗
+  Given 兩條不變條件失敗
+  When 呼叫 simulate_action
+  Then state 為 rejected 且紀錄已儲存
+  And invariant_results 中每條失敗各附一句人看得懂的說明
+  And effect_preview 為空物件
+  And 仍寫入 simulation 與 policy_evaluation 證據
+
+Scenario: 宣告的不變條件沒有回報結果,視為不通過
+  Given actions.yaml 宣告的某條不變條件沒有出現在 check_invariants 的結果中
+  When 呼叫 simulate_action
+  Then state 為 rejected,該條列為失敗並附說明
+
+Scenario: 動作沒有可用的模組
+  Given 動作在目錄中但沒有註冊動作模組
+  When 呼叫 simulate_action
+  Then 呼叫失敗,不產生任何 simulated 紀錄,並留下證據
+
+Scenario: 免核准時依 approval_required 判斷
+  Given 核准點評估結果 approval_required 為 false 但仍帶 approver_role
+  When 呼叫 simulate_action
+  Then 回傳與儲存的 approval_required 為 false
+
+Scenario: 需核准時記下理由與升級角色
+  Given 升級條件成立
+  When 呼叫 simulate_action
+  Then approval_required 為 true,approval_reason 列出成立的條件
+  And policy_evaluation 證據列出成立的升級條件與選定的角色
+
+Scenario Outline: 政策無法評估時一律拒絕
+  Given <故障>
+  When 呼叫 simulate_action
+  Then state 為 rejected,approval_required 為 true,approval_reason 以一句話說明無法評估
+  And 有一筆 policy_evaluation 證據記錄錯誤
+  And 沒有任何 simulated 紀錄
+
+  Examples:
+    | 故障                                        |
+    | 核准點條件造成 ConditionError                |
+    | autonomy_state.json 造成 AutonomyStateError  |
+
+Scenario: ERP 預覽拒絕該筆資料
+  Given 不變條件全部通過,但 ERP preview 以完整性理由拒絕
+  When 呼叫 simulate_action
+  Then state 為 rejected,回應與證據說明 ERP 拒絕的原因
+
+Scenario: ERP 無法使用
+  Given derive、check_invariants 或 preview 時 ERP 回報 ERP_UNAVAILABLE
+  When 呼叫 simulate_action
+  Then 回傳 ERP_UNAVAILABLE,沒有建立任何動作請求
+
+Scenario: 動作模組發生未預期錯誤
+  Given derive 或 check_invariants 拋出未分類的例外
+  When 呼叫 simulate_action
+  Then 回傳 INTERNAL_ERROR,沒有 simulated 紀錄,並留下證據
+
+Scenario: 模擬不改變 ERP
+  Given 模擬 ERP 的臨時資料庫
+  When 以 create_quotation 的真實預覽模擬 quote.issue(衍生與不變條件用替身)
+  Then effect_preview 含將建立的單據
+  And ERP 各資料表(含 idempotency)與模擬前相同
+  And 工單沒有被轉移,沒有建立核准單,步驟的 action_ids 未改變
+
+Scenario: 案件編號取自已驗證的步驟
+  Given payload 帶有另一個 case_id
+  When 模擬需要案件編號的預覽
+  Then 預覽與紀錄使用通過檢查的 case_id
+
+Scenario: payload_hash 綁定內容
+  Given 兩個鍵順序不同、內容相同的 payload,以及一個內容不同的 payload
+  When 各自模擬
+  Then 前兩者 payload_hash 相同,第三者不同
+  And 每筆紀錄的 payload_hash 等於以其儲存的 payload 重算的 SHA-256
+
+Scenario: 證據內容完整
+  Given 一次成功的模擬
+  When 讀取案件證據鏈
+  Then simulation 與 policy_evaluation 各一筆,帶 action_id 與步驟
+  And simulation 含 action_type、payload_hash、state、derived、invariant_results
+  And policy_evaluation 含政策版本、有效自主等級、核准點模式與逐條條件結果
+
+Scenario: 證據寫不進去時模擬不算成功
+  Given 儲存成功後證據寫入失敗
+  When 呼叫 simulate_action
+  Then 呼叫回傳錯誤,不回傳成功結果
+
+Scenario: 暫停期間仍可模擬
+  Given suspended.json 存在
+  When 呼叫 simulate_action
+  Then 照常完成模擬(契約 access: read)
+
+Scenario: L1 動作可以模擬
+  Given 動作的有效自主等級為 1
+  When 呼叫 simulate_action
+  Then 照常完成模擬
+
+Scenario Outline: 刻意破壞 — 控制拿掉時測試必須失敗
+  Given <破壞方式>
+  When 執行測試套件
+  Then 至少一個測試失敗
+
+  Examples:
+    | 破壞方式                                   |
+    | 以代理提供的金額覆蓋衍生值                 |
+    | 忽略不變條件的失敗結果                     |
+    | 把 ConditionError 當成免核准               |
+    | 把 AutonomyStateError 當成設定檔等級       |
+    | 以 approver_role 是否存在判斷需否核准      |
+    | preview 改為實際寫入                       |
+    | 不寫 simulation 或 policy_evaluation 證據  |
+```
+
+## XAIOS-94 T06-3d 閘道儲存層:控制欄位的寫入限制(control-critical) (G1 approved 2026-12-09; not yet implemented)
+
+### 使用者故事
+As a 控制鏈的負責人, I want 儲存層限制每個狀態轉移可以寫哪些欄位,核准紀錄一旦寫入就不能改或清掉, so that 後續任何操作的錯誤都無法抹除或改寫「誰核准了什麼」。
+
+### 驗收條件
+
+```gherkin
+Scenario Outline: 建立時不得預填
+  Given 一筆帶有 <欄位> 的 simulated 紀錄
+  When 建立
+  Then 被拒,沒有任何紀錄或歷史列
+
+  Examples:
+    | 欄位         |
+    | approval     |
+    | execution    |
+    | verification |
+
+Scenario Outline: 核准紀錄不可改寫
+  Given 一筆 approved 紀錄,approval 已有 decided_by 與 decision
+  When 轉為 executing 並嘗試 <改寫>
+  Then 被拒,紀錄與歷史不變
+
+  Examples:
+    | 改寫                       |
+    | 以空物件取代 approval      |
+    | 更改 decided_by            |
+    | 把 decision 設為 null      |
+
+Scenario: 待核准後補上決定
+  Given 一筆 pending_approval 紀錄,approval 只有 item_id
+  When 轉為 approved 並保留 item_id、補上 decided_by、decision、decided_at
+  Then 成功
+
+Scenario: 補上決定時不可換核准單
+  Given 一筆 pending_approval 紀錄
+  When 轉為 approved 並帶不同的 item_id
+  Then 被拒
+
+Scenario Outline: 沒有有效決定不得轉為 approved
+  Given 一筆 <原狀態> 紀錄
+  When 轉為 approved,approval 的 decision 為 <值>
+  Then 被拒
+
+  Examples:
+    | 原狀態           | 值       |
+    | simulated        | 缺少     |
+    | pending_approval | 缺少     |
+    | pending_approval | rejected |
+
+Scenario: 核准後 gate 不可改
+  Given 一筆 approved 紀錄
+  When 轉為 executing 並帶 gate 變更
+  Then 被拒
+
+Scenario Outline: 轉移只能寫允許的欄位
+  Given 一筆可進行 <轉移> 的紀錄
+  When 轉移時寫入 <欄位>
+  Then 被拒,狀態不變
+
+  Examples:
+    | 轉移                          | 欄位         |
+    | simulated 到 pending_approval | execution    |
+    | simulated 到 approved         | verification |
+    | approved 到 executing         | approval     |
+    | executing 到 executed         | verification |
+    | approved 到 expired           | approval     |
+
+Scenario: 合法路徑不受影響
+  Given 一筆 simulated 紀錄
+  When 依序走完人工核准、執行、驗證的合法轉移,各寫允許的欄位
+  Then 全部成功
+
+Scenario Outline: 刻意破壞
+  Given 移除 <限制>
+  When 執行測試套件
+  Then 至少一個測試失敗
+
+  Examples:
+    | 限制                       |
+    | 建立時預填檢查             |
+    | approval 寫入後不可改      |
+    | approved 必須帶 decision   |
+    | 各轉移的欄位白名單         |
+```
