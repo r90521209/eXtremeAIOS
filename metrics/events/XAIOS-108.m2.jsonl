@@ -1,0 +1,11 @@
+{"ts":"2026-12-09T19:52:09Z","event":"stage_transition","ticket":"XAIOS-108","agent":"m2/orch-20261209-3ec8","machine":"m2","session":"orch-20261209-3ec8","data":{"from":"Backlog","to":"Refining"}}
+{"ts":"2026-12-09T19:55:53Z","event":"gate_report","ticket":"XAIOS-108","agent":"m2/orch-20261209-3ec8","machine":"m2","session":"orch-20261209-3ec8","data":{"gate":"G1"}}
+{"ts":"2026-12-09T20:11:50Z","event":"gate_review","ticket":"XAIOS-108","agent":"m2/orch-20261209-3ec8","machine":"m2","session":"orch-20261209-3ec8","data":{"gate":"G1","decision":"auto-ok"}}
+{"ts":"2026-12-09T20:12:06Z","event":"stage_transition","ticket":"XAIOS-108","agent":"m2/orch-20261209-3ec8","machine":"m2","session":"orch-20261209-3ec8","data":{"from":"Ready","to":"InProgress"}}
+{"ts":"2026-12-09T20:34:16Z","event":"stage_transition","ticket":"XAIOS-108","agent":"m2/orch-20261209-3ec8","machine":"m2","session":"orch-20261209-3ec8","data":{"from":"InProgress","to":"Testing"}}
+{"ts":"2026-12-09T21:04:50Z","event":"stage_transition","ticket":"XAIOS-108","agent":"m2/orch-20261209-3ec8","machine":"m2","session":"orch-20261209-3ec8","data":{"from":"Testing","to":"InReview"}}
+{"ts":"2026-12-09T21:43:10Z","event":"stage_transition","ticket":"XAIOS-108","agent":"m2/orch-20261209-3ec8","machine":"m2","session":"orch-20261209-3ec8","data":{"from":"InReview","to":"AwaitingGate"}}
+{"ts":"2026-12-09T21:43:11Z","event":"gate_report","ticket":"XAIOS-108","agent":"m2/orch-20261209-3ec8","machine":"m2","session":"orch-20261209-3ec8","data":{"gate":"G2"}}
+{"ts":"2026-12-09T21:53:53Z","event":"gate_review","ticket":"XAIOS-108","agent":"m2/orch-20261209-3ec8","machine":"m2","session":"orch-20261209-3ec8","data":{"gate":"G2","decision":"auto-ok"}}
+{"ts":"2026-12-09T21:53:53Z","event":"pr_merged","ticket":"XAIOS-108","agent":"m2/orch-20261209-3ec8","machine":"m2","session":"orch-20261209-3ec8","data":{"pr":148}}
+{"ts":"2026-12-09T21:53:53Z","event":"stage_transition","ticket":"XAIOS-108","agent":"m2/orch-20261209-3ec8","machine":"m2","session":"orch-20261209-3ec8","data":{"from":"AwaitingGate","to":"Done"}}

@@ -1,0 +1,2 @@
+{"ts":"2026-12-09T19:44:16Z","event":"stage_transition","ticket":"XAIOS-56","agent":"m2/orch-20261209-3ec8","machine":"m2","session":"orch-20261209-3ec8","data":{"from":"Backlog","to":"Refining"}}
+{"ts":"2026-12-09T19:47:36Z","event":"blocked","ticket":"XAIOS-56","agent":"m2/orch-20261209-3ec8","machine":"m2","session":"orch-20261209-3ec8","data":{"reason":"human_input","ticket_ref":"XAIOS-112"}}

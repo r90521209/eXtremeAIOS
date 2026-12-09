@@ -4427,3 +4427,63 @@ Scenario: Windows 通過
 工單:XAIOS-102-1(基準與紀錄方式;未合併前自行收集,合併前以最新 main 重測)。外部:無。
 
 無
+
+## XAIOS-108 [Gateway] 儲存層控制缺口修補:核准紀錄與受保護欄位 (G1 approved 2026-12-10; implemented, PR #148 merged 2026-12-10)
+
+### 使用者故事
+身為閘道的控制鏈維護者,我要儲存層自己拒絕「缺誰/何時的核准」、「自相矛盾的核准紀錄」與「已寫入的控制欄位被改寫」,以便 XAIOS-61/62 不論寫成怎樣,都不可能留下不可稽核的 approved 紀錄(原則 2、3)。
+
+### 範圍
+- `services/aios/gateway/store.py`(`_check_writes`、`_check_decision`)。
+- `config/schemas/action-request.schema.yaml`:`approval` 加 `additionalProperties: false`。
+- 測試:6 個 `test_gap_*` 翻轉(不得刪除),並調整合法路徑的測試夾具。
+- 規格 PR:`docs/specs/gateway.md` 第 7 節(已開 XAIOS-113)。
+- 錯誤一律沿用現有風格:`InvalidRecord("<message>")`,轉移被拒時不改紀錄與歷史。
+
+規則(「合併後」指 `record.update(changes)` 之後):
+- G1 `simulated -> approved` 只帶 `{"decision":"approved"}` 就通過。
+  - 進入 approved,合併後的 `approval.decided_by`、`approval.decided_at` 必須是非 null 字串。
+  - `simulated -> approved` 只接受 `decision == auto_by_policy`,且 `item_id` 必須為 null(人工核准一定經過 `pending_approval`)。
+  - `pending_approval -> approved` 只接受 `decision == approved`,且 `item_id` 必須非 null;它必須等於 `pending_approval` 時的值(現有「不可變」檢查已涵蓋)。
+  - 錯誤:`approved needs approval.decided_by`、`approved needs approval.decided_at`、`simulated -> approved needs approval.decision 'auto_by_policy'`、`pending_approval -> approved needs approval.decision 'approved'`、`pending_approval -> approved needs approval.item_id`。
+- G2 `auto_by_policy` 只能用在不需人工的核准點:合併後 `gate.approval_required` 必須明確為 `false`(gate 缺少或為 true 都拒絕)。錯誤:`auto_by_policy needs gate.approval_required false`。`simulate.py` 的後備 gate 是 `{"approval_required": True}`,所以安全。
+- G3 `pending_approval` 帶非 null decision:進入 `pending_approval` 時 `approval.item_id` 必須非 null,`decision`、`decided_by`、`decided_at` 必須為 null 或不存在。錯誤:`pending_approval needs approval.item_id`、`pending_approval cannot carry approval.decision`(`decided_by`、`decided_at` 同樣格式)。
+- G4 `pending_approval -> denied` 帶 `decision: approved`:`denied` 要求 `decision == rejected`,且 `decided_by`、`decided_at` 非 null。錯誤:`denied needs approval.decision 'rejected'`、`denied needs approval.decided_by`、`denied needs approval.decided_at`。
+- G5 `approval` 決定後可再加未知欄位:schema 的 `approval` 加 `additionalProperties: false`,在 `_serialize` 被擋。錯誤(沿用現有):`action request does not match the schema: approval: Additional properties are not allowed ('note' was unexpected)`。
+- G6 `gate` 離開 simulated 時可再覆寫:gate 只能設一次。離開 simulated 時,只有現有 `gate` 為 null 或不存在才能寫入;已有 gate 時帶入的值必須與現有完全相等(等值重帶視為無變更)。錯誤:`gate is already set and cannot change`。
+- G7 `execution` 寫入後不凍結:現有非 null 的鍵不可改,只能新增鍵;`attempts` 例外,只能增加(新值 >= 舊值,整數)。錯誤:`execution.<key> is already set and cannot change`、`execution.attempts cannot decrease`、`execution cannot be replaced by a non-object`。
+- G8 `verification` 寫入後不凍結:同 G7,但沒有 `attempts` 例外,非 null 的鍵完全凍結。錯誤:`verification.<key> is already set and cannot change`、`verification cannot be replaced by a non-object`。
+- 實作建議:把現有 `approval` 的「不可改寫」檢查抽成通用函式,供 `approval`、`execution`、`verification`、`gate` 共用。
+
+### 驗收條件
+- G1 缺少決定者或時間的核准被拒:simulated 紀錄(gate.approval_required 為 false),轉 approved 並帶 `{"decision":"auto_by_policy","decided_by":null,"decided_at":"<時間>","item_id":null}` 時拋 InvalidRecord "approved needs approval.decided_by",紀錄與歷史不變;decided_at 為 null、或兩者缺少各一個案例。
+- G1 翻轉 `test_gap_approved_with_only_decision_accepted`:simulated 轉 approved 只帶 `{"decision":"approved"}` 時被拒。
+- G1 人工決定不能從 simulated 直接 approved:欄位齊全但 decision "approved" 時被拒 "simulated -> approved needs approval.decision 'auto_by_policy'"。
+- G1 pending_approval 轉 approved 不帶任何變更(approval 只有 item_id)時被拒 "approved needs approval.decided_by"。
+- G1 人工核准的 item_id 一致:item_id 為 "AP-1" 的 pending_approval 轉 approved 帶 "AP-2"(或 null)時被拒 "approval.item_id is already set and cannot change"。
+- G2 需要人工的核准點不能用 auto_by_policy:gate.approval_required 為 true(或 gate 缺少)轉 approved 帶完整 auto_by_policy 時被拒 "auto_by_policy needs gate.approval_required false"。
+- G3 翻轉 `test_gap_pending_approval_may_carry_an_approved_decision`:simulated 轉 pending_approval 帶 decision "approved" 時被拒 "pending_approval cannot carry approval.decision";不帶 approval 或 item_id 為 null 時被拒 "pending_approval needs approval.item_id"。
+- G4 翻轉 `test_gap_denied_accepts_approved_decision`:pending_approval 轉 denied 帶 decision "approved" 時被拒 "denied needs approval.decision 'rejected'";decided_by 或 decided_at 為 null 也被拒。
+- G5 翻轉 `test_gap_approval_accepts_new_keys_after_decision`:轉 approved 時 approval 多一個 "note" 被拒(schema additionalProperties)。
+- G6 翻轉 `test_gap_gate_set_at_create_can_be_overwritten_when_leaving_simulated`:建立時已帶 gate=GATE,轉 approved 帶 gate=GATE2 被拒 "gate is already set and cannot change"。gate 未設或等值重帶仍合法。
+- G7 翻轉 `test_gap_execution_not_frozen_once_written`:executing 紀錄 execution 已有 idempotency_key,轉 executed 改 idempotency_key 被拒。attempts 只增不減(2 變 3 成功,2 變 1 被拒);executing -> executed 補上 erp_refs(原本沒有)成功。
+- G8 verification 凍結:已寫過 verification 的紀錄,另一次轉移改 passed 或 detail 被拒 "verification.passed is already set and cannot change"。
+- 不破壞任何合法路徑(逐一斷言成功並比對歷史):simulated -> approved(auto_by_policy,gate.approval_required false,item_id null);simulated -> pending_approval(只帶 item_id)-> approved(decision approved、decided_by、decided_at);simulated -> pending_approval -> denied(decision rejected、decided_by、decided_at);approved -> executing(帶 erp_op、idempotency_key、attempts)-> executed(加 erp_refs,attempts 不減)-> verified(帶 verification);approved 或 executing -> failed(帶 execution),再 failed -> compensated(只新增鍵);executed -> failed(帶 verification);simulated、pending_approval、approved 各自 -> expired(不帶任何控制欄位,approval 保留不動);建立時帶 gate 仍通過(`test_create_still_accepts_gate`);現有 `test_gate_not_allowed_when_simulated_expires`、`test_gate_cannot_change_after_approval` 仍通過。
+- 測試夾具影響:`test_gateway_store_fields.py` 與 `_tester.py` 的 `PATHS`、`_extra_for` 現在讓 `simulated -> approved` 帶 `HUMAN`,必須改成上述合法路徑(自動走 `auto_by_policy` 並附 `gate`,人工走 `pending_approval`)。這是修正夾具,不是放寬期望;`test_gap_*` 的檔案內註解與段落標題改成「已修正的缺口」。
+
+### 共同約束
+1. 原則(HANDOFF.md 第 4 節):control-critical。原則 2(模擬、核准、執行是三個狀態,由程式強制):G1、G2、G3 讓「核准」必須有人或政策、時間、核准單。原則 3(代理不能核准、不能改證據):G4 到 G8 讓決定與執行紀錄不可被事後改寫。不得為了讓測試通過而放寬;`test_gap_*` 必須翻轉成「被拒」,不得刪除。
+2. 測試期間加入的規則(比規格更嚴,規格文字由 XAIOS-113 提出):進入 approved 或 denied 時,`approval.decided_by` 必須為非空白字串,`approval.decided_at` 必須為含時區的 ISO-8601 時間戳。
+3. 規格變更與程式先行:規格 `docs/specs/gateway.md` 第 7 節需 [SPEC-PR](已開 XAIOS-113,含逐項文字)。本單新規則全部只是比規格更嚴,沒有任何一條與規格衝突,因此不掛 spec-pending。
+4. 契約與設定:只改 `config/schemas/action-request.schema.yaml`;改完必跑 `python3 scripts/validate_config.py`,必須 0 errors。`gate`、`execution`、`verification` 本單不加 `additionalProperties`;XAIOS-62 若需要新的執行欄位,自行在 schema 明確加入。
+5. 票內三個決定(分析員依現有文字定案,請需求方在 G1 窗口內可推翻):
+   - execution、verification 寫入後凍結:是。
+   - verification 不為重試更新 attempts:否;只有 execution.attempts 允許增加。
+   - gate 建立後不可覆寫放行:否(不能靠覆寫 gate 放行;更嚴的結果仍能進 pending_approval)。
+
+### 範圍外
+XAIOS-61 submit_action、XAIOS-62 execute_action 的邏輯與證據寫入;XAIOS-93 的重複模擬(D39,`simulated -> expired` 不寫任何控制欄位,不受影響);XAIOS-109。其餘同類但不同的缺口建議另開票(XAIOS-114):`verified` 必須 `verification.passed == true`(及 `executed -> failed` 必須 false)、`idempotency_key == action_id`、`gate`、`execution`、`verification` 加 `additionalProperties`。
+
+工單:XAIOS-108(相關:XAIOS-113 規格 PR;XAIOS-114 同類缺口;XAIOS-62 被本單阻擋)。外部:無。
+
+無
