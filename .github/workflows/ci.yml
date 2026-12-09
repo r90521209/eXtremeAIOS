@@ -29,6 +29,7 @@ jobs:
     permissions:
       contents: read
       pull-requests: read
+      checks: read
     outputs:
       heavy: ${{ steps.scope.outputs.heavy }}
     steps:
@@ -56,6 +57,12 @@ jobs:
             heavy=$(printf '%s\n' "$files" | python3 scripts/ci_scope.py | sed 's/^heavy=//') || heavy=true
           fi
           case "$heavy" in true|false) ;; *) heavy=true ;; esac
+          # N1 (D40): a push to main whose content is provably identical to a PR head that already
+          # passed quality and quality-windows skips the Linux re-run. Anything unproven stays heavy.
+          if [ "$EVENT_NAME" = "push" ] && [ "$heavy" = "true" ]; then
+            n1=$(python3 scripts/ci_push_skip.py) || n1=heavy=true
+            case "$n1" in heavy=false) heavy=false ;; *) heavy=true ;; esac
+          fi
           echo "changed files:"; printf '%s\n' "$files"
           echo "heavy=$heavy"
           echo "heavy=$heavy" >> "$GITHUB_OUTPUT"
