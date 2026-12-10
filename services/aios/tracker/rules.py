@@ -737,6 +737,15 @@ class TrackerRules:
             if outcome is not None:
                 _text("outcome", outcome)
             _check_wake_fields(to_status, wake_on, wake_at)
+            if to_status == "awaiting_approval":
+                # D42: refused for every caller before anything about the item is read, so the answer
+                # never depends on (or reveals) its status, lease or linked actions.
+                _deny(
+                    "actor",
+                    "FORBIDDEN_TYPE",
+                    "no agent may move a step to awaiting_approval: only the gateway does, when it holds the "
+                    "step for an approval. To stop, move the step to waiting, or open an exception and block it.",
+                )
             item = self._existing(item_id)
             if item["type"] != "step":
                 _deny("type_restriction", "FORBIDDEN_TYPE", f"agents cannot transition {item['type']} items.")
