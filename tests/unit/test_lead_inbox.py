@@ -67,9 +67,10 @@ def test_gate_report_after_ready_clears_it(tmp_path: Path) -> None:
     assert code == 0 and out["items"] == []
 
 
-def test_gate_report_of_the_other_gate_does_not_clear(tmp_path: Path) -> None:
-    g1 = f"[GATE REPORT G1] XAIOS-1\n[{LEAD_ID}]"
-    t = {"XAIOS-1": ticket(comments=[comment(10, READY_G2, 20), comment(11, g1, 5, AI_M2)])}
+def test_gate_report_of_the_other_gate_by_a_non_lead_does_not_clear(tmp_path: Path) -> None:
+    # round 3: a comment of the LEAD after the ready comment clears it whatever it says; a report-looking comment of someone else does not
+    g1 = f"[GATE REPORT G1] XAIOS-1\n[{WORKER_ID}]"
+    t = {"XAIOS-1": ticket(comments=[comment(10, READY_G2, 20), comment(11, g1, 5, AI_M1)])}
     _, _, _, code, _ = scan(tmp_path, t)
     assert code == 1
 
@@ -160,9 +161,12 @@ def test_check_failed_never_hides_overdue_items_found(tmp_path: Path) -> None:
 
 def test_lead_and_worker_are_told_apart_by_claim_holder_not_by_account(tmp_path: Path) -> None:
     # same Jira account for lead and worker: only the agent-id prefix differs
-    t = {"XAIOS-1": ticket(comments=[comment(10, READY_G2, 30, AI_M2), comment(11, f"[{LEAD_ID}] looking", 20, AI_M2)])}
+    t = {"XAIOS-1": ticket(comments=[comment(10, READY_G2, 30, AI_M2), comment(11, f"[{WORKER_ID}] looking", 20, AI_M2)])}
     _, _, _, code, out = scan(tmp_path, t)
     assert code == 1 and kinds(out) == [("XAIOS-1", "ready_for_gate", True)]
+    # ... and the same account with the LEAD's agent-id after the ready comment answers it (round 3)
+    t = {"XAIOS-1": ticket(comments=[comment(10, READY_G2, 30, AI_M2), comment(11, f"[{LEAD_ID}] looking", 20, AI_M2)])}
+    assert scan(tmp_path / "b", t)[3] == 0
 
 
 # ---- step 2: lead_miss -------------------------------------------------------------------------------------------

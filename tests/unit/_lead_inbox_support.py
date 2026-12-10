@@ -42,8 +42,12 @@ def ticket(status="進行中", labels=(), comments=()):
     return {"status": status, "labels": list(labels), "comments": list(comments)}
 
 
-def claims(lead=("m2", "orch-20261209-3ec8"), others=()):
-    rows = [{"key": "_lead", "machine": lead[0], "session": lead[1], "sha": "aaaa", "age_min": 1.0, "stale": False}] if lead else []
+def claims(lead=("m2", "orch-20261209-3ec8"), others=(), started=NOW - 36000):
+    """`started` = when the lead session took `_lead` (epoch; None = a claim without a start time). Default: hours before NOW."""
+    row = {"key": "_lead", "machine": lead[0], "session": lead[1], "sha": "aaaa", "age_min": 1.0, "stale": False} if lead else None
+    if row:
+        row["started"] = started          # None = the claim carries no start time: the scan falls back to its own first-scan time
+    rows = [row] if lead else []
     rows += list(others)
     return {"ok": True, "claims": rows, "lead": rows[0] if lead else None}
 

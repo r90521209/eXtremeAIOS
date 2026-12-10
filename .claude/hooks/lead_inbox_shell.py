@@ -37,7 +37,7 @@ WRITEISH = re.compile(
     r"|\bpython[\d.]*(?:\.exe)?\s+-c\b|\bnode\s+-e\b|\bperl\s+-e\b|-delete\b|-exec\b|--output|\bsort\s+(?:-\w+\s+)*-o\b|\bsed\b.*\sw\s", re.I)
 WORDS_OF_INTEREST = re.compile(r"metrics|events|lead_inbox|\.tmp|freeze|\.claude|lead_unf", re.I)
 ENV_NAME = r"(?:lead_inbox_\w*|sdlc_\w*|aios_\w*|claude_project_dir)"
-ENV_SET_RE = re.compile(r"" + ENV_NAME + r"\s*=|\$env:" + ENV_NAME + r"|setenvironmentvariable")   # loose: inline interpreter code only
+ENV_SET_RE = re.compile(r"\b" + ENV_NAME + r"\b\s*=|\$env:" + ENV_NAME + r"|setenvironmentvariable")   # loose: inline interpreter code only
 ENV_WORD_RE = re.compile(r"^" + ENV_NAME + r"(?:=.*)?$", re.I)
 ENV_VERBS = {"export", "declare", "typeset", "setenv", "unset", "env", "set"}
 REDIRECT_RE = re.compile(r"(?:^|\s)(?:\d?>>?|&>>?)\s*(\S+)")

@@ -224,7 +224,7 @@ def test_ready_cleared_by_transition_to_awaiting_gate(w):
 
 def test_ready_not_cleared_by_other_gate_report_or_worker_comment(w):
     w.ready("T-1", 15, "G2")
-    w.comment("T-1", "[GATE REPORT G1] T-1\n[m2/S1] other gate", 5, "AI2")
+    w.comment("T-1", "[GATE REPORT G1] T-1\n[m1/w1] other gate, not the lead", 5, "AI1")   # round 3: only a LEAD comment clears
     w.comment("T-1", "[m1/w1] still working", 3, "AI1")
     r, d = w.cli("--no-record")
     assert r.code == 1 and d["items"][0]["kind"] == "ready_for_gate"
@@ -260,8 +260,10 @@ def test_worker_request_not_cleared_by_other_worker_comment(w):
 
 
 def test_worker_request_needs_lead_word_with_reap_or_release(w):
+    # round 3: a request must be explicit ("請 lead", "ask the lead", "lead, please", "lead: <verb>"); "the lead should ..." is only a mention
     w.comment("T-1", "[m1/w1] please decide", 20, "AI1")
-    w.comment("T-2", "[m1/w1] the lead should release XAIOS-5", 20, "AI1")
+    w.comment("T-2", "[m1/w1] ask the lead to release XAIOS-5", 20, "AI1")
+    w.comment("T-3", "[m1/w1] the lead should release XAIOS-5", 20, "AI1")
     d = w.cli("--no-record")[1]
     assert [i["ticket"] for i in d["items"]] == ["T-2"]
 

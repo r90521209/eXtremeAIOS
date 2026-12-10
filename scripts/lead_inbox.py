@@ -32,7 +32,8 @@ import shlex
 import subprocess
 import sys
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, wait
+from concurrent.futures import TimeoutError as FutureTimeout
 from datetime import datetime
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -42,7 +43,8 @@ import miniyaml  # noqa: E402
 # ---- technical constants: the one place -------------------------------------------------------------------------
 OVERDUE_MINUTES = 10          # an unanswered item is overdue after this many minutes (spec: user decision 2026-12-10)
 FREEZE_THRESHOLD = 3          # lead_miss events in one session that freeze the lead
-CACHE_TTL_SECONDS = 60        # the hooks reuse a scan result this long
+CACHE_TTL_SECONDS = 60        # the hooks reuse a scan result this long (a failed scan too: a "negative cache", so a slow Jira stalls once, not per call)
+SCAN_DEADLINE_SECONDS = 40    # the whole scan (claims + every Jira call) must end before this; the hook timeout is 60 s
 LOOKBACK_HOURS = 48           # comments older than this are history, not inbox (also bounds the Jira reads)
 EXIT_OK, EXIT_OVERDUE, EXIT_CHECK_FAILED = 0, 1, 3
 
@@ -51,7 +53,9 @@ HUMAN_LABELS = ("human-input", "spec-pr")
 AWAITING = {"Awaiting Gate"}
 DONE_DEFAULT = {"Done", "完成"}
 READY_RE = re.compile(r"ready\s+for\s+gate\s+g([12])", re.I)
-REQUEST_RE = re.compile(r"請\s*lead|(?=.*\blead\b)(?=.*(?:reap|release|decide))", re.I | re.S)
+# an EXPLICIT request to the lead: "請 lead ...", "lead 請 ...", "ask(ing) the lead", "lead, please", or "lead:" opening a sentence
+# followed by a verb. Merely mentioning the lead ("I released my claim, lead can merge") is not a request.
+REQUEST_RE = re.compile(r"請\s*lead|lead\s*請|\bask(?:ing)?\s+(?:the\s+)?lead\b|\blead\b\s*,?\s+please\b|(?:^|[.!?。\n])\s*lead\s*[:：]\s*[A-Za-z一-鿿]", re.I)
 AGENT_ID_RE = re.compile(r"\[([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)\]")
 
 
@@ -71,6 +75,38 @@ class CheckFailed(Exception):
     pass
 
 
+_DEADLINE = [None]            # monotonic time at which the running scan must stop (None outside a scan)
+
+
+def scan_budget():
+    try:
+        return float(os.environ.get("LEAD_INBOX_SCAN_DEADLINE") or SCAN_DEADLINE_SECONDS)
+    except ValueError:
+        return float(SCAN_DEADLINE_SECONDS)
+
+
+def remaining():
+    """Seconds left of the scan budget (90 outside a scan); raises CheckFailed once it is used up."""
+    if _DEADLINE[0] is None:
+        return 90.0
+    left = _DEADLINE[0] - time.monotonic()
+    if left <= 0:
+        raise CheckFailed("scan deadline (%gs) exceeded" % scan_budget())
+    return left
+
+
+def within_deadline(fn, *args):
+    """Run fn in a worker thread and give up when the scan budget is gone (a hung client must not hold the hook past its timeout)."""
+    ex = ThreadPoolExecutor(max_workers=1)
+    fut = ex.submit(fn, *args)
+    try:
+        return fut.result(timeout=remaining())
+    except FutureTimeout:
+        raise CheckFailed("scan deadline (%gs) exceeded" % scan_budget())
+    finally:
+        ex.shutdown(wait=False)
+
+
 class JiraCli:
     """Reads Jira through jira-skill only. Raises CheckFailed on any problem."""
 
@@ -80,7 +116,7 @@ class JiraCli:
     def _run(self, *args):
         base = shlex.split(self.cmd, posix=True) if self.cmd else [sys.executable, os.path.expanduser("~/.ai-skills/jira/scripts/jira.py")]
         try:
-            r = subprocess.run(base + list(args), capture_output=True, timeout=90)
+            r = subprocess.run(base + list(args), capture_output=True, timeout=min(90, remaining()))
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise CheckFailed("jira unreachable: %s" % type(exc).__name__)
         text = r.stdout.decode("utf-8", errors="replace").replace("\r", "")
@@ -96,7 +132,17 @@ class JiraCli:
         return d if isinstance(d, list) else d.get("issues", [])
 
     def get(self, key):
-        return self._run("get", key, "--comments", "--ids", "--times")
+        return self._run("get", key, "--comments", "--ids", "--times", "--history")
+
+
+def slow(seconds):
+    """Test seam: a slow Jira. Like a subprocess with a timeout, the wait ends when the scan budget is gone."""
+    d = float(seconds or 0)
+    if d > 0:
+        left = remaining()
+        time.sleep(min(d, left))
+        if d > left:
+            raise CheckFailed("scan deadline (%gs) exceeded (slow jira, fixture)" % scan_budget())
 
 
 class FixtureJira:
@@ -104,6 +150,7 @@ class FixtureJira:
         self.data = data
 
     def search(self, jql):
+        slow(self.data.get("delay_jira"))
         if self.data.get("fail_jira"):
             raise CheckFailed("jira unreachable (fixture)")
         out = []
@@ -116,6 +163,7 @@ class FixtureJira:
         return out
 
     def get(self, key):
+        slow(self.data.get("delay_jira"))
         if self.data.get("fail_jira"):
             raise CheckFailed("jira unreachable (fixture)")
         t = self.data.get("tickets", {}).get(key)
@@ -127,7 +175,7 @@ class FixtureJira:
 def claims_via_script(repo):
     def fn():
         try:
-            r = subprocess.run([sys.executable, os.path.join(HERE, "claim.py"), "--repo", repo, "list"], capture_output=True, timeout=90)
+            r = subprocess.run([sys.executable, os.path.join(HERE, "claim.py"), "--repo", repo, "list"], capture_output=True, timeout=min(90, remaining()))
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise CheckFailed("claim.py list not runnable: %s" % type(exc).__name__)
         try:
@@ -144,7 +192,11 @@ def claims_fixture(data):
     def fn():
         if data.get("fail_claims"):
             raise CheckFailed("claims unreachable (fixture)")
-        return data.get("claims") or {"ok": True, "claims": [], "lead": None}
+        d = data.get("claims") or {"ok": True, "claims": [], "lead": None}
+        lead = d.get("lead")
+        if isinstance(lead, dict) and "started" not in lead:
+            lead["started"] = 1.0           # fixture default: the lead has held `_lead` since long before any comment ("started": null = unknown)
+        return d
     return fn
 
 
@@ -227,14 +279,29 @@ def sorted_comments(t):
     return cs
 
 
-def make_item(ticket, c, kind, now, summary):
-    minutes = max(0.0, (now - c["_t"]) / 60.0)
+def make_item(ticket, c, kind, now, summary, since=None):
+    """The clock of an item starts at the later of the comment and the moment THIS lead session took the lead: a new lead is not
+    charged for what was already waiting before it existed (it must still handle it, but only the time it held `_lead` counts)."""
+    start = max(c["_t"], since or 0.0)
+    minutes = max(0.0, (now - start) / 60.0)
     return {"key": "%s:%s:%s" % (ticket, c.get("id"), kind), "ticket": ticket, "comment_id": str(c.get("id")), "kind": kind,
-            "author": c.get("author"), "created_epoch": c["_t"], "minutes": round(minutes, 1), "summary": summary[:80]}
+            "author": c.get("author"), "created_epoch": start, "comment_epoch": c["_t"], "minutes": round(minutes, 1), "summary": summary[:80]}
 
 
 # ---- detection (pure given the clients) -------------------------------------------------------------------------
-def detect_ticket(key, t, now, ai, done, lead_id, human_ticket):
+def status_moved_since(t, since, current):
+    """True when the ticket is in a different status now than when the comment was written: the first status change after `since`
+    started from something other than the current status (Jira change history, `jira.py get --history`)."""
+    moves = []
+    for h in t.get("history") or []:
+        at = parse_time(h.get("at") or "")
+        for ch in h.get("changes") or []:
+            if str(ch.get("field", "")).lower() == "status" and at is not None and at > since:
+                moves.append((at, ch.get("from")))
+    return bool(moves) and sorted(moves)[0][1] != current
+
+
+def detect_ticket(key, t, now, ai, done, lead_id, human_ticket, since=None):
     items, status = [], t.get("status")
     if status in done:
         return items
@@ -250,15 +317,17 @@ def detect_ticket(key, t, now, ai, done, lead_id, human_ticket):
             if gate in seen_gates:
                 continue
             later = allc[allc.index(c) + 1:]
-            if any(gate_report_gate(x.get("text")) == gate for x in later):
-                continue
+            if any(gate_report_gate(x.get("text")) == gate or (lead_id and agent_id(x.get("text")) == lead_id) for x in later):
+                continue                                 # answered: a gate report, or any comment of the lead after the ready comment
+            if status_moved_since(t, c["_t"], status):
+                continue                                 # the ticket left the status it had at the ready comment: the lead acted on it
             seen_gates.add(gate)
-            items.append(make_item(key, c, "ready_for_gate", now, "ready for gate %s" % gate))
+            items.append(make_item(key, c, "ready_for_gate", now, "ready for gate %s" % gate, since))
     if human_ticket:
         last_ai = max([i for i, c in enumerate(allc) if str(c.get("authorId")) in ai] or [-1])
         for c in allc[last_ai + 1:]:
             if str(c.get("authorId")) not in ai and c["_t"] >= now - LOOKBACK_HOURS * 3600:
-                items.append(make_item(key, c, "human_reply", now, "reply by %s" % c.get("author")))
+                items.append(make_item(key, c, "human_reply", now, "reply by %s" % c.get("author"), since))
                 break
     for c in cs:
         if str(c.get("authorId")) not in ai or is_lead_comment(c, lead_id) or READY_RE.search(c.get("text") or ""):
@@ -268,25 +337,39 @@ def detect_ticket(key, t, now, ai, done, lead_id, human_ticket):
         later = allc[allc.index(c) + 1:]
         if any(is_lead_comment(x, lead_id) for x in later):
             continue
-        items.append(make_item(key, c, "worker_request", now, (c.get("text") or "").strip().replace("\n", " ")))
+        items.append(make_item(key, c, "worker_request", now, (c.get("text") or "").strip().replace("\n", " "), since))
     return items
 
 
-def scan(jira, claims_fn, ai, done, now):
+def scan(jira, claims_fn, ai, done, now, first_seen=None):
     """Return the inbox. Never raises: a failing client sets check_failed (and the items found so far stay)."""
     res = {"items": [], "check_failed": None, "lead": None, "scanned_at": now, "overdue_minutes": overdue_minutes()}
     failures = []
+    _DEADLINE[0] = time.monotonic() + scan_budget()
     try:
-        claims = claims_fn()
+        return scan_inner(res, failures, jira, claims_fn, ai, done, now, first_seen)
+    finally:
+        _DEADLINE[0] = None
+
+
+def scan_inner(res, failures, jira, claims_fn, ai, done, now, first_seen):
+    try:
+        claims = within_deadline(claims_fn)
     except CheckFailed as exc:
         claims = None
         failures.append(str(exc))
     lead = (claims or {}).get("lead")
     res["lead"] = {"machine": lead.get("machine"), "session": lead.get("session")} if lead else None
     lead_id = lead_id_of(claims)
+    since = None
+    if lead_id:
+        # when this session took `_lead`: the claim's start; failing that (old claim.py, fixture) the first time this session scanned
+        started = lead.get("started")
+        since = float(started) if isinstance(started, (int, float)) and started > 0 else (first_seen(lead_id, now) if first_seen else None)
+        res["lead"]["since"] = since
     try:
-        open_t = jira.search('project = XAIOS AND statusCategory != Done AND status != Backlog AND updated >= -%dd' % (LOOKBACK_HOURS // 24))
-        human_t = jira.search("project = XAIOS AND labels in (human-input, spec-pr) AND statusCategory != Done")
+        open_t = within_deadline(jira.search, 'project = XAIOS AND statusCategory != Done AND status != Backlog AND updated >= -%dd' % (LOOKBACK_HOURS // 24))
+        human_t = within_deadline(jira.search, "project = XAIOS AND labels in (human-input, spec-pr) AND statusCategory != Done")
     except CheckFailed as exc:
         open_t, human_t = [], []
         failures.append(str(exc))
@@ -306,8 +389,13 @@ def scan(jira, claims_fn, ai, done, now):
         except CheckFailed as exc:
             return k, None, str(exc)
 
-    with ThreadPoolExecutor(max_workers=6) as ex:
-        got = list(ex.map(fetch, keys))
+    ex = ThreadPoolExecutor(max_workers=6)
+    futs = {k: ex.submit(fetch, k) for k in keys}
+    try:
+        wait(list(futs.values()), timeout=max(0.0, _DEADLINE[0] - time.monotonic()))
+    finally:
+        ex.shutdown(wait=False, cancel_futures=True)
+    got = [f.result() if f.done() and not f.cancelled() else (k, None, "scan deadline (%gs) exceeded" % scan_budget()) for k, f in futs.items()]
     tickets = {}
     for k, t, err in got:
         if err:
@@ -316,7 +404,7 @@ def scan(jira, claims_fn, ai, done, now):
             tickets[k] = t
     wanted = {i["key"] for i in open_t} | human_keys
     for k in sorted(wanted & set(tickets)):
-        res["items"] += detect_ticket(k, tickets[k], now, ai, done, lead_id, k in human_keys)
+        res["items"] += detect_ticket(k, tickets[k], now, ai, done, lead_id, k in human_keys, since)
     for c in done_claims:
         t = tickets.get(c["key"])
         if t and t.get("status") in done:
@@ -369,6 +457,8 @@ def local_identity():
 
 
 def is_lead_session(res):
+    # SDLC_SESSION_ID unset => any session on the lead's machine counts as the lead: the `_session-<machine>` lease allows ONE SDLC
+    # session per machine, so a worker session cannot share the lead's machine.
     lead, (m, s) = res.get("lead"), local_identity()
     return bool(lead and m and lead.get("machine") == m and (s is None or lead.get("session") == s))
 
@@ -579,10 +669,28 @@ def cache_usable(prev, repo, now, ttl):
         return False
     lead = res.get("lead")
     if not lead:
-        return False                                # cannot be compared with the live claims: rescan
+        return bool(prev.get("negative"))           # unknown lead: only a fresh failure entry is reused (the next call must not stall again)
     if not is_lead_session(res) and session_has_misses(repo):
         return False
     return True
+
+
+def first_seen_fn(repo, record=True):
+    """Fallback for the moment a lead session took `_lead` (a claim without a start time): the first time this session scanned. Kept in
+    the state file AND the out-of-repo ledger, the earlier value wins, so deleting one of them does not give the lead a fresh clock."""
+    def fn(lead_id, now):
+        spath = os.path.join(state_dir(repo), "state.json")
+        lp = os.path.join(ledger_dir(), "%s.misses.json" % re.sub(r"[^A-Za-z0-9._-]", "_", lead_id.split("/", 1)[-1]))
+        st, led = load_json(spath, {}), load_json(lp, {})
+        vals = [v for v in ((st.get("lead_first_scan") or {}).get(lead_id), led.get("first_scan")) if isinstance(v, (int, float))]
+        first = min(vals) if vals else now
+        if record and len(vals) < 2:
+            st.setdefault("lead_first_scan", {})[lead_id] = first
+            save_json(spath, st)
+            led["first_scan"] = first
+            save_json(lp, led)
+        return first
+    return fn
 
 
 def get_result(repo, force=False, record=True):
@@ -594,7 +702,7 @@ def get_result(repo, force=False, record=True):
         return finish(prev["result"], now)
     jira, claims_fn = build_clients(repo)
     ai, done = load_config(repo)
-    res = scan(jira, claims_fn, ai, done, now)
+    res = scan(jira, claims_fn, ai, done, now, first_seen_fn(repo, record))
     refresh_origin(repo)
     if not res["lead"] and (prev.get("result") or {}).get("lead"):
         res["lead"] = prev["result"]["lead"]    # claims unreachable: keep the last known lead so the controls do not lapse
@@ -616,7 +724,9 @@ def get_result(repo, force=False, record=True):
         st = load_json(spath, {})
         st["open"] = res["items"]
         save_json(spath, st)
-    save_json(cpath, {"at": now, "result": res})
+    # a failed or timed-out scan is cached too (a negative entry, dated when it ENDED): the next tool calls reuse it for the ttl instead of
+    # each stalling on the same dead Jira; its items are the last known open ones kept above
+    save_json(cpath, {"at": now_epoch() if res["check_failed"] else now, "result": res, "negative": bool(res["check_failed"])})
     return res
 
 
@@ -642,7 +752,7 @@ def main():
     now = now_epoch()
     jira, claims_fn = build_clients(repo)
     ai, done = load_config(repo)
-    res = scan(jira, claims_fn, ai, done, now)
+    res = scan(jira, claims_fn, ai, done, now, first_seen_fn(repo, not a.no_record))
     if not a.no_record:
         record_misses(res, repo, now)
     sys.stdout.write(json.dumps(res, ensure_ascii=False) + "\n")
