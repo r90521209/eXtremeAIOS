@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -141,6 +142,7 @@ def test_release_marker_written_by_the_user_script_unfreezes(frozen) -> None:
     marker = tmp_path / "freeze" / f"{SESSION}.released"
     assert marker.is_file()
     assert str(marker).startswith(str(tmp_path)) and str(REPO) not in str(marker)       # outside the repository
+    env = dict(env, LEAD_INBOX_NOW=str(time.time()))                                    # the script stamps real time; no override honoured
     assert bash(repo, env, "mkdir x").returncode == 0
     assert bash(repo, env, "git commit -m x").returncode == 0
 
@@ -155,9 +157,10 @@ def test_three_new_misses_after_a_release_freeze_again(frozen) -> None:
     repo, fx, env, _ = frozen
     bash(repo, env, "mkdir x")
     unfreeze(env)
-    assert bash(repo, env, "mkdir x").returncode == 0
-    later = dict(env, LEAD_INBOX_NOW=str(NOW + 7200), LEAD_INBOX_CACHE_TTL="0")
-    write_fixture(fx, tickets(3, first=10, minutes=-7200 / 60 + 15), claims())
+    real = time.time()
+    assert bash(repo, dict(env, LEAD_INBOX_NOW=str(real)), "mkdir x").returncode == 0
+    later = dict(env, LEAD_INBOX_NOW=str(real + 7200), LEAD_INBOX_CACHE_TTL="0")
+    write_fixture(fx, tickets(3, first=10, minutes=(NOW - (real + 7200)) / 60 + 15), claims())
     assert bash(repo, later, "mkdir x").returncode == 2
 
 

@@ -13,6 +13,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from collections import namedtuple
 from datetime import UTC, datetime
 from pathlib import Path
@@ -647,9 +648,10 @@ def test_user_release_restores_and_freeze_returns_only_after_three_further_misse
     denied(w.bash("make"), "FROZEN")
     u = w.unfreeze()
     assert u.code == 0 and (w.freeze_dir / "S1.released").is_file()
+    w.now = time.time()                             # the real script stamps the marker with the real clock (no override honoured)
     allowed(w.bash("make"))
     assert "LEAD FROZEN" not in w.hook("UserPromptSubmit").out
-    w.now = NOW + 3600                              # later: two NEW misses are not enough
+    w.now = time.time() + 3600                      # later: two NEW misses are not enough
     for k in (4, 5):
         w.ready(f"XAIOS-{k}", 15)
     allowed(w.bash("make"))

@@ -36,6 +36,9 @@ WRITEISH = re.compile(
     r"|\bopen\s*\(|write_text|write_bytes|os\.(?:remove|unlink|rename|replace|truncate|makedirs|mkdir)|shutil\.|\brmtree|\bunlink"
     r"|\bpython[\d.]*(?:\.exe)?\s+-c\b|\bnode\s+-e\b|\bperl\s+-e\b|-delete\b|-exec\b|--output|\bsort\s+(?:-\w+\s+)*-o\b|\bsed\b.*\sw\s", re.I)
 WORDS_OF_INTEREST = re.compile(r"metrics|events|lead_inbox|\.tmp|freeze|\.claude|lead_unf", re.I)
+ENV_NAME = r"(?:lead_inbox_\w*|sdlc_\w*|aios_\w*|claude_project_dir)"
+ENV_SET_RE = re.compile(r"\b" + ENV_NAME + r"\b\s*=|\$env:" + ENV_NAME + r"|setenvironmentvariable|\b(?:export|declare|typeset|setenv|unset|env|set)\b.*\b" + ENV_NAME + r"\b")
+REDIRECT_RE = re.compile(r"(?:^|\s)(?:\d?>>?|&>>?)\s*(\S+)")
 FREEZE_RE = re.compile(r"aios-lead|lead[-_]freeze|lead_unf|unfreeze|lead_unfr")
 
 
@@ -343,6 +346,8 @@ def protect_denial(cmd: str, cwd: str, project: str, freeze_dir: str, main_sessi
     for v in clean_variants(cmd):
         if FREEZE_RE.search(v):
             return "marker"
+        if ENV_SET_RE.search(v):
+            return "env"
     for seg in split_segments(cmd):
         vs, head, opaque, words = segment_info(seg)
         if head == "cd" and len(words) > 1:
@@ -351,7 +356,13 @@ def protect_denial(cmd: str, cwd: str, project: str, freeze_dir: str, main_sessi
         if opaque and any(re.search(r"freeze|lead_unf|\.claude", v) for v in vs):
             return "marker"
         text = vs[0]
+        targets = REDIRECT_RE.findall(text)             # `> file` targets are checked as paths; the redirect itself is not "a write verb"
+        text = REDIRECT_RE.sub(" ", text)
         writeish = bool(WRITEISH.search(text))
+        for tgt in targets:
+            why = path_protected(tgt, cwd, project, freeze_dir, main_session) if not tgt.startswith("&") else None
+            if why:
+                return why
         if not writeish:
             continue
         if opaque and WORDS_OF_INTEREST.search(text):

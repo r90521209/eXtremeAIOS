@@ -15,6 +15,7 @@ import json
 import os
 import re
 import sys
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -28,9 +29,9 @@ def main():
     path = lead_inbox.marker_path(session)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8", newline="\n") as f:
-        json.dump({"session": session, "released_at": lead_inbox.now_epoch()}, f)
-    now = lead_inbox.now_epoch()
-    os.utime(path, (now, now))                       # the hook compares the file mtime with the start of the freeze
+        json.dump({"session": session, "released_at": time.time()}, f)
+    now = time.time()
+    os.utime(path, (now, now))                       # no clock override is honoured here; the hook compares the file mtime with the start of the freeze
     print(json.dumps({"ok": True, "released": session, "marker": path}))
 
 

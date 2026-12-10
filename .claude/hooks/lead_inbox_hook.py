@@ -29,10 +29,13 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parents[1] / "scripts"))
-import aios_hooklib as lib  # noqa: E402
-import lead_inbox as inbox  # noqa: E402
-
-import lead_inbox_shell as sh  # noqa: E402
+IMPORT_ERROR = None
+try:                                                      # a broken import must be reported by main(), never be an uncaught traceback
+    import aios_hooklib as lib  # noqa: E402
+    import lead_inbox as inbox  # noqa: E402
+    import lead_inbox_shell as sh  # noqa: E402
+except BaseException as _exc:  # noqa: BLE001
+    IMPORT_ERROR = "%s: %s" % (type(_exc).__name__, _exc)
 
 READ_ONLY_TOOLS = {"Read", "Grep", "Glob"}
 AGENT_TOOLS = {"Agent", "Task"}
@@ -74,7 +77,8 @@ def protect_denial(tool: str, tool_input: dict, hi, main_session: bool) -> str |
         return None
     return {"marker": "the freeze release marker and its script are written only by the user (a shell command typed by the user), never by the lead",
             "record": "lead_miss events, their buffer and the inbox state cannot be deleted or rewritten",
-            "mechanism": "the lead inbox mechanism cannot be edited by the lead session"}.get(why, "this path is protected (%s)" % why)
+            "mechanism": "the lead inbox mechanism cannot be edited by the lead session",
+            "env": "setting LEAD_INBOX_*, SDLC_*, AIOS_* or CLAUDE_PROJECT_DIR in a command is denied (they are test seams and session identity)"}.get(why, "this path is protected (%s)" % why)
 
 
 def drafts_dir() -> str:
@@ -143,7 +147,7 @@ def summary(res) -> str:
     elif fz and fz["count"]:
         lines.append("LEAD MISSES this session: %d (freeze at %d)" % (fz["count"], inbox.FREEZE_THRESHOLD))
     if fz and fz.get("ignored_marker"):
-        lines.append("LEAD FROZEN: release marker ignored: created before freeze (a valid release is written only after the freeze began)")
+        lines.append("LEAD FROZEN: release marker ignored: created before freeze (or dated in the future; a valid release is written by the user only after the freeze began)")
     if session:
         gone = inbox.record_mismatch(repo_dir(), session)
         if gone:
@@ -248,23 +252,67 @@ def emit(code: int, out: str, err: str) -> None:
     os._exit(code)
 
 
+def frozen_guess(machine: str) -> bool:
+    """Standard library only: is this machine's session frozen according to the state file and the out-of-repo ledger? (used when the
+    hook itself is broken: a frozen session must not slip out through a hook error)"""
+    project = os.environ.get("CLAUDE_PROJECT_DIR") or str(HERE.parents[1])
+    fdir = os.environ.get("AIOS_LEAD_FREEZE_DIR") or os.path.join(os.path.expanduser("~"), ".claude", "aios-lead-freeze")
+    per: dict = {}
+
+    def add(items):
+        for v in (items or {}).values():
+            if isinstance(v, dict) and v.get("machine") == machine:
+                per[v.get("session")] = per.get(v.get("session"), 0) + 1
+
+    try:
+        with open(os.path.join(project, ".tmp", "lead_inbox", "state.json"), encoding="utf-8") as f:
+            add(json.load(f).get("seen"))
+    except (OSError, ValueError):
+        pass
+    try:
+        for n in os.listdir(fdir.rstrip("/\\") + "-ledger"):
+            with open(os.path.join(fdir.rstrip("/\\") + "-ledger", n), encoding="utf-8") as f:
+                add(json.load(f).get("items"))
+    except (OSError, ValueError):
+        pass
+    sess = os.environ.get("SDLC_SESSION_ID")
+    return any(n >= 3 and (not sess or k == sess) and not os.path.exists(os.path.join(fdir, "%s.released" % k)) for k, n in per.items())
+
+
+def hook_error(event: str, hi: dict, why: str) -> None:
+    """The hook itself is broken (import error, uncaught exception): say so visibly; fail open, except while frozen (then deny)."""
+    msg = "LEAD INBOX: HOOK ERROR (%s) -- CHECK FAILED: the lead inbox could NOT be checked or enforced for this call" % why
+    if os.environ.get("AIOS_MODE", "build") != "build" or not os.environ.get("SDLC_MACHINE_ID"):
+        emit(0, "", "")
+    tool = str(hi.get("tool_name") or "")
+    if event == "PreToolUse" and tool not in READ_ONLY_TOOLS and frozen_guess(os.environ["SDLC_MACHINE_ID"]):
+        emit(2, "", msg + "; this session is FROZEN, so the call is denied until the hook works or the user releases it")
+    emit(0, msg if event in ("UserPromptSubmit", "Stop") else "", msg)
+
+
 def main() -> None:
+    hi: dict = {}
+    event = ""
     try:
-        raw = sys.stdin.buffer.read().decode("utf-8")
-        hi = json.loads(raw) if raw.strip() else {}
-        hi = hi if isinstance(hi, dict) else {}
-    except (ValueError, OSError):
-        emit(0, "", "LEAD INBOX hook: could not parse its input; not blocking.")
-    event = str(hi.get("hook_event_name") or (sys.argv[1] if len(sys.argv) > 1 else ""))
-    if lib.MODE != "build" or event not in HANDLERS:
-        emit(0, "", "")                                   # runtime / assurance / invalid mode: inert
-    try:
-        code, out, err = HANDLERS[event](hi)
-    except BaseException as exc:  # noqa: BLE001 - fail OPEN, visibly (spec: a broken scan must not block work)
-        log_failure("%s: %s" % (type(exc).__name__, exc))
-        msg = "LEAD INBOX: CHECK FAILED (hook error %s); not blocking" % type(exc).__name__
-        emit(0, msg if event == "UserPromptSubmit" else "", msg)
-    emit(code, out, err)
+        try:
+            raw = sys.stdin.buffer.read().decode("utf-8")
+            hi = json.loads(raw) if raw.strip() else {}
+            hi = hi if isinstance(hi, dict) else {}
+        except (ValueError, OSError):
+            emit(0, "", "LEAD INBOX hook: could not parse its input; not blocking.")
+        event = str(hi.get("hook_event_name") or (sys.argv[1] if len(sys.argv) > 1 else ""))
+        if IMPORT_ERROR:
+            hook_error(event, hi, IMPORT_ERROR)
+        if lib.MODE != "build" or event not in HANDLERS:
+            emit(0, "", "")                               # runtime / assurance / invalid mode: inert
+        try:
+            code, out, err = HANDLERS[event](hi)
+        except BaseException as exc:  # noqa: BLE001 - fail OPEN, visibly (spec: a broken scan must not block work), deny when frozen
+            log_failure("%s: %s" % (type(exc).__name__, exc))
+            hook_error(event, hi, type(exc).__name__)
+        emit(code, out, err)
+    except BaseException as exc:  # noqa: BLE001
+        hook_error(event, hi, type(exc).__name__)
 
 
 if __name__ == "__main__":

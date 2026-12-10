@@ -535,12 +535,18 @@ def read_marker(session):
         return None
 
 
+MARKER_SLACK_SECONDS = 120    # a marker dated later than now + this is forged (or the clock is wrong): it never counts
+
+
 def freeze_status(repo, session):
     """Freeze state of one session. Frozen when FREEZE_THRESHOLD misses happened after the last VALID release.
     A marker is valid only if it names this session and BOTH its content timestamp and its file mtime are not older than the
     miss that started the freeze (the 3rd one): a marker written earlier (pre-written by the lead) is ignored and reported."""
     ts = sorted(float(v.get("ts") or 0) for v in session_misses(repo, session).values())
     mk = read_marker(session)
+    raw_marker = mk is not None
+    if mk and max(mk["ts"], mk["mtime"]) > now_epoch() + MARKER_SLACK_SECONDS:
+        mk = None                                   # dated in the future: written ahead of the freeze to defeat it
     base, released, ignored = None, None, False
     while True:
         later = [t for t in ts if base is None or t > base]
@@ -550,17 +556,41 @@ def freeze_status(repo, session):
         if mk and mk["ts"] >= start and mk["mtime"] >= start and (base is None or mk["ts"] > base):
             base = released = mk["ts"]
             continue
-        ignored = mk is not None
+        ignored = raw_marker                        # a marker exists but did not release THIS freeze
         return {"count": len(ts), "since_release": len(later), "frozen": True, "released_at": released, "ignored_marker": ignored}
 
 
 # ---- cached entry point used by the hooks -----------------------------------------------------------------------
+def session_has_misses(repo):
+    """Does the record hold a miss of THIS machine? (a session that never missed gains nothing from a planted cache)"""
+    m = local_identity()[0]
+    return bool(m) and any(v.get("machine") == m for v in all_misses(repo).values())
+
+
+def cache_usable(prev, repo, now, ttl):
+    """A cached scan is reused only if it is not from the future, is younger than the ttl, and its recorded lead can be compared with
+    this session and matches it (a cache naming another lead is trusted only by sessions that never missed anything)."""
+    res = prev.get("result")
+    try:
+        at = float(prev.get("at", 0))
+    except (TypeError, ValueError):
+        return False
+    if not isinstance(res, dict) or res.get("items") is None or at > now or now - at >= ttl:
+        return False
+    lead = res.get("lead")
+    if not lead:
+        return False                                # cannot be compared with the live claims: rescan
+    if not is_lead_session(res) and session_has_misses(repo):
+        return False
+    return True
+
+
 def get_result(repo, force=False, record=True):
     now = now_epoch()
     cpath = os.path.join(state_dir(repo), "cache.json")
     prev = load_json(cpath, {})
     ttl = float(os.environ.get("LEAD_INBOX_CACHE_TTL") or CACHE_TTL_SECONDS)
-    if not force and prev.get("result") and now - float(prev.get("at", 0)) < ttl:
+    if not force and cache_usable(prev, repo, now, ttl):
         return finish(prev["result"], now)
     jira, claims_fn = build_clients(repo)
     ai, done = load_config(repo)
@@ -568,12 +598,24 @@ def get_result(repo, force=False, record=True):
     refresh_origin(repo)
     if not res["lead"] and (prev.get("result") or {}).get("lead"):
         res["lead"] = prev["result"]["lead"]    # claims unreachable: keep the last known lead so the controls do not lapse
+    spath = os.path.join(state_dir(repo), "state.json")
+    if res["check_failed"]:
+        # the scan was incomplete: items seen open by the last complete scan stay open (a broken Jira must not shed the deny list)
+        have = {i["key"] for i in res["items"]}
+        for it in load_json(spath, {}).get("open", []):
+            if isinstance(it, dict) and it.get("key") and it["key"] not in have and "created_epoch" in it:
+                res["items"].append(it)
+        finish(res, now)
     if record:
         record_misses(res, repo, now)
     if res["check_failed"]:
         os.makedirs(state_dir(repo), exist_ok=True)
         with open(os.path.join(state_dir(repo), "check_failed.log"), "a", encoding="utf-8") as f:
             f.write("%s %s\n" % (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)), res["check_failed"]))
+    else:
+        st = load_json(spath, {})
+        st["open"] = res["items"]
+        save_json(spath, st)
     save_json(cpath, {"at": now, "result": res})
     return res
 

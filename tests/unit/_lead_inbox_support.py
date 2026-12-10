@@ -10,7 +10,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
-NOW = 1_800_000_000.0
+NOW = 1_796_904_000.0   # 2026-12-10 12:00 UTC: in the past, so a marker stamped by the real clock is later than the misses
 AI_M1 = "712020:m1-account"
 AI_M2 = "712020:m2-account"
 HUMAN = "70121:boris"
