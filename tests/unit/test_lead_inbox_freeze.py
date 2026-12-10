@@ -130,7 +130,7 @@ def unfreeze(env: dict, session: str = SESSION) -> subprocess.CompletedProcess:
 
 
 def test_release_marker_written_by_the_user_script_unfreezes(frozen) -> None:
-    repo, fx, env, tmp_path = frozen
+    repo, _fx, env, tmp_path = frozen
     assert bash(repo, env, "mkdir x").returncode == 2
     r = unfreeze(env)
     assert r.returncode == 0
@@ -240,7 +240,7 @@ def test_file_tools_cannot_write_the_record_or_the_mechanism(tmp_path: Path) -> 
 
 
 def test_protection_and_freeze_are_inert_for_other_sessions_and_modes(frozen) -> None:
-    repo, fx, env, tmp_path = frozen
+    repo, _fx, env, _tmp_path = frozen
     other = dict(env, SDLC_MACHINE_ID="m1")
     assert bash(repo, other, "rm -rf metrics/events").returncode == 0
     runtime = dict(env, AIOS_MODE="runtime")

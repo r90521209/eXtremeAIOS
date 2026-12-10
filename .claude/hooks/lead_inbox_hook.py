@@ -193,7 +193,7 @@ def summary(res) -> str:
     if fz and fz["frozen"]:
         lines.append("LEAD FROZEN: %d lead_miss in session %s; only inbox handling is allowed until the user runs: python scripts/lead_unfreeze.py %s"
                      % (fz["since_release"], session, session))
-    elif fz:
+    elif fz and fz["count"]:
         lines.append("LEAD MISSES this session: %d (freeze at %d)" % (fz["count"], inbox.FREEZE_THRESHOLD))
     if items:
         lines.append("LEAD INBOX: %d items, oldest %.0f min%s" % (len(items), res["oldest_minutes"], " (%d OVERDUE)" % len(overdue_items(res)) if res["overdue"] else ""))
