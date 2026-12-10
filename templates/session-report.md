@@ -1,3 +1,5 @@
+**lead_miss：<n> 次；凍結：<無 / 已凍結（等待使用者解除）/ 曾凍結已解除>**（必填第一行；來源 `python scripts/audit.py --session <本 session id>` 的 `checked.lead_miss`，0 次也要寫「0 次」。缺這一行視為審計失敗；每筆列出票號、種類、遲到分鐘數）
+
 # Session 報告 — <日期> <agent-id：machine/session>
 
 **模式**：solo / multi　**角色**：lead / worker / lead+worker　**機器**：<machine>
