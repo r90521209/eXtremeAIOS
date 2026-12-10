@@ -31,6 +31,10 @@ is ``auto_by_policy`` passes after rule 3 and the ``expired`` check, and rules 5
 the idempotent resubmit of ``submit_action``, which re-validates nothing and only completes what is
 missing. Any other ``approved`` record stays ``NOT_SIMULATED``.
 
+Exception (XAIOS-117): the same for a record in state ``pending_approval`` that names its approval item:
+the same actor's repeat passes and rules 5 to 9 are skipped; another actor is ``ACTOR_MISMATCH`` (rule 3).
+A ``pending_approval`` record without an item stays ``NOT_SIMULATED``.
+
 Rule 9 (XAIOS-109, ``simulation_evidence``, ``NOT_SIMULATED``) closes the gap that ``simulate`` leaves
 when its evidence write and its expiry both fail. It is refused when the record's case chain lacks a
 ``policy_evaluation`` of the same action and action type, or a ``simulation`` with state ``simulated``
@@ -72,7 +76,7 @@ from aios.gateway.store import UnknownActionRequest
 if TYPE_CHECKING:
     from aios.gateway.engine import Gateway
 
-__all__ = ["SIMULATION_MAX_AGE", "TOOL", "check_submission", "expire_request", "is_auto_approved"]
+__all__ = ["SIMULATION_MAX_AGE", "TOOL", "check_submission", "expire_request", "is_auto_approved", "is_pending"]
 
 TOOL = "submit_action"
 # Fixed by the contract and gateway.md (not a tenant setting); shared with the repeat-simulation rule (XAIOS-93).
@@ -141,6 +145,16 @@ def is_auto_approved(record: Mapping[str, Any]) -> bool:
     )
 
 
+def is_pending(record: Mapping[str, Any]) -> bool:
+    """The record waits for a person: state ``pending_approval`` with the approval item named (XAIOS-117)."""
+    approval = record.get("approval")
+    return (
+        record.get("state") == "pending_approval"
+        and isinstance(approval, Mapping)
+        and approval.get("item_id") is not None
+    )
+
+
 def _evidence_problem(record: Mapping[str, Any]) -> str | None:
     """Why the record's case chain does not prove the simulation, or ``None`` when it does.
 
@@ -192,14 +206,22 @@ def _check(gateway: Gateway, actor: Any, run_id: Any, action_id: Any, rationale:
         _deny("actor", "ACTOR_MISMATCH", "this action was simulated by another actor; submit only your own.")
     if record["state"] == "expired":
         _deny("state", "SIMULATION_EXPIRED", "the simulation has expired; simulate again.")
-    if is_auto_approved(record):
-        return record  # idempotent resubmit (XAIOS-116): nothing is checked again, nothing is changed
+    if is_auto_approved(record) or is_pending(record):
+        return record  # idempotent resubmit (XAIOS-116, XAIOS-117): nothing is checked again
     if record["state"] != "simulated":
         _deny("state", "NOT_SIMULATED", "this action request is not in state simulated; it cannot be submitted.")
     if clock.now() - datetime.fromisoformat(record["created_at"]) > SIMULATION_MAX_AGE:
         expire_request(gateway, record, "older than 60 minutes at submit")
         _deny("age", "SIMULATION_EXPIRED", "the simulation is older than 60 minutes; simulate again.")
-    _check_step(gateway.tracker, actor, record["case_id"], record["step_item_id"])
+    try:
+        _check_step(gateway.tracker, actor, record["case_id"], record["step_item_id"])
+    except Denied:
+        # A concurrent call of the same actor may have parked the step (XAIOS-117) between our read of the
+        # record and of the step: then this call is the idempotent resubmit, not a refusal.
+        latest = gateway.store.get(action_id)
+        if is_pending(latest):
+            return latest
+        raise
     try:
         level = gateway.effective_level(record["action_type"])
     except AutonomyStateError:
