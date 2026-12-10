@@ -48,7 +48,7 @@ from aios.common.errors import ToolError
 from aios.common.ids import canonical_json
 from aios.evidence import chain
 
-__all__ = ["Denied", "TrackerRules", "check_simulation"]
+__all__ = ["Denied", "TrackerRules", "check_simulation", "link_step"]
 
 TOOL = "simulate_action"
 PLATFORM_CASE = "_platform"
@@ -80,6 +80,15 @@ class TrackerRules(Protocol):
     def link_action(self, step_item_id: str, action_id: str, run_id: str) -> Mapping[str, Any]: ...
 
     def await_approval(self, step_item_id: str, action_id: str, run_id: str) -> Mapping[str, Any]: ...
+
+
+def link_step(tracker: TrackerRules, step_item_id: str, action_id: str, run_id: str) -> Mapping[str, Any]:
+    """The gateway's one way to call the tracker internals; they live behind this module on purpose.
+
+    ``run_id`` is the calling agent's, passed unchanged: the tracker evidence then has a ``tool_call``
+    of the same run (completeness R5). Only the gateway holds a tracker with these internals.
+    """
+    return tracker.link_action(step_item_id, action_id, run_id)
 
 
 class Denied(ToolError):
