@@ -95,7 +95,7 @@ class World:
     # ---- running ----------------------------------------------------------------------------------------------
     def env(self, **extra):
         e = {k: v for k, v in os.environ.items() if k not in SCRUB}
-        e.update(CLAUDE_PROJECT_DIR=str(self.repo), LEAD_INBOX_FIXTURE=str(self.fx), LEAD_INBOX_NOW=str(self.now),
+        e.update(LEAD_INBOX_TEST_RUN="1", LEAD_INBOX_TEST_JIRA=str(self.repo / "scripts" / "jira.py"), CLAUDE_PROJECT_DIR=str(self.repo), LEAD_INBOX_FIXTURE=str(self.fx), LEAD_INBOX_NOW=str(self.now),
                  LEAD_INBOX_CACHE_TTL="0", SDLC_MACHINE_ID="m2", SDLC_SESSION_ID="S1", HOME=str(self.home), USERPROFILE=str(self.home))
         for k, v in extra.items():
             if v is None:
@@ -772,7 +772,8 @@ def test_lead_cannot_edit_the_mechanism_but_a_subagent_may(w):
     denied(w.hook("PreToolUse", "Edit", {"file_path": ".claude/hooks/lead_inbox_hook.py"}))
     denied(w.bash("sed -i s/10/9999/ scripts/lead_inbox.py"))
     allowed(w.hook("PreToolUse", "Edit", {"file_path": "scripts/audit.py"}))
-    allowed(w.hook("PreToolUse", "Edit", {"file_path": "scripts/lead_inbox.py"}, {"agent_id": "a1", "agent_type": "developer"}))
+    allowed(w.hook("PreToolUse", "Edit", {"file_path": ".claude/worktrees/w1/scripts/lead_inbox.py"}, {"agent_id": "a1", "agent_type": "developer"}))   # a worktree, not the main checkout
+    denied(w.hook("PreToolUse", "Edit", {"file_path": "scripts/lead_inbox.py"}, {"agent_id": "a1", "agent_type": "developer"}))
 
 
 # =====================================================================================================================

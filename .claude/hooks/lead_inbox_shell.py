@@ -16,6 +16,7 @@ from __future__ import annotations
 import os
 import posixpath
 import re
+import tempfile
 
 PY_HEADS = re.compile(r"^(?:python[\d.]*|py|pythonw)$")
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish", "pwsh", "powershell", "cmd"}
@@ -159,13 +160,30 @@ def under(path: str, base: str) -> bool:
     return path == base or path.startswith(base + os.sep) or path.startswith(base + "/")
 
 
+JIRA_SUBS = {"get", "search", "comment", "transition", "whoami"}
+
+
+def test_jira_override() -> str | None:
+    """Test-only: an explicit fixture jira script, honoured ONLY when a second variable marks a test run AND the file lies under the
+    system temp directory. A real lead session never sets these (its environment is fixed at launch); the repository is never allowed."""
+    ov = os.environ.get("LEAD_INBOX_TEST_JIRA")
+    if not ov or os.environ.get("LEAD_INBOX_TEST_RUN") != "1":
+        return None
+    real = os.path.normcase(os.path.realpath(ov))
+    return real if under(real, os.path.normcase(os.path.realpath(tempfile.gettempdir()))) else None
+
+
 def allowed_scripts(project: str, home: str) -> dict:
+    """The ONLY files that may run while frozen, each resolved: four tracked repo scripts and the jira-skill script (nothing in the repo
+    for jira: scripts/jira.py does not exist on main and a lead could create it)."""
     sd = os.path.join(project, "scripts")
     m = {}
-    for name, subs in (("claim.py", {"reap", "release", "heartbeat", "list"}), ("emit_event.py", None), ("gate_decision.py", None), ("lead_inbox.py", None),
-                       ("jira.py", {"get", "search", "comment", "transition", "whoami"})):
+    for name, subs in (("claim.py", {"reap", "release", "heartbeat", "list"}), ("emit_event.py", None), ("gate_decision.py", None), ("lead_inbox.py", None)):
         m[os.path.normcase(os.path.realpath(os.path.join(sd, name)))] = subs
-    m[os.path.normcase(os.path.realpath(os.path.join(home, ".ai-skills", "jira", "scripts", "jira.py")))] = {"get", "search", "comment", "transition", "whoami"}
+    m[os.path.normcase(os.path.realpath(os.path.join(home, ".ai-skills", "jira", "scripts", "jira.py")))] = JIRA_SUBS
+    ov = test_jira_override()
+    if ov:
+        m[ov] = JIRA_SUBS
     return m
 
 
@@ -294,9 +312,13 @@ def protected_dirs(project: str, freeze_dir: str) -> list[str]:
     return [os.path.normcase(os.path.realpath(d)) for d in ds]
 
 
+CODE_SCRIPTS = ("lead_inbox.py", "lead_unfreeze.py", "claim.py", "emit_event.py", "gate_decision.py", "jira.py")
+CODE_HOOKS = ("lead_inbox_hook.py", "lead_inbox_shell.py")
+
+
 def code_files(project: str) -> list[str]:
-    fs = [os.path.join(project, "scripts", n) for n in ("lead_inbox.py", "lead_unfreeze.py")] + \
-         [os.path.join(project, ".claude", "hooks", n) for n in ("lead_inbox_hook.py", "lead_inbox_shell.py")]
+    """The mechanism of the main checkout (scripts the frozen lead may run, the hook itself). jira.py is listed so it cannot be created."""
+    fs = [os.path.join(project, "scripts", n) for n in CODE_SCRIPTS] + [os.path.join(project, ".claude", "hooks", n) for n in CODE_HOOKS]
     return [os.path.normcase(os.path.realpath(f)) for f in fs]
 
 
@@ -309,7 +331,9 @@ def path_protected(path: str, cwd: str, project: str, freeze_dir: str, main_sess
     real = resolve(path, cwd)
     if any("/" + d + "/" in lit for d in NORM_PROTECTED) or any(under(real, d) for d in protected_dirs(project, freeze_dir)):
         return "marker" if ("/.claude/aios-lead-freeze/" in lit or under(real, os.path.normcase(os.path.realpath(freeze_dir)))) else "record"
-    if main_session and (any(f in lit for f in ("/lead_inbox.py/", "/lead_inbox_hook.py/", "/lead_unfreeze.py/", "/lead_inbox_shell.py/")) or real in code_files(project)):
+    # the main checkout's mechanism files: nobody edits them there (a subagent works in a worktree, a different path); the lead's main
+    # session may not touch a file of that name anywhere
+    if real in code_files(project) or (main_session and any("/" + n + "/" in lit for n in CODE_SCRIPTS + CODE_HOOKS)):
         return "mechanism"
     return None
 

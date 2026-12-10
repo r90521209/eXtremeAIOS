@@ -240,7 +240,7 @@ def test_file_tools_cannot_write_the_record_or_the_mechanism(tmp_path: Path) -> 
     for path in ("scripts/lead_inbox.py", ".claude/hooks/lead_inbox_hook.py"):
         assert pre(repo, env, "Edit", {"file_path": path, "old_string": "a", "new_string": "b"}).returncode == 2, path
     # a developer subagent may maintain the mechanism in its own story
-    assert pre(repo, env, "Edit", {"file_path": "scripts/lead_inbox.py", "old_string": "a", "new_string": "b"}, agent_id="d", agent_type="developer").returncode == 0
+    assert pre(repo, env, "Edit", {"file_path": ".claude/worktrees/w1/scripts/lead_inbox.py", "old_string": "a", "new_string": "b"}, agent_id="d", agent_type="developer").returncode == 0
 
 
 def test_protection_and_freeze_are_inert_for_other_sessions_and_modes(frozen) -> None:

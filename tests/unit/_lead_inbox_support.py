@@ -66,7 +66,7 @@ def write_fixture(fx: Path, tickets, claim_data, fail_jira=False, fail_claims=Fa
 
 def clean_env(tmp_path: Path, fx: Path, **extra) -> dict:
     env = {k: v for k, v in os.environ.items() if not k.startswith(("AIOS_", "CLAUDE_", "SDLC_", "LEAD_INBOX_"))}
-    env.update({"LEAD_INBOX_FIXTURE": str(fx), "LEAD_INBOX_NOW": str(NOW), "AIOS_LEAD_FREEZE_DIR": str(tmp_path / "freeze"),
+    env.update({"LEAD_INBOX_TEST_RUN": "1", "LEAD_INBOX_TEST_JIRA": str(tmp_path / "proj" / "scripts" / "jira.py"), "LEAD_INBOX_FIXTURE": str(fx), "LEAD_INBOX_NOW": str(NOW), "AIOS_LEAD_FREEZE_DIR": str(tmp_path / "freeze"),
                 "HOME": str(tmp_path / "home"), "USERPROFILE": str(tmp_path / "home")})
     env.update({k: str(v) for k, v in extra.items()})
     return env
