@@ -116,16 +116,18 @@ def test_agent_cannot_reach_approvals_through_any_other_write_tool(env):  # noqa
     assert before is not None
 
 
-def test_finding_lease_holder_can_move_own_step_to_awaiting_approval_with_nothing_linked(env):  # noqa: F811
-    """FINDING (existing behaviour, not changed by XAIOS-115): the contract allows in_progress ->
-    awaiting_approval for the lease holder with no linked action and no pending approval. Characterised."""
+def test_lease_holder_cannot_move_own_step_to_awaiting_approval_with_nothing_linked(env):  # noqa: F811
+    """D42 (XAIOS-121) flips the former finding: the lease holder used to be able to park its own step with no
+    linked action and no pending approval; now only the gateway's await_approval can."""
     step_id = live_step(env)
     version = env.adapter.get(step_id)["version"]
-    moved = env.rules.transition_item(SALES, "run-arg", step_id, "awaiting_approval", version, note="n")["item"]
-    assert moved["status"] == "awaiting_approval"
-    assert not moved["action_ids"]
+    env.refused(
+        lambda: env.rules.transition_item(SALES, "run-ctx", step_id, "awaiting_approval", version, note="n"),
+        "FORBIDDEN_TYPE", "actor",
+    )
+    step = env.adapter.get(step_id)
+    assert (step["status"], step["lease"]) == ("in_progress", LEASE)
     assert env.adapter.search(type="approval") == []
-    assert moved["lease"] is None
 
 
 # --- 2. idempotency and races -----------------------------------------------------------------
