@@ -77,6 +77,9 @@ conventions:
     Controls must not be weakened (HANDOFF.md section 4). Tests use temporary directories
     and dynamic ports, never the shared var/ directory. Run scripts/validate_config.py after
     changing config/, contracts/ or .claude/agents/.
+    This is a customer demo (CONSTITUTION.md section 2). Tests: one test per acceptance
+    criterion and nothing more. No extra edge-case tests, no break-the-check ("mutation")
+    tests.
 
 structure:
   src: "services/aios/"

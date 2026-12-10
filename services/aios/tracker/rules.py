@@ -52,8 +52,11 @@ Common behaviour of the write tools:
 - A case that is not ``open`` (any other or unreadable status included) takes no new step and
   no claim: ``INVALID_STATUS`` (D36). Exceptions can still be opened. A repeat of either call
   still adds the missing record before it is refused. The status is read just before the
-  write, but the adapter can only make a write conditional on the item being written, so a
-  case that leaves ``open`` between that read and the write does not stop that one write.
+  write. The local adapter then checks it again inside the write's own transaction
+  (``require_open_case``), so no write gets through after the case leaves ``open``; the
+  refusal is the same as for the early check. An adapter that cannot do that is protected by
+  the early check only, and a case that leaves ``open`` between that read and the write does
+  not stop that one write.
 - Nothing the caller sends reaches the adapter unless it is on the allow list of the item
   type; ``status``, ``role``, ``process_id`` and ``owner_role`` are decided here.
 - The evidence record's ``run_id`` is the run context's; the ``run_id`` argument is kept in
@@ -72,7 +75,7 @@ from typing import Any, NoReturn, TypeVar
 import yaml
 from jsonschema import Draft202012Validator, FormatChecker
 
-from aios.adapters.tracker.base import TrackerAdapter
+from aios.adapters.tracker.base import CaseNotOpen, TrackerAdapter
 from aios.common import clock, conditions
 from aios.common.context import REPO_ROOT
 from aios.common.errors import ToolError
@@ -99,6 +102,7 @@ _IGNORED_ACTION_STATES = frozenset({"rejected", "denied", "expired"})
 _ECHO_MAX = 200  # how much of a caller's actor / run_id is copied into a denial record
 # Technical bound on re-reading after another writer got in first, not a business threshold.
 _CLAIM_ATTEMPTS = 5
+_CASE_NOT_OPEN = "the case is not open, so no step of it can be created or claimed; stop working on it."
 # Who the evidence of the gateway-only internals names (they have no agent actor).
 _GATEWAY_ID = "gateway"
 _GATEWAY_ACTOR = {"type": "service", "id": _GATEWAY_ID}
@@ -303,7 +307,14 @@ class TrackerRules:
         }
         # The key is derived from the step, not the caller's, so "one item per step" is atomic.
         key = content_key("tracker.step", {"case_id": case["id"], "step_id": step_id})
-        return self._store_new("step", stored, key, actor, run_id)
+        try:
+            return self._store_new("step", stored, key, actor, run_id, require_open_case=True)
+        except CaseNotOpen:  # the case left "open" after the early check: same refusal
+            current = self._adapter.search(type="step", case_id=case["id"])
+            existing = next((item for item in current if item["step_id"] == step_id), None)
+            if existing is not None:
+                self._recover_create(existing, actor, run_id)
+            _deny("case_status", "INVALID_STATUS", _CASE_NOT_OPEN)
 
     def _create_exception(
         self,
@@ -338,9 +349,19 @@ class TrackerRules:
         return self._store_new("exception", stored, key, actor, run_id)
 
     def _store_new(
-        self, item_type: str, stored: Mapping[str, Any], key: str, actor: str, run_id: str
+        self,
+        item_type: str,
+        stored: Mapping[str, Any],
+        key: str,
+        actor: str,
+        run_id: str,
+        *,
+        require_open_case: bool = False,
     ) -> dict[str, Any]:
-        result = self._adapter.create(item_type, stored, key)
+        if require_open_case:
+            result = self._adapter.create(item_type, stored, key, require_open_case=True)
+        else:
+            result = self._adapter.create(item_type, stored, key)
         if not result.created:
             return self._replayed(result.item, actor, run_id)
         return {"item": self._record_change("create_item", result.item, actor, run_id), "created": True}
@@ -383,7 +404,11 @@ class TrackerRules:
                 # The version this write produces tells two leases with equal expiry apart.
                 fields = {"lease": {**lease, "claimed_version": item["version"] + 1}}
                 try:
-                    claimed = self._adapter.transition(item_id, "in_progress", item["version"], fields)
+                    claimed = self._adapter.transition(
+                        item_id, "in_progress", item["version"], fields, require_open_case=True
+                    )
+                except CaseNotOpen:  # left "open" after the early check: not a CONFLICT, no retry
+                    _deny("case_status", "INVALID_STATUS", _CASE_NOT_OPEN)
                 except ToolError as exc:
                     if exc.code != "CONFLICT":
                         raise
@@ -1136,7 +1161,7 @@ class TrackerRules:
             _deny(
                 "case_status",
                 "INVALID_STATUS",
-                "the case is not open, so no step of it can be created or claimed; stop working on it.",
+                _CASE_NOT_OPEN,
             )
 
     @staticmethod
