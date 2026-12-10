@@ -11,10 +11,13 @@ from types import MappingProxyType
 from typing import Any
 
 import pytest
+import test_gateway_precheck_submission as _dev
 from aios.common.errors import ToolError
 from aios.evidence import chain
 from aios.gateway import submission
-from test_gateway_precheck_submission import ACTION, SALES, env  # noqa: F401  (env is a pytest fixture)
+from test_gateway_precheck_submission import ACTION, SALES
+
+env = _dev.env  # the XAIOS-61 fixture, re-exported
 
 SUBMIT = ("submit_action", "simulation_evidence", "NOT_SIMULATED")
 
@@ -47,7 +50,7 @@ def _write(record: dict[str, Any], kind: str, *, state: str = "simulated", case_
                  data=body, action_id=action_id or record["action_id"])
 
 
-def test_a_record_without_any_evidence_is_refused_and_expired_in_place(env):  # noqa: F811
+def test_a_record_without_any_evidence_is_refused_and_expired_in_place(env):
     record = env.record(evidence=False)
     new = _refused(env, record)
     assert env.gateway.store.get(record["action_id"])["state"] == "expired"
@@ -56,7 +59,7 @@ def test_a_record_without_any_evidence_is_refused_and_expired_in_place(env):  # 
     assert chain.verify(record["case_id"]).ok
 
 
-def test_the_refused_record_cannot_be_submitted_on_the_next_call_either(env):  # noqa: F811
+def test_the_refused_record_cannot_be_submitted_on_the_next_call_either(env):
     record = env.record(evidence=False)
     _refused(env, record)
     env.refused("SIMULATION_EXPIRED", "state", record)
@@ -81,33 +84,33 @@ SCENARIOS = {
 
 
 @pytest.mark.parametrize("scenario", sorted(SCENARIOS))
-def test_incomplete_or_mismatching_evidence_is_not_simulated(env, scenario):  # noqa: F811
+def test_incomplete_or_mismatching_evidence_is_not_simulated(env, scenario):
     record = env.record(evidence=False)
     SCENARIOS[scenario](env, record)
     _refused(env, record)
     assert env.gateway.store.get(record["action_id"])["state"] == "expired"
 
 
-def test_two_simulated_evidence_records_that_disagree_are_refused(env):  # noqa: F811
+def test_two_simulated_evidence_records_that_disagree_are_refused(env):
     record = env.record()  # complete evidence, then a second simulated record with another hash
     _write(record, "simulation", payload_hash="f" * 64)
     _refused(env, record)
     assert env.gateway.store.get(record["action_id"])["state"] == "expired"
 
 
-def test_simulation_evidence_of_another_state_next_to_the_right_one_is_ignored(env):  # noqa: F811
+def test_simulation_evidence_of_another_state_next_to_the_right_one_is_ignored(env):
     record = env.record()
     _write(record, "simulation", state="expired", payload_hash="f" * 64)
     env.passes(record)
 
 
-def test_complete_evidence_passes_and_writes_nothing(env):  # noqa: F811
+def test_complete_evidence_passes_and_writes_nothing(env):
     record = env.record()
     env.passes(record)
     assert env.gateway.store.get(record["action_id"])["state"] == "simulated"
 
 
-def test_a_failing_expiry_still_refuses_and_leaves_the_record_simulated(env, monkeypatch, capsys):  # noqa: F811
+def test_a_failing_expiry_still_refuses_and_leaves_the_record_simulated(env, monkeypatch, capsys):
     record = env.record(evidence=False)
 
     def broken(*args: Any, **kwargs: Any) -> Any:
@@ -120,7 +123,7 @@ def test_a_failing_expiry_still_refuses_and_leaves_the_record_simulated(env, mon
     assert "could not be expired" in capsys.readouterr().err
 
 
-def test_an_unreadable_chain_is_internal_error_and_changes_nothing(env, monkeypatch):  # noqa: F811
+def test_an_unreadable_chain_is_internal_error_and_changes_nothing(env, monkeypatch):
     record = env.record(evidence=False)
 
     def broken(*args: Any, **kwargs: Any) -> Any:
@@ -139,7 +142,7 @@ def test_an_unreadable_chain_is_internal_error_and_changes_nothing(env, monkeypa
     assert env.gateway.store.get(record["action_id"])["state"] == "simulated"
 
 
-def test_an_os_error_while_reading_the_chain_is_internal_error(env, monkeypatch):  # noqa: F811
+def test_an_os_error_while_reading_the_chain_is_internal_error(env, monkeypatch):
     record = env.record()
 
     def broken(*args: Any, **kwargs: Any) -> Any:
@@ -154,13 +157,13 @@ def test_an_os_error_while_reading_the_chain_is_internal_error(env, monkeypatch)
     assert env.gateway.store.get(record["action_id"])["state"] == "simulated"
 
 
-def test_the_actor_check_comes_before_the_evidence_check(env):  # noqa: F811
+def test_the_actor_check_comes_before_the_evidence_check(env):
     record = env.record(evidence=False)
     env.refused("ACTOR_MISMATCH", "actor", record, actor="o2c-other")
     assert env.gateway.store.get(record["action_id"])["state"] == "simulated"
 
 
-def test_the_evidence_check_comes_after_separation_of_duties(env, monkeypatch):  # noqa: F811
+def test_the_evidence_check_comes_after_separation_of_duties(env, monkeypatch):
     actions = dict(env.gateway.actions)
     actions[ACTION] = {**actions[ACTION], "separation_of_duties": ["message.send"]}
     monkeypatch.setattr(env.gateway, "actions", MappingProxyType(actions))
@@ -170,7 +173,7 @@ def test_the_evidence_check_comes_after_separation_of_duties(env, monkeypatch): 
     assert env.gateway.store.get(record["action_id"])["state"] == "simulated"
 
 
-def test_the_age_check_comes_before_the_evidence_check(env):  # noqa: F811
+def test_the_age_check_comes_before_the_evidence_check(env):
     record = env.record(evidence=False)
     env.clock.advance(timedelta(minutes=61))
     with pytest.raises(ToolError) as caught:
@@ -178,6 +181,6 @@ def test_the_age_check_comes_before_the_evidence_check(env):  # noqa: F811
     assert caught.value.code == "SIMULATION_EXPIRED"
 
 
-def test_a_rejected_record_is_refused_by_the_state_rule_not_the_evidence_rule(env):  # noqa: F811
+def test_a_rejected_record_is_refused_by_the_state_rule_not_the_evidence_rule(env):
     record = env.record(state="rejected")
     env.refused("NOT_SIMULATED", "state", record)
