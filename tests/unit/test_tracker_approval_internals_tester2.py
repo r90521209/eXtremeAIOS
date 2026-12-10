@@ -191,9 +191,9 @@ def test_await_approval_twice_is_stable(env):  # noqa: F811
     assert len(ops(env, "await_approval")) == 1
 
 
-def test_finding_second_wait_on_same_action_after_resume_gets_no_new_evidence(env):  # noqa: F811
-    """FINDING: evidence dedup is (kind, first ref); the await ref carries no version, so a step that is
-    resumed and awaits the SAME action again moves to awaiting_approval with no new work_item_change."""
+def test_second_wait_on_same_action_after_resume_gets_new_evidence(env):  # noqa: F811
+    """Flipped by the XAIOS-115 audit fix A (was: FINDING, the second wait was unrecorded).
+    Each wait now has its own work_item_change."""
     step_id = live_step(env)
     approve(env, step_id)
     env.rules.link_action(step_id, "A1", "run-gw")
@@ -203,7 +203,7 @@ def test_finding_second_wait_on_same_action_after_resume_gets_no_new_evidence(en
     env.rules.await_approval(step_id, "A1", "run-gw2")
     assert env.adapter.get(step_id)["status"] == "awaiting_approval"
     waits = [r for r in ops(env, "await_approval") if r["data"]["to_status"] == "awaiting_approval"]
-    assert len(waits) == 1  # the second move is unrecorded (chain still verifies)
+    assert len(waits) == 2
     assert chain.verify(env.case_id).ok
 
 
@@ -345,15 +345,17 @@ def test_await_approval_refusal_leaves_no_denial_record(env):  # noqa: F811
 
 
 def test_await_approval_cannot_be_backfilled_after_a_decision(env):  # noqa: F811
-    """Characterisation: a retry after the human already decided is refused (not a hole: nothing moves)."""
+    """Flipped by the XAIOS-115 audit fix B: a retry of a wait that already happened is idempotent even
+    after the human decided (nothing moves, nothing is written twice); the refusal for a step that is
+    NOT yet awaiting is pinned by test_await_approval_refuses_a_decided_approval."""
     step_id = live_step(env)
     approval = approve(env, step_id)["item"]
     env.rules.link_action(step_id, "A1", "run-gw")
     env.rules.await_approval(step_id, "A1", "run-gw")
     env.adapter.transition(approval["id"], "approved", approval["version"])
-    with pytest.raises(ToolError) as caught:
-        env.rules.await_approval(step_id, "A1", "run-gw")
-    assert caught.value.code == "INVALID_STATUS"
+    before, records = env.adapter.get(step_id), len(env.records())
+    assert env.rules.await_approval(step_id, "A1", "run-gw")["item"] == before
+    assert len(env.records()) == records
 
 
 def test_await_approval_for_a_step_of_a_case_other_than_the_approval(env):  # noqa: F811

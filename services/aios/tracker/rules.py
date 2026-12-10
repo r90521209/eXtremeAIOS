@@ -504,10 +504,16 @@ class TrackerRules:
                 _deny("transition", "INVALID_STATUS", f"a step in status {step['status']} cannot await approval.")
             if action_id not in (step["action_ids"] or []):
                 _deny("approval", "INVALID_STATUS", "the action is not linked to this step.")
-            pending = self._adapter.search(type="approval", status=["pending"], case_id=step["case_id"])
-            if not any(approval["action_id"] == action_id for approval in pending):
-                _deny("approval", "INVALID_STATUS", "the action has no pending approval.")
             repeated = step["status"] == "awaiting_approval"
+            known = [
+                approval
+                for approval in self._adapter.search(type="approval", case_id=step["case_id"])
+                if approval["action_id"] == action_id
+            ]
+            # Moving needs a pending approval; an idempotent repeat (nothing moves, only a missing
+            # record is added) also works once the human has decided.
+            if not known or (not repeated and not any(a["status"] == "pending" for a in known)):
+                _deny("approval", "INVALID_STATUS", "the action has no pending approval.")
             if not repeated:
                 fields = {"lease": None, "wake_on": None, "wake_at": None}
                 try:
@@ -522,12 +528,31 @@ class TrackerRules:
                 _GATEWAY_ID,
                 run_id,
                 recovered=repeated,
-                ref_extra={"action_id": action_id},
+                ref_extra={"action_id": action_id, "after_version": self._last_move_version(step)},
                 data_extra={"action_id": action_id},
                 identity=_GATEWAY_ACTOR,
             )
             return {"item": self._adapter.get(step["id"])}
         _deny("optimistic_lock", "CONFLICT", "the step keeps changing; read it again.")
+
+    @staticmethod
+    def _last_move_version(step: Mapping[str, Any]) -> int:
+        """Version of the step's latest recorded claim or transition (0 if none).
+
+        It is the same for every retry of one wait (comments change the step's version, not this
+        value) and grows when the step has been resumed in between, so each wait is one record.
+        """
+        latest = 0
+        for record in chain.read(step["case_id"]):
+            if record["kind"] != "work_item_change" or record["data"].get("operation") not in (
+                "claim_item",
+                "transition_item",
+            ):
+                continue
+            for ref in record["refs"]:
+                if ref.get("id") == step["id"]:
+                    latest = max(latest, ref.get("version") or ref.get("claimed_version") or 0)
+        return latest
 
     def _step_of(self, step_item_id: Any) -> dict[str, Any]:
         _text("step_item_id", step_item_id)
