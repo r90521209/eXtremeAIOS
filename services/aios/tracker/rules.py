@@ -18,6 +18,13 @@ resumed step is claimed again. ``wake_on`` and ``wake_at`` exist only while it i
 The reads of other items (case facts, exceptions) are not atomic with the write; only the
 version of the item being written is guaranteed.
 
+``create_approval``, ``link_action`` and ``await_approval`` are NOT tools: they are internal
+functions the gateway calls in the same process (tracker-service.md section 2). They take no
+actor and make no lease check, so they must never be registered with an MCP server; agents
+keep getting ``FORBIDDEN_TYPE`` for approvals. They refuse with ``SCHEMA_VIOLATION``,
+``INVALID_STATUS`` or ``CONFLICT`` and write no ``guard_denial`` (the gateway records its own
+refusals); their evidence names the ``gateway`` service actor.
+
 Common behaviour of the write tools:
 
 - A refusal changes nothing in the tracker and appends one ``guard_denial`` record (``data``:
@@ -82,6 +89,11 @@ _IGNORED_ACTION_STATES = frozenset({"rejected", "denied", "expired"})
 _ECHO_MAX = 200  # how much of a caller's actor / run_id is copied into a denial record
 # Technical bound on re-reading after another writer got in first, not a business threshold.
 _CLAIM_ATTEMPTS = 5
+# Who the evidence of the gateway-only internals names (they have no agent actor).
+_GATEWAY_ID = "gateway"
+_GATEWAY_ACTOR = {"type": "service", "id": _GATEWAY_ID}
+# Fields that must match when create_approval is repeated for the same action.
+_APPROVAL_IDENTITY = ("case_id", "approver_role", "payload_hash")
 
 
 class Denied(ToolError):
@@ -111,6 +123,11 @@ def _text(name: str, value: Any) -> str:
     if not _is_text(value):
         _deny("input", "SCHEMA_VIOLATION", f"{name} must be a non-blank string; fix it and call again.")
     return value
+
+
+def _is_storable(value: Any) -> bool:
+    """A string (blank allowed) that can be stored."""
+    return isinstance(value, str) and _is_text(value + "x")
 
 
 def _echo(value: Any) -> str:
@@ -393,6 +410,131 @@ class TrackerRules:
             _deny("claim", "INVALID_STATUS", f"a step in status {item['status']} cannot be claimed.")
         if clock.now() <= expiry:
             _deny("claim", "ALREADY_CLAIMED", "another lease on this step is still valid; leave the step alone.")
+
+    # --- gateway-only internals (not tools) --------------------------------------------
+    def create_approval(
+        self,
+        action_id: str,
+        case_id: str,
+        step_item_id: str,
+        approver_role: str,
+        payload_hash: str,
+        title: str,
+        summary_md: str,
+        run_id: str,
+    ) -> dict[str, Any]:
+        """Create the ``pending`` approval of an action; return ``{"item", "created"}``.
+
+        Idempotent on ``action_id``: a repeat returns the same approval, adds only a missing
+        evidence record, and is refused with ``CONFLICT`` if it names another case, approver
+        role or payload hash than the stored approval.
+        """
+        _text("action_id", action_id)
+        _text("case_id", case_id)
+        _text("approver_role", approver_role)
+        _text("payload_hash", payload_hash)
+        _text("title", title)
+        _text("run_id", run_id)
+        if not _is_storable(summary_md):
+            _deny("input", "SCHEMA_VIOLATION", "summary_md must be a string.")
+        step = self._step_of(step_item_id)
+        if step["case_id"] != case_id:
+            _deny("input", "SCHEMA_VIOLATION", "step_item_id is not a step of case_id.")
+        stored = {
+            "case_id": case_id,
+            "process_id": step["process_id"],
+            "title": title,
+            "summary_md": summary_md,
+            "action_id": action_id,
+            "approver_role": approver_role,
+            "payload_hash": payload_hash,
+        }
+        result = self._adapter.create("approval", stored, content_key("tracker.approval", {"action_id": action_id}))
+        approval = result.item
+        if not result.created and any(approval[name] != stored[name] for name in _APPROVAL_IDENTITY):
+            _deny("idempotency", "CONFLICT", "an approval for this action_id exists with other case, role or hash.")
+        self._write_evidence(
+            "create_approval",
+            {**approval, "step_id": step["step_id"]},
+            _GATEWAY_ID,
+            run_id,
+            recovered=not result.created,
+            data_extra={"action_id": action_id, "step_item_id": step_item_id},
+            identity=_GATEWAY_ACTOR,
+        )
+        return {"item": approval, "created": result.created}
+
+    def link_action(self, step_item_id: str, action_id: str, run_id: str) -> dict[str, Any]:
+        """Append ``action_id`` to the step's ``action_ids`` (once); return ``{"item"}``."""
+        _text("action_id", action_id)
+        _text("run_id", run_id)
+        for _attempt in range(_CLAIM_ATTEMPTS):
+            step = self._step_of(step_item_id)
+            action_ids = [] if step["action_ids"] is None else step["action_ids"]
+            if not isinstance(action_ids, list):
+                _deny("input", "SCHEMA_VIOLATION", "the step's action_ids cannot be read.")
+            linked = action_id in action_ids
+            if not linked:
+                try:
+                    step = self._adapter.update(step["id"], {"action_ids": [*action_ids, action_id]}, step["version"])
+                except ToolError as exc:
+                    if exc.code != "CONFLICT":
+                        raise
+                    continue  # another write got in first: read again, so nothing of it is lost
+            self._write_evidence(
+                "link_action",
+                step,
+                _GATEWAY_ID,
+                run_id,
+                recovered=linked,
+                ref_extra={"action_id": action_id},
+                data_extra={"action_id": action_id},
+                identity=_GATEWAY_ACTOR,
+            )
+            return {"item": self._adapter.get(step["id"])}
+        _deny("optimistic_lock", "CONFLICT", "the step keeps changing; read it again.")
+
+    def await_approval(self, step_item_id: str, action_id: str, run_id: str) -> dict[str, Any]:
+        """Move an in_progress step to awaiting_approval and clear its lease; return ``{"item"}``."""
+        _text("action_id", action_id)
+        _text("run_id", run_id)
+        for _attempt in range(_CLAIM_ATTEMPTS):
+            step = self._step_of(step_item_id)
+            if step["status"] not in ("in_progress", "awaiting_approval"):
+                _deny("transition", "INVALID_STATUS", f"a step in status {step['status']} cannot await approval.")
+            if action_id not in (step["action_ids"] or []):
+                _deny("approval", "INVALID_STATUS", "the action is not linked to this step.")
+            pending = self._adapter.search(type="approval", status=["pending"], case_id=step["case_id"])
+            if not any(approval["action_id"] == action_id for approval in pending):
+                _deny("approval", "INVALID_STATUS", "the action has no pending approval.")
+            repeated = step["status"] == "awaiting_approval"
+            if not repeated:
+                fields = {"lease": None, "wake_on": None, "wake_at": None}
+                try:
+                    step = self._adapter.transition(step["id"], "awaiting_approval", step["version"], fields)
+                except ToolError as exc:
+                    if exc.code != "CONFLICT":
+                        raise
+                    continue
+            self._write_evidence(
+                "await_approval",
+                step,
+                _GATEWAY_ID,
+                run_id,
+                recovered=repeated,
+                ref_extra={"action_id": action_id},
+                data_extra={"action_id": action_id},
+                identity=_GATEWAY_ACTOR,
+            )
+            return {"item": self._adapter.get(step["id"])}
+        _deny("optimistic_lock", "CONFLICT", "the step keeps changing; read it again.")
+
+    def _step_of(self, step_item_id: Any) -> dict[str, Any]:
+        _text("step_item_id", step_item_id)
+        step = self._existing(step_item_id)
+        if step["type"] != "step" or not _is_text(step["case_id"]):
+            _deny("input", "SCHEMA_VIOLATION", "step_item_id does not name a step item.")
+        return step
 
     # --- patch_case_facts --------------------------------------------------------------
     def patch_case_facts(
@@ -864,6 +1006,7 @@ class TrackerRules:
         recovered: bool = False,
         ref_extra: Mapping[str, Any] | None = None,
         data_extra: Mapping[str, Any] | None = None,
+        identity: Mapping[str, Any] | None = None,
     ) -> None:
         """Put the records of ``operation`` on the case's chain, skipping those already there."""
         data = {
@@ -904,7 +1047,7 @@ class TrackerRules:
                 [
                     {
                         "kind": kind,
-                        "actor": _agent(actor),
+                        "actor": dict(identity) if identity is not None else _agent(actor),
                         "summary": summary,
                         "data": content,
                         "step_id": item.get("step_id"),
