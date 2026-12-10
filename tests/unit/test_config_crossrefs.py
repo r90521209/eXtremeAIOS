@@ -247,9 +247,10 @@ case("roster.agent_file_not_in_roster", ".claude/agents/{}.md: agent is not in t
          r / AGENTS / "o2c-credit.md", r / AGENTS / "o2c-extra.md")), "error", "o2c-extra.md")
 case("roster.no_tools", ".claude/agents/{}.md: `tools` allowlist is required (never inherit all tools)", "allowlist is required",
      _regex(AGENTS + "o2c-credit.md", r"^tools: .*\n", ""), "error", "o2c-credit.md")
-for _bad in ("Bash", "Write", "Edit", "NotebookEdit", "WebFetch", "WebSearch"):
+for _bad in ("Bash", "Write", "Edit", "NotebookEdit", "WebFetch", "WebSearch", "PowerShell", "Monitor"):
     case(f"roster.forbidden_tool_{_bad}", ".claude/agents/{}.md: runtime agents must not have tool '{}'", "must not have tool",
-         _text(AGENTS + "o2c-credit.md", "tools: Read, ", f"tools: Read, {_bad}, "), "error", "o2c-credit.md", f"'{_bad}'")
+         _text(AGENTS + "o2c-credit.md", "tools: Read, ", f"tools: Read, {_bad}, "), "error", "o2c-credit.md", f"'{_bad}'",
+         added_by="XAIOS-71" if _bad in ("PowerShell", "Monitor") else "")
 case("roster.agent_tool_not_orchestrator", ".claude/agents/{}.md: only orchestrators may have the Agent tool", "only orchestrators",
      _text(AGENTS + "o2c-credit.md", "tools: Read, ", "tools: Read, Agent(o2c-sales), "), "error", "o2c-credit.md")
 case("roster.agent_list_differs", ".claude/agents/{}.md: Agent(...) list differs from roster may_spawn", "differs from roster may_spawn",
@@ -389,6 +390,10 @@ case("console.role_label_missing", "console.yaml: role_labels.{} has no label fo
      _yaml(CONSOLE, lambda d: d["role_labels"]["o2c"].pop("sales")), "error", "role_labels.o2c", "'sales'")
 case("runtime.settings_unparsable", _PARSE, "cannot parse config/runtime/settings.runtime.json",
      _write("config/runtime/settings.runtime.json", "{not json"), "error")
+case("runtime.settings_deny_missing_powershell", "config/runtime/settings.runtime.json: permissions.deny must include '{}'",
+     "permissions.deny must include", _json("config/runtime/settings.runtime.json",
+                                            lambda d: d["permissions"]["deny"].remove("PowerShell")), "error", "'PowerShell'",
+     added_by="XAIOS-71")
 
 
 # --- the runner --------------------------------------------------------------------------------
@@ -541,4 +546,7 @@ def test_only_the_d30_escalation_rules_differ_from_the_legacy_script() -> None:
         "tenant.off_gate_with_escalations": "D30",
         "tenant.escalation_role_not_human_role": "D30",
         "tenant.escalation_uses_undeclared_fact": "D30",
+        "roster.forbidden_tool_PowerShell": "XAIOS-71",
+        "roster.forbidden_tool_Monitor": "XAIOS-71",
+        "runtime.settings_deny_missing_powershell": "XAIOS-71",
     }

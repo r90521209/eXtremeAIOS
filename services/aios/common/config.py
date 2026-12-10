@@ -278,7 +278,7 @@ def validate_roster(ck: _Check, processes: dict, contracts: dict):
         tools = tool_list(fm)
         if not tools:
             ck.err(f".claude/agents/{stem}.md: `tools` allowlist is required (never inherit all tools)")
-        for forbidden in ("Bash", "Write", "Edit", "NotebookEdit", "WebFetch", "WebSearch"):
+        for forbidden in ("Bash", "PowerShell", "Monitor", "Write", "Edit", "NotebookEdit", "WebFetch", "WebSearch"):
             if forbidden in tools:
                 ck.err(f".claude/agents/{stem}.md: runtime agents must not have tool '{forbidden}'")
         spawn = [t for t in tools if t.startswith("Agent")]
@@ -514,7 +514,12 @@ def _run(root: Path, tenant: str | None) -> tuple[_Check, dict, dict, dict, dict
         validate_tenant(ck, d, processes, tracker_contract)
     validate_scenarios(ck, processes)
     for sj in (".claude/settings.json", "config/runtime/settings.runtime.json", "config/runtime/run-result.schema.json"):
-        load(ck, root / sj)
+        doc = load(ck, root / sj)
+        if sj.endswith("settings.runtime.json") and doc is not None:
+            deny = (doc.get("permissions") or {}).get("deny") if isinstance(doc, dict) else None
+            for tool in ("Bash", "PowerShell", "Monitor", "Write", "Edit", "NotebookEdit"):
+                if not isinstance(deny, list) or tool not in deny:
+                    ck.err(f"config/runtime/settings.runtime.json: permissions.deny must include '{tool}'")
     load(ck, root / "config" / "runtime" / "dispatcher.yaml")
     console = load(ck, root / "config" / "runtime" / "console.yaml") or {}
     for pid, p in processes.items():
