@@ -360,7 +360,7 @@ class ActionStore:
         Read-only (separation of duties, XAIOS-61); oldest first. No filter on state or actor.
         """
         wanted = set(action_types)
-        db = sqlite3.connect(f"file:{self.path.as_posix()}?mode=ro", uri=True, timeout=_BUSY_TIMEOUT_SECONDS)
+        db = sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True, timeout=_BUSY_TIMEOUT_SECONDS)
         try:
             rows = db.execute("SELECT record FROM action_requests ORDER BY rowid").fetchall()
         finally:

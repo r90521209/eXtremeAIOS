@@ -302,10 +302,7 @@ def test_lease_expiry_boundary(env):
 
 @pytest.mark.parametrize("status", ["awaiting_approval", "done", "ready", "blocked", "open"])
 def test_step_of_the_actor_in_a_non_in_progress_status(env, status):
-    try:
-        step = env.step("s3", status=status)
-    except Exception:  # noqa: BLE001 - the tracker may refuse the status itself
-        pytest.skip("tracker refuses this status")
+    step = env.step("s3", status=status)
     assert env.code(env.record(step_item_id=step)) == "STEP_NOT_CLAIMED"
 
 
@@ -314,10 +311,7 @@ def test_step_of_the_actor_in_a_non_in_progress_status(env, status):
                                    {"holder": SALES, "run_id": "r", "expires_at": "2026-02-01T00:00:00"},
                                    {"holder": SALES.upper(), "run_id": "r", "expires_at": "2026-02-01T00:00:00+00:00"}])
 def test_malformed_or_foreign_leases_are_refused(env, lease):
-    try:
-        step = env.step("s3", lease=lease)
-    except Exception:  # noqa: BLE001 - the tracker may refuse such a lease itself
-        pytest.skip("tracker refuses this lease")
+    step = env.step("s3", lease=lease)
     assert env.code(env.record(step_item_id=step)) == "STEP_NOT_CLAIMED"
 
 

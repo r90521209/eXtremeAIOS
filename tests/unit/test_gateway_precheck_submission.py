@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import sys
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -397,3 +398,26 @@ def test_list_for_case_is_read_only_and_filters_by_case_and_type(env):
     assert [r["action_id"] for r in found] == ["A-1"]
     assert env.gateway.store.list_for_case(env.case_id, []) == []
     assert env.snapshot() == before
+
+
+# --- the read-only connection of list_for_case ---------------------------------------------------
+_ODD_NAMES = ["a b", "a#b", "a%41b", "a b#c%41d"] + ([] if sys.platform == "win32" else ["a?b", "a b#c?d%41"])
+
+
+@pytest.mark.parametrize("name", _ODD_NAMES)
+def test_list_for_case_reads_the_right_database_under_an_odd_data_dir(tmp_path, monkeypatch, name):
+    monkeypatch.setenv("AIOS_TENANT", TENANT)
+    monkeypatch.setenv("AIOS_DATA_DIR", str(tmp_path / name))
+    monkeypatch.setenv("AIOS_RUN_ID", "run-ctx")
+    monkeypatch.delenv("AIOS_MODE", raising=False)
+    context._reset_for_tests()
+    try:
+        with clock.use_clock(clock.FixedClock(NOW)):
+            odd = Env(tmp_path / name / TENANT, clock.FixedClock(NOW))
+            odd.record(action_type="message.send")
+            assert [r["action_id"] for r in odd.gateway.store.list_for_case(odd.case_id, ["message.send"])] == ["A-1"]
+            odd.gateway.store.path.unlink()
+            with pytest.raises(sqlite3.OperationalError):
+                odd.gateway.store.list_for_case(odd.case_id, ["message.send"])
+    finally:
+        context._reset_for_tests()
