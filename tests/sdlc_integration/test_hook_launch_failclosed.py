@@ -31,7 +31,15 @@ RUNTIME_ENV = {"AIOS_RUN_ID": "r-xaios10", "AIOS_TENANT": "t-xaios10"}
 
 def hook_command(event: str) -> str:
     settings = json.loads(SETTINGS.read_text(encoding="utf-8"))
-    (entry,) = settings["hooks"][event]
+    entries = settings["hooks"][event]
+    if event == "PreToolUse":
+        # other PreToolUse hooks may sit next to the guard (XAIOS-132 lead inbox): pick the guard's entry, which must stay the FIRST one
+        guard = [e for e in entries if GUARD_NAME in json.dumps(e)]
+        assert len(guard) == 1, "exactly one PreToolUse entry must run %s" % GUARD_NAME
+        assert entries[0] is guard[0], "the guard must be the first PreToolUse entry"
+        entry = guard[0]
+    else:
+        (entry,) = entries
     (hook,) = entry["hooks"]
     return hook["command"]
 
