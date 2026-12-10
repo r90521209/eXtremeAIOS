@@ -27,10 +27,13 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
+from aios.common.errors import ToolError
+
 __all__ = [
     "COMMON_FIELDS",
     "INITIAL_STATUS",
     "TYPE_FIELDS",
+    "CaseNotOpen",
     "Change",
     "ChangeSet",
     "CreateResult",
@@ -59,6 +62,16 @@ TYPE_FIELDS: Mapping[str, tuple[str, ...]] = {
 }
 # Status of a new item when `create` is not given one (the first status of each type).
 INITIAL_STATUS: Mapping[str, str] = {"case": "open", "step": "ready", "approval": "pending", "exception": "open"}
+
+
+class CaseNotOpen(ToolError):
+    """``require_open_case`` was set and the item's case is missing, not a case, or not ``open``.
+
+    Code ``INVALID_STATUS``. Nothing was written.
+    """
+
+    def __init__(self, message: str = "the case of the item is not open") -> None:
+        super().__init__("INVALID_STATUS", message)
 
 
 @dataclass(frozen=True, slots=True)
@@ -102,8 +115,24 @@ class TrackerAdapter(ABC):
         """
 
     @abstractmethod
-    def create(self, type: str, fields: Mapping[str, Any], idempotency_key: str) -> CreateResult:
-        """Create an item, or return the one already created with ``idempotency_key``."""
+    def create(
+        self,
+        type: str,
+        fields: Mapping[str, Any],
+        idempotency_key: str,
+        *,
+        require_open_case: bool = False,
+    ) -> CreateResult:
+        """Create an item, or return the one already created with ``idempotency_key``.
+
+        With ``require_open_case`` the adapter must, in the same atomic step as the write and
+        before looking at ``idempotency_key``, confirm that the case named by
+        ``fields["case_id"]`` exists, is a case and has status exactly ``open``; otherwise it
+        raises :class:`CaseNotOpen` and writes nothing (a missing ``case_id`` fails closed). An
+        adapter that cannot do this atomically may ignore the parameter: the rules layer
+        checks the case before writing as well. That is a known limit (window between the
+        check and the write), not a guarantee.
+        """
 
     @abstractmethod
     def update(self, item_id: str, fields: Mapping[str, Any], expected_version: int) -> dict[str, Any]:
@@ -116,12 +145,19 @@ class TrackerAdapter(ABC):
         to_status: str,
         expected_version: int,
         fields: Mapping[str, Any] | None = None,
+        *,
+        require_open_case: bool = False,
     ) -> dict[str, Any]:
         """Set the status and replace the given fields (as ``update``) in ONE write; return the item.
 
         Status and fields (e.g. ``lease``, ``outcome``, ``wake_on``, ``wake_at``) are stored
         together or not at all, adding one to ``version``. Whether the move is legal is the
         rules layer's job.
+
+        ``require_open_case`` works as in ``create`` for the item's own ``case_id``; the case
+        is checked after the item is read and before the version, so a case that is not open
+        gives :class:`CaseNotOpen` even for a stale ``expected_version``. An adapter that
+        cannot check atomically may ignore it.
         """
 
     @abstractmethod
