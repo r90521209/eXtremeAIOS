@@ -26,6 +26,11 @@ that passes writes nothing. The only state change is :func:`expire_request`, whi
                                                   action type in this case, in any state
 ====  =====================  ===================  ==============================================
 
+Exception (XAIOS-116): a record of the same actor in state ``approved`` whose ``approval.decision``
+is ``auto_by_policy`` passes after rule 3 and the ``expired`` check, and rules 5 to 9 are skipped: it is
+the idempotent resubmit of ``submit_action``, which re-validates nothing and only completes what is
+missing. Any other ``approved`` record stays ``NOT_SIMULATED``.
+
 Rule 9 (XAIOS-109, ``simulation_evidence``, ``NOT_SIMULATED``) closes the gap that ``simulate`` leaves
 when its evidence write and its expiry both fail. It is refused when the record's case chain lacks a
 ``policy_evaluation`` of the same action and action type, or a ``simulation`` with state ``simulated``
@@ -67,7 +72,7 @@ from aios.gateway.store import UnknownActionRequest
 if TYPE_CHECKING:
     from aios.gateway.engine import Gateway
 
-__all__ = ["SIMULATION_MAX_AGE", "TOOL", "check_submission", "expire_request"]
+__all__ = ["SIMULATION_MAX_AGE", "TOOL", "check_submission", "expire_request", "is_auto_approved"]
 
 TOOL = "submit_action"
 # Fixed by the contract and gateway.md (not a tenant setting); shared with the repeat-simulation rule (XAIOS-93).
@@ -126,6 +131,16 @@ def expire_request(gateway: Gateway, record: Mapping[str, Any], reason: str) -> 
     return expired
 
 
+def is_auto_approved(record: Mapping[str, Any]) -> bool:
+    """The record was approved by the policy itself (``approval.decision`` is ``auto_by_policy``)."""
+    approval = record.get("approval")
+    return (
+        record.get("state") == "approved"
+        and isinstance(approval, Mapping)
+        and approval.get("decision") == "auto_by_policy"
+    )
+
+
 def _evidence_problem(record: Mapping[str, Any]) -> str | None:
     """Why the record's case chain does not prove the simulation, or ``None`` when it does.
 
@@ -177,6 +192,8 @@ def _check(gateway: Gateway, actor: Any, run_id: Any, action_id: Any, rationale:
         _deny("actor", "ACTOR_MISMATCH", "this action was simulated by another actor; submit only your own.")
     if record["state"] == "expired":
         _deny("state", "SIMULATION_EXPIRED", "the simulation has expired; simulate again.")
+    if is_auto_approved(record):
+        return record  # idempotent resubmit (XAIOS-116): nothing is checked again, nothing is changed
     if record["state"] != "simulated":
         _deny("state", "NOT_SIMULATED", "this action request is not in state simulated; it cannot be submitted.")
     if clock.now() - datetime.fromisoformat(record["created_at"]) > SIMULATION_MAX_AGE:
