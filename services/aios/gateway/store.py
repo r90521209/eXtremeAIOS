@@ -36,7 +36,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Iterator, Mapping
+from collections.abc import Collection, Iterator, Mapping
 from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
@@ -353,6 +353,20 @@ class ActionStore:
                 (action_id,),
             ).fetchall()
         return [{"from_state": f, "to_state": t, "at": at} for f, t, at in rows]
+
+    def list_for_case(self, case_id: str, action_types: Collection[str]) -> list[dict[str, Any]]:
+        """Every request of ``case_id`` whose action type is in ``action_types``, in any state.
+
+        Read-only (separation of duties, XAIOS-61); oldest first. No filter on state or actor.
+        """
+        wanted = set(action_types)
+        db = sqlite3.connect(f"file:{self.path.as_posix()}?mode=ro", uri=True, timeout=_BUSY_TIMEOUT_SECONDS)
+        try:
+            rows = db.execute("SELECT record FROM action_requests ORDER BY rowid").fetchall()
+        finally:
+            db.close()
+        records = (json.loads(row[0]) for row in rows)
+        return [r for r in records if r.get("case_id") == case_id and r.get("action_type") in wanted]
 
     @staticmethod
     def _read(db: sqlite3.Connection, action_id: str) -> dict[str, Any]:
