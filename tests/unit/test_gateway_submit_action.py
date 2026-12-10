@@ -594,7 +594,9 @@ def test_the_whole_chain_of_an_auto_approved_action_has_no_r4_and_no_r5_gap(sub)
     assert _gaps(sub) == []
 
 
-def test_a_synthetic_run_id_for_the_link_is_caught(sub):
+def test_this_files_gaps_helper_names_a_synthetic_link_run_id(sub):
+    # Checks the `_gaps` helper of THIS file only: it compares data.run_id with the tool_call runs. The real
+    # check_step R5 reads the record's own run_id (the run context), so it cannot see the link argument.
     _whole_chain(sub, link_run="run-gw")
     gaps = _gaps(sub)
     assert [rule for rule, _ in gaps] == ["R5"] and "run-gw" in gaps[0][1]

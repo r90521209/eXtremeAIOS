@@ -43,7 +43,9 @@ from typing import TYPE_CHECKING, Any
 
 from aios.common import clock
 from aios.common.conditions import ConditionError
+from aios.common.context import get_context
 from aios.common.errors import ToolError
+from aios.common.filelock import FileLock
 from aios.evidence import chain
 from aios.gateway import prechecks, simulate, submission
 from aios.gateway.policy import AutonomyStateError
@@ -59,6 +61,7 @@ _PASS_THROUGH = frozenset({"ERP_UNAVAILABLE", "TIMEOUT", "TRACKER_UNAVAILABLE"})
 _GATE_KEYS = ("mode", "approval_required", "approver_role", "matched_clauses", "autonomy_level")
 _GATEWAY = {"type": "service", "id": "gateway"}
 _DECIDED_BY_PREFIX = "policy:"
+_LOCK_SECONDS = 10
 
 
 class _Final(ToolError):
@@ -182,8 +185,7 @@ def _auto_approve(
 def _complete(gateway: Gateway, record: Mapping[str, Any], run_id: str, rationale: str) -> dict[str, Any]:
     """Idempotent resubmit: link the step and write the evidence if either is missing."""
     prechecks.link_step(gateway.tracker, record["step_item_id"], record["action_id"], run_id)
-    if not _has_evidence(record):
-        _write_evidence(gateway, record, run_id, rationale)
+    _write_evidence(gateway, record, run_id, rationale)
     return _answer(record)
 
 
@@ -197,26 +199,40 @@ def _has_evidence(record: Mapping[str, Any]) -> bool:
 
 
 def _write_evidence(gateway: Gateway, record: Mapping[str, Any], run_id: str, rationale: str) -> None:
-    """The ``approval`` record; a failure is the answer of the call (the record stays approved)."""
-    decided_by = record["approval"]["decided_by"]
-    gate = record["gate"]
+    """Write the ``approval`` record unless the action has one; a failure is the answer of the call.
+
+    "Is there one" and "append it" are one step: a lock file per action in the gateway's state
+    directory is held across both (``FileLock``, so it also excludes other gateway processes).
+    The winner of a transition and any number of resubmits therefore leave exactly one record.
+    A lock that cannot be taken in time is ``TIMEOUT`` (retryable); the record stays approved.
+    """
+    lock = get_context().data_dir / "gateway" / "locks" / f"approval-{record['action_id']}"
     try:
-        chain.append(
-            record["case_id"],
-            "approval",
-            _GATEWAY,
-            f"approved {record['action_type']}: auto_by_policy"[:400],
-            data={
-                "decision": "auto_by_policy",
-                "gate_mode": gate["mode"],
-                "policy_version": decided_by.removeprefix(_DECIDED_BY_PREFIX),
-                "autonomy_level": gate["autonomy_level"],
-                "action_type": record["action_type"],
-                "run_id": run_id,
-                "rationale": rationale,
-            },
-            step_id=submission._step_label(gateway, record),
-            action_id=record["action_id"],
-        )
+        lock.parent.mkdir(parents=True, exist_ok=True)
+        with FileLock(lock, timeout=_LOCK_SECONDS):
+            if not _has_evidence(record):
+                _append_evidence(gateway, record, run_id, rationale)
     except ToolError as exc:
         raise _Final(exc.code, str(exc)) from exc
+
+
+def _append_evidence(gateway: Gateway, record: Mapping[str, Any], run_id: str, rationale: str) -> None:
+    decided_by = record["approval"]["decided_by"]
+    gate = record["gate"]
+    chain.append(
+        record["case_id"],
+        "approval",
+        _GATEWAY,
+        f"approved {record['action_type']}: auto_by_policy"[:400],
+        data={
+            "decision": "auto_by_policy",
+            "gate_mode": gate["mode"],
+            "policy_version": decided_by.removeprefix(_DECIDED_BY_PREFIX),
+            "autonomy_level": gate["autonomy_level"],
+            "action_type": record["action_type"],
+            "run_id": run_id,
+            "rationale": rationale,
+        },
+        step_id=submission._step_label(gateway, record),
+        action_id=record["action_id"],
+    )
