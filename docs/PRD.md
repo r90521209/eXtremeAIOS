@@ -4716,7 +4716,7 @@ TrackerRules 新增三個不對外暴露為 MCP 工具的方法,並在 aios.gate
 
 無
 
-## XAIOS-116 [Gateway] 閘道 submit_action:重新驗證、過期、自動核准路徑 (G1 approved 2026-12-10; Ready)
+## XAIOS-116 [Gateway] 閘道 submit_action:重新驗證、過期、自動核准路徑 (G1 approved 2026-12-10; implemented, PR #157 merged 2026-12-10)
 
 ### 使用者故事
 身為閘道的控制鏈維護者,我要 submit_action 在核准前重新用 ERP 現況驗證一次,並在不需人工時由政策自動核准且留下證據,以便模擬之後 ERP 或政策改變的動作不會被放行(原則 2、8)。
@@ -4778,3 +4778,121 @@ TrackerRules 新增三個不對外暴露為 MCP 工具的方法,並在 aios.gate
 工單:XAIOS-116(相依:XAIOS-61、XAIOS-109、XAIOS-115;不依賴 XAIOS-93;阻擋 XAIOS-117)。外部:無。
 
 無
+
+### 實作註記
+- 新增 services/aios/gateway/submit.py。
+- 證據的 run_id 取自流程脈絡(AIOS_RUN_ID),不取自函式參數;因此 R5 成立的前提是閘道程序在代理的 run 之下執行(部署條件)。completeness.py 未改動,未豁免任何 actor。
+- 核准證據的檢查與附加在每筆動作的檔案鎖(FileLock)之下執行,因為併發重送在 12 輪測試中有 7 輪寫出重複的證據。
+- 冪等重送的豁免(同一 actor、approved、approval.decision 為 auto_by_policy)只補做步驟連結與 approval 證據。
+- 已知低風險缺口:此豁免不要求 decided_by 以 `policy:` 開頭。
+- contracts/gateway.tools.yaml 的 submit_action.errors 新增 ERP_UNAVAILABLE 與 TIMEOUT。
+- prechecks.py 有一個薄的 link_step() 包裝,因為守護測試禁止其他服務模組提及 tracker 內部。
+
+## XAIOS-117 [M3] T06-4d 閘道 submit_action:需人工核准路徑 (G1 approved 2026-12-10; In Progress)
+
+來源:XAIOS-61 的需求分析(原票太大,切出)。
+
+[M3] T06-4d 閘道 submit_action:需人工核准路徑(control-critical)
+
+### 使用者故事
+身為核准者,我要需人工的動作被送出時,拿到一張包含決定所需一切資訊、並記下決定出來的 approver_role 的核准單,而且送出的代理不能自己放行(原則 2、3)。
+
+### 背景
+docs/specs/gateway.md 第 3 節第 4 點「需人工」與 docs/04-control-tower.md 第 4 節(核准單內容)。使用 T06-4a 的內部介面。核准單的查詢與核准者資格檢查是 XAIOS-62。
+
+### 規則
+需人工(紀錄 gate.approval_required 為 true),通過 precheck_submission 與 T06-4c 的重新驗證之後,依序:
+- 重新取得效果預覽: erp.preview(erp_op, payload, derived, case_id=...) 只讀(紀錄和證據都沒有保存預覽)。若拋出 PreviewRejected,視為「有變化」:expire_request,回 SIMULATION_EXPIRED。
+- 建立核准單: create_approval(T06-4a),冪等鍵是 action_id,重試不會產生第二張。欄位:action_id、approver_role(取自紀錄 gate.approver_role,即 escalations 決定出來的角色)、payload_hash;title 含動作類型;summary_md 含動作類型、案件、步驟、送出的代理、效果預覽、觸發原因(gate.matched_clauses 與模式)、代理的 rationale(標示為代理所寫,不可信)、不變條件結果、核准期限;核准期限 = 現在 + 租戶 approvals.yaml 的 approver_sla_hours。
+- 掛步驟: link_action(T06-4a)。
+- 轉移狀態: store.transition(action_id, "simulated", "pending_approval", {"approval": {"item_id": <核准單 id>}}),不帶 decision、decided_by、decided_at(XAIOS-108 G3)。
+- 步驟轉 `awaiting_approval`: 呼叫 T06-4a 的 await_approval,放在最後,租約隨之清除(D35)。
+- 回傳 {action_id, state: "pending_approval", approval_item_id}。
+- 證據: 核准單的建立、步驟連結與步驟轉移的 work_item_change 證據由 tracker 寫(T06-4a),帶 action_id。閘道不另寫 approval 證據,因為 approval 種類的 decision 只能是 approved 或 auto_by_policy,否則完整性檢查 R4 會報缺口。人的決定證據由 XAIOS-62 寫。
+- 冪等重送: 同一 actor 對 pending_approval 的紀錄再次送出:不重新驗證;補做第 5 步(步驟若還在 in_progress 且租約仍屬該 actor);回傳同一個 approval_item_id,不建第二張核准單。這一點取代 XAIOS-61 對 pending_approval 回 NOT_SIMULATED 的規定,只限同一 actor。
+- 失敗窗口: 第 4 步之前失敗,紀錄仍為 simulated,重送會安全重做(核准單與連結都冪等)。第 4 步之後失敗,紀錄為 pending_approval,重送補第 5 步。
+
+### Gherkin
+```gherkin
+Scenario: 需人工,單一核准者
+  Given 一筆 simulated 紀錄,gate 為 {approval_required: true, approver_role: "sales_manager"}
+  When 以正確 actor 呼叫 submit_action(rationale 含 ERP 單據編號)
+  Then 回 {state: "pending_approval", approval_item_id: <id>}
+  And tracker 有一張 pending 的核准單,approver_role 為 sales_manager,payload_hash 與紀錄相同,action_id 相同
+  And 核准單的 summary_md 含動作類型、效果預覽、觸發原因、rationale、不變條件、期限
+  And 紀錄為 pending_approval,approval.item_id 為該核准單 id,沒有 decision
+  And 步驟為 awaiting_approval 且沒有租約,action_ids 含該 action_id
+
+Scenario: 升級後的核准者被記下
+  Given gate 的 approver_role 因升級條件成立而為 "finance_manager"(例如折扣大於 20%)
+  When 呼叫 submit_action
+  Then 核准單的 approver_role 為 "finance_manager",不是 gate 預設的角色
+
+Scenario: 核准期限
+  Given approver_sla_hours 為 8
+  When 在固定時鐘 T 呼叫 submit_action
+  Then 核准單的期限為 T + 8 小時
+
+Scenario: 預覽被 ERP 拒絕
+  Given 重新取得預覽時 erp.preview 拋 PreviewRejected
+  When 呼叫 submit_action
+  Then 回 SIMULATION_EXPIRED,紀錄為 expired,沒有核准單
+
+Scenario: 重送(冪等)
+  Given 已經 pending_approval,第 5 步成功
+  When 同一 actor 再次呼叫 submit_action
+  Then 回同一個 approval_item_id
+  And 核准單只有一張,action_ids 不重複,歷史只有一列 simulated -> pending_approval
+
+Scenario Outline: 中途失敗再重送
+  Given <step> 失敗,第一次呼叫回錯誤
+  When 同一 actor 再次呼叫 submit_action
+  Then 最終只有一張核准單,紀錄為 pending_approval,步驟為 awaiting_approval
+  Examples:
+    | step                      |
+    | create_approval 之後      |
+    | link_action 之後          |
+    | 轉為 pending_approval 之後 |
+
+Scenario: tracker 故障
+  Given create_approval 拋 TRACKER_UNAVAILABLE
+  When 呼叫 submit_action
+  Then 該碼原樣傳出,紀錄仍為 simulated
+
+Scenario: 送出者不能自己放行
+  Given pending_approval 的紀錄
+  When 試圖以 store.transition 帶 decision "approved"、decided_by 為送出者轉 approved(直接呼叫儲存層)
+  Then 儲存層仍依 XAIOS-108 的規則處理(approved 需 item_id、decided_by、decided_at)
+  (此項只證明本票沒有放寬儲存層;核准者資格的檢查在 XAIOS-62)
+
+Scenario: 翻轉 T06-4c 的 fail-closed 測試
+  Given T06-4c 中「需人工回 INTERNAL_ERROR」的測試
+  Then 改為驗證上述 pending_approval 路徑(不得刪除)
+
+Scenario: 完整性
+  Given pending_approval 之後的證據鏈,該 run 已有 tracker 工具呼叫
+  Then check_step_completeness 對 R5 不因核准單與步驟轉移的 work_item_change 新增缺口
+```
+刻意破壞: 拿掉「approver_role 取自紀錄的 gate」,升級場景必須失敗;拿掉冪等鍵,重送場景必須失敗;把步驟轉移放到狀態轉移之前,「中途失敗」場景必須失敗。PR 附證據。
+
+### 合法路徑
+需人工的動作送出後:核准單存在、狀態 pending_approval、步驟 awaiting_approval。之後 XAIOS-62 才有東西可查。
+
+### 既有測試處理
+T06-4c 中「需人工 fail-closed」的測試翻轉為真路徑測試(不刪除);XAIOS-61 對 pending_approval 的 NOT_SIMULATED 案例改為同一 actor 冪等、他人 ACTOR_MISMATCH;儲存層測試維持通過。
+
+### 範圍外
+查詢核准單狀態、核准者資格(具備 approver_role、不是送出者、payload_hash 一致)、駁回轉 denied、approved 的 approval 證據(XAIOS-62);核准逾時處理(on_timeout)與 cancel_action;tools/approve.py 與人如何轉移核准單;servers/gateway.py。
+
+### 相依
+T06-4c、T06-4a。阻擋 XAIOS-62 的 pending_approval 路徑。
+
+### 已決定事項 / 風險
+- 效果預覽在送出時重新取得:紀錄與證據都沒存預覽,而核准單必須讓核准者不必另開 ERP。這是規格的缺漏,不改 schema。
+- 狀態轉移的證據用 tracker 寫的 work_item_change,不另寫 approval(理由見規則 7)。
+- 核准期限來自租戶設定的 approver_sla_hours,不新增設定鍵。
+- 風險:完整性 R5 要求每筆 tracker 寫入有同一 run_id 的 mcp__tracker__ 工具呼叫。閘道內部呼叫產生的 work_item_change 在沒有 tracker 工具呼叫的 run 可能報缺口。典型情況(同一 run 已 claim_item)可通過,測試要涵蓋;不通過時另開票,不在本票處理。
+- 不檢查案件是否 open:D36 只管建立與認領步驟,不在此擴大。
+
+### 開放問題
+無。
