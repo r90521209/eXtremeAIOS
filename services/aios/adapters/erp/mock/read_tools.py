@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import closing
+from datetime import UTC, datetime
 from typing import Any
 
 from aios.adapters.erp.mock import db
@@ -201,10 +202,37 @@ def search_documents(doc_type: Any, filters: Any = None, limit: Any = None) -> d
     return {"documents": [_document(r) for r in rows]}
 
 
+def _parse_time(text: str) -> datetime | None:
+    """ISO 8601 text as an aware UTC time (``Z`` and offsets converted, naive and date-only are UTC)."""
+    try:
+        parsed = datetime.fromisoformat(text.strip())
+    except ValueError:
+        return None
+    if parsed.tzinfo is None:
+        return parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
+def _at_or_after(occurred_at: str | None, start: datetime) -> bool:
+    if occurred_at is None:
+        return False
+    moment = _parse_time(occurred_at)
+    return moment is not None and moment >= start
+
+
 @common.tool
 def get_events(case_id: Any = None, since: Any = None, types: Any = None) -> dict[str, Any]:
     case = common.check_optional_str("case_id", case_id)
-    start = common.check_optional_str("since", since)
+    start_text = common.check_optional_str("since", since)
+    start = None
+    if start_text is not None:
+        start = _parse_time(start_text)
+        if start is None:
+            raise ToolError(
+                "SCHEMA_VIOLATION",
+                f"since {start_text!r} is not a time; use ISO 8601, e.g. 2026-01-01T00:00:00Z, "
+                "2026-01-01T08:00:00+08:00, 2026-01-01T00:00:00 (UTC) or 2026-01-01 (UTC)",
+            )
     kinds = None if types is None else common.check_str_list("types", types)
     if kinds is not None and not kinds:
         return {"events": []}
@@ -212,9 +240,6 @@ def get_events(case_id: Any = None, since: Any = None, types: Any = None) -> dic
     if case is not None:
         where.append("case_id = ?")
         params.append(case)
-    if start is not None:
-        where.append("occurred_at >= ?")
-        params.append(start)
     if kinds is not None:
         where.append(f"type IN ({', '.join('?' for _ in kinds)})")
         params.extend(kinds)
@@ -222,4 +247,7 @@ def get_events(case_id: Any = None, since: Any = None, types: Any = None) -> dic
     sql = f"SELECT {_EVENT_COLUMNS} FROM {common.q('events')}{condition} ORDER BY seq"
     with closing(_connect()) as connection:
         rows = connection.execute(sql, params).fetchall()
+    if start is not None:
+        # Compared as times, not as text; NULL or unparsable occurred_at never matches.
+        rows = [r for r in rows if _at_or_after(r["occurred_at"], start)]
     return {"events": [_event(r) for r in rows]}
