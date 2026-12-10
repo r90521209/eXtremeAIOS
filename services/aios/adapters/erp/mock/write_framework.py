@@ -15,7 +15,7 @@ concurrent writers are serialized:
 
 With ``preview=True`` steps 2 and 3 run unchanged and the transaction is rolled back; the
 idempotency table is neither read nor written and no fault is injected. Every failure rolls the
-whole transaction back; the one exception is the known limitation below.
+whole transaction back.
 
 While an operation runs, SQLite's authorizer denies every transaction and savepoint statement,
 which covers ``commit()``, ``rollback()``, ``with connection:``, ``executescript()`` and
@@ -23,14 +23,15 @@ which covers ``commit()``, ``rollback()``, ``with connection:``, ``executescript
 operation caught the refusal. This guards against mistakes in operations, not against code that
 removes the guard or opens its own connection.
 
-Known limitation: the authorizer does not see a rollback made by SQLite's ROLLBACK conflict
-resolution (a conflict clause, or ``RAISE`` in a trigger). The write then fails, and statements
-prepared afterwards are denied. But if the operation catches that error and goes on writing
-through something that is not authorized again, namely an ``executemany()`` already running
-(the rollback happens inside its parameter generator) or ``blobopen()``, that write runs in
-autocommit mode and STAYS in the database, in preview too, although the call raises. ERP sources
-therefore must not use ROLLBACK conflict resolution in either form
-(tests/unit/test_erp_write_hardening.py).
+The authorizer does not see a rollback made by SQLite's ROLLBACK conflict resolution (a conflict
+clause, or ``RAISE`` in a trigger). The write then fails, and statements prepared afterwards are
+denied. The two ways to keep writing without being authorized again are closed by the protected
+connection (``db.GuardedConnection``, active exactly while the authorizer is installed):
+``executemany()`` expands its parameters first, so a rollback swallowed inside a generator happens
+before any statement runs, and ``blobopen()`` and foreign cursor factories are refused and recorded
+as refusals. The write framework refuses to run on any other connection. ERP sources still must
+not use ROLLBACK conflict resolution (tests/unit/test_erp_write_hardening.py); the source scan is
+kept as defence in depth.
 
 Any ``sqlite3`` error is reported as an :class:`ErpWriteError` with the original as
 ``__cause__``: a constraint violation as :class:`IntegrityRejected`, everything else (lock
@@ -82,7 +83,8 @@ _NOT_IMPLEMENTED_FAULTS = ("write_failure_rate", "duplicate_event_rate", "delaye
 class ErpWriteError(Exception):
     """A write was refused or failed; nothing was changed.
 
-    The one exception is the known limitation in the module docstring.
+    A rollback made by a ROLLBACK conflict clause is handled by the protected connection; see the
+    module docstring.
     """
 
 
@@ -224,7 +226,7 @@ def _replay(connection: sqlite3.Connection, key: str, operation: str, fingerprin
     return result
 
 
-def _guard_transaction(connection: sqlite3.Connection) -> list[int]:
+def _guard_transaction(connection: db.GuardedConnection) -> list[int]:
     """Until the authorizer is removed, nothing may end, open or run outside the transaction.
 
     The returned list receives the action code of every refusal.
@@ -241,6 +243,7 @@ def _guard_transaction(connection: sqlite3.Connection) -> list[int]:
     # executes nothing; with it every executescript() attempts a COMMIT, which is denied.
     connection.isolation_level = "DEFERRED"
     connection.set_authorizer(authorize)
+    connection.protect(refused)  # ends together with the authorizer: set_authorizer(None)
     return refused
 
 
@@ -270,6 +273,8 @@ def execute(
                 previous = _replay(connection, key, operation, fingerprint)
                 if previous is not None:
                     return previous
+            if not isinstance(connection, db.GuardedConnection):  # fail closed
+                raise DatabaseFailure(f"{operation} needs a protected connection (db.connect_readwrite)")
             refused = _guard_transaction(connection)
             result = apply(connection)
             connection.set_authorizer(None)
