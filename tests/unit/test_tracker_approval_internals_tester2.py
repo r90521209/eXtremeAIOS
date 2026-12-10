@@ -42,8 +42,9 @@ def ops(env, operation):  # noqa: F811
 # --- 1. agents cannot ---------------------------------------------------------------------------
 def test_public_surface_of_rules_is_contract_tools_plus_the_three_internals():
     public = {n for n, _ in inspect.getmembers(TrackerRules, inspect.isfunction) if not n.startswith("_")}
-    writes = {n for n, t in CONTRACT["tools"].items() if t["access"] == "write"}
-    assert public == writes | set(INTERNALS)
+    # XAIOS-56 added the three read tools: the surface is now every contract tool plus the internals.
+    tools = set(CONTRACT["tools"])
+    assert public == tools | set(INTERNALS)
 
 
 def test_internals_take_no_actor_so_they_can_never_be_an_agent_tool():
