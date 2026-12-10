@@ -220,7 +220,7 @@ def test_unusable_numbers_are_refused_and_nothing_remains(erp: Path, line: dict[
 # --- A12: remove each protection and observe that what it protects breaks ---------------------
 
 
-class _CommitsInsteadOfRollingBack(sqlite3.Connection):
+class _CommitsInsteadOfRollingBack(db.GuardedConnection):
     def execute(self, sql: str, *args: Any) -> sqlite3.Cursor:
         return super().execute("COMMIT" if sql == "ROLLBACK" else sql, *args)
 
