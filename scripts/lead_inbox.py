@@ -132,7 +132,13 @@ class JiraCli:
         return d if isinstance(d, list) else d.get("issues", [])
 
     def get(self, key):
-        return self._run("get", key, "--comments", "--ids", "--times", "--history")
+        try:
+            return self._run("get", key, "--comments", "--ids", "--times", "--history")
+        except CheckFailed as exc:
+            if "usage" not in str(exc).lower() and "unrecognized" not in str(exc).lower():
+                raise
+            # an older jira-skill rejects --history: read once more without it; status changes then cannot clear an item
+            return dict(self._run("get", key, "--comments", "--ids", "--times"), history_unavailable=True)
 
 
 def slow(seconds):
@@ -289,11 +295,16 @@ def make_item(ticket, c, kind, now, summary, since=None):
 
 
 # ---- detection (pure given the clients) -------------------------------------------------------------------------
-def status_moved_since(t, since, current):
-    """True when the ticket is in a different status now than when the comment was written: the first status change after `since`
-    started from something other than the current status (Jira change history, `jira.py get --history`)."""
+def status_moved_since(t, since, current, lead_account):
+    """True when the LEAD moved the ticket after the comment: the first status change made by the lead's Jira account after `since`
+    started from something other than the current status (Jira change history, `jira.py get --history`, timestamps with offsets).
+    A worker moving its own ticket after writing "ready for gate" never clears its own item."""
+    if not lead_account:
+        return False
     moves = []
     for h in t.get("history") or []:
+        if str(h.get("by")) != lead_account:
+            continue
         at = parse_time(h.get("at") or "")
         for ch in h.get("changes") or []:
             if str(ch.get("field", "")).lower() == "status" and at is not None and at > since:
@@ -301,7 +312,7 @@ def status_moved_since(t, since, current):
     return bool(moves) and sorted(moves)[0][1] != current
 
 
-def detect_ticket(key, t, now, ai, done, lead_id, human_ticket, since=None):
+def detect_ticket(key, t, now, ai, done, lead_id, human_ticket, since=None, lead_account=None):
     items, status = [], t.get("status")
     if status in done:
         return items
@@ -319,7 +330,7 @@ def detect_ticket(key, t, now, ai, done, lead_id, human_ticket, since=None):
             later = allc[allc.index(c) + 1:]
             if any(gate_report_gate(x.get("text")) == gate or (lead_id and agent_id(x.get("text")) == lead_id) for x in later):
                 continue                                 # answered: a gate report, or any comment of the lead after the ready comment
-            if status_moved_since(t, c["_t"], status):
+            if status_moved_since(t, c["_t"], status, lead_account):
                 continue                                 # the ticket left the status it had at the ready comment: the lead acted on it
             seen_gates.add(gate)
             items.append(make_item(key, c, "ready_for_gate", now, "ready for gate %s" % gate, since))
@@ -341,18 +352,18 @@ def detect_ticket(key, t, now, ai, done, lead_id, human_ticket, since=None):
     return items
 
 
-def scan(jira, claims_fn, ai, done, now, first_seen=None):
+def scan(jira, claims_fn, ai, done, now, first_seen=None, lead_accounts=None):
     """Return the inbox. Never raises: a failing client sets check_failed (and the items found so far stay)."""
     res = {"items": [], "check_failed": None, "lead": None, "scanned_at": now, "overdue_minutes": overdue_minutes()}
     failures = []
     _DEADLINE[0] = time.monotonic() + scan_budget()
     try:
-        return scan_inner(res, failures, jira, claims_fn, ai, done, now, first_seen)
+        return scan_inner(res, failures, jira, claims_fn, ai, done, now, first_seen, lead_accounts)
     finally:
         _DEADLINE[0] = None
 
 
-def scan_inner(res, failures, jira, claims_fn, ai, done, now, first_seen):
+def scan_inner(res, failures, jira, claims_fn, ai, done, now, first_seen, lead_accounts):
     try:
         claims = within_deadline(claims_fn)
     except CheckFailed as exc:
@@ -404,7 +415,7 @@ def scan_inner(res, failures, jira, claims_fn, ai, done, now, first_seen):
             tickets[k] = t
     wanted = {i["key"] for i in open_t} | human_keys
     for k in sorted(wanted & set(tickets)):
-        res["items"] += detect_ticket(k, tickets[k], now, ai, done, lead_id, k in human_keys, since)
+        res["items"] += detect_ticket(k, tickets[k], now, ai, done, lead_id, k in human_keys, since, (lead_accounts or {}).get(lead.get('machine')) if lead else None)
     for c in done_claims:
         t = tickets.get(c["key"])
         if t and t.get("status") in done:
@@ -412,6 +423,8 @@ def scan_inner(res, failures, jira, claims_fn, ai, done, now, first_seen):
                                  "kind": "stale_claim_done", "author": "%s/%s" % (c.get("machine"), c.get("session")),
                                  "created_epoch": now - float(c.get("age_min") or 0) * 60, "minutes": float(c.get("age_min") or 0),
                                  "summary": "stale claim on a Done ticket held by %s/%s" % (c.get("machine"), c.get("session"))})
+    if any(t.get("history_unavailable") for t in tickets.values()):
+        res["notes"] = ["jira.py has no --history: status changes cannot clear a ready item (comment-only rule)"]
     if failures:
         res["check_failed"] = "; ".join(failures)[:300]
     return finish(res, now)
@@ -675,6 +688,15 @@ def cache_usable(prev, repo, now, ttl):
     return True
 
 
+def account_map(repo):
+    """{machine id: jira account id} from config/agents.yaml."""
+    try:
+        ag = miniyaml.load(os.path.join(repo, "config", "agents.yaml")) or {}
+    except (OSError, ValueError):
+        return {}
+    return {str(a["id"]): str(a["jira_account_id"]) for a in ag.get("agents") or [] if a.get("id") and a.get("jira_account_id")}
+
+
 def first_seen_fn(repo, record=True):
     """Fallback for the moment a lead session took `_lead` (a claim without a start time): the first time this session scanned. Kept in
     the state file AND the out-of-repo ledger, the earlier value wins, so deleting one of them does not give the lead a fresh clock."""
@@ -702,7 +724,7 @@ def get_result(repo, force=False, record=True):
         return finish(prev["result"], now)
     jira, claims_fn = build_clients(repo)
     ai, done = load_config(repo)
-    res = scan(jira, claims_fn, ai, done, now, first_seen_fn(repo, record))
+    res = scan(jira, claims_fn, ai, done, now, first_seen_fn(repo, record), account_map(repo))
     refresh_origin(repo)
     if not res["lead"] and (prev.get("result") or {}).get("lead"):
         res["lead"] = prev["result"]["lead"]    # claims unreachable: keep the last known lead so the controls do not lapse
@@ -752,7 +774,7 @@ def main():
     now = now_epoch()
     jira, claims_fn = build_clients(repo)
     ai, done = load_config(repo)
-    res = scan(jira, claims_fn, ai, done, now, first_seen_fn(repo, not a.no_record))
+    res = scan(jira, claims_fn, ai, done, now, first_seen_fn(repo, not a.no_record), account_map(repo))
     if not a.no_record:
         record_misses(res, repo, now)
     sys.stdout.write(json.dumps(res, ensure_ascii=False) + "\n")
