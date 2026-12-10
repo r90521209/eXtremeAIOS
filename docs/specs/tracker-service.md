@@ -58,11 +58,19 @@ MCP 工具 ──> rules.py（規則層，與產品無關） ──> 轉接器�
   ],
   "open_approvals": [{"id": "...", "action_id": "...", "status": "pending", "approver_role": "sales_manager"}],
   "open_exceptions": [],
-  "recent_human_comments": [{"item_id": "...", "author": "human:...", "body": {"untrusted": false, "text": "..."}}]
+  "recent_human_comments": [
+    {"item_id": "...", "author": "human:...", "body": "..."},
+    {"item_id": "...", "author": "...", "body": {"untrusted": "..."}}
+  ]
 }
 ```
 
-`inquiry.raw_text` 與來自外部的留言要包裝為不可信內容。內部人員的留言不包裝。
+不可信內容的包裝形狀只有一種，與 erp、evidence 伺服器相同（`services-overview.md` 第 3 節規則 7、D41）：來自公司外部的文字，值換成 `{"untrusted": <值>}`。內部人員的留言是純字串，不包裝。
+
+- `case.facts.inquiry.raw_text` 一律包裝，例如 `"raw_text": {"untrusted": "..."}`。只改回傳；儲存的值與事實結構不變。
+- 留言依作者判定：作者是名冊中的代理，或 `resolve_human()` 回傳人員角色的人，視為內部；其餘一律視為外部（預設不信任）。外部留言的 `body` 包裝。
+- `get_item` 回傳的 `comments` 適用同一條規則。
+- 原文逐字保留，不截斷、不改寫。
 
 ## 5. 本機轉接器
 
