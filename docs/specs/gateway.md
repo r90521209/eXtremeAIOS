@@ -32,6 +32,8 @@
 8. 儲存動作請求（狀態 `simulated` 或 `rejected`），寫 `simulation` 與 `policy_evaluation` 證據。
 9. 回傳結果。被拒時，`invariant_results` 中每條失敗都附一句人看得懂的說明。
 
+ERP 預覽被拒絕時（第 6 步），請求以 `rejected` 儲存，`invariant_results` 多一筆保留 id `erp_preview`（`passed: false`，附 ERP 的拒絕原因），因為契約的輸出沒有別的欄位可放原因。`erp_preview` 是保留 id：動作模組不得宣告或回報同名的不變條件（回報者視為 `INTERNAL_ERROR`）；`submit_action` 與完整性檢查要把它當成模擬產生的項目，不是動作宣告的不變條件。
+
 同一步驟、同一動作類型、同一 `payload_hash` 的重複模擬，依既有動作請求的狀態處理（D39）：
 
 - `simulated` 且未超過 60 分鐘：回傳既有請求。
@@ -182,6 +184,21 @@ SQLite `var/<tenant>/gateway/actions.sqlite`，一張表存動作請求（結構
 - 取消等待核准的動作（`cancel_action`）轉為 `expired`。
 - 轉移時呼叫方要指明它所依據的原狀態；紀錄已被別人改變時拒絕。
 - 建立時綁定的欄位（含 `payload`、`payload_hash`、`actor`、`derived`）不能由轉移改變；轉移只能設定 `gate`、`approval`、`execution`、`verification`。
+- 哪個轉移可以設定哪個欄位（儲存層強制，違反即拒絕）：
+  - `gate` 只能在自 `simulated` 轉為 `approved` 或 `pending_approval` 的轉移上設定（建立時也可設定）。
+  - `approval` 只能在轉為 `pending_approval`、`approved`、`denied` 的轉移上設定。
+  - `execution` 只能在轉為 `executing`、`executed`、`failed`、`compensated` 的轉移上設定。
+  - `verification` 只能在轉為 `verified`、`failed` 的轉移上設定。
+- 已設定的值不可再改：
+  - `gate` 只能設定一次；已有值時，重帶相同的值視為無變更，不同的值拒絕。
+  - `approval`、`verification` 已寫入的欄位（值非空者）不可改，可以新增欄位。
+  - `execution` 同上，唯一例外是 `attempts` 只能增加、不能減少。
+  - 各物件都不接受結構以外的欄位（`config/schemas/action-request.schema.yaml` 的 `approval` 等物件設 `additionalProperties: false`）。
+- 核准紀錄必須能稽核「誰、何時、核准了哪張單」：
+  - 進入 `pending_approval`：`approval.item_id`（核准單編號）必填，`decision`、`decided_by`、`decided_at` 必須為空。
+  - 進入 `approved`：`decided_by` 必須是非空字串，`decided_at` 必須是含時區的時間。自 `simulated` 進入者，`decision` 只能是 `auto_by_policy`、`item_id` 為空，且 `gate.approval_required` 為 `false`；自 `pending_approval` 進入者，`decision` 只能是 `approved`，且 `item_id` 與進入 `pending_approval` 時相同。
+  - 進入 `denied`：`decision` 必須是 `rejected`，`decided_by`、`decided_at` 必須有值。
+- 執行與驗證紀錄必須和狀態一致（XAIOS-114）：進入 `executing` 時 `execution.idempotency_key` 必填；`execution.idempotency_key` 一旦有值就必須等於 `action_id`；進入 `verified` 時 `verification.passed` 必須為 `true`；自 `executed` 轉為 `failed` 時必須為 `false`；自 `executing` 轉為 `failed` 時不得帶 `verification`。
 - 儲存層不寫證據：由執行各個轉移的操作（模擬、送出、執行、取消）在轉移後寫入，並負責涵蓋「每次狀態變更都有證據」。
 
 ## 8. 驗收
