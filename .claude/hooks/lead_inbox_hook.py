@@ -44,6 +44,14 @@ EDIT_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 DRAFT_EXT = (".md", ".txt")
 
 
+def is_other_shell_tool(tool: str, tool_input: dict) -> bool:
+    """PowerShell, Monitor and any other tool that runs a `command` text, except Bash."""
+    return tool != "Bash" and (tool in ("PowerShell", "Monitor") or isinstance(tool_input.get("command"), str))
+
+
+SHELL_MSG = "LEAD INBOX: use Bash while items are overdue/frozen (the %s tool is not analysed by the lead inbox)"
+
+
 def cwd_of(hi) -> str:
     return str(hi.get("cwd") or os.getcwd())
 
@@ -61,7 +69,7 @@ def protect_denial(tool: str, tool_input: dict, hi, main_session: bool) -> str |
     """Marker / script / record / mechanism protection: every spelling of a path is normalised (.., ./, //, case, symlinks)."""
     project, fdir, cwd = repo_dir(), inbox.freeze_dir(), cwd_of(hi)
     text = json.dumps(tool_input, ensure_ascii=False)
-    if tool == "Bash":
+    if tool == "Bash" or is_other_shell_tool(tool, tool_input):
         why = sh.protect_denial(str(tool_input.get("command", "")), cwd, project, fdir, main_session)
     else:
         why = None
@@ -88,6 +96,8 @@ def drafts_dir() -> str:
 def frozen_denial(tool: str, tool_input: dict, hi, fz, session: str) -> str | None:
     """While frozen only an ALLOW list passes: inbox scripts by resolved path, read-only commands, drafts under .tmp/drafts/*.md|txt."""
     cwd = cwd_of(hi)
+    if is_other_shell_tool(tool, tool_input):
+        return SHELL_MSG % tool
     if tool in EDIT_TOOLS:
         paths = tool_paths(tool_input)
         if paths and all(sh.under(sh.resolve(p, cwd), drafts_dir()) and p.lower().endswith(DRAFT_EXT) and sh.resolve(p, cwd).endswith(DRAFT_EXT)
@@ -170,6 +180,8 @@ def summary(res) -> str:
 def overdue_denial(tool: str, tool_input: dict, hi, res) -> str | None:
     """Reason (str) when this call must be denied because an item is overdue, else None."""
     what = None
+    if is_other_shell_tool(tool, tool_input):
+        return SHELL_MSG % tool
     if tool in AGENT_TOOLS:
         if str((tool_input or {}).get("subagent_type", "")).lower() in BLOCKED_SUBAGENTS:
             what = "starting a %s subagent" % tool_input.get("subagent_type")

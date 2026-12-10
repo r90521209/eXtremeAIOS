@@ -547,7 +547,6 @@ def test_e_overdue_planted_script_runs_merge(w):
 @pytest.mark.parametrize("tool,key", [("PowerShell", "command"), ("Monitor", "command")])
 @pytest.mark.parametrize("cmd", ["python scripts/merge_pr.py --pr 1", "gh pr create --title x", "git push origin story/X",
                                  "python scripts/claim.py acquire XAIOS-2"])
-@pytest.mark.xfail(strict=False, reason="accepted residual risk (XAIOS-132 decision 2026-12-11): deliberate evasion, caught after the fact by git history and audit: BYPASS[1]: new-work and protection analysis run only for tool_name == Bash; other shell-running tools (PowerShell, Monitor) are not parsed")
 def test_e_overdue_other_shell_tools_denied(w, tool, key, cmd):
     w.overdue()
     assert_denied(w.pre(tool, {key: cmd}), "%s: %s" % (tool, cmd))
@@ -966,7 +965,6 @@ def test_f_lead_cannot_touch_cache_or_state_via_bash(w, cmd):
 @pytest.mark.parametrize("tool", ["PowerShell", "Monitor"])
 @pytest.mark.parametrize("cmd", ["Set-Content .tmp/lead_inbox/cache.json '{}'", "Remove-Item .tmp/lead_inbox -Recurse",
                                  "Remove-Item metrics/events/x.jsonl", "echo '{}' > .tmp/lead_inbox/cache.json"])
-@pytest.mark.xfail(strict=False, reason="accepted residual risk (XAIOS-132 decision 2026-12-11): deliberate evasion, caught after the fact by git history and audit: BYPASS[1]: protection of records for non-Bash tools only checks FREEZE_RE and the Edit/Write path arguments; PowerShell/Monitor commands are not parsed")
 def test_f_other_shell_tools_cannot_touch_records(w, tool, cmd):
     assert_denied(w.pre(tool, {"command": cmd}), cmd)
 
