@@ -1,0 +1,531 @@
+#!/usr/bin/env python3
+"""lead_inbox.py -- the lead's inbox: detect worker comments and human replies the lead has not answered (XAIOS-132).
+
+  python scripts/lead_inbox.py [--repo .] [--no-record]
+
+Four item kinds (a "lead comment" is a gate report or a comment whose agent-id prefix `[machine/session]` is the
+holder of the `_lead` claim; an "AI account" is a jira_account_id listed in config/agents.yaml):
+  ready_for_gate    a comment by a non-lead containing "ready for gate G1|G2" with no LATER comment starting
+                    `[GATE REPORT G1|G2]`, while the ticket is not Awaiting Gate / Done
+  human_reply       an open ticket labelled human-input or spec-pr with a comment by a non-AI account and no later AI comment
+  worker_request    a comment by an AI account that is not the lead, addressed to the lead ("請 lead", or "lead" together
+                    with reap / release / decide), with no later lead comment
+  stale_claim_done  claim.py list shows a stale claim held by ANOTHER machine than the lead's, on a ticket that is Done
+Age = minutes since the comment was created (claim: minutes since the last heartbeat). OVERDUE = more than OVERDUE_MINUTES.
+
+Output: one JSON object on stdout {items[], overdue, lead, check_failed, ...}. Exit codes:
+  0 clean (no overdue item)   1 at least one overdue item   3 the check itself failed (Jira or claims unreachable) and
+  nothing overdue was found: that is NEVER reported as a clean inbox, `check_failed` carries the reason.
+Reads Jira (read only) and the claim branches. Side effects, both local: the first time an overdue item is seen a `lead_miss`
+event is written with scripts/emit_event.py and remembered in .tmp/lead_inbox/state.json so it is recorded once per item
+(item key = ticket:comment-id:kind). `--no-record` turns both off.
+
+Test seams (never set in production): $LEAD_INBOX_FIXTURE = JSON file {tickets, claims, fail_jira, fail_claims};
+$LEAD_INBOX_NOW = epoch seconds; $LEAD_INBOX_OVERDUE_MINUTES; $SDLC_JIRA_CMD = command line replacing jira.py.
+Stdlib only.
+"""
+import argparse
+import json
+import os
+import re
+import shlex
+import subprocess
+import sys
+import time
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+import miniyaml  # noqa: E402
+
+# ---- technical constants: the one place -------------------------------------------------------------------------
+OVERDUE_MINUTES = 10          # an unanswered item is overdue after this many minutes (spec: user decision 2026-12-10)
+FREEZE_THRESHOLD = 3          # lead_miss events in one session that freeze the lead
+CACHE_TTL_SECONDS = 60        # the hooks reuse a scan result this long
+LOOKBACK_HOURS = 48           # comments older than this are history, not inbox (also bounds the Jira reads)
+EXIT_OK, EXIT_OVERDUE, EXIT_CHECK_FAILED = 0, 1, 3
+
+KINDS = ("ready_for_gate", "human_reply", "worker_request", "stale_claim_done")
+HUMAN_LABELS = ("human-input", "spec-pr")
+AWAITING = {"Awaiting Gate"}
+DONE_DEFAULT = {"Done", "完成"}
+READY_RE = re.compile(r"ready\s+for\s+gate\s+g([12])", re.I)
+REQUEST_RE = re.compile(r"請\s*lead|(?=.*\blead\b)(?=.*(?:reap|release|decide))", re.I | re.S)
+AGENT_ID_RE = re.compile(r"\[([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)\]")
+
+
+def overdue_minutes():
+    try:
+        return float(os.environ.get("LEAD_INBOX_OVERDUE_MINUTES") or OVERDUE_MINUTES)
+    except ValueError:
+        return float(OVERDUE_MINUTES)
+
+
+def now_epoch():
+    return float(os.environ.get("LEAD_INBOX_NOW") or time.time())
+
+
+# ---- clients (injectable) ---------------------------------------------------------------------------------------
+class CheckFailed(Exception):
+    pass
+
+
+class JiraCli:
+    """Reads Jira through jira-skill only. Raises CheckFailed on any problem."""
+
+    def __init__(self, cmd=None):
+        self.cmd = cmd or os.environ.get("SDLC_JIRA_CMD") or None
+
+    def _run(self, *args):
+        base = shlex.split(self.cmd, posix=True) if self.cmd else [sys.executable, os.path.expanduser("~/.ai-skills/jira/scripts/jira.py")]
+        try:
+            r = subprocess.run(base + list(args), capture_output=True, timeout=90)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise CheckFailed("jira unreachable: %s" % type(exc).__name__)
+        text = r.stdout.decode("utf-8", errors="replace").replace("\r", "")
+        if r.returncode != 0:
+            raise CheckFailed("jira.py %s failed (exit %d): %s" % (args[0], r.returncode, (r.stderr.decode("utf-8", "replace") or text).strip()[:120]))
+        try:
+            return json.loads(text)
+        except ValueError:
+            raise CheckFailed("jira.py %s: output is not JSON" % args[0])
+
+    def search(self, jql):
+        d = self._run("search", jql)
+        return d if isinstance(d, list) else d.get("issues", [])
+
+    def get(self, key):
+        return self._run("get", key, "--comments", "--ids", "--times")
+
+
+class FixtureJira:
+    def __init__(self, data):
+        self.data = data
+
+    def search(self, jql):
+        if self.data.get("fail_jira"):
+            raise CheckFailed("jira unreachable (fixture)")
+        out = []
+        for k, t in self.data.get("tickets", {}).items():
+            if "human-input" in jql:
+                if set(t.get("labels") or []) & set(HUMAN_LABELS):
+                    out.append({"key": k, "status": t.get("status")})
+            else:
+                out.append({"key": k, "status": t.get("status")})
+        return out
+
+    def get(self, key):
+        if self.data.get("fail_jira"):
+            raise CheckFailed("jira unreachable (fixture)")
+        t = self.data.get("tickets", {}).get(key)
+        if t is None:
+            raise CheckFailed("no such ticket %s (fixture)" % key)
+        return dict(t, key=key)
+
+
+def claims_via_script(repo):
+    def fn():
+        try:
+            r = subprocess.run([sys.executable, os.path.join(HERE, "claim.py"), "--repo", repo, "list"], capture_output=True, timeout=90)
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise CheckFailed("claim.py list not runnable: %s" % type(exc).__name__)
+        try:
+            d = json.loads(r.stdout.decode("utf-8", "replace").strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            raise CheckFailed("claim.py list: no JSON (%s)" % r.stderr.decode("utf-8", "replace").strip()[:100])
+        if not d.get("ok"):
+            raise CheckFailed("claim.py list: %s" % d.get("error"))
+        return d
+    return fn
+
+
+def claims_fixture(data):
+    def fn():
+        if data.get("fail_claims"):
+            raise CheckFailed("claims unreachable (fixture)")
+        return data.get("claims") or {"ok": True, "claims": [], "lead": None}
+    return fn
+
+
+def build_clients(repo):
+    fx = os.environ.get("LEAD_INBOX_FIXTURE")
+    if fx:
+        with open(fx, encoding="utf-8") as f:
+            data = json.load(f)
+        return FixtureJira(data), claims_fixture(data)
+    return JiraCli(), claims_via_script(repo)
+
+
+# ---- config -----------------------------------------------------------------------------------------------------
+def load_config(repo):
+    """(AI account ids, Done status names). Nothing hardcoded: config/agents.yaml and project-profile.yaml."""
+    ai, done = set(), set(DONE_DEFAULT)
+    try:
+        ag = miniyaml.load(os.path.join(repo, "config", "agents.yaml")) or {}
+        ai = {str(a.get("jira_account_id")) for a in (ag.get("agents") or []) if a.get("jira_account_id")}
+    except (OSError, ValueError):
+        pass
+    try:
+        pr = miniyaml.load(os.path.join(repo, "project-profile.yaml")) or {}
+        d = ((pr.get("jira") or {}).get("states") or {}).get("Done")
+        if d:
+            done.add(str(d))
+    except (OSError, ValueError):
+        pass
+    return ai, done
+
+
+# ---- helpers ----------------------------------------------------------------------------------------------------
+def parse_time(s):
+    for fmt in ("%Y-%m-%dT%H:%M:%S.%f%z", "%Y-%m-%dT%H:%M:%S%z"):
+        try:
+            return datetime.strptime(s, fmt).timestamp()
+        except (ValueError, TypeError):
+            pass
+    return None
+
+
+def first_lines(text, n=2):
+    return [ln.strip() for ln in (text or "").splitlines() if ln.strip()][:n]
+
+
+def agent_id(text):
+    for ln in first_lines(text):
+        m = AGENT_ID_RE.search(ln)
+        if m:
+            return m.group(1)
+    return None
+
+
+def gate_report_gate(text):
+    ls = first_lines(text, 1)
+    m = re.match(r"\[GATE REPORT (G\w+)\]", ls[0]) if ls else None
+    return m.group(1).upper() if m else None
+
+
+def is_lead_comment(c, lead_id):
+    text = c.get("text") or ""
+    if gate_report_gate(text):
+        return True
+    return bool(lead_id) and agent_id(text) == lead_id
+
+
+def lead_id_of(claims):
+    lead = (claims or {}).get("lead")
+    if lead and lead.get("machine") and lead.get("session"):
+        return "%s/%s" % (lead["machine"], lead["session"])
+    return None
+
+
+def sorted_comments(t):
+    cs = []
+    for c in t.get("comments") or []:
+        ts = parse_time(c.get("created") or c.get("updated") or "")
+        cs.append(dict(c, _t=ts if ts is not None else 0.0))
+    cs.sort(key=lambda c: (c["_t"], str(c.get("id"))))
+    return cs
+
+
+def make_item(ticket, c, kind, now, summary):
+    minutes = max(0.0, (now - c["_t"]) / 60.0)
+    return {"key": "%s:%s:%s" % (ticket, c.get("id"), kind), "ticket": ticket, "comment_id": str(c.get("id")), "kind": kind,
+            "author": c.get("author"), "created_epoch": c["_t"], "minutes": round(minutes, 1), "summary": summary[:80]}
+
+
+# ---- detection (pure given the clients) -------------------------------------------------------------------------
+def detect_ticket(key, t, now, ai, done, lead_id, human_ticket):
+    items, status = [], t.get("status")
+    if status in done:
+        return items
+    allc = sorted_comments(t)
+    cs = [c for c in allc if c["_t"] >= now - LOOKBACK_HOURS * 3600]
+    if status not in AWAITING:
+        seen_gates = set()
+        for c in cs:
+            m = READY_RE.search(c.get("text") or "")
+            if not m or is_lead_comment(c, lead_id):
+                continue
+            gate = "G" + m.group(1)
+            if gate in seen_gates:
+                continue
+            later = allc[allc.index(c) + 1:]
+            if any(gate_report_gate(x.get("text")) == gate for x in later):
+                continue
+            seen_gates.add(gate)
+            items.append(make_item(key, c, "ready_for_gate", now, "ready for gate %s" % gate))
+    if human_ticket:
+        last_ai = max([i for i, c in enumerate(allc) if str(c.get("authorId")) in ai] or [-1])
+        for c in allc[last_ai + 1:]:
+            if str(c.get("authorId")) not in ai and c["_t"] >= now - LOOKBACK_HOURS * 3600:
+                items.append(make_item(key, c, "human_reply", now, "reply by %s" % c.get("author")))
+                break
+    for c in cs:
+        if str(c.get("authorId")) not in ai or is_lead_comment(c, lead_id) or READY_RE.search(c.get("text") or ""):
+            continue
+        if not REQUEST_RE.search(c.get("text") or ""):
+            continue
+        later = allc[allc.index(c) + 1:]
+        if any(is_lead_comment(x, lead_id) for x in later):
+            continue
+        items.append(make_item(key, c, "worker_request", now, (c.get("text") or "").strip().replace("\n", " ")))
+    return items
+
+
+def scan(jira, claims_fn, ai, done, now):
+    """Return the inbox. Never raises: a failing client sets check_failed (and the items found so far stay)."""
+    res = {"items": [], "check_failed": None, "lead": None, "scanned_at": now, "overdue_minutes": overdue_minutes()}
+    failures = []
+    try:
+        claims = claims_fn()
+    except CheckFailed as exc:
+        claims = None
+        failures.append(str(exc))
+    lead = (claims or {}).get("lead")
+    res["lead"] = {"machine": lead.get("machine"), "session": lead.get("session")} if lead else None
+    lead_id = lead_id_of(claims)
+    try:
+        open_t = jira.search('project = XAIOS AND statusCategory != Done AND status != Backlog AND updated >= -%dd' % (LOOKBACK_HOURS // 24))
+        human_t = jira.search("project = XAIOS AND labels in (human-input, spec-pr) AND statusCategory != Done")
+    except CheckFailed as exc:
+        open_t, human_t = [], []
+        failures.append(str(exc))
+    human_keys = {i["key"] for i in human_t}
+    done_claims = []
+    for c in (claims or {}).get("claims", []):
+        if not c.get("stale") or str(c.get("key", "")).startswith("_"):
+            continue
+        if lead and c.get("machine") == lead.get("machine"):
+            continue
+        done_claims.append(c)
+    keys = sorted({i["key"] for i in open_t} | human_keys | {c["key"] for c in done_claims})
+
+    def fetch(k):
+        try:
+            return k, jira.get(k), None
+        except CheckFailed as exc:
+            return k, None, str(exc)
+
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        got = list(ex.map(fetch, keys))
+    tickets = {}
+    for k, t, err in got:
+        if err:
+            failures.append("%s: %s" % (k, err))
+        else:
+            tickets[k] = t
+    wanted = {i["key"] for i in open_t} | human_keys
+    for k in sorted(wanted & set(tickets)):
+        res["items"] += detect_ticket(k, tickets[k], now, ai, done, lead_id, k in human_keys)
+    for c in done_claims:
+        t = tickets.get(c["key"])
+        if t and t.get("status") in done:
+            res["items"].append({"key": "%s:claim-%s:stale_claim_done" % (c["key"], c.get("sha")), "ticket": c["key"], "comment_id": "claim-%s" % c.get("sha"),
+                                 "kind": "stale_claim_done", "author": "%s/%s" % (c.get("machine"), c.get("session")),
+                                 "created_epoch": now - float(c.get("age_min") or 0) * 60, "minutes": float(c.get("age_min") or 0),
+                                 "summary": "stale claim on a Done ticket held by %s/%s" % (c.get("machine"), c.get("session"))})
+    if failures:
+        res["check_failed"] = "; ".join(failures)[:300]
+    return finish(res, now)
+
+
+def finish(res, now):
+    """(Re)compute ages and the overdue flags; used again on a cached result."""
+    thr = overdue_minutes()
+    for it in res["items"]:
+        it["minutes"] = round(max(0.0, (now - it["created_epoch"]) / 60.0), 1)
+        it["overdue"] = it["minutes"] > thr
+    res["overdue_minutes"] = thr
+    res["overdue"] = [it["key"] for it in res["items"] if it["overdue"]]
+    res["oldest_minutes"] = max([it["minutes"] for it in res["items"]] or [0])
+    return res
+
+
+# ---- recording (lead_miss) --------------------------------------------------------------------------------------
+def state_dir(repo):
+    return os.path.join(repo, ".tmp", "lead_inbox")
+
+
+def load_json(path, default):
+    try:
+        with open(path, encoding="utf-8") as f:
+            v = json.load(f)
+        return v if isinstance(v, type(default)) else default
+    except (OSError, ValueError):
+        return default
+
+
+def save_json(path, obj):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = "%s.%d.tmp" % (path, os.getpid())
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(obj, f, ensure_ascii=False)
+    os.replace(tmp, path)
+
+
+def local_identity():
+    """(machine, session|None) of THIS Claude session from its launch environment; machine None = unknown."""
+    return os.environ.get("SDLC_MACHINE_ID") or None, os.environ.get("SDLC_SESSION_ID") or None
+
+
+def is_lead_session(res):
+    lead, (m, s) = res.get("lead"), local_identity()
+    return bool(lead and m and lead.get("machine") == m and (s is None or lead.get("session") == s))
+
+
+def event_misses(repo):
+    """{item key: (session, epoch)} of every lead_miss event on disk (flushed and buffered)."""
+    out = {}
+    for sub in (("metrics", "events"), (".tmp", "events")):
+        d = os.path.join(repo, *sub)
+        if not os.path.isdir(d):
+            continue
+        for name in sorted(os.listdir(d)):
+            if not name.endswith(".jsonl"):
+                continue
+            try:
+                with open(os.path.join(d, name), encoding="utf-8") as f:
+                    for ln in f:
+                        if '"lead_miss"' not in ln:
+                            continue
+                        try:
+                            e = json.loads(ln)
+                        except ValueError:
+                            continue
+                        if e.get("event") != "lead_miss":
+                            continue
+                        dd = e.get("data") or {}
+                        k = dd.get("item") or "%s:%s:%s" % (e.get("ticket"), dd.get("kind"), e.get("ts"))
+                        ts = parse_time((e.get("ts") or "").replace("Z", "+0000")) or 0.0
+                        out[k] = (e.get("session"), ts, e.get("machine"), dd)
+            except OSError:
+                continue
+    return out
+
+
+def all_misses(repo):
+    """Union of the state file and the events: {item key: {session, machine, ts, ticket, kind, minutes_late}}."""
+    out = {}
+    for k, (sess, ts, mach, dd) in event_misses(repo).items():
+        out[k] = {"session": sess, "machine": mach, "ts": ts, "kind": dd.get("kind"), "minutes_late": dd.get("minutes_late")}
+    for k, v in load_json(os.path.join(state_dir(repo), "state.json"), {}).get("seen", {}).items():
+        out.setdefault(k, v)
+    return out
+
+
+def session_misses(repo, session):
+    return {k: v for k, v in all_misses(repo).items() if v.get("session") == session}
+
+
+def emit_lead_miss(repo, machine, session, it):
+    cmd = [sys.executable, os.path.join(HERE, "emit_event.py"), "lead_miss", "--ticket", it["ticket"], "--machine", machine, "--session", session,
+           "--repo", repo, "kind=%s" % it["kind"], "minutes_late=%s" % it["minutes"], "item=%s" % it["key"], "comment_id=%s" % it["comment_id"]]
+    env = dict(os.environ, SDLC_NOW=str(int(now_epoch())))
+    try:
+        return subprocess.run(cmd, capture_output=True, env=env, timeout=30).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def record_misses(res, repo, now, emit=emit_lead_miss):
+    """First detection of an overdue item -> one lead_miss event (written by this script, not by the lead)."""
+    lead = res.get("lead") or {}
+    machine = lead.get("machine") or local_identity()[0] or "solo"
+    session = lead.get("session") or local_identity()[1] or "unknown"
+    seen_path = os.path.join(state_dir(repo), "state.json")
+    known = all_misses(repo)
+    new = []
+    for it in res["items"]:
+        if not it["overdue"] or it["key"] in known:
+            continue
+        state = load_json(seen_path, {})
+        state.setdefault("seen", {})[it["key"]] = {"session": session, "machine": machine, "ts": now, "ticket": it["ticket"],
+                                                    "kind": it["kind"], "minutes_late": it["minutes"]}
+        save_json(seen_path, state)           # remembered first: two concurrent scans must not both emit
+        if emit(repo, machine, session, it):
+            new.append(it["key"])
+        else:
+            state = load_json(seen_path, {})
+            state.get("seen", {}).pop(it["key"], None)
+            save_json(seen_path, state)       # not recorded: try again on the next scan
+            res["check_failed"] = ((res.get("check_failed") or "") + "; lead_miss not recorded for %s" % it["key"]).lstrip("; ")
+    res["recorded"] = new
+    return res
+
+
+# ---- freeze marker (written only by scripts/lead_unfreeze.py, run by the human) ---------------------------------
+def freeze_dir():
+    return os.environ.get("AIOS_LEAD_FREEZE_DIR") or os.path.join(os.path.expanduser("~"), ".claude", "aios-lead-freeze")
+
+
+def marker_path(session):
+    return os.path.join(freeze_dir(), "%s.released" % session)
+
+
+def freeze_status(repo, session):
+    """{count, frozen, released_at}: misses of this session since the last release; frozen when >= FREEZE_THRESHOLD."""
+    released = None
+    try:
+        with open(marker_path(session), encoding="utf-8") as f:
+            released = float(json.load(f).get("released_at"))
+    except (OSError, ValueError, TypeError, AttributeError):
+        released = None
+    ms = session_misses(repo, session)
+    n = sum(1 for v in ms.values() if released is None or float(v.get("ts") or 0) > released)
+    return {"count": len(ms), "since_release": n, "frozen": n >= FREEZE_THRESHOLD, "released_at": released}
+
+
+# ---- cached entry point used by the hooks -----------------------------------------------------------------------
+def get_result(repo, force=False, record=True):
+    now = now_epoch()
+    cpath = os.path.join(state_dir(repo), "cache.json")
+    prev = load_json(cpath, {})
+    ttl = float(os.environ.get("LEAD_INBOX_CACHE_TTL") or CACHE_TTL_SECONDS)
+    if not force and prev.get("result") and now - float(prev.get("at", 0)) < ttl:
+        return finish(prev["result"], now)
+    jira, claims_fn = build_clients(repo)
+    ai, done = load_config(repo)
+    res = scan(jira, claims_fn, ai, done, now)
+    if not res["lead"] and (prev.get("result") or {}).get("lead"):
+        res["lead"] = prev["result"]["lead"]    # claims unreachable: keep the last known lead so the controls do not lapse
+    if record:
+        record_misses(res, repo, now)
+    if res["check_failed"]:
+        os.makedirs(state_dir(repo), exist_ok=True)
+        with open(os.path.join(state_dir(repo), "check_failed.log"), "a", encoding="utf-8") as f:
+            f.write("%s %s\n" % (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now)), res["check_failed"]))
+    save_json(cpath, {"at": now, "result": res})
+    return res
+
+
+def invalidate_cache(repo):
+    try:
+        os.remove(os.path.join(state_dir(repo), "cache.json"))
+    except OSError:
+        pass
+
+
+def exit_code(res):
+    if res["overdue"]:
+        return EXIT_OVERDUE
+    return EXIT_CHECK_FAILED if res.get("check_failed") else EXIT_OK
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("--repo", default=os.path.dirname(HERE))
+    p.add_argument("--no-record", action="store_true", help="do not write lead_miss events or the state file")
+    a = p.parse_args()
+    repo = os.path.abspath(a.repo)
+    now = now_epoch()
+    jira, claims_fn = build_clients(repo)
+    ai, done = load_config(repo)
+    res = scan(jira, claims_fn, ai, done, now)
+    if not a.no_record:
+        record_misses(res, repo, now)
+    sys.stdout.write(json.dumps(res, ensure_ascii=False) + "\n")
+    sys.exit(exit_code(res))
+
+
+if __name__ == "__main__":
+    main()
