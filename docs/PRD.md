@@ -4788,7 +4788,7 @@ TrackerRules 新增三個不對外暴露為 MCP 工具的方法,並在 aios.gate
 - contracts/gateway.tools.yaml 的 submit_action.errors 新增 ERP_UNAVAILABLE 與 TIMEOUT。
 - prechecks.py 有一個薄的 link_step() 包裝,因為守護測試禁止其他服務模組提及 tracker 內部。
 
-## XAIOS-117 [M3] T06-4d 閘道 submit_action:需人工核准路徑 (G1 approved 2026-12-10; In Progress)
+## XAIOS-117 [M3] T06-4d 閘道 submit_action:需人工核准路徑 (G1 approved 2026-12-10; implemented, PR #159 merged 2026-12-10)
 
 來源:XAIOS-61 的需求分析(原票太大,切出)。
 
@@ -4893,6 +4893,148 @@ T06-4c、T06-4a。阻擋 XAIOS-62 的 pending_approval 路徑。
 - 核准期限來自租戶設定的 approver_sla_hours,不新增設定鍵。
 - 風險:完整性 R5 要求每筆 tracker 寫入有同一 run_id 的 mcp__tracker__ 工具呼叫。閘道內部呼叫產生的 work_item_change 在沒有 tracker 工具呼叫的 run 可能報缺口。典型情況(同一 run 已 claim_item)可通過,測試要涵蓋;不通過時另開票,不在本票處理。
 - 不檢查案件是否 open:D36 只管建立與認領步驟,不在此擴大。
+
+### 開放問題
+無。
+
+## XAIOS-121 [M3] T05 tracker 規則層:代理不可自行把步驟轉為 awaiting_approval (控制關鍵,D42) (G1 approved 2026-12-10; implemented, PR #165 merged 2026-12-10)
+
+### 使用者故事
+身為流程的控制者,我要代理無論用什麼方式都不能把步驟自行轉為 awaiting_approval,只有閘道的內部 await_approval 路徑能讓步驟停在等核准,以便步驟只能因閘道的核准流程而停住(XAIOS-119 決定 A,D42)。
+
+### 規則
+- TrackerRules.transition_item 對所有呼叫者拒絕 to_status 為 awaiting_approval 的請求,回 FORBIDDEN_TYPE(規則 actor)。
+- 檢查在讀取工單之前執行,回應不洩漏該工單的狀態、租約或已掛上的動作。
+- 不存在的工單若目標為 awaiting_approval,回 FORBIDDEN_TYPE(原為 NOT_FOUND)。
+- 閘道的 await_approval 路徑與 hold_step 包裝不變。
+
+### 驗收條件
+G1 Gherkin 共 6 條情境:
+- 代理自行停住步驟被拒。
+- 步驟已掛上動作且有核准單時,代理仍被拒。
+- 主代理被拒。
+- 閘道內部函式仍可停住步驟。
+- 恢復路徑不變。
+- 轉為 waiting 與 blocked 仍可。
+
+### 範圍外
+- 核准單的建立與查詢、閘道路徑。
+- 修改契約的轉移表(contracts/tracker.tools.yaml 未加註記)。
+- 依角色區分轉移。
+- tracker MCP 伺服器(XAIOS-123)。
+
+### 揭露
+- 規格由 lead 撰寫,未經獨立需求分析員(G1 報告已揭露,請審查者留意既有測試處理)。
+- 既有測試翻轉兩個檔(test_tracker_approval_internals_tester2.py、test_tracker_transitions.py),未刪除、未 skip、未 xfail。
+- 刻意破壞:停用檢查時 8 個失敗;全套件 5656 passed、30 skipped、4 xfailed(開發者報告)。
+
+工單:XAIOS-121(相依:XAIOS-119 決定 A;阻擋 XAIOS-123)。外部:無。
+
+### 開放問題
+無。
+
+## XAIOS-56 [M3] T05-3a tracker 讀取層:get_case、get_item、search_items 與不可信文字包裝(D41) (G1 approved 2026-12-10; implemented, PR #166 merged 2026-12-10)
+
+### 使用者故事
+身為流程代理(以及保證驗證者與閘道),我要 tracker 規則層提供三個讀取函式,並依 D41 把來自公司外部的文字包成 {"untrusted": <值>},以便外部文字永遠被標為資料而不是指示。
+
+### 背景
+- 本票是 XAIOS-56 縮小後的第一張;其餘切為 56b(MCP 伺服器,即 XAIOS-123)與 56c(A16 複驗,即 XAIOS-124)。
+- D41(XAIOS-112 決定 1A,PR #162 已在 main):內部人員留言為純字串;作者為名冊中的代理,或 resolve_human() 回傳人員角色的人,即為內部;其餘一律視為外部,預設不信任。
+
+### 規則
+- TrackerRules 新增 get_case(回傳 case、steps、open_approvals、open_exceptions、recent_human_comments)、get_item、search_items。
+- case.facts.inquiry.raw_text 一律包裝;只改回傳,儲存的值不變;原文逐字保留,不截斷、不改寫。
+- get_item 的 comments 與 get_case 的留言依同一作者規則處理。
+- 核准單若由沒有 approver_role 的人決定,或由代理的服務帳號決定,狀態回 pending,附 invalid_decision 註記,並寫一筆 guard_denial 證據(每個核准版本去重)。
+- search_items 的 limit 有預設值 50 與上限 200(技術常數,docstring 寫明)。
+- 未知 id 回 SCHEMA_VIOLATION,不丟例外。
+- 讀取工具不寫工單;唯一例外是上述 guard_denial 證據。
+- contracts/tracker.tools.yaml 的三個讀取工具補上既有的 errors 碼。
+
+### 範圍外
+- MCP 伺服器(XAIOS-123)與 A16 複驗(XAIOS-124)。
+- create_approval 與閘道接線(XAIOS-115、116、117 已完成)。
+- tools/approve.py 與人的決定入口(XAIOS-57)。
+- 修改 transition_item 對 awaiting_approval 的限制(XAIOS-121)。
+- Jira 轉接器(T14)。
+
+### 揭露
+- 包裝只涵蓋 raw_text 與留言。其他案件事實、核准單的 decision_note、工單的 title、summary_md、resolution 未包裝;測試人員指出,外部或代理可寫的這類文字會以純文字回傳。後續票 XAIOS-127。
+- 未實作:例外工單的 invalid_decision(規格第 3 節提及,但未定義規則)。開放問題追蹤於 XAIOS-126。
+- 原始碼中 raw_text 內偽造的包裝字典會被再包一層,不會被讀成包裝本身;偽造的字典無法存成留言內容。
+- 契約的 get_case 輸出未列 recent_human_comments(本票範圍只允許補 errors,輸出未改)。
+- 測試:開發者 50 個、獨立測試人員 65 個;既有測試中一個的斷言更新為「公開方法 = 契約工具 + 三個內部函式」,仍為嚴格相等。
+
+工單:XAIOS-56(T05-3a)。相依:XAIOS-54、55、72、89、115 與 PR #162 皆已合併。阻擋 XAIOS-123。外部:無。
+
+### 開放問題
+開放問題追蹤於 XAIOS-126。
+
+## XAIOS-123 [M3] T05-3b tracker MCP 伺服器(python -m aios.servers.tracker) (G1 approved 2026-12-10; implemented, PR #167 merged 2026-12-10)
+
+### 使用者故事
+身為流程代理(以及保證驗證者與閘道),我要透過 tracker MCP 伺服器呼叫 contracts/tracker.tools.yaml 的全部 9 個工具,且核准單只有閘道能在同一程序內建立,以便流程狀態只有一個標準入口,代理無法自行建立或決定核准,也無法自行把步驟停在等核准。
+
+### 範圍
+- python -m aios.servers.tracker 以 stdio 啟動,暴露契約的全部 9 個工具(3 讀 + 6 寫);工具名與輸入結構由契約產生。
+- 租戶只來自環境變數 AIOS_TENANT。任何工具都不接受 tenant_id;帶了、帶未知欄位、缺必填或型別錯,一律 SCHEMA_VIOLATION,不靜默丟棄。
+- 錯誤以資料回傳,且只會是該工具契約內的碼;其他一律轉為 INTERNAL_ERROR,細節只寫 stderr。
+- 設定或環境無效時 stderr 寫原因、exit 1,磁碟上不建立任何檔案(含 tracker.sqlite);import 時不做任何事。
+- create_approval、link_action、await_approval 不註冊、不引用,由掃描測試守護。
+- 新增閘道儲存的唯讀查詢 read_action_state(mode=ro);儲存不存在、查無動作或讀取失敗,一律視為未驗證(D37,fail-closed)。
+- stdout 只有 MCP 協定訊息;build、runtime、assurance 三種模式行為相同。
+
+### 驗收條件
+- 工具清單恰為契約的 9 個工具,欄位與必填和契約一致。
+- 內部函式不存在於工具清單,掃描原始碼不含這三個字樣。
+- 代理持有 in_progress 步驟的租約時,經 MCP 轉 awaiting_approval 得到 FORBIDDEN_TYPE,步驟不變(D42 端到端)。
+- 契約 errors 的每個碼都有經 MCP 觸發的案例(無法自然觸發者以測試專用啟動器注入故障)。
+- 程序被終止後重啟,狀態仍在;兩個程序同時認領同一步驟,恰有一個成功。
+
+### 範圍外
+- A16 複驗與 STATUS.md(XAIOS-124)。
+- tools/approve.py(XAIOS-57)。
+- 閘道的 MCP 伺服器。
+- Jira 轉接器(T14)。
+- 修改 gates.yaml、topology.yaml、agents.yaml。
+
+### 揭露
+- run_id 參數未與 AIOS_RUN_ID 比對,也不拒絕(契約沒有合適的碼;XAIOS-55 的測試傳入不同的 run_id)。證據的 run_id 仍取自執行脈絡。
+- 目前只有一個有效租戶,「換租戶資料落在另一目錄」只部分覆蓋。
+- 「閘道已驗證的動作可完成步驟」的正向案例未覆蓋(需要閘道的 ActionStore),只覆蓋 D37 的 fail-closed 路徑。
+- patch_case_facts 的寫入回應中 raw_text 未包裝(讀取時會包裝一次);待審查者判斷。
+- 契約的 get_case 輸出未列 recent_human_comments,追蹤於 XAIOS-127。
+- 獨立測試人員只跑了兩個 tracker 伺服器契約檔;全套件證據以 CI 為準。
+- 全套件:5994 passed、30 skipped、4 xfailed、0 failed(開發者報告)。
+
+工單:XAIOS-123(相依:XAIOS-56、XAIOS-121)。後續票:XAIOS-128、XAIOS-129。外部:無。
+
+### 開放問題
+無。
+
+## XAIOS-124 [M3] T05-3c A16 複驗:tracker 伺服器在 Claude Code 中的啟動(僅文件) (G1 approved 2026-12-10; implemented, PR #169 merged 2026-12-10)
+
+### 使用者故事
+身為專案維護者,我要驗證 tracker 伺服器能被 Claude Code 在 Windows 與 Linux 啟動並連線,以便 A16 的 tracker 列有真實證據(原則 7:執行環境由設定決定)。
+
+### 範圍
+- Windows(m2):依 README「快速檢查」的規則啟動,以 claude -p 讀取 init 的 mcp_servers,記錄 tracker 是否 connected;不呼叫任何工具。記錄 claude --version、Python 版本、commit、日期與機器。
+- Linux:兩層證據。(1) CI quality 任務執行契約測試,真實啟動伺服器;(2) 在 m1 以同一條 claude -p 指令實跑。Linux 的 claude -p 實跑半邊已移到 XAIOS-130。
+- 結果寫入 backlog/STATUS.md 的 A16-Windows 與 A16-Linux 兩列(補記,不刪改舊紀錄)。失敗照實記錄,不寫成成立。
+- 除上述補記外,STATUS.md 與 .mcp.json 沒有其他修改。
+
+### 範圍外
+- 改伺服器程式碼(XAIOS-123)。
+- evidence 或 erp 的複驗。
+- CI 新增專用步驟或工作流程(2C 已被需求方否決)。
+
+### 揭露
+- 本票不是控制關鍵(只寫證據紀錄與 STATUS.md),變更為文件。
+- Windows 實跑(2026-12-10,m2,Claude Code 2.1.339):tracker=connected(9 個工具,無 create_approval)、erp 與 evidence connected、gateway failed(閘道 MCP 伺服器尚未實作);Linux 只有 CI 證據。
+- Linux 的 claude -p 實跑未在本票完成,A16-Linux 在該半邊完成前維持「需調整」,不寫成成立。
+
+工單:XAIOS-124(相依:XAIOS-123)。Linux claude -p 實跑移至 XAIOS-130。外部:無。
 
 ### 開放問題
 無。
