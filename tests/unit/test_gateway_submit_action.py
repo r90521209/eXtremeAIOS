@@ -265,6 +265,38 @@ def test_a_runtime_downgrade_that_changes_the_gate_expires_the_request(sub, monk
     assert sub.record(action_id)["state"] != "approved"
 
 
+def _at_level_4(sub, monkeypatch, **gate: Any) -> None:
+    grants = sub.gateway.autonomy["grants"]
+    monkeypatch.setitem(grants, ACTION, {**grants[ACTION], "level": 4})
+    sub.base.gate(approver_role="sales_manager", **gate)
+
+
+def test_a_changed_gate_mode_alone_expires_the_request(sub, monkeypatch):
+    when = {"any": [{"fact": "case.risk", "op": "eq", "value": "high"}]}
+    _at_level_4(sub, monkeypatch, mode="conditional", when=when)
+    action_id = sub.simulate()
+    sub.base.gate(mode="off", approver_role="sales_manager")  # still no approval needed, same level
+    _expired(sub, action_id, "approval point result changed")
+
+
+def test_a_changed_autonomy_level_alone_expires_the_request(sub, monkeypatch):
+    when = {"any": [{"fact": "case.risk", "op": "eq", "value": "high"}]}
+    _at_level_4(sub, monkeypatch, mode="conditional", when=when)
+    action_id = sub.simulate()
+    sub.downgrade(3)  # conditional is still allowed at level 3 and still needs nobody
+    _expired(sub, action_id, "approval point result changed")
+
+
+def test_other_matched_clauses_alone_expire_the_request_even_though_approval_stays_required(sub):
+    sub.base.gate(mode="conditional", approver_role="sales_manager", when={"any": [
+        {"fact": "case.risk", "op": "eq", "value": "high"}, {"fact": "case.flag", "op": "eq", "value": 1}]})
+    sub.facts(risk="high", flag=1)
+    action_id = sub.simulate()
+    assert len(sub.record(action_id)["gate"]["matched_clauses"]) == 2
+    sub.facts(risk="high", flag=0)
+    _expired(sub, action_id, "approval point result changed")
+
+
 def test_a_downgrade_to_level_1_is_autonomy_level_and_changes_nothing(sub):
     action_id = sub.simulate()
     sub.downgrade(1)
