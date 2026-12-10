@@ -61,6 +61,7 @@ def drive_interactive(
     steps: list[tuple[dict[str, Any] | None, int | None]],
     *,
     timeout: float = 20,
+    module: str = "aios.servers.evidence",
 ) -> tuple[int, list[str], str]:
     """Drive the server step by step; return (exit code, every stdout line, stderr).
 
@@ -74,7 +75,7 @@ def drive_interactive(
     err_chunks: list[bytes] = []
     deadline = time.monotonic() + timeout
     proc = subprocess.Popen(
-        [sys.executable, "-m", "aios.servers.evidence"],
+        [sys.executable, "-m", module],
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
