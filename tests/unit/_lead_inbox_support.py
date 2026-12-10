@@ -99,4 +99,4 @@ def hook(repo: Path, env: dict, payload: dict, event: str | None = None) -> subp
     if event:
         body["hook_event_name"] = event
     return subprocess.run([sys.executable, "-X", "utf8", str(script)], input=json.dumps(body, ensure_ascii=False).encode("utf-8"),
-                          capture_output=True, env=e, timeout=60, check=False)
+                          capture_output=True, env=e, timeout=60, check=False, cwd=str(repo))

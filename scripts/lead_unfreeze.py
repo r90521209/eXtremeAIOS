@@ -29,6 +29,8 @@ def main():
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w", encoding="utf-8", newline="\n") as f:
         json.dump({"session": session, "released_at": lead_inbox.now_epoch()}, f)
+    now = lead_inbox.now_epoch()
+    os.utime(path, (now, now))                       # the hook compares the file mtime with the start of the freeze
     print(json.dumps({"ok": True, "released": session, "marker": path}))
 
 

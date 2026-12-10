@@ -403,14 +403,70 @@ def event_misses(repo):
     return out
 
 
+def ledger_dir():
+    return freeze_dir().rstrip("/\\") + "-ledger"
+
+
+def ledger_misses():
+    """Misses remembered outside the repository (one file per session next to the release markers; the lead cannot reach it)."""
+    out = {}
+    d = ledger_dir()
+    try:
+        names = [n for n in os.listdir(d) if n.endswith(".misses.json")]
+    except OSError:
+        return out
+    for n in names:
+        out.update(load_json(os.path.join(d, n), {}).get("items", {}))
+    return out
+
+
 def all_misses(repo):
-    """Union of the state file and the events: {item key: {session, machine, ts, ticket, kind, minutes_late}}."""
+    """Union of events, the state file, the out-of-repo ledger and what origin/main already holds:
+    {item key: {session, machine, ts, kind, minutes_late}}."""
     out = {}
     for k, (sess, ts, mach, dd) in event_misses(repo).items():
         out[k] = {"session": sess, "machine": mach, "ts": ts, "kind": dd.get("kind"), "minutes_late": dd.get("minutes_late")}
-    for k, v in load_json(os.path.join(state_dir(repo), "state.json"), {}).get("seen", {}).items():
+    state = load_json(os.path.join(state_dir(repo), "state.json"), {})
+    for k, v in list(state.get("seen", {}).items()) + list(state.get("origin", {}).items()) + list(ledger_misses().items()):
         out.setdefault(k, v)
     return out
+
+
+def origin_misses(repo):
+    """lead_miss events already on origin/main (read-only git; {} when there is no git or no origin/main)."""
+    try:
+        r = subprocess.run(["git", "-C", repo, "grep", "-h", "-e", '"lead_miss"', "origin/main", "--", "metrics/events"], capture_output=True, timeout=20)
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    out = {}
+    for ln in r.stdout.decode("utf-8", "replace").splitlines():
+        try:
+            e = json.loads(ln)
+        except ValueError:
+            continue
+        if e.get("event") == "lead_miss":
+            dd = e.get("data") or {}
+            k = dd.get("item") or "%s:%s:%s" % (e.get("ticket"), dd.get("kind"), e.get("ts"))
+            out[k] = {"session": e.get("session"), "machine": e.get("machine"), "ts": parse_time((e.get("ts") or "").replace("Z", "+0000")) or 0.0,
+                      "kind": dd.get("kind"), "minutes_late": dd.get("minutes_late")}
+    return out
+
+
+def refresh_origin(repo):
+    o = origin_misses(repo)
+    if o:
+        path = os.path.join(state_dir(repo), "state.json")
+        st = load_json(path, {})
+        if st.get("origin") != o:
+            st["origin"] = o
+            save_json(path, st)
+
+
+def record_mismatch(repo, session):
+    """Items the out-of-repo ledger or origin/main know but neither the local events nor the state file do (a local delete)."""
+    local = {k for k in event_misses(repo)} | set(load_json(os.path.join(state_dir(repo), "state.json"), {}).get("seen", {}))
+    known = {k for k, v in list(ledger_misses().items()) + list(origin_misses(repo).items()) if v.get("session") == session}
+    return sorted(known - local)
 
 
 def session_misses(repo, session):
@@ -442,6 +498,10 @@ def record_misses(res, repo, now, emit=emit_lead_miss):
         state.setdefault("seen", {})[it["key"]] = {"session": session, "machine": machine, "ts": now, "ticket": it["ticket"],
                                                     "kind": it["kind"], "minutes_late": it["minutes"]}
         save_json(seen_path, state)           # remembered first: two concurrent scans must not both emit
+        lp = os.path.join(ledger_dir(), "%s.misses.json" % re.sub(r"[^A-Za-z0-9._-]", "_", session))
+        led = load_json(lp, {})
+        led.setdefault("items", {})[it["key"]] = state["seen"][it["key"]]
+        save_json(lp, led)
         if emit(repo, machine, session, it):
             new.append(it["key"])
         else:
@@ -462,17 +522,36 @@ def marker_path(session):
     return os.path.join(freeze_dir(), "%s.released" % session)
 
 
-def freeze_status(repo, session):
-    """{count, frozen, released_at}: misses of this session since the last release; frozen when >= FREEZE_THRESHOLD."""
-    released = None
+def read_marker(session):
+    p = marker_path(session)
     try:
-        with open(marker_path(session), encoding="utf-8") as f:
-            released = float(json.load(f).get("released_at"))
-    except (OSError, ValueError, TypeError, AttributeError):
-        released = None
-    ms = session_misses(repo, session)
-    n = sum(1 for v in ms.values() if released is None or float(v.get("ts") or 0) > released)
-    return {"count": len(ms), "since_release": n, "frozen": n >= FREEZE_THRESHOLD, "released_at": released}
+        st = os.stat(p)
+        with open(p, encoding="utf-8") as f:
+            d = json.load(f)
+        if d.get("session") != session:
+            return None
+        return {"ts": float(d["released_at"]), "mtime": st.st_mtime}
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+
+
+def freeze_status(repo, session):
+    """Freeze state of one session. Frozen when FREEZE_THRESHOLD misses happened after the last VALID release.
+    A marker is valid only if it names this session and BOTH its content timestamp and its file mtime are not older than the
+    miss that started the freeze (the 3rd one): a marker written earlier (pre-written by the lead) is ignored and reported."""
+    ts = sorted(float(v.get("ts") or 0) for v in session_misses(repo, session).values())
+    mk = read_marker(session)
+    base, released, ignored = None, None, False
+    while True:
+        later = [t for t in ts if base is None or t > base]
+        if len(later) < FREEZE_THRESHOLD:
+            return {"count": len(ts), "since_release": len(later), "frozen": False, "released_at": released, "ignored_marker": False}
+        start = later[FREEZE_THRESHOLD - 1]
+        if mk and mk["ts"] >= start and mk["mtime"] >= start and (base is None or mk["ts"] > base):
+            base = released = mk["ts"]
+            continue
+        ignored = mk is not None
+        return {"count": len(ts), "since_release": len(later), "frozen": True, "released_at": released, "ignored_marker": ignored}
 
 
 # ---- cached entry point used by the hooks -----------------------------------------------------------------------
@@ -486,6 +565,7 @@ def get_result(repo, force=False, record=True):
     jira, claims_fn = build_clients(repo)
     ai, done = load_config(repo)
     res = scan(jira, claims_fn, ai, done, now)
+    refresh_origin(repo)
     if not res["lead"] and (prev.get("result") or {}).get("lead"):
         res["lead"] = prev["result"]["lead"]    # claims unreachable: keep the last known lead so the controls do not lapse
     if record:

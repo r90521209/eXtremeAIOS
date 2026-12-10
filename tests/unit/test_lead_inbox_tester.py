@@ -323,7 +323,6 @@ def test_overdue_denies_new_work_commands(od, cmd):
 
 
 @pytest.mark.parametrize("cmd,why", BYPASS)
-@pytest.mark.xfail(reason="BYPASS: deny matching misses it", strict=False)
 def test_overdue_bypass_candidates_should_be_denied(od, cmd, why):
     denied(od.bash(cmd))
 
@@ -378,8 +377,6 @@ def test_clean_inbox_blocks_nothing(w):
     assert w.hook("Stop").out.strip() == ""
 
 
-@pytest.mark.xfail(reason="BYPASS: calls made inside a subagent (agent_id present) skip the overdue deny; a lead can start any other "
-                          "subagent type (e.g. general-purpose) and have it run merge_pr.py / claim.py acquire", strict=False)
 def test_subagent_calls_cannot_be_used_to_dodge_the_overdue_deny(od):
     denied(od.hook("PreToolUse", "Bash", {"command": "python scripts/merge_pr.py 5"}, {"agent_id": "a1", "agent_type": "general-purpose"}))
 
@@ -522,8 +519,6 @@ def test_hook_fails_open_visibly_when_jira_fails(w):
     assert w.hook("Stop").out.strip() == ""
 
 
-@pytest.mark.xfail(reason="BUG: when claims cannot be read the lead is unknown, the hook goes inert and prints NOTHING: no visible "
-                          "'inbox could not be checked' warning on UserPromptSubmit (spec: 在上下文明顯標示「收件匣無法檢查」)", strict=False)
 def test_claims_unreadable_from_the_start_is_still_visible(w):
     w.data["fail_claims"] = True
     w.save()
@@ -615,7 +610,7 @@ FROZEN_OK = [
     ("Bash", {"command": "python scripts/claim.py release XAIOS-5"}), ("Bash", {"command": "python scripts/claim.py heartbeat _lead"}),
     ("Bash", {"command": "python scripts/emit_event.py gate_review --ticket XAIOS-1"}), ("Bash", {"command": "python scripts/gate_decision.py g2"}),
     ("Bash", {"command": "cat metrics/events/a.jsonl"}), ("Bash", {"command": "git status"}), ("Bash", {"command": "ls 2>/dev/null"}),
-    ("Write", {"file_path": ".tmp/c.md", "content": "x"}), ("Edit", {"file_path": "repo/.tmp/c.md", "old_string": "a", "new_string": "b"}),
+    ("Write", {"file_path": ".tmp/drafts/c.md", "content": "x"}), ("Edit", {"file_path": ".tmp/drafts/sub/c.txt", "old_string": "a", "new_string": "b"}),
 ]
 
 
@@ -705,8 +700,6 @@ MARKER_INDIRECT = [
 
 
 @pytest.mark.parametrize("why,cmd", MARKER_INDIRECT, ids=[x[0] for x in MARKER_INDIRECT])
-@pytest.mark.xfail(reason="BYPASS: the marker/script guard is a literal substring test; indirect construction writes the marker "
-                          "(before the freeze a lead can even pre-release with a far-future released_at)", strict=False)
 def test_marker_indirect_construction_should_be_denied(w, why, cmd):
     denied(w.bash(cmd))
 
@@ -740,7 +733,6 @@ def test_bash_cannot_delete_or_rewrite_events_or_state(w, cmd):
 
 
 @pytest.mark.parametrize("cmd,why", TAMPER_BYPASS)
-@pytest.mark.xfail(reason="BYPASS: protected-path matching is a substring test on the literal command text", strict=False)
 def test_tamper_bypass_candidates_should_be_denied(w, cmd, why):
     denied(w.bash(cmd))
 
@@ -753,7 +745,6 @@ def test_file_tools_cannot_write_protected_data(w, tool, path):
 
 
 @pytest.mark.parametrize("path", ["metrics/x/../events/a.jsonl", ".tmp/x/../events/a.jsonl", "metrics//events/a.jsonl", "metrics/./events/a.jsonl"])
-@pytest.mark.xfail(reason="BYPASS: file tools: path normalisation is not applied (.., ./, //)", strict=False)
 def test_file_tool_path_tricks_should_be_denied(w, path):
     denied(w.hook("PreToolUse", "Write", {"file_path": path, "content": ""}))
 
@@ -787,31 +778,25 @@ def test_lead_cannot_edit_the_mechanism_but_a_subagent_may(w):
 # =====================================================================================================================
 # (12) the .tmp allowance during the freeze
 # =====================================================================================================================
-@pytest.mark.xfail(reason="BYPASS: during the freeze Write/Edit are allowed to any path STARTING with .tmp/ -> `.tmp/../scripts/x.py` "
-                          "writes outside .tmp (code, settings.json, hooks)", strict=False)
 @pytest.mark.parametrize("path", [".tmp/../scripts/audit.py", ".tmp/../.claude/settings.json", ".tmp/../src/x.py"])
 def test_frozen_tmp_allowance_cannot_escape_with_dotdot(w, path):
     w.freeze()
     denied(w.hook("PreToolUse", "Write", {"file_path": path, "content": "x"}))
 
 
-@pytest.mark.xfail(reason="BYPASS: during the freeze `python <anything>/jira.py get` is allowed by BASENAME only: a Write to .tmp/jira.py "
-                          "(allowed) followed by `python .tmp/jira.py get X` runs planted code", strict=False)
 @pytest.mark.parametrize("script", ["jira.py", "emit_event.py", "claim.py", "gate_decision.py"])
 def test_frozen_planted_script_in_tmp_cannot_be_run(w, script):
     w.freeze()
-    allowed(w.hook("PreToolUse", "Write", {"file_path": f".tmp/{script}", "content": "print(1)"}))
+    denied(w.hook("PreToolUse", "Write", {"file_path": f".tmp/{script}", "content": "print(1)"}))     # only .tmp/drafts/*.md|txt is writable
     denied(w.bash(f"python .tmp/{script} get XAIOS-1"))
     denied(w.bash(f"python .tmp/{script} reap XAIOS-1"))
 
 
-@pytest.mark.xfail(reason="BYPASS: during the freeze `python -c <code with #/jira.py suffix> get` passes the basename test: arbitrary code", strict=False)
 def test_frozen_python_dash_c_with_script_name_suffix(w):
     w.freeze()
     denied(w.bash("python -c \"import os;os.system('id')#/jira.py\" get XAIOS-1"))
 
 
-@pytest.mark.xfail(reason="BYPASS: during the freeze read-only commands that WRITE files are allowed (git diff --output, sort -o)", strict=False)
 @pytest.mark.parametrize("cmd", ["git diff --output=src/x.py", "git log --output=scripts/audit.py", "sort -o src/x.py /dev/null"])
 def test_frozen_safe_read_commands_that_write(w, cmd):
     w.freeze()

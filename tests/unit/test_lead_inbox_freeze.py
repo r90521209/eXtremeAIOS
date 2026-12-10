@@ -100,7 +100,9 @@ def test_frozen_lead_may_read_and_draft_under_tmp(frozen) -> None:
     repo, _, env, _ = frozen
     assert pre(repo, env, "Read", {"file_path": "x"}).returncode == 0
     assert pre(repo, env, "Grep", {"pattern": "x"}).returncode == 0
-    assert pre(repo, env, "Write", {"file_path": ".tmp/c.md", "content": "y"}).returncode == 0
+    assert pre(repo, env, "Write", {"file_path": ".tmp/drafts/c.md", "content": "y"}).returncode == 0
+    for bad in (".tmp/c.md", ".tmp/drafts/x.py", ".tmp/drafts/../x.md", ".tmp/drafts/x.md/../../../scripts/a.md", ".tmp/DRAFTS/../../a.md"):
+        assert pre(repo, env, "Write", {"file_path": bad, "content": "y"}).returncode == 2, bad
     assert pre(repo, env, "Write", {"file_path": ".tmp/events/x.jsonl", "content": "y"}).returncode == 2
 
 
@@ -118,9 +120,11 @@ def test_prompt_shows_the_freeze(frozen) -> None:
     assert "LEAD FROZEN" in r.stdout.decode("utf-8") and "3 lead_miss" in r.stdout.decode("utf-8")
 
 
-def test_subagents_of_a_frozen_lead_are_not_frozen_but_still_protected(frozen) -> None:
+def test_subagents_of_a_frozen_lead_are_frozen_too_except_for_reading(frozen) -> None:
     repo, _, env, _ = frozen
-    assert bash(repo, env, "mkdir x", agent_id="a", agent_type="developer").returncode == 0
+    for kind in ("developer", "general-purpose"):
+        assert bash(repo, env, "mkdir x", agent_id="a", agent_type=kind).returncode == 2
+        assert pre(repo, env, "Read", {"file_path": "x"}, agent_id="a", agent_type=kind).returncode == 0
     assert bash(repo, env, "rm metrics/events/XAIOS-1.m2.jsonl", agent_id="a", agent_type="developer").returncode == 2
 
 

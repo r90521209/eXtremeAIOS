@@ -188,9 +188,13 @@ def test_check_failure_fails_open_with_a_visible_warning(tmp_path: Path) -> None
     assert hook(repo, env, {}, "Stop").returncode == 0
 
 
-def test_subagent_calls_are_not_blocked_by_the_inbox(lead) -> None:
+@pytest.mark.parametrize("agent_type", ["developer", "general-purpose", "reviewer"])
+def test_subagent_calls_are_subject_to_the_same_overdue_rule(lead, agent_type: str) -> None:
     repo, _, env = lead
-    assert bash(repo, env, "git push origin story/XAIOS-9", agent_id="a1", agent_type="developer").returncode == 0
+    assert bash(repo, env, "git push origin story/XAIOS-9", agent_id="a1", agent_type=agent_type).returncode == 2
+    assert bash(repo, env, "python scripts/merge_pr.py 5", agent_id="a1", agent_type=agent_type).returncode == 2
+    assert bash(repo, env, "make build", agent_id="a1", agent_type=agent_type).returncode == 0
+    assert pre(repo, env, "Read", {"file_path": "x"}, agent_id="a1", agent_type=agent_type).returncode == 0
 
 
 def test_unparseable_input_does_not_block(lead) -> None:
