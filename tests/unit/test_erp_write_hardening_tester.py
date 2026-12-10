@@ -193,8 +193,8 @@ def test_a7_a_constraint_violation_is_integrity_rejected(erp: Path, sql: str):
     assert _dump() == before
 
 
-# Accepted limitation (XAIOS-96): after a caught OR ROLLBACK, writes that SQLite's authorizer is not asked about again
-# run in autocommit mode. The call fails, but the data stays, in preview too.
+# Fixed in XAIOS-96: after a caught OR ROLLBACK, writes that SQLite's authorizer is not asked about again
+# (a running executemany(), blobopen()) are closed by the protected connection (db.GuardedConnection).
 
 
 def _executemany_generator(connection: sqlite3.Connection) -> None:
@@ -214,11 +214,6 @@ def _blob_write(connection: sqlite3.Connection) -> None:
 
 
 @MODES
-@pytest.mark.xfail(
-    strict=True,
-    raises=AssertionError,
-    reason="Accepted limitation tracked in XAIOS-96: a write after a caught OR ROLLBACK escapes the transaction",
-)
 @pytest.mark.parametrize("route", [_executemany_generator, _blob_write], ids=["executemany", "blobopen"])
 def test_nothing_is_left_when_a_write_follows_a_caught_or_rollback(erp: Path, route, preview: bool):
     with closing(sqlite3.connect(db.database_path())) as connection:

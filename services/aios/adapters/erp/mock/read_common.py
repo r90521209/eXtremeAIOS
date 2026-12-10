@@ -31,7 +31,10 @@ __all__ = [
     "DEFAULT_LIMIT",
     "DOC_TABLES",
     "FILTER_KEYS",
+    "MAX_ECHO_CHARS",
     "MAX_LIMIT",
+    "MAX_LIST_ITEMS",
+    "MAX_TEXT_CHARS",
     "check_filters",
     "check_limit",
     "check_number",
@@ -43,12 +46,21 @@ __all__ = [
     "escape_like",
     "internal_error",
     "q",
+    "shown",
     "tool",
     "untrusted",
 ]
 
 DEFAULT_LIMIT = 20
 MAX_LIMIT = 100
+
+# Input size guards (not in the contract). A caller string may be at most MAX_TEXT_CHARS long and
+# ``types`` at most MAX_LIST_ITEMS items: larger input would make SQLite raise OperationalError
+# (LIKE pattern too complex, too many SQL variables), which the tool wrapper reports as the
+# retryable ERP_UNAVAILABLE. Error messages echo at most MAX_ECHO_CHARS characters of a caller value.
+MAX_TEXT_CHARS = 1000
+MAX_LIST_ITEMS = 100
+MAX_ECHO_CHARS = 80
 
 # Contract doc_type -> table. Only these three exist in O2C slice A; every other contract
 # doc_type is valid but has no data (getdocument: NOT_FOUND, searchdocuments: empty list).
@@ -87,15 +99,47 @@ def escape_like(text: str) -> str:
     return text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
+def shown(value: Any) -> str:
+    """Bounded ``repr`` of a caller value for an error message (at most MAX_ECHO_CHARS + 3 chars).
+
+    The cost does not grow with the input: a str is cut before ``repr``; a container is never
+    rendered, only described.
+    """
+    if isinstance(value, str):
+        text = repr(value[: MAX_ECHO_CHARS + 1])
+        if len(value) <= MAX_ECHO_CHARS and len(text) <= MAX_ECHO_CHARS:
+            return text
+    elif isinstance(value, (list, tuple, dict, set, frozenset, bytes, bytearray)):
+        return f"<{type(value).__name__} of {len(value)} items>"
+    else:
+        try:
+            text = repr(value)
+        except Exception:  # noqa: BLE001 - a hostile repr must not break error reporting
+            text = f"<{type(value).__name__}>"
+        if len(text) <= MAX_ECHO_CHARS:
+            return text
+    return text[:MAX_ECHO_CHARS] + "..."
+
+
+def _check_len(name: str, value: str) -> None:
+    if len(value) > MAX_TEXT_CHARS:
+        raise ToolError(
+            "SCHEMA_VIOLATION",
+            f"{name} is too long ({len(value)} characters, at most {MAX_TEXT_CHARS}); shorten it and call again",
+        )
+
+
 def check_str(name: str, value: Any) -> str:
     if not isinstance(value, str) or not value.strip():
-        raise ToolError("SCHEMA_VIOLATION", f"{name} must be a non-empty string, got {value!r}")
+        raise ToolError("SCHEMA_VIOLATION", f"{name} must be a non-empty string, got {shown(value)}")
+    _check_len(name, value)
     return value
 
 
 def check_str_or_empty(name: str, value: Any) -> str:
     if not isinstance(value, str):
-        raise ToolError("SCHEMA_VIOLATION", f"{name} must be a string, got {value!r}")
+        raise ToolError("SCHEMA_VIOLATION", f"{name} must be a string, got {shown(value)}")
+    _check_len(name, value)
     return value
 
 
@@ -112,7 +156,7 @@ def check_number(name: str, value: Any) -> float:
         except OverflowError:
             result = None
     if result is None or not math.isfinite(result) or result <= 0:
-        raise ToolError("SCHEMA_VIOLATION", f"{name} must be a number greater than 0, got {value!r}")
+        raise ToolError("SCHEMA_VIOLATION", f"{name} must be a number greater than 0, got {shown(value)}")
     return result
 
 
@@ -122,32 +166,45 @@ def check_limit(value: Any) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= MAX_LIMIT:
         raise ToolError(
             "SCHEMA_VIOLATION",
-            f"limit must be an integer from 1 to {MAX_LIMIT} (default {DEFAULT_LIMIT}), got {value!r}",
+            f"limit must be an integer from 1 to {MAX_LIMIT} (default {DEFAULT_LIMIT}), got {shown(value)}",
         )
     return value
 
 
 def check_str_list(name: str, value: Any) -> list[str]:
     """CONTROL: values bound into a statement must be strings."""
-    if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
-        raise ToolError("SCHEMA_VIOLATION", f"{name} must be an array of strings, got {value!r}")
+    if not isinstance(value, list):
+        raise ToolError("SCHEMA_VIOLATION", f"{name} must be an array of strings, got {shown(value)}")
+    if len(value) > MAX_LIST_ITEMS:
+        raise ToolError(
+            "SCHEMA_VIOLATION",
+            f"{name} has too many items ({len(value)}, at most {MAX_LIST_ITEMS}); send fewer and call again",
+        )
+    for item in value:
+        if not isinstance(item, str):
+            raise ToolError("SCHEMA_VIOLATION", f"{name} must be an array of strings, got an item {shown(item)}")
+        _check_len(f"{name} item", item)
     return value
 
 
 def check_filters(doc_type: str, filters: Any) -> dict[str, str]:
     """CONTROL: keys must be whitelisted for ``doc_type`` and values must be strings."""
     if not isinstance(filters, dict):
-        raise ToolError("SCHEMA_VIOLATION", f"filters must be an object, got {filters!r}")
+        raise ToolError("SCHEMA_VIOLATION", f"filters must be an object, got {shown(filters)}")
     allowed = FILTER_KEYS.get(doc_type, ())
     for key, value in filters.items():
+        if not isinstance(key, str):
+            raise ToolError("SCHEMA_VIOLATION", f"filter key must be a string, got {shown(key)}")
+        _check_len("filter key", key)
         if key not in allowed:
             usable = ", ".join(allowed) if allowed else "(none: no data for this doc_type in slice A)"
             raise ToolError(
                 "SCHEMA_VIOLATION",
-                f"filter key {key!r} is not allowed for {doc_type}; usable keys: {usable}",
+                f"filter key {shown(key)} is not allowed for {doc_type}; usable keys: {usable}",
             )
         if not isinstance(value, str):
-            raise ToolError("SCHEMA_VIOLATION", f"filter {key!r} must be a string, got {value!r}")
+            raise ToolError("SCHEMA_VIOLATION", f"filter {shown(key)} must be a string, got {shown(value)}")
+        _check_len(f"filter {shown(key)}", value)
     return filters
 
 

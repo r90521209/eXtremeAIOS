@@ -116,7 +116,7 @@ def get_customer(customer_id: Any) -> dict[str, Any]:
     with closing(_connect()) as connection:
         row = connection.execute(sql, (key,)).fetchone()
     if row is None:
-        raise ToolError("NOT_FOUND", f"customer {key!r} not found; use find_customers to look up a valid id")
+        raise ToolError("NOT_FOUND", f"customer {common.shown(key)} not found; use find_customers to look up a valid id")
     return {"customer": _customer(row)}
 
 
@@ -132,7 +132,7 @@ def get_product(product_id: Any) -> dict[str, Any]:
     with closing(_connect()) as connection:
         row = connection.execute(sql, (key,)).fetchone()
     if row is None:
-        raise ToolError("NOT_FOUND", f"product {key!r} not found; use find_products to look up a valid id")
+        raise ToolError("NOT_FOUND", f"product {common.shown(key)} not found; use find_products to look up a valid id")
     return {"product": dict(row)}
 
 
@@ -155,7 +155,7 @@ def get_price(product_id: Any, qty: Any, customer_id: Any = None) -> dict[str, A
     if row is None:
         raise ToolError(
             "NOT_FOUND",
-            f"no price for product {key!r} at qty {quantity:g}; check the id with get_product "
+            f"no price for product {common.shown(key)} at qty {quantity:g}; check the id with get_product "
             "or ask for a quantity at or above the first price break",
         )
     return {"unit_price": row["unit_price"], "currency": row["currency"], "price_break_min_qty": row["min_qty"]}
@@ -164,7 +164,7 @@ def get_price(product_id: Any, qty: Any, customer_id: Any = None) -> dict[str, A
 def _doc_type(value: Any) -> str:
     name = common.check_str("doc_type", value)
     if name not in common.contract_doc_types():
-        raise ToolError("SCHEMA_VIOLATION", f"unknown doc_type {name!r}; see doc_types in contracts/erp.tools.yaml")
+        raise ToolError("SCHEMA_VIOLATION", f"unknown doc_type {common.shown(name)}; see doc_types in contracts/erp.tools.yaml")
     return name
 
 
@@ -174,12 +174,12 @@ def get_document(doc_type: Any, doc_id: Any) -> dict[str, Any]:
     key = common.check_str("doc_id", doc_id)
     table = common.DOC_TABLES.get(kind)
     if table is None:
-        raise ToolError("NOT_FOUND", f"{kind} documents do not exist in this ERP (slice A); {key!r} not found")
+        raise ToolError("NOT_FOUND", f"{kind} documents do not exist in this ERP (slice A); {common.shown(key)} not found")
     sql = f"SELECT {_DOC_COLUMNS[table]} FROM {common.q(table)} WHERE id = ?"
     with closing(_connect()) as connection:
         row = connection.execute(sql, (key,)).fetchone()
     if row is None:
-        raise ToolError("NOT_FOUND", f"{kind} {key!r} not found; use search_documents to list valid ids")
+        raise ToolError("NOT_FOUND", f"{kind} {common.shown(key)} not found; use search_documents to list valid ids")
     return {"document": _document(row)}
 
 
@@ -230,7 +230,7 @@ def get_events(case_id: Any = None, since: Any = None, types: Any = None) -> dic
         if start is None:
             raise ToolError(
                 "SCHEMA_VIOLATION",
-                f"since {start_text!r} is not a time; use ISO 8601, e.g. 2026-01-01T00:00:00Z, "
+                f"since {common.shown(start_text)} is not a time; use ISO 8601, e.g. 2026-01-01T00:00:00Z, "
                 "2026-01-01T08:00:00+08:00, 2026-01-01T00:00:00 (UTC) or 2026-01-01 (UTC)",
             )
     kinds = None if types is None else common.check_str_list("types", types)
