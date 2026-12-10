@@ -299,6 +299,9 @@ def hook_error(event: str, hi: dict, why: str) -> None:
 
 
 def main() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(encoding="utf-8")          # messages carry Chinese text; a Windows code page must not break them
     hi: dict = {}
     event = ""
     try:

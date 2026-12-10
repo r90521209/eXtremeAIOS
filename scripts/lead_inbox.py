@@ -577,8 +577,9 @@ def session_misses(repo, session):
 
 
 def emit_lead_miss(repo, machine, session, it):
-    cmd = [sys.executable, os.path.join(HERE, "emit_event.py"), "lead_miss", "--ticket", it["ticket"], "--machine", machine, "--session", session,
-           "--repo", repo, "kind=%s" % it["kind"], "minutes_late=%s" % it["minutes"], "item=%s" % it["key"], "comment_id=%s" % it["comment_id"]]
+    # key=value data right after the event name: Python < 3.12.7 argparse rejects positionals that follow options ("unrecognized arguments")
+    cmd = [sys.executable, os.path.join(HERE, "emit_event.py"), "lead_miss", "kind=%s" % it["kind"], "minutes_late=%s" % it["minutes"],
+           "item=%s" % it["key"], "comment_id=%s" % it["comment_id"], "--ticket", it["ticket"], "--machine", machine, "--session", session, "--repo", repo]
     env = dict(os.environ, SDLC_NOW=str(int(now_epoch())))
     try:
         return subprocess.run(cmd, capture_output=True, env=env, timeout=30).returncode == 0
@@ -611,6 +612,9 @@ def record_misses(res, repo, now, emit=emit_lead_miss):
             state = load_json(seen_path, {})
             state.get("seen", {}).pop(it["key"], None)
             save_json(seen_path, state)       # not recorded: try again on the next scan
+            led = load_json(lp, {})
+            led.get("items", {}).pop(it["key"], None)
+            save_json(lp, led)                # ... and it must not count towards the freeze either
             res["check_failed"] = ((res.get("check_failed") or "") + "; lead_miss not recorded for %s" % it["key"]).lstrip("; ")
     res["recorded"] = new
     return res
@@ -766,6 +770,8 @@ def exit_code(res):
 
 
 def main():
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")      # the JSON carries Chinese text; a Windows console code page must not break it
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--repo", default=os.path.dirname(HERE))
     p.add_argument("--no-record", action="store_true", help="do not write lead_miss events or the state file")
