@@ -256,7 +256,7 @@
 
 ## D35 步驟離開 in_progress 即清除租約；可為 null 的事實以 null 為值
 
-- **決定**：(1) 步驟離開 `in_progress` 時清除租約。`waiting` 與 `awaiting_approval` 的步驟沒有租約；角色與流程相符的代理可以把它們恢復為 `in_progress`（不需租約），恢復後再以 `claim_item` 取得租約。(2) 事實結構允許 `null` 的欄位，`patch_case_facts` 給 `null` 時存成 `null` 值而不是刪除；完成條件的 `produces_facts` 視 `null` 值為已存在。其他欄位的 `null` 仍代表刪除。
+- **決定**：(1) 步驟離開 `in_progress` 時清除租約。`waiting` 與 `awaiting_approval` 的步驟沒有租約；角色與流程相符的代理可以把它們恢復為 `in_progress`（不需租約），恢復後再以 `claim_item` 取得租約。`in_progress → awaiting_approval` 只能由閘道的內部函式進行（D42）。(2) 事實結構允許 `null` 的欄位，`patch_case_facts` 給 `null` 時存成 `null` 值而不是刪除；完成條件的 `produces_facts` 視 `null` 值為已存在。其他欄位的 `null` 仍代表刪除。
 - **原因**：規格說只有持有租約的代理能轉移步驟，但 step-protocol 說 `waiting` 的步驟不需認領、直接轉回，認領工具又不收 `waiting`，照字面做步驟會停住、無法恢復。另一處：事實結構允許「客戶希望日期」為 `null`，詢價步驟的完成條件卻要求它「已存在」，而 JSON merge patch 的 `null` 代表刪除，所以客戶沒指定日期時（例如 `assurance/scenarios.yaml` 的 S02「P-CN-0802 5,000 pcs，請報價」）步驟永遠無法完成。
 - **代價**：租約有「離開 `in_progress` 即清除」與「恢復後再認領」兩個階段，規則層與 step-protocol 都要照做。`patch_case_facts` 在允許 `null` 的欄位上偏離標準 JSON merge patch，實作與文件要寫明；「存在」的意思從「有非空值」變成「欄位在」，日後新增可為 `null` 的必填欄位時要留意。
 - **放棄**：(1) 租約保留持有者與時長、恢復時由服務自動續約：手冊不用改，但與規格範例不符。(2) 讓認領工具也接受 `waiting` 與 `awaiting_approval`：要改規格、契約說明與手冊，範圍較大。(3) 缺值時開「資訊不足」例外給人處理：最嚴格，但沒指定日期的詢價都需要人介入。(4) 把「客戶希望日期」移出該步驟的必填清單：其他可空欄位日後仍會遇到同樣的問題。
@@ -320,6 +320,16 @@
 - **放棄**：(1) 所有留言用 `{"untrusted": bool, "text": ...}`，只有 `inquiry.raw_text` 用單純形狀：同一個服務有兩種形狀。(2) 全部改為帶布林旗標的形狀：要改 erp、evidence 的行為與 `services-overview.md`。
 - **來源**：需求方（Boris Lin）2026-12-10 於 XAIOS-112 的決定：1A（第 2 題 2A 是 XAIOS-56c 的驗證方式，不屬規格）。實作為 XAIOS-56。
 - **重新考慮的時機**：需要讓代理區分「外部但已人工審過」的文字；其他服務也要改為帶旗標的形狀。
+
+
+## D42 步驟轉為 awaiting_approval 只能由閘道的內部函式進行
+
+- **決定**：代理不能用 `transition_item` 把步驟轉為 `awaiting_approval`，回傳 `FORBIDDEN_TYPE`；只有閘道呼叫的規則層內部函式 `await_approval()` 能做，且前提是步驟為 `in_progress`、該動作在步驟的 `action_ids` 中、有一張對應的 `pending` 核准單。契約的轉移表不變（仍允許 `in_progress → awaiting_approval`）；限制在規則層檢查「誰能做」。
+- **原因**：XAIOS-115 的獨立測試證實，持有租約的角色代理可以不經任何動作與核准單，自己把步驟轉為 `awaiting_approval`。案件會等一個不存在的核准，步驟只有角色代理能恢復，所以一直卡住。XAIOS-117 的人工核准路徑要求「已連結動作且有 pending 核准單」才轉為等待；代理若能自己轉，這個前提只是閘道自己的規矩，不是控制。
+- **代價**：規則表「轉移者」多一個限制與測試；代理沒有途徑自己「停住」步驟，需要停下時應走 `waiting`（等事件）或開例外並轉為 `blocked`。
+- **放棄**：(1) 保留代理自己轉換，但要求已連結動作且有 pending 核准單：同一個前提要在兩處（閘道與規則層）檢查，代理仍可在前提成立時繞過閘道的順序。(2) 維持現狀：代理可以把案件停在一個不存在的核准上。
+- **來源**：需求方（Boris Lin）2026-12-10 於 XAIOS-119 的決定：A。規則層與契約測試的實作另開票。
+- **重新考慮的時機**：出現需要代理自己宣告「等人」但沒有任何動作的流程；轉移表改為依角色區分。
 
 ---
 
