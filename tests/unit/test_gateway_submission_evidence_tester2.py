@@ -97,11 +97,12 @@ def test_a_simulation_record_does_not_stand_in_for_the_policy_evaluation_and_vic
 
 
 # --- two simulated simulation records of one action ------------------------------------------------------
+@pytest.mark.parametrize("other", ["e" * 64, "z" * 64])  # sorts before and after the record's own hash
 @pytest.mark.parametrize("old_first", [True, False])
-def test_two_disagreeing_simulated_records_are_refused_in_either_order(env, old_first):
+def test_two_disagreeing_simulated_records_are_refused_in_either_order(env, old_first, other):
     record = env.record(evidence=False)
     env.evidence(record, simulation=False)
-    hashes = ["e" * 64, record["payload_hash"]]
+    hashes = [other, record["payload_hash"]]
     for value in hashes if old_first else hashes[::-1]:
         _write(record, "simulation", payload_hash=value)
     assert _call(env, record).code == "NOT_SIMULATED"
