@@ -65,6 +65,7 @@ __all__ = [
     "IllegalTransition",
     "InvalidRecord",
     "UnknownActionRequest",
+    "read_action_state",
 ]
 
 DB_NAME = "actions.sqlite"
@@ -165,6 +166,26 @@ def _is_date_time(value: object) -> bool:
         return "T" in value and datetime.fromisoformat(value).tzinfo is not None
     except ValueError:
         return False
+
+
+def read_action_state(action_id: str) -> str:
+    """The state of one action request, read-only; creates no file, directory or table (XAIOS-123).
+
+    For the tracker server, which must not create the gateway store: a store that does not
+    exist, a request that is not in it or a file that cannot be read all raise (the caller
+    treats the action as unverified, D37).
+    """
+    path = get_context().data_dir / "gateway" / DB_NAME
+    if not path.is_file():
+        raise UnknownActionRequest(f"no action request '{action_id}'")
+    db = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=_BUSY_TIMEOUT_SECONDS)
+    try:
+        row = db.execute("SELECT state FROM action_requests WHERE action_id = ?", (action_id,)).fetchone()
+    finally:
+        db.close()
+    if row is None:
+        raise UnknownActionRequest(f"no action request '{action_id}'")
+    return str(row[0])
 
 
 class ActionStore:

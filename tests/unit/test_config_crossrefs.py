@@ -426,6 +426,59 @@ def _finish(proc: subprocess.Popen[bytes]) -> tuple[int, bytes]:
     return proc.returncode, out
 
 
+_SUMMARY = re.compile(r"(\d+) error\(s\), (\d+) warning\(s\)")
+
+
+def non_message_difference(text: str, legacy: str) -> str:
+    """Compare everything except the ERROR/WARN lines of an ``added_by`` case (those are sorted-compared).
+
+    The remaining lines (blank line, summary, anything extra) must equal the legacy ones in order; the
+    summary must say exactly one more error than legacy and the same warnings. Returns "" when they
+    match, else a description of the first difference. An unparsable summary is a difference, not a skip.
+    """
+
+    def split(output: str) -> tuple[list[str], list[re.Match[str]]]:
+        rest = [line for line in output.split("\n") if not line.startswith(("ERROR ", "WARN  "))]
+        found = [m for m in (_SUMMARY.fullmatch(line) for line in rest) if m]
+        return [_SUMMARY.sub("<summary>", line) if _SUMMARY.fullmatch(line) else line for line in rest], found
+
+    new_rest, new_sum = split(text)
+    old_rest, old_sum = split(legacy)
+    if len(new_sum) != 1 or len(old_sum) != 1:
+        return f"summary line not found exactly once (new {len(new_sum)}, legacy {len(old_sum)})"
+    if new_rest != old_rest:
+        return f"non-ERROR/WARN lines differ: {new_rest!r} != {old_rest!r}"
+    want = (int(old_sum[0].group(1)) + 1, int(old_sum[0].group(2)))
+    got = (int(new_sum[0].group(1)), int(new_sum[0].group(2)))
+    if got != want:
+        return f"summary (errors, warnings) is {got}, expected {want}"
+    return ""
+
+
+_LEGACY_OUT = "WARN  w1\nERROR e1\n\n1 error(s), 1 warning(s)\n"
+_NEW_OUT = "WARN  w1\nERROR e1\nERROR e2\n\n2 error(s), 1 warning(s)\n"
+
+
+def test_non_message_difference_accepts_the_expected_form() -> None:
+    assert non_message_difference(_NEW_OUT, _LEGACY_OUT) == ""
+
+
+def test_non_message_difference_rejects_an_extra_line() -> None:
+    extra = _NEW_OUT.replace("\n\n2 error", "\nnote: extra\n\n2 error")
+    assert non_message_difference(extra, _LEGACY_OUT) != ""
+    assert non_message_difference(_NEW_OUT.replace("\n\n2 error", "\n\n\n2 error"), _LEGACY_OUT) != ""
+
+
+@pytest.mark.parametrize("summary", ["1 error(s), 1 warning(s)", "3 error(s), 1 warning(s)", "2 error(s), 2 warning(s)"])
+def test_non_message_difference_rejects_a_wrong_summary(summary: str) -> None:
+    assert non_message_difference(_NEW_OUT.replace("2 error(s), 1 warning(s)", summary), _LEGACY_OUT) != ""
+
+
+def test_non_message_difference_fails_on_an_unparsable_summary() -> None:
+    assert non_message_difference(_NEW_OUT.replace("error(s)", "errors"), _LEGACY_OUT) != ""
+    assert non_message_difference(_NEW_OUT, _LEGACY_OUT.replace("error(s)", "errors")) != ""
+
+
 @pytest.mark.parametrize("c", CASES, ids=[c.id for c in CASES])
 def test_break_is_caught(c: Case, both: Path, baseline: Report) -> None:
     c.mutate(both)
@@ -470,6 +523,7 @@ def test_break_is_caught(c: Case, both: Path, baseline: Report) -> None:
         legacy = old[1].decode("utf-8").replace("\r\n", "\n")
         assert old[0] == 0
         assert sorted(messages(text)) == sorted([*messages(legacy), f"ERROR {hits[0]}"])
+        assert non_message_difference(text, legacy) == "", "output outside ERROR/WARN lines differs from legacy"
     else:
         assert new == old, "shell and legacy script differ"
     if is_error:
