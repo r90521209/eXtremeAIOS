@@ -26,9 +26,17 @@ that passes writes nothing. The only state change is :func:`expire_request`, whi
                                                   action type in this case, in any state
 ====  =====================  ===================  ==============================================
 
-XAIOS-109 adds the check that a ``simulated`` record has its simulation evidence after rule 8.
+Rule 9 (XAIOS-109, ``simulation_evidence``, ``NOT_SIMULATED``) closes the gap that ``simulate`` leaves
+when its evidence write and its expiry both fail. It is refused when the record's case chain lacks a
+``policy_evaluation`` of the same action and action type, or a ``simulation`` with state ``simulated``
+and the record's ``payload_hash``, or when two ``simulated`` ``simulation`` records of the action
+disagree on ``payload_hash``.
 
-Every refusal of rules 1 to 8 appends one ``guard_denial`` (``data``: ``tool``, ``rule``, ``code``,
+After that refusal the request is expired in place (best effort; a failure changes nothing about
+the refusal), so that repeating the same simulation (D39) cannot hand the agent the same dead record
+for 60 minutes. A chain that cannot be read is ``INTERNAL_ERROR``: nothing is changed or expired.
+
+Every refusal of rules 1 to 9 appends one ``guard_denial`` (``data``: ``tool``, ``rule``, ``code``,
 ``actor``, ``run_id``, ``action_id``) to the chain of the record's case, or to ``_platform`` when
 there is no such record; the refusal stands even if the record cannot be written.
 ``TRACKER_UNAVAILABLE`` is passed on unchanged; any other failure is ``INTERNAL_ERROR`` (a best
@@ -118,6 +126,45 @@ def expire_request(gateway: Gateway, record: Mapping[str, Any], reason: str) -> 
     return expired
 
 
+def _evidence_problem(record: Mapping[str, Any]) -> str | None:
+    """Why the record's case chain does not prove the simulation, or ``None`` when it does.
+
+    Only this action's own records in the record's own case chain count. A read failure is not
+    caught here: it is the gateway's fault and becomes ``INTERNAL_ERROR``.
+    """
+    action_id = record["action_id"]
+    found = [
+        r
+        for r in chain.read(record["case_id"], kinds=["policy_evaluation", "simulation"])
+        if r.get("action_id") == action_id and isinstance(r.get("data"), Mapping)
+    ]
+    if not any(
+        r["kind"] == "policy_evaluation" and r["data"].get("action_type") == record["action_type"] for r in found
+    ):
+        return "no policy_evaluation evidence for this action"
+    hashes = {
+        r["data"].get("payload_hash")
+        for r in found
+        if r["kind"] == "simulation" and r["data"].get("state") == "simulated"
+    }
+    if not hashes:
+        return "no simulation evidence for this action"
+    if hashes != {record["payload_hash"]}:
+        return "the simulation evidence does not match the payload_hash of the record"
+    return None
+
+
+def _expire_in_place(gateway: Gateway, record: Mapping[str, Any]) -> None:
+    try:
+        expire_request(gateway, record, "no simulation evidence at submit")
+    except Exception as exc:  # noqa: BLE001 - the refusal stands whatever happens here
+        print(
+            f"{TOOL}: request {record['action_id']} could not be expired: {type(exc).__name__}: {exc}",
+            file=sys.stderr,
+            flush=True,
+        )
+
+
 def _check(gateway: Gateway, actor: Any, run_id: Any, action_id: Any, rationale: Any) -> dict[str, Any]:
     for name, value in (("actor", actor), ("run_id", run_id), ("action_id", action_id), ("rationale", rationale)):
         if not _is_text(value):
@@ -160,6 +207,15 @@ def _check(gateway: Gateway, actor: Any, run_id: Any, action_id: Any, rationale:
             "separation_of_duties",
             "SEPARATION_OF_DUTIES",
             "you already acted on a conflicting action type in this case; another actor must do this one.",
+        )
+    problem = _evidence_problem(record)
+    if problem is not None:
+        _expire_in_place(gateway, record)
+        _deny(
+            "simulation_evidence",
+            "NOT_SIMULATED",
+            "the evidence of this simulation is missing or does not match the request; simulate again.",
+            {"reason": problem},
         )
     return record
 
@@ -227,7 +283,7 @@ def _log_exception(gateway: Gateway, error: BaseException, actor: Any, run_id: A
 
 
 def check_submission(gateway: Gateway, actor: Any, run_id: Any, action_id: Any, rationale: Any) -> dict[str, Any]:
-    """Run rules 1 to 8 of one ``submit_action`` call; return the action record that passed."""
+    """Run rules 1 to 9 of one ``submit_action`` call; return the action record that passed."""
     try:
         return _check(gateway, actor, run_id, action_id, rationale)
     except Denied as denied:

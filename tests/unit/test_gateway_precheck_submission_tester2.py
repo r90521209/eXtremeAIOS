@@ -67,7 +67,7 @@ class Env:
                   "status": "in_progress", "lease": lease, **changes}
         return self.adapter.create("step", fields, key).item["id"]
 
-    def record(self, **changes: Any) -> dict[str, Any]:
+    def record(self, *, evidence: bool = True, **changes: Any) -> dict[str, Any]:
         self.count += 1
         record = {
             "action_id": f"A-{self.count}", "tenant_id": TENANT, "case_id": self.case_id,
@@ -75,7 +75,21 @@ class Env:
             "state": "simulated", "payload": {"k": 1}, "payload_hash": "h" * 64, "policy_version": "v1",
             "created_at": NOW.isoformat(), **changes,
         }
-        return self.gateway.store.create(record)
+        stored = self.gateway.store.create(record)
+        if evidence and stored["state"] == "simulated":
+            self.evidence(stored)
+        return stored
+
+    def evidence(self, record: dict[str, Any], *, policy: bool = True, simulation: bool = True) -> None:
+        """Write the evidence ``simulate_action`` leaves for a request (XAIOS-109: submit needs it)."""
+        for kind, wanted, data in (
+            ("policy_evaluation", policy, {"action_type": record["action_type"], "run_id": record["run_id"]}),
+            ("simulation", simulation, {"action_type": record["action_type"], "payload_hash": record["payload_hash"],
+                                        "state": "simulated", "run_id": record["run_id"]}),
+        ):
+            if wanted:
+                chain.append(record["case_id"], kind, {"type": "agent", "id": record["actor"]}, f"{kind} fixture",
+                             data=data, action_id=record["action_id"])
 
     def move(self, record: dict[str, Any], state: str) -> None:
         db = sqlite3.connect(self.data_dir / "gateway" / "actions.sqlite")
