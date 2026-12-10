@@ -61,8 +61,23 @@ PATHS = {
     "compensated": ["simulated", "approved", "executing", "failed", "compensated"],
 }
 START = datetime(2026, 12, 8, 9, 0, tzinfo=UTC)
-# Entering `approved` needs a decision (XAIOS-94); the other transitions here write nothing.
-DECISION = {"decided_by": "u1", "decision": "approved", "decided_at": START.isoformat()}
+# Entering `approved` needs a decision (XAIOS-94) and, since XAIOS-108, a legal path: automatic
+# (`auto_by_policy` on a gate that needs no approval) or human (through `pending_approval`).
+AUTO_GATE = {"mode": "off", "approval_required": False}
+AUTO = {"item_id": None, "decided_by": "policy", "decision": "auto_by_policy", "decided_at": START.isoformat()}
+PENDING = {"item_id": "AP-1"}
+HUMAN = {"item_id": "AP-1", "decided_by": "u1", "decision": "approved", "decided_at": START.isoformat()}
+REJECTED = {**HUMAN, "decision": "rejected"}
+LEGAL_CHANGES = {
+    ("simulated", "approved"): {"approval": AUTO},
+    ("simulated", "pending_approval"): {"approval": PENDING},
+    ("pending_approval", "approved"): {"approval": HUMAN},
+    ("pending_approval", "denied"): {"approval": REJECTED},
+}
+# XAIOS-114: the idempotency key (the action_id) is set on the way into `executing`; a record that
+# reaches `verified` or fails after execution carries a verification result that agrees with it.
+VERIFIED = {"passed": True, "detail": "read back"}
+VERIFY_FAILED = {"passed": False, "detail": "mismatch"}
 
 
 @pytest.fixture(autouse=True)
@@ -95,13 +110,22 @@ def _record(action_id: str = "A1", state: str = "simulated", **extra: Any) -> di
 
 def _reach(store: ActionStore, state: str, action_id: str = "A1") -> None:
     path = PATHS[state]
-    store.create(_record(action_id, path[0]))
+    store.create(_record(action_id, path[0], gate=AUTO_GATE))
     for source, target in itertools.pairwise(path):
-        store.transition(action_id, source, target, _legal(target))
+        store.transition(action_id, source, target, _legal(source, target, action_id))
 
 
-def _legal(target: str) -> dict[str, Any] | None:
-    return {"approval": dict(DECISION)} if target == "approved" else None
+def _legal(source: str, target: str, action_id: str = "A1") -> dict[str, Any] | None:
+    changes = LEGAL_CHANGES.get((source, target))
+    if changes is not None:
+        return {"approval": dict(changes["approval"])}
+    if (source, target) == ("approved", "executing"):
+        return {"execution": {"idempotency_key": action_id}}
+    if (source, target) == ("executed", "verified"):
+        return {"verification": dict(VERIFIED)}
+    if (source, target) == ("executed", "failed"):
+        return {"verification": dict(VERIFY_FAILED)}
+    return None
 
 
 def _dump(store: ActionStore) -> tuple[list, list]:
@@ -127,7 +151,7 @@ def test_allowed_transition_updates_state_history_and_time(source: str, target: 
         _reach(store, source)
         before = store.history("A1")
         fixed.advance(timedelta(minutes=5))
-        result = store.transition("A1", source, target, _legal(target))
+        result = store.transition("A1", source, target, _legal(source, target))
     later = (START + timedelta(minutes=5)).isoformat()
     assert result == store.get("A1")
     assert result["state"] == target
@@ -201,7 +225,7 @@ def test_history_failure_rolls_back_the_transition() -> None:
     _fail_history(store)
     before = _dump(store)
     with pytest.raises(sqlite3.DatabaseError, match="history write failed"):
-        store.transition("A1", "approved", "executing")
+        store.transition("A1", "approved", "executing", _legal("approved", "executing"))
     assert _dump(store) == before
 
 
@@ -302,8 +326,9 @@ def test_transition_stores_mutable_fields_and_validates_them() -> None:
     with pytest.raises(InvalidRecord):
         store.transition("A1", "approved", "executing", {"execution": {"attempts": "one"}})
     assert store.get("A1")["state"] == "approved"
-    result = store.transition("A1", "approved", "executing", {"execution": {"attempts": 1}})
-    assert result["execution"] == {"attempts": 1}
+    changes = {"execution": {"idempotency_key": "A1", "attempts": 1}}
+    result = store.transition("A1", "approved", "executing", changes)
+    assert result["execution"] == {"idempotency_key": "A1", "attempts": 1}
     assert result["payload"] == _record()["payload"]
     assert result["payload_hash"] == "hash-1"
 

@@ -457,18 +457,31 @@ def test_a_double_fault_raises_and_logs_the_unexpired_request(env, capsys):
     assert f"SIMULATED-WITHOUT-EVIDENCE action_id={record['action_id']}" in capsys.readouterr().err
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="open until XAIOS-109, where submit must refuse a simulated record without simulation evidence",
-)
-def test_when_the_record_cannot_be_expired_after_an_evidence_failure_it_must_not_stay_simulated(env):
+def test_after_a_double_fault_the_unexpired_record_without_evidence_cannot_be_submitted(env):
+    """The gap that simulate itself cannot close (XAIOS-92) is closed in submit by XAIOS-109."""
+    real_append, real_transition = simulate.chain.append, env.gateway.store.transition
     env.monkeypatch.setattr(simulate.chain, "append", _boom("INTERNAL_ERROR"))
     env.monkeypatch.setattr(env.gateway.store, "transition", _boom("INTERNAL_ERROR"))
     with pytest.raises(ToolError):
         env.simulate()
     (record,) = env.records()
-    # double fault: a simulated record with no evidence stays submittable (known gap)
-    assert record["state"] != "simulated"
+    # double fault: simulate leaves the request simulated and without evidence
+    assert record["state"] == "simulated"
+    assert env.evidence("simulation", "policy_evaluation") == []
+    env.monkeypatch.setattr(simulate.chain, "append", real_append)  # both parts recover
+    env.monkeypatch.setattr(env.gateway.store, "transition", real_transition)
+    with pytest.raises(ToolError) as caught:
+        env.gateway.precheck_submission(SALES, "run-submit", record["action_id"], "go")
+    assert caught.value.code == "NOT_SIMULATED"
+    assert env.gateway.store.get(record["action_id"])["state"] == "expired"
+    (denial,) = env.evidence("guard_denial")
+    assert denial["data"]["rule"] == "simulation_evidence"
+
+
+def test_a_normal_simulation_can_be_submitted(env):
+    result = env.simulate()
+    record = env.gateway.precheck_submission(SALES, "run-submit", result["action_id"], "go")
+    assert record["state"] == "simulated" and record["payload_hash"] == result["payload_hash"]
 
 
 def test_a_successful_call_adds_exactly_the_two_evidence_kinds(env):

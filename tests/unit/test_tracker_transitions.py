@@ -29,6 +29,9 @@ from test_tracker_rules import (
 CONTRACT = yaml.safe_load((REPO / "contracts" / "tracker.tools.yaml").read_text(encoding="utf-8"))
 TABLE = CONTRACT["model"]["transitions"]["step"]
 STATUSES = CONTRACT["model"]["statuses"]["step"]
+# D42: no agent may move a step to awaiting_approval (the refusal comes before every other check), so
+# the tests of the other rules walk the in_progress targets an agent can reach.
+AGENT_TARGETS = [target for target in TABLE["in_progress"] if target != "awaiting_approval"]
 MOVES = [(source, target) for source, targets in TABLE.items() for target in targets]
 # What the inquiry step must have produced; requested_date may be null by its facts schema.
 INQUIRY = {"customer_id": "C-1", "items": [{"product_id": "P", "qty": 1}], "requested_date": None, "is_complete": True}
@@ -125,7 +128,12 @@ def test_only_steps_are_transitioned(t, item_type, to, actor):
 # --- rule 7: transition table ----------------------------------------------------------------
 @pytest.mark.parametrize(
     ("source", "target"),
-    [(s, to) for s in STATUSES for to in [*STATUSES, "nowhere"] if to not in TABLE.get(s, [])],
+    [
+        (s, to)
+        for s in STATUSES
+        for to in [*STATUSES, "nowhere"]
+        if to not in TABLE.get(s, []) and to != "awaiting_approval"  # D42: FORBIDDEN_TYPE, see test_xaios121
+    ],
 )
 def test_moves_outside_the_table(t, source, target):
     item_id = t.step(status=source, lease=lease_of() if source == "in_progress" else None)
@@ -269,7 +277,7 @@ def test_skip_without_the_tenant_rules_is_refused(t):
     t.refused(lambda: move(t, item_id, "cancelled", BOSS, outcome="skipped"), "INVALID_TRANSITION", "skip")
 
 
-@pytest.mark.parametrize("target", TABLE["in_progress"])
+@pytest.mark.parametrize("target", AGENT_TARGETS)
 def test_skipped_is_only_for_ready_to_cancelled(t, target):
     # Everything else about the move is legal, and the skip condition itself holds.
     set_facts(t, {"quote": {"amount_twd": 1}, "contract": {"id": "K", "signed_at": None}})
@@ -472,7 +480,7 @@ def test_a_refusal_stands_when_it_cannot_be_recorded(t, monkeypatch):
 
 
 # --- leases (D35) ----------------------------------------------------------------------------
-@pytest.mark.parametrize("target", TABLE["in_progress"])
+@pytest.mark.parametrize("target", AGENT_TARGETS)
 def test_leaving_in_progress_clears_the_lease_in_the_same_write(t, target, monkeypatch):
     set_facts(t, {"inquiry": INQUIRY})
     item_id = leased(t)

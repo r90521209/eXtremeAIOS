@@ -48,7 +48,7 @@ tools:
     access: write
     input: {actor: string, run_id: string, action_id: string, rationale: string}
     output: {action_id: string, state: "approved | pending_approval", approval_item_id: "string?"}
-    errors: [NOT_SIMULATED, SIMULATION_EXPIRED, AUTONOMY_LEVEL, ACTOR_MISMATCH, SUSPENDED, SEPARATION_OF_DUTIES]
+    errors: [NOT_SIMULATED, SIMULATION_EXPIRED, AUTONOMY_LEVEL, ACTOR_MISMATCH, SUSPENDED, SEPARATION_OF_DUTIES, SCHEMA_VIOLATION, STEP_NOT_CLAIMED, TRACKER_UNAVAILABLE, ERP_UNAVAILABLE, TIMEOUT, INTERNAL_ERROR]
     notes: When approval is needed the gateway creates the approval work item and moves the step to awaiting_approval.
   execute_action:
     access: write

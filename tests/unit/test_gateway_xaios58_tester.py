@@ -173,6 +173,9 @@ def _record(**extra: Any) -> dict[str, Any]:
     return record
 
 
+_AT = "2026-12-09T09:00:00+00:00"
+
+
 def test_bound_content_is_not_reachable_through_shared_objects() -> None:
     store = ActionStore()
     record = _record()
@@ -180,7 +183,7 @@ def test_bound_content_is_not_reachable_through_shared_objects() -> None:
     record["payload"]["lines"][0]["qty"] = 999
     created["payload"]["lines"][0]["qty"] = 999
     store.get("A1")["payload"]["lines"][0]["qty"] = 999
-    changes = {"gate": {"mode": "required"}}
+    changes = {"gate": {"mode": "required"}, "approval": {"item_id": "AP-1"}}
     result = store.transition("A1", "simulated", "pending_approval", changes)
     assert result["payload"] == {"lines": [{"qty": 1}]}
     assert store.get("A1")["payload"] == {"lines": [{"qty": 1}]}
@@ -196,9 +199,13 @@ def test_bound_content_is_not_reachable_through_shared_objects() -> None:
 )
 def test_second_caller_with_a_stale_state_changes_nothing(winner: str, loser: str) -> None:
     first, second = ActionStore(), ActionStore()
-    first.create(_record())
+    first.create(_record(gate={"mode": "off", "approval_required": False}))
     assert second.get("A1")["state"] == "simulated"
-    won = {"approval": {"decision": "auto_by_policy"}} if winner == "approved" else None
+    auto = {"item_id": None, "decided_by": "policy", "decision": "auto_by_policy", "decided_at": _AT}
+    won = {
+        "approved": {"approval": auto},
+        "pending_approval": {"approval": {"item_id": "AP-1"}},
+    }.get(winner)
     first.transition("A1", "simulated", winner, won)
     before = (first.get("A1"), first.history("A1"))
     with pytest.raises(IllegalTransition):

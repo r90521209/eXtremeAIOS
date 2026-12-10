@@ -30,13 +30,16 @@ properties:
   policy_version: {type: string}
   gate:
     type: object
+    additionalProperties: false
     properties:
       mode: {enum: ["off", required, conditional]}
       approval_required: {type: boolean}
       matched_clauses: {type: array}
       autonomy_level: {type: integer}
+      approver_role: {type: string}
   approval:
     type: object
+    additionalProperties: false
     properties:
       item_id: {type: [string, "null"]}
       decided_by: {type: [string, "null"]}
@@ -44,6 +47,7 @@ properties:
       decided_at: {type: [string, "null"]}
   execution:
     type: object
+    additionalProperties: false
     properties:
       erp_op: {type: string}
       idempotency_key: {type: string}
@@ -51,6 +55,7 @@ properties:
       attempts: {type: integer}
   verification:
     type: object
+    additionalProperties: false
     properties:
       passed: {type: boolean}
       detail: {type: string}

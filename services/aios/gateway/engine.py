@@ -31,7 +31,7 @@ import yaml
 from aios.common.config import REPO_ROOT, Config, ConfigInvalid, load_for_service
 from aios.common.context import get_context
 from aios.common.errors import ToolError
-from aios.gateway import policy, prechecks, simulate
+from aios.gateway import policy, prechecks, simulate, submission, submit
 from aios.gateway.prechecks import TrackerRules
 from aios.gateway.store import ActionStore
 
@@ -186,11 +186,20 @@ class Gateway:
             payload=payload,
         )
 
+    def precheck_submission(self, actor: str, run_id: str, action_id: str, rationale: str) -> dict[str, Any]:
+        """Refuse an illegal ``submit_action`` call, else return the action record (see submission)."""
+        self.check_not_suspended(submission.TOOL)
+        return submission.check_submission(self, actor, run_id, action_id, rationale)
+
     def simulate_action(
         self, actor: str, run_id: str, case_id: str, step_item_id: str, action_type: str, payload: Mapping[str, Any]
     ) -> dict[str, Any]:
         """Run the whole simulation (see :mod:`aios.gateway.simulate`); pre-check refusals pass unchanged."""
         return simulate.simulate(self, actor, run_id, case_id, step_item_id, action_type, payload)
+
+    def submit_action(self, actor: str, run_id: str, action_id: str, rationale: str) -> dict[str, Any]:
+        """Submit a simulated action (see :mod:`aios.gateway.submit`); pre-check refusals pass unchanged."""
+        return submit.submit(self, actor, run_id, action_id, rationale)
 
     def check_not_suspended(self, tool: str) -> None:
         """Raise ``SUSPENDED`` if ``tool`` can write and the suspend flag is there.

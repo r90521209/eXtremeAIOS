@@ -2,3 +2,7 @@
 {"ts":"2026-12-09T02:12:19Z","event":"gate_review","ticket":"XAIOS-94","agent":"m2/orch-20261209-14c5","machine":"m2","session":"orch-20261209-14c5","data":{"gate":"G1","decision":"auto-ok"}}
 {"ts":"2026-12-09T07:50:13Z","event":"stage_transition","ticket":"XAIOS-94","agent":"m2/orch-20261209-3ec8","machine":"m2","session":"orch-20261209-3ec8","data":{"from":"Ready","to":"InProgress"}}
 {"ts":"2026-12-09T08:44:41Z","event":"stage_transition","ticket":"XAIOS-94","agent":"m2/orch-20261209-3ec8","machine":"m2","session":"orch-20261209-3ec8","data":{"from":"InProgress","to":"Testing"}}
+{"ts":"2026-12-09T09:58:07Z","event":"stage_transition","ticket":"XAIOS-94","agent":"m2/orch-20261209-3ec8","machine":"m2","session":"orch-20261209-3ec8","data":{"from":"Testing","to":"InReview"}}
+{"ts":"2026-12-09T10:51:28Z","event":"gate_report","ticket":"XAIOS-94","agent":"m2/orch-20261209-3ec8","machine":"m2","session":"orch-20261209-3ec8","data":{"gate":"G2"}}
+{"ts":"2026-12-09T11:28:39Z","event":"gate_review","ticket":"XAIOS-94","agent":"m2/orch-20261209-3ec8","machine":"m2","session":"orch-20261209-3ec8","data":{"gate":"G2","decision":"auto-ok"}}
+{"ts":"2026-12-09T11:28:39Z","event":"pr_merged","ticket":"XAIOS-94","agent":"m2/orch-20261209-3ec8","machine":"m2","session":"orch-20261209-3ec8","data":{"pr":139}}

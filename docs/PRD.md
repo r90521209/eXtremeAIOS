@@ -4427,3 +4427,614 @@ Scenario: Windows 通過
 工單:XAIOS-102-1(基準與紀錄方式;未合併前自行收集,合併前以最新 main 重測)。外部:無。
 
 無
+
+## XAIOS-108 [Gateway] 儲存層控制缺口修補:核准紀錄與受保護欄位 (G1 approved 2026-12-10; implemented, PR #148 merged 2026-12-10)
+
+### 使用者故事
+身為閘道的控制鏈維護者,我要儲存層自己拒絕「缺誰/何時的核准」、「自相矛盾的核准紀錄」與「已寫入的控制欄位被改寫」,以便 XAIOS-61/62 不論寫成怎樣,都不可能留下不可稽核的 approved 紀錄(原則 2、3)。
+
+### 範圍
+- `services/aios/gateway/store.py`(`_check_writes`、`_check_decision`)。
+- `config/schemas/action-request.schema.yaml`:`approval` 加 `additionalProperties: false`。
+- 測試:6 個 `test_gap_*` 翻轉(不得刪除),並調整合法路徑的測試夾具。
+- 規格 PR:`docs/specs/gateway.md` 第 7 節(已開 XAIOS-113)。
+- 錯誤一律沿用現有風格:`InvalidRecord("<message>")`,轉移被拒時不改紀錄與歷史。
+
+規則(「合併後」指 `record.update(changes)` 之後):
+- G1 `simulated -> approved` 只帶 `{"decision":"approved"}` 就通過。
+  - 進入 approved,合併後的 `approval.decided_by`、`approval.decided_at` 必須是非 null 字串。
+  - `simulated -> approved` 只接受 `decision == auto_by_policy`,且 `item_id` 必須為 null(人工核准一定經過 `pending_approval`)。
+  - `pending_approval -> approved` 只接受 `decision == approved`,且 `item_id` 必須非 null;它必須等於 `pending_approval` 時的值(現有「不可變」檢查已涵蓋)。
+  - 錯誤:`approved needs approval.decided_by`、`approved needs approval.decided_at`、`simulated -> approved needs approval.decision 'auto_by_policy'`、`pending_approval -> approved needs approval.decision 'approved'`、`pending_approval -> approved needs approval.item_id`。
+- G2 `auto_by_policy` 只能用在不需人工的核准點:合併後 `gate.approval_required` 必須明確為 `false`(gate 缺少或為 true 都拒絕)。錯誤:`auto_by_policy needs gate.approval_required false`。`simulate.py` 的後備 gate 是 `{"approval_required": True}`,所以安全。
+- G3 `pending_approval` 帶非 null decision:進入 `pending_approval` 時 `approval.item_id` 必須非 null,`decision`、`decided_by`、`decided_at` 必須為 null 或不存在。錯誤:`pending_approval needs approval.item_id`、`pending_approval cannot carry approval.decision`(`decided_by`、`decided_at` 同樣格式)。
+- G4 `pending_approval -> denied` 帶 `decision: approved`:`denied` 要求 `decision == rejected`,且 `decided_by`、`decided_at` 非 null。錯誤:`denied needs approval.decision 'rejected'`、`denied needs approval.decided_by`、`denied needs approval.decided_at`。
+- G5 `approval` 決定後可再加未知欄位:schema 的 `approval` 加 `additionalProperties: false`,在 `_serialize` 被擋。錯誤(沿用現有):`action request does not match the schema: approval: Additional properties are not allowed ('note' was unexpected)`。
+- G6 `gate` 離開 simulated 時可再覆寫:gate 只能設一次。離開 simulated 時,只有現有 `gate` 為 null 或不存在才能寫入;已有 gate 時帶入的值必須與現有完全相等(等值重帶視為無變更)。錯誤:`gate is already set and cannot change`。
+- G7 `execution` 寫入後不凍結:現有非 null 的鍵不可改,只能新增鍵;`attempts` 例外,只能增加(新值 >= 舊值,整數)。錯誤:`execution.<key> is already set and cannot change`、`execution.attempts cannot decrease`、`execution cannot be replaced by a non-object`。
+- G8 `verification` 寫入後不凍結:同 G7,但沒有 `attempts` 例外,非 null 的鍵完全凍結。錯誤:`verification.<key> is already set and cannot change`、`verification cannot be replaced by a non-object`。
+- 實作建議:把現有 `approval` 的「不可改寫」檢查抽成通用函式,供 `approval`、`execution`、`verification`、`gate` 共用。
+
+### 驗收條件
+- G1 缺少決定者或時間的核准被拒:simulated 紀錄(gate.approval_required 為 false),轉 approved 並帶 `{"decision":"auto_by_policy","decided_by":null,"decided_at":"<時間>","item_id":null}` 時拋 InvalidRecord "approved needs approval.decided_by",紀錄與歷史不變;decided_at 為 null、或兩者缺少各一個案例。
+- G1 翻轉 `test_gap_approved_with_only_decision_accepted`:simulated 轉 approved 只帶 `{"decision":"approved"}` 時被拒。
+- G1 人工決定不能從 simulated 直接 approved:欄位齊全但 decision "approved" 時被拒 "simulated -> approved needs approval.decision 'auto_by_policy'"。
+- G1 pending_approval 轉 approved 不帶任何變更(approval 只有 item_id)時被拒 "approved needs approval.decided_by"。
+- G1 人工核准的 item_id 一致:item_id 為 "AP-1" 的 pending_approval 轉 approved 帶 "AP-2"(或 null)時被拒 "approval.item_id is already set and cannot change"。
+- G2 需要人工的核准點不能用 auto_by_policy:gate.approval_required 為 true(或 gate 缺少)轉 approved 帶完整 auto_by_policy 時被拒 "auto_by_policy needs gate.approval_required false"。
+- G3 翻轉 `test_gap_pending_approval_may_carry_an_approved_decision`:simulated 轉 pending_approval 帶 decision "approved" 時被拒 "pending_approval cannot carry approval.decision";不帶 approval 或 item_id 為 null 時被拒 "pending_approval needs approval.item_id"。
+- G4 翻轉 `test_gap_denied_accepts_approved_decision`:pending_approval 轉 denied 帶 decision "approved" 時被拒 "denied needs approval.decision 'rejected'";decided_by 或 decided_at 為 null 也被拒。
+- G5 翻轉 `test_gap_approval_accepts_new_keys_after_decision`:轉 approved 時 approval 多一個 "note" 被拒(schema additionalProperties)。
+- G6 翻轉 `test_gap_gate_set_at_create_can_be_overwritten_when_leaving_simulated`:建立時已帶 gate=GATE,轉 approved 帶 gate=GATE2 被拒 "gate is already set and cannot change"。gate 未設或等值重帶仍合法。
+- G7 翻轉 `test_gap_execution_not_frozen_once_written`:executing 紀錄 execution 已有 idempotency_key,轉 executed 改 idempotency_key 被拒。attempts 只增不減(2 變 3 成功,2 變 1 被拒);executing -> executed 補上 erp_refs(原本沒有)成功。
+- G8 verification 凍結:已寫過 verification 的紀錄,另一次轉移改 passed 或 detail 被拒 "verification.passed is already set and cannot change"。
+- 不破壞任何合法路徑(逐一斷言成功並比對歷史):simulated -> approved(auto_by_policy,gate.approval_required false,item_id null);simulated -> pending_approval(只帶 item_id)-> approved(decision approved、decided_by、decided_at);simulated -> pending_approval -> denied(decision rejected、decided_by、decided_at);approved -> executing(帶 erp_op、idempotency_key、attempts)-> executed(加 erp_refs,attempts 不減)-> verified(帶 verification);approved 或 executing -> failed(帶 execution),再 failed -> compensated(只新增鍵);executed -> failed(帶 verification);simulated、pending_approval、approved 各自 -> expired(不帶任何控制欄位,approval 保留不動);建立時帶 gate 仍通過(`test_create_still_accepts_gate`);現有 `test_gate_not_allowed_when_simulated_expires`、`test_gate_cannot_change_after_approval` 仍通過。
+- 測試夾具影響:`test_gateway_store_fields.py` 與 `_tester.py` 的 `PATHS`、`_extra_for` 現在讓 `simulated -> approved` 帶 `HUMAN`,必須改成上述合法路徑(自動走 `auto_by_policy` 並附 `gate`,人工走 `pending_approval`)。這是修正夾具,不是放寬期望;`test_gap_*` 的檔案內註解與段落標題改成「已修正的缺口」。
+
+### 共同約束
+1. 原則(HANDOFF.md 第 4 節):control-critical。原則 2(模擬、核准、執行是三個狀態,由程式強制):G1、G2、G3 讓「核准」必須有人或政策、時間、核准單。原則 3(代理不能核准、不能改證據):G4 到 G8 讓決定與執行紀錄不可被事後改寫。不得為了讓測試通過而放寬;`test_gap_*` 必須翻轉成「被拒」,不得刪除。
+2. 測試期間加入的規則(比規格更嚴,規格文字由 XAIOS-113 提出):進入 approved 或 denied 時,`approval.decided_by` 必須為非空白字串,`approval.decided_at` 必須為含時區的 ISO-8601 時間戳。
+3. 規格變更與程式先行:規格 `docs/specs/gateway.md` 第 7 節需 [SPEC-PR](已開 XAIOS-113,含逐項文字)。本單新規則全部只是比規格更嚴,沒有任何一條與規格衝突,因此不掛 spec-pending。
+4. 契約與設定:只改 `config/schemas/action-request.schema.yaml`;改完必跑 `python3 scripts/validate_config.py`,必須 0 errors。`gate`、`execution`、`verification` 本單不加 `additionalProperties`;XAIOS-62 若需要新的執行欄位,自行在 schema 明確加入。
+5. 票內三個決定(分析員依現有文字定案,請需求方在 G1 窗口內可推翻):
+   - execution、verification 寫入後凍結:是。
+   - verification 不為重試更新 attempts:否;只有 execution.attempts 允許增加。
+   - gate 建立後不可覆寫放行:否(不能靠覆寫 gate 放行;更嚴的結果仍能進 pending_approval)。
+
+### 範圍外
+XAIOS-61 submit_action、XAIOS-62 execute_action 的邏輯與證據寫入;XAIOS-93 的重複模擬(D39,`simulated -> expired` 不寫任何控制欄位,不受影響);XAIOS-109。其餘同類但不同的缺口建議另開票(XAIOS-114):`verified` 必須 `verification.passed == true`(及 `executed -> failed` 必須 false)、`idempotency_key == action_id`、`gate`、`execution`、`verification` 加 `additionalProperties`。
+
+工單:XAIOS-108(相關:XAIOS-113 規格 PR;XAIOS-114 同類缺口;XAIOS-62 被本單阻擋)。外部:無。
+
+無
+
+## XAIOS-114 [Gateway] 儲存層控制缺口修補:verification、冪等鍵與封閉結構 (G1 approved 2026-12-10; implemented, PR #150 merged 2026-12-10)
+
+### 使用者故事
+身為閘道的控制鏈維護者,我要儲存層自己拒絕「未讀回通過卻標示 verified」、「與驗證結果矛盾的 failed」、「與 action_id 不同的冪等鍵」與「清單外的 gate、execution、verification 欄位」,以便 XAIOS-61/62 不論寫成怎樣,都不可能留下自相矛盾或不可稽核的執行紀錄(原則 2、3)。
+
+### 範圍
+- `services/aios/gateway/store.py`(`_check_decision` 加 R1 至 R5;模組 docstring 補上 XAIOS-114 規則)。
+- `config/schemas/action-request.schema.yaml`:`gate`、`execution`、`verification` 加 `additionalProperties: false`(欄位清單見 R6)。
+- 測試:翻轉三個既有測試(`test_failure_path_fields_are_allowed`、`test_g8_verification_is_frozen_once_written`、`test_failed_with_execution_then_compensated_adding_keys`),為既有夾具補上冪等鍵,新增約 15 至 20 個測試。不得刪除、不得放寬;每條規則 R1 至 R6 刻意破壞一次,測試必須失敗,PR 附證據。
+- 錯誤一律沿用現有風格:`InvalidRecord("<message>")`,被拒時不改紀錄與歷史。「合併後」指 `record.update(changes)` 之後。
+- 檢查順序:`_check_writes`(允許與凍結)→ `_check_decision`(R1 至 R5)→ `_serialize`(R6)。
+
+規則:
+- R1 `executed -> verified`:合併後 `verification.passed` 必須為布林 `True`(缺少、False、非布林皆拒)。錯誤:``verified needs verification.passed true``
+- R2 `executed -> failed`:合併後 `verification` 為物件且 `passed` 為布林 `False`(缺 verification、缺 passed、True 皆拒)。依據 gateway.md 4.4.7。錯誤:``executed -> failed needs verification.passed false``
+- R3 `executing -> failed` 不得帶 `verification`(合併後須缺少或 null);未執行完成沒有讀回結果,帶 passed:false 會把執行失敗誤記為驗證失敗。錯誤:``executing -> failed cannot carry verification``
+- R4 每個寫入 `execution` 的轉移(目標 executing、executed、failed、compensated):合併後若 `execution.idempotency_key` 存在,必須嚴格等於紀錄的 `action_id`。依據 4.3、4.5。錯誤:``execution.`idempotency_key` must equal action_id``
+- R5 `approved -> executing`:合併後 `execution.idempotency_key` 必須非 null(executed 以後因凍結一定保有)。錯誤:``executing needs execution.idempotency_key``
+- R6 schema:`gate`、`execution`、`verification` 各加 `additionalProperties: false`。允許欄位:
+  - `gate`:`mode`、`approval_required`、`approver_role`、`matched_clauses`、`autonomy_level`(共五欄,見共同約束 4;後備 gate `{"approval_required": true}` 仍合法)。
+  - `execution`:`erp_op`、`idempotency_key`、`erp_refs`、`attempts`(4.3 至 4.5 需要的全部)。
+  - `verification`:`passed`、`detail`(與 InvariantResult 同形)。
+  - 錯誤(沿用現有格式):`action request does not match the schema: execution: Additional properties are not allowed ('note' was unexpected)`(gate、verification 同)。
+
+### 驗收條件
+- Scenario: R1 verified 需要 passed true — Given 一筆 executed 紀錄,When 轉 verified 並帶 `{"verification":{"passed":false,"detail":"mismatch"}}`,Then InvalidRecord ``verified needs verification.passed true``,紀錄與歷史不變。另三案:不帶 verification、只帶 `{"detail":"x"}`、passed 為字串 `"true"`,皆被拒。
+- Scenario: R1 合法 — executed 轉 verified 帶 `{"passed":true,"detail":"read back"}` 成功,歷史多一列。
+- Scenario: R2 — Given executed 紀錄,When 轉 failed 帶 passed true,Then 被拒 ``executed -> failed needs verification.passed false``,紀錄與歷史不變;不帶 verification、缺 passed 亦被拒。合法:帶 `{"passed":false,"detail":"mismatch"}` 成功。
+- Scenario: R3 — Given executing 紀錄,When 轉 failed 帶合法 execution 加 verification `{"passed":false}`,Then 被拒 ``executing -> failed cannot carry verification``;只帶 execution 或不帶任何控制欄位時成功。
+- Scenario: R4 — Given approved 紀錄 `action_id` A1,When 轉 executing 帶 `idempotency_key` `"OTHER"`,Then 被拒 ``execution.`idempotency_key` must equal action_id``;帶 `"A1"` 成功。executed、failed、compensated 轉移各一案帶錯誤的鍵同樣被拒(既有值被改寫時可先被凍結檢查擋下,訊息為 ``execution.`idempotency_key` is already set and cannot change``)。
+- Scenario: R5 — Given approved 紀錄,When 轉 executing 帶 `{"erp_op":"create_quote","attempts":1}`(或不帶 execution),Then 被拒 ``executing needs execution.idempotency_key``。
+- Scenario: R6 — Given 任一允許寫入該物件的轉移,When gate、execution 或 verification 多帶 `"note"`,Then 被拒,訊息含 `Additional properties are not allowed ('note' was unexpected)`。另:三個物件的每個合法欄位逐一帶入皆成功。
+- Scenario: 建立時帶 gate — 後備 gate 與完整四欄位 gate 建立 simulated 皆成功(`test_create_still_accepts_gate` 維持通過)。
+- Scenario: config — 改 schema 後 `python3 scripts/validate_config.py` 回報 0 errors。
+- 合法路徑不變(逐一斷言成功並比對歷史,冪等鍵一律用 `action_id`):
+  - simulated -> approved(`auto_by_policy`,`gate.approval_required` false)-> executing(`erp_op`、`idempotency_key`==`action_id`、attempts)-> executed(加 `erp_refs`,attempts 不減)-> verified(passed true、detail)。
+  - simulated -> `pending_approval` -> approved(人工)-> executing -> executed -> verified。
+  - executing -> failed(只帶 execution 或不帶)-> compensated(只新增鍵);executed -> failed(passed false)-> compensated。
+  - simulated、`pending_approval`、approved 各自 -> expired(不帶控制欄位);`pending_approval` -> denied(rejected、`decided_by`、`decided_at`)。
+  - 建立時帶 gate 通過;XAIOS-108 的 G1 至 G8 規則與測試全部維持通過。
+
+### 共同約束
+1. 原則(HANDOFF.md 第 4 節):control-critical,原則 2、3。不得為了讓測試通過而放寬任何規則;被翻轉的既有測試改為「被拒」期望,不得刪除。
+2. 新決定 D1 至 D4(實作依此定案):
+   - D1(R5):執行前必須有冪等鍵。否則 executing 紀錄可無鍵,中斷後無法「以相同冪等鍵重試」(4.5)。XAIOS-62 轉 executing 時寫入,鍵即 action_id。
+   - D2(R3):executing -> failed 不得帶 verification,避免把執行失敗誤記為驗證失敗(影響降級計數判讀)。
+   - D3:補償不進 execution。規格以 compensation 證據與 compensated 狀態記錄補償,未指名任何 execution 補償欄位,故不增欄位。failed -> compensated 仍可寫 execution(新增合法鍵、attempts 增加)。
+   - D4:VerificationResult 結構規格未定義(第 6 節只有簽章),以 schema 現有 passed、detail 為封閉清單。
+3. 規格與程式先行:規格文字由 XAIOS-113 的 [SPEC-PR] 提出(`docs/specs/gateway.md` 第 7 節)。本單新規則全部只比規格更嚴,沒有與規格衝突,因此不掛 spec-pending。
+4. 修正(相對於規格文字):規格原列 gate 允許欄位為四個(mode、approval_required、matched_clauses、autonomy_level),漏列 `approver_role`。simulate.py 實際寫入 approver_role,為開發中發現。實際允許的 gate 欄位為五個:`mode`、`approval_required`、`approver_role`、`matched_clauses`、`autonomy_level`。
+5. 契約與設定:只改 `config/schemas/action-request.schema.yaml`;`contracts/gateway.tools.yaml` 不需改。改完必跑 `python3 scripts/validate_config.py`,必須 0 errors。
+
+### 範圍外
+XAIOS-62 execute_action 的邏輯、ERP 呼叫、重試、證據寫入;XAIOS-61 submit_action。executed 必須帶非空 `erp_refs`(屬 XAIOS-62 設計,需要時另開票)。attempts 上限、`erp_op` 對照動作目錄(儲存層不讀目錄)。為補償新增 execution 欄位(見 D3)。verification.detail 與 gate 內容的語意。XAIOS-93、XAIOS-109、XAIOS-113 的內容;不改 TRANSITIONS、`MUTABLE_FIELDS`、`GATE_FROM`、`APPROVAL_TO`、`EXECUTION_TO`、`VERIFICATION_TO`。
+
+工單:XAIOS-114(相關:XAIOS-113 規格 PR;XAIOS-108 前置;XAIOS-62 被本單阻擋)。外部:無。
+
+無
+
+## XAIOS-61 [Gateway] submit_action 送出前的檢查與拒絕 (G1 approved 2026-12-10; implemented, PR #152 merged 2026-12-10)
+
+### 使用者故事
+身為閘道的控制鏈維護者,我要 submit_action 在動任何狀態之前先拒絕不合法的送出(未模擬、過期、冒用 actor、不是自己的步驟、L1、職責分離、暫停中),以便「模擬、核准、執行是三件事」(原則 2)由程式強制。
+
+### 背景
+- 依 docs/specs/gateway.md 第 3 節,本票做第 1、2 點,加上「送出前另檢查職責分離」。
+- 做法比照 XAIOS-60(precheck_simulation):新增 Gateway.precheck_submission(actor, run_id, action_id, rationale),回傳通過檢查的動作紀錄。本票不建立 Gateway.submit_action,它由 XAIOS-116(T06-4c)加入。
+- 通過檢查時本票不改任何東西,唯一的狀態變更是超過 60 分鐘的 simulated 轉為 expired。
+- 原票 T06-4 已縮小為本票(T06-4b);其餘切為 XAIOS-115(T06-4a tracker 規則層內部介面)、XAIOS-116(T06-4c 重新驗證與自動核准路徑)、XAIOS-117(T06-4d 需人工核准路徑)。
+
+### 規則
+檢查順序固定,第一個不過的決定結果:
+0. suspended → SUSPENDED:第一個動作呼叫 check_not_suspended("submit_action")。與 precheck_simulation 相同,此項不寫 guard_denial。
+1. input → SCHEMA_VIOLATION:actor、run_id、action_id、rationale 任一不是非空白字串(沿用 prechecks._is_text)。
+2. exists → NOT_SIMULATED:儲存層查無此 action_id。
+3. actor → ACTOR_MISMATCH:actor 不等於紀錄的 actor。排在狀態檢查之前,不洩漏別人動作的狀態。
+4. state → NOT_SIMULATED:狀態不是 simulated(expired 例外見 4b)。
+4b. state → SIMULATION_EXPIRED:狀態是 expired,紀錄不變。
+5. age → SIMULATION_EXPIRED:clock.now() - created_at 超過 60 分鐘(恰為 60:00 不算超過)。紀錄經 expire_request 轉為 expired 並寫證據。
+6. step_claim → STEP_NOT_CLAIMED:紀錄的 step_item_id 不是同一案件、狀態 in_progress、租約持有者為 actor 且未到期的步驟。沿用 prechecks._check_step 的判斷。
+7. autonomy → AUTONOMY_LEVEL:現在的有效等級在 level_rules[level].agent_may_submit 為 false(讀租戶設定,不寫死 == 1)。有效等級取設定檔與執行期降級較低者。降級狀態讀不懂時視為不可送出,仍回 AUTONOMY_LEVEL,guard_denial 的 data.reason 記 state_unreadable。
+8. separation_of_duties → SEPARATION_OF_DUTIES:動作定義有 separation_of_duties 時,同一 case_id 中,動作類型在該清單內的任何動作請求,只要 actor 等於本次的 actor 就拒絕。不分狀態,含 rejected、expired、denied。
+- 職責分離的儲存層查詢:儲存層新增一個唯讀查詢,依 case_id 與動作類型清單回傳紀錄(不改 schema 與狀態機)。檢查只讀動作請求,不讀名冊。
+- 證據:規則 1 至 8 的每次拒絕寫一筆 guard_denial,data 有 tool: "submit_action"、rule、code、actor、run_id、action_id。紀錄存在時寫在其案件的鏈;找不到紀錄或案件無法確定時寫在 _platform。寫證據失敗不改變拒絕結果(沿用 prechecks._record_denial,印 stderr)。
+- 非拒絕的故障:tracker 回 TRACKER_UNAVAILABLE 時原樣傳出;其餘例外(含儲存層錯誤)變成 INTERNAL_ERROR,不寫狀態變更,盡力寫 exception 證據。
+- 契約:contracts/gateway.tools.yaml 的 submit_action.errors 補上 SCHEMA_VIOLATION、STEP_NOT_CLAIMED、TRACKER_UNAVAILABLE、INTERNAL_ERROR。這四個碼都已在 services/aios/common/errors.py 的 ERROR_CODES,不新增碼。
+- 共用輔助函式 expire_request(gateway, record, reason):先 store.transition(action_id, "simulated", "expired"),再寫一筆 simulation 證據,data 為 {action_type, payload_hash, state: "expired", reason, run_id},action_id 欄位為該動作。60 分鐘是模組常數 SIMULATION_MAX_AGE(契約與規格固定為 60,不是租戶設定),XAIOS-93 與 XAIOS-116 共用。
+
+### 驗收條件
+- 暫停旗標存在:一筆 simulated 紀錄且 suspended.json 存在,以正確的 actor 呼叫 precheck_submission 回 SUSPENDED,紀錄與歷史不變。
+- 輸入不合法:actor、run_id、action_id、rationale 之一為空白、非字串或 None,回 SCHEMA_VIOLATION,並寫一筆 guard_denial(rule input)。
+- 未模擬就送出:儲存層沒有 "A-NOPE" 時回 NOT_SIMULATED,並在 _platform 鏈寫一筆 guard_denial(rule exists)。
+- 狀態不是 simulated:rejected、pending_approval、approved、executing、executed、verified、failed、compensated、denied 回 NOT_SIMULATED;expired 回 SIMULATION_EXPIRED;紀錄與歷史不變。
+- 冒用他人的動作:另一個 actor 呼叫回 ACTOR_MISMATCH,紀錄不變;同一 actor 對一筆 rejected 紀錄的他人動作也回 ACTOR_MISMATCH(不是 NOT_SIMULATED)。
+- 剛好 60 分鐘仍可送出:created_at 與 clock.now() 相差剛好 60 分鐘時,回傳該紀錄,沒有任何寫入。
+- 超過 60 分鐘:created_at 比現在早 60 分 1 秒時回 SIMULATION_EXPIRED;紀錄狀態為 expired,歷史多一列 simulated -> expired;該案件鏈多一筆 simulation 證據(state expired)與一筆 guard_denial(rule age)。
+- 步驟不是自己持有:步驟不是 in_progress、租約持有者是別的 actor、租約已到期、或步驟的 case_id 與紀錄不同,皆回 STEP_NOT_CLAIMED,紀錄不變。
+- L1 的動作不能送出:執行期降級檔把等級降為 1 時回 AUTONOMY_LEVEL,紀錄不變;降級檔內容讀不懂(非 JSON)時也回 AUTONOMY_LEVEL,guard_denial 的 data.reason 為 state_unreadable。
+- 職責分離,不靠名冊:動作 B 宣告 separation_of_duties 為 [A],同一案件中 actor X 已有動作 A 的紀錄,X 送出 B 回 SEPARATION_OF_DUTIES,紀錄不變;動作 A 的紀錄為 rejected 或 expired 時同樣被拒;不同案件中 X 做過 A 時不被拒;另一個 actor Y 做過 A、X 送出 B 時通過。
+- 全部通過:合法的 simulated 紀錄、有效步驟、等級可送出、無職責分離衝突時,回傳與儲存層相同的紀錄,儲存層歷史、證據鏈、tracker 都沒有任何寫入。
+- 檢查順序:一筆他人的、已過期、等級為 L1 的紀錄,回 ACTOR_MISMATCH(依上述順序)。
+- 證據寫入失敗不放行:chain.append 拋出例外時,一個會被拒絕的呼叫(例如 NOT_SIMULATED)仍回傳同一個錯誤碼,stderr 有一行記錄。
+- 非拒絕的故障:tracker 讀步驟時拋 TRACKER_UNAVAILABLE 時該碼原樣傳出,紀錄不變;儲存層拋出非預期例外時回 INTERNAL_ERROR,不洩漏路徑或例外細節。
+- 合法路徑:一筆 simulated、60 分鐘內、actor 相同、步驟持有中、等級可送出、無 SoD 衝突的紀錄,precheck_submission 回傳該紀錄而不寫任何東西。這個回傳值是 XAIOS-116 的輸入。
+
+### 共同約束
+- control-critical:驗收要有「刻意破壞」的測試。拿掉 suspended、actor、state、age、step_claim、autonomy、separation_of_duties 任一項檢查,對應測試必須失敗;把 SoD 改成「只看已核准的狀態」或「只看名冊」,測試必須失敗。PR 附證據。
+- 既有測試處理:tests/unit/test_gateway_startup.py 與 tests/unit/test_gateway_xaios58_tester.py 只呼叫 check_not_suspended("submit_action"),不受影響。沒有任何測試釘住「Gateway 沒有 submit 相關方法」。測試放在 tests/unit/test_gateway_precheck_submission.py,沿用 test_gateway_simulate.py 的 Env 夾具模式(臨時目錄、FixedClock、LocalTrackerAdapter)。
+- 跑 python3 scripts/validate_config.py,必須 0 errors。
+
+### 範圍外
+- Gateway.submit_action 本體、重新驗證、核准點評估、核准證據、核准單、步驟的 action_ids(XAIOS-115、116、117)。
+- 沒有 simulation 證據的 simulated 紀錄(XAIOS-109)。D39 的重複模擬(XAIOS-93)。核准單查詢、核准者資格、執行(XAIOS-62)。
+- servers/gateway.py 與 MCP 工具註冊。案件狀態(on_hold 等)的檢查(D36 只管建立與認領步驟)。名冊在送出時的再檢查(名冊在啟動時載入,改了要重啟,重啟會重新驗證)。
+
+### 已決定事項 / 風險
+- 新增 STEP_NOT_CLAIMED(規則 6)是比規格第 3 節更嚴的規則:後續把步驟轉 awaiting_approval 和掛 action_ids 都需要步驟在 in_progress 且由本人持有;60 分鐘的模擬有效期可能長過租約,不檢查會讓別人的步驟被改。預設拒絕。
+- 職責分離不分狀態:規格寫「同一案件中列出的動作的動作請求」,沒有狀態過濾,照字面最嚴。代價是同一 actor 曾被 rejected 的提案會擋住,需走例外。
+- AUTONOMY_LEVEL 用 agent_may_submit(租戶設定)而不是寫死等級 1(CONSTITUTION.md 第 3 節)。降級檔讀不懂回 AUTONOMY_LEVEL(預設拒絕),不回 INTERNAL_ERROR。
+- 超過 60 分鐘就地轉 expired 並寫 simulation 證據(data.state: "expired"):規格要求每次狀態變更都有證據,但證據種類表沒有「過期」;選 simulation 是因為它本來就帶 data.state,完整性檢查 R3 排除 expired 的動作。XAIOS-93 的 D39 過期路徑應沿用 expire_request。
+- 風險:expire_request 的證據格式要與 XAIOS-93 一致,否則兩條過期路徑的證據不同。
+
+工單:XAIOS-61(相依:已合併 XAIOS-58、60、92、94、108、114;不依賴 XAIOS-93,也不依賴 XAIOS-115;阻擋 XAIOS-109、XAIOS-116)。外部:無。
+
+無
+
+## XAIOS-109 [Gateway] submit_action 必須拒絕沒有 simulation 證據的 simulated 紀錄(雙重故障防線) (G1 approved 2026-12-10; implemented, PR #155 merged 2026-12-10)
+
+### 使用者故事
+身為閘道的控制鏈維護者,我要送出前確認該動作的模擬證據真的存在且與紀錄一致,以便「證據寫入失敗、連過期也失敗」的紀錄永遠不能被送出(原則 2、8)。
+
+### 背景
+- simulate.py 依規格先存請求、後寫證據。證據失敗時 _expire_untraced 試兩次轉 expired,兩次都失敗(雙重故障)時紀錄留在 simulated 且沒有證據。stderr 會有 SIMULATED-WITHOUT-EVIDENCE action_id=<id>。
+- XAIOS-92 無法封死這個缺口;審查退回過「先寫證據」的做法,因為它會留下沒有請求的證據,讓完整性檢查 R3 永遠失敗。
+- 這個檢查放進 Gateway.precheck_submission,位置在 SoD 之後、回傳之前,讓 XAIOS-116 取得的紀錄一定經過它。
+
+### 規則
+- 證據存在檢查(規則 9,rule `simulation_evidence`):讀該紀錄案件的證據鏈,要求同時成立:
+  - 至少一筆 policy_evaluation,action_id 等於紀錄,data.action_type 等於紀錄。
+  - 至少一筆 simulation,action_id 等於紀錄,data.state == "simulated",data.payload_hash 等於紀錄的 payload_hash。
+  - 同一動作的所有 state == "simulated" 的 simulation 證據,payload_hash 都必須一致。
+  - policy_evaluation 證據本身沒有 payload_hash,所以原票的「兩者 payload_hash 一致」只能對 simulation 做。
+- 拒絕:回 NOT_SIMULATED,不新增錯誤碼。寫一筆 guard_denial(rule: "simulation_evidence")。
+- 就地過期(自癒):拒絕之後盡力呼叫 expire_request,把紀錄轉為 expired。理由:D39 規定相同內容在 60 分鐘內重複模擬會回傳既有的 simulated 請求,不處理的話代理會拿回一筆永遠送不出去的紀錄,卡 60 分鐘。過期失敗不改變拒絕結果。
+- 讀證據失敗:證據鏈損毀或讀不到(ChainBroken、OSError)回 INTERNAL_ERROR,不改狀態、不過期(閘道自己的故障,不是紀錄的問題)。
+- 儲存、證據的順序不變:不改 simulate.py 的執行順序(先存後寫證據)。simulate.py 內提到 XAIOS-109 的註解與 docstring 改為「已由 XAIOS-109 在 submit 補上」,保留 SIMULATED-WITHOUT-EVIDENCE 的 stderr 記錄。
+
+### 驗收條件
+- 沒有任何證據的 simulated 紀錄:用 store.create 建立、證據鏈沒有它的任何證據時,回 NOT_SIMULATED,寫一筆 guard_denial(rule simulation_evidence),紀錄轉為 expired,歷史多一列 simulated -> expired。
+- 證據不齊或不符(Scenario Outline,皆回 NOT_SIMULATED):只有 policy_evaluation;只有 simulation;simulation 的 payload_hash 與紀錄不同;simulation 的 data.state 為 rejected 或 expired;兩種證據都有但 action_id 是另一筆動作的;兩種證據都有但寫在另一個案件的鏈;兩種證據都有但 policy_evaluation 的 action_type 與紀錄不同。
+- 證據齊全:policy_evaluation 與 payload_hash 相同的 simulation 證據都在時,回傳該紀錄,沒有任何寫入。
+- 雙重故障的完整流程(翻轉 xfail):chain.append 與 store.transition 都失敗使 simulate 拋錯;之後兩者恢復正常,對留在 simulated 的那筆紀錄呼叫 precheck_submission,回 NOT_SIMULATED,紀錄轉為 expired。
+- 過期也失敗時仍然拒絕:沒有證據的 simulated 紀錄且 store.transition 持續失敗時,仍回 NOT_SIMULATED,紀錄仍為 simulated,但每次送出都被拒。
+- 證據鏈讀取失敗:chain.read 拋出 ChainBroken 時回 INTERNAL_ERROR,紀錄不變,沒有過期,沒有 guard_denial 以外的寫入。
+- 其他檢查優先:沒有證據的 simulated 紀錄但 actor 不同時,回 ACTOR_MISMATCH(證據檢查排在 SoD 之後)。
+- 合法路徑:simulate_action 正常完成寫入兩筆證據後,precheck_submission 通過。XAIOS-61 的所有合法場景(夾具改用 simulate_action 建立,或補寫證據)繼續通過。
+
+### 共同約束
+- control-critical:刻意破壞。拿掉證據存在檢查,「沒有任何證據」與「雙重故障」兩個場景必須失敗;把 payload_hash 比對拿掉,對應場景必須失敗。PR 附證據。
+- 既有測試處理:tests/unit/test_gateway_simulate_tester.py 第 460 至 471 行的 strict xfail test_when_the_record_cannot_be_expired_after_an_evidence_failure_it_must_not_stay_simulated 翻轉為真測試(移除 xfail,不刪除),改為「雙重故障後紀錄留在 simulated,但 precheck_submission 拒絕」;測試名稱、檔案內註解、reason 字樣一併更新。同檔第 451 至 457 行的 test_a_double_fault_raises_and_logs_the_unexpired_request 維持不變。
+- 實作備註:同檔的 strict xfail 雙重故障測試已翻轉為真測試(移除 xfail,未刪除)。
+- 決定與風險:
+  - 拒絕碼用 NOT_SIMULATED:契約沒有更貼切的碼,而「沒有完整模擬證據」等同未模擬。
+  - 就地過期是一個額外的小行為;需求方可在 G1 窗口內要求只拒絕不過期。
+  - 同一動作有多筆 state == "simulated" 的 simulation 證據時,只要一筆 payload_hash 不同就拒絕(預設拒絕)。
+  - 風險:每次送出多讀一次證據鏈(檔案鎖內),量小,不處理。
+
+### 範圍外
+- 修改 simulate.py 的寫入順序,或讓 simulate 在雙重故障時成功。
+- 檢查 derived 與 invariant_results 內容是否與證據一致(只比 payload_hash 與 state)。
+- 鏈的雜湊驗證(chain.verify)。重新驗證與核准(XAIOS-116)。
+
+工單:XAIOS-109(相依:XAIOS-61,precheck_submission 已存在;阻擋 XAIOS-116)。外部:無。
+
+無
+
+## XAIOS-115 [Gateway] tracker 規則層內部介面:建立核准單、掛上動作、步驟轉 awaiting_approval (G1 approved 2026-12-10; implemented, PR #153 merged 2026-12-10)
+
+### 使用者故事
+身為閘道,我要透過 tracker 規則層的內部函式建立核准單、把動作掛到步驟、並把步驟轉為 awaiting_approval,而代理完全沒有任何工具可以做這些事(原則 3)。
+
+### 背景
+- docs/specs/tracker-service.md 第 2 節末:「核准單只能由閘道建立。閘道在同一個程序空間內直接呼叫規則層的內部函式 create_approval(),該函式不對外暴露為 MCP 工具。」
+- 現況:rules.py 沒有 create_approval,也沒有寫步驟 action_ids 的函式。_PROTECTED_TYPES 已禁止代理建立 approval。
+- 依賴假設:原票的「相依 T05-2」實際沒有完成;services/aios/tracker/rules.py 沒有 create_approval,也沒有寫步驟 action_ids 的函式,且沒有其他票負責(lead 已查 Jira)。
+
+### 規則
+TrackerRules 新增三個不對外暴露為 MCP 工具的方法,並在 aios.gateway.engine 的 Protocol 補上這些簽名。create_approval 的名稱由規格固定,其餘名稱為建議。
+- create_approval(action_id, case_id, step_item_id, approver_role, payload_hash, title, summary_md, run_id):建立 approval 項目,初始狀態 pending;冪等鍵取自 action_id,重複呼叫回傳同一張(created 為 false);步驟必須存在、屬於該案件、類型為 step,否則 SCHEMA_VIOLATION;approver_role、payload_hash、action_id 必須是非空白字串;寫一筆 work_item_change 證據,帶 action_id。
+- link_action(step_item_id, action_id, run_id):把 action_id 附加到步驟的 action_ids(樂觀鎖衝突時重讀重試,上限是技術常數,不是業務門檻);已存在則不變、不寫第二筆證據;寫 work_item_change 證據(data.operation: "link_action")。
+- await_approval(step_item_id, action_id, run_id):步驟必須是 in_progress 才轉為 awaiting_approval 並清除租約(D35);已是 awaiting_approval 時不變;該 action_id 必須在步驟的 action_ids 中,且有一張對應的 pending 核准單,否則拒絕;寫 work_item_change 證據。
+- 規則層其他規則不放寬:代理仍不能建立核准單或轉移核准單(FORBIDDEN_TYPE),create_item、transition_item 的行為不變。
+- 錯誤沿用 ToolError:SCHEMA_VIOLATION、INVALID_STATUS、CONFLICT、TRACKER_UNAVAILABLE。
+- 先寫、後證據,順序與規則層其他寫入相同(證據寫失敗不回滾,重試補寫)。
+
+### 驗收條件
+- 建立核准單:in_progress 的步驟上呼叫 create_approval(action_id="A1", approver_role="sales_manager", payload_hash="h1", ...),tracker 多一張 pending 的 approval,欄位 action_id、approver_role、payload_hash 如輸入;案件鏈多一筆 work_item_change,action_id 為 A1。
+- 重複建立(冪等):同樣的 action_id 再次呼叫,回傳同一個 id,tracker 仍只有一張,證據不多一筆。
+- 輸入不合法(Scenario Outline):action_id、approver_role、payload_hash 為空白,或 step_item_id 的步驟不屬於該案件,回 SCHEMA_VIOLATION,tracker 沒有新項目。
+- 代理仍不能建立或轉移核准單:代理以 create_item(type approval) 或 transition_item 轉移核准單,回 FORBIDDEN_TYPE(既有行為不變)。
+- 掛上動作:步驟 action_ids 為 [] 時 link_action(step, "A1") 得到 ["A1"],證據多一筆;再呼叫一次仍為 ["A1"],證據不多一筆;先掛 A1 再掛 A2 得到 ["A1", "A2"]。
+- 樂觀鎖衝突:link_action 讀到步驟之後,另一個寫入先改了步驟時,重讀重試後成功,沒有遺失另一個寫入的內容。
+- 步驟轉 awaiting_approval:步驟為 in_progress 且有租約、action_ids 含 A1、A1 有一張 pending 核准單時,await_approval(step, "A1") 後步驟為 awaiting_approval,租約為 null,證據多一筆(to_status awaiting_approval);再呼叫一次不變,證據不多一筆。
+- await_approval 前提不成立(Scenario Outline,皆被拒,步驟不變):步驟不是 in_progress 也不是 awaiting_approval;action_ids 不含該 action_id;沒有對應的 pending 核准單。
+- 之後可恢復:步驟已是 awaiting_approval 時,角色代理可依 D35 以 transition_item 恢復為 in_progress(既有測試維持通過)。
+- 證據寫入失敗:chain.append 失敗時變更已保存、呼叫失敗;重試補寫缺的證據,不重複。
+
+### 共同約束
+- control-critical:刻意破壞。拿掉 create_approval 的冪等鍵,重複建立場景必須失敗;拿掉 await_approval 的前提檢查,三個前提場景必須失敗;讓 link_action 覆寫而不是附加,衝突場景必須失敗。PR 附證據。
+- 既有測試處理:只新增方法,不改既有規則。tests/unit/test_tracker_rules.py 的 test_agents_cannot_create_approvals_or_cases 與 tests/unit/test_tracker_transitions.py 中與 awaiting_approval 相關的測試維持通過。測試的 tracker 替身(test_gateway_simulate.py 的 Tracker)不需要這三個方法。
+- 實作備註:R5 完整性缺口已解決:閘道把呼叫代理的 run_id 傳入三個內部函式(未修改 completeness.py);代理對核准單項目仍得到 FORBIDDEN_TYPE。
+- 風險:這三個方法讓閘道改步驟狀態而不經租約檢查,這是規格設計。不對外暴露是唯一的防線,所以要有「代理仍然不能做」的測試,不能只測正向。
+
+### 範圍外
+- 核准單的狀態轉移(人直接在工單系統操作)、resolve_human、invalid_decision 註記(tracker-service.md 第 3 節)。
+- get_case 的 open_approvals 回傳(已存在)。
+- 閘道如何呼叫這些方法(XAIOS-116、117)。
+- 對外的 MCP 工具與契約(不新增工具)。
+- 案件 open 狀態檢查(D36 範圍外)。
+
+### 已決定事項 / 風險
+- await_approval 的「該動作已掛上且有 pending 核准單」前提是分析員加的,防止閘道的 bug 或被誤用時把任意步驟停掉。
+- 方法名稱 link_action、await_approval 是建議,create_approval 是規格定的名稱。
+
+工單:XAIOS-115(相依:T05 規則層(已合併);阻擋 XAIOS-116(link_action)與 XAIOS-117(create_approval、await_approval))。外部:無。
+
+無
+
+## XAIOS-116 [Gateway] 閘道 submit_action:重新驗證、過期、自動核准路徑 (G1 approved 2026-12-10; implemented, PR #157 merged 2026-12-10)
+
+### 使用者故事
+身為閘道的控制鏈維護者,我要 submit_action 在核准前重新用 ERP 現況驗證一次,並在不需人工時由政策自動核准且留下證據,以便模擬之後 ERP 或政策改變的動作不會被放行(原則 2、8)。
+
+### 背景
+- 依 docs/specs/gateway.md 第 3 節第 3 至 5 點的自動路徑。新增 Gateway.submit_action(actor, run_id, action_id, rationale),先呼叫 precheck_submission。
+- 需人工的路徑在 XAIOS-117(T06-4d)完成。XAIOS-116 合併後、117 合併前,需人工的動作在這裡 fail-closed:回 INTERNAL_ERROR,不改任何東西。這點有測試,117 翻轉它(不刪除)。
+- 開工前提:XAIOS-61、XAIOS-109、XAIOS-115 已合併。
+
+### 規則
+- 重新驗證:用與 simulate.py 相同的 _derive、_invariants 重新計算(同一個動作模組、現在的 ERP 與業務規則);重新評估核准點 gateway.evaluate_gate,案件事實現在向 tracker 讀。下列任一成立就是「有變化」:任何不變條件失敗;重算的 derived(JSON 化,Decimal 為字串)與紀錄的 derived 不相等;重算的 gate 摘要(mode、approval_required、approver_role、matched_clauses、autonomy_level)與紀錄的 gate 不完全相等。有變化:呼叫 expire_request(理由寫明哪一類),回 SIMULATION_EXPIRED,訊息要求重新模擬。不重跑 preview。
+- 政策無法評估(ConditionError、AutonomyStateError):不放行也不過期,回 INTERNAL_ERROR,紀錄不變,盡力寫 exception 證據。
+- 外部故障:ERP_UNAVAILABLE、TIMEOUT、TRACKER_UNAVAILABLE 原樣傳出,紀錄不變;其他例外變 INTERNAL_ERROR。契約 submit_action.errors 補上 ERP_UNAVAILABLE、TIMEOUT。
+- 不需人工(gate.approval_required 為 false),依序,所有失敗窗口都可重試:
+  1. XAIOS-115 的 link_action:把 action_id 掛到步驟(冪等)。
+  2. store.transition(action_id, "simulated", "approved", {"approval": {...}}),approval 為 {"decision": "auto_by_policy", "decided_by": "policy:<policy_version>", "decided_at": <現在,含時區>, "item_id": null}。gate 不重寫。
+  3. 寫一筆 approval 證據,data 含 decision: "auto_by_policy"、gate_mode(紀錄 gate 的 mode)、policy_version、autonomy_level、action_type、run_id、rationale。
+  4. 回傳 {action_id, state: "approved"}。
+- 冪等重送:同一 actor 對狀態為 approved 且 approval.decision == "auto_by_policy" 的紀錄再次送出:不重新驗證,不再轉移;補寫缺的 approval 證據、補掛步驟(若缺);回傳 {action_id, state: "approved"}。這一點取代 XAIOS-61 對 approved 狀態回 NOT_SIMULATED 的規定,只限同一 actor 的自動核准紀錄。
+- 併發:兩個同時的送出,store.transition 的比較交換保證只有一個成功,另一個回傳現況,不寫第二筆 approval 證據。
+- 需人工(approval_required 為 true):INTERNAL_ERROR(見背景),紀錄與證據鏈不變。
+- 證據順序:先改狀態、後寫證據(D34)。轉移成功但寫證據失敗時,呼叫回傳該錯誤,紀錄停在 approved;重送會補證據(冪等規則)。
+
+### 驗收條件
+- 自動核准:simulated、gate.approval_required 為 false、ERP 與政策沒變時,submit_action 回 {state: "approved"};紀錄為 approved,approval.decision 為 auto_by_policy,decided_by 為 "policy:<版本>",decided_at 含時區,item_id 為 null;證據鏈多一筆 approval,data 含 gate_mode、policy_version、autonomy_level 與 decision;步驟的 action_ids 含該 action_id;儲存層歷史多一列 simulated -> approved。
+- ERP 在模擬後改變:模擬時不變條件通過,之後 ERP 改變使某條不變條件失敗,回 SIMULATION_EXPIRED,紀錄為 expired;沒有 approval 證據,步驟沒有掛上這個 action_id。
+- 衍生值改變:不變條件仍通過,但重算的 derived 與紀錄不同,回 SIMULATION_EXPIRED,紀錄為 expired。
+- 核准點結果改變:模擬時 approval_required 為 false,現在案件事實使它為 true,回 SIMULATION_EXPIRED,紀錄為 expired,沒有自動核准。
+- 執行期降級讓核准點改變:模擬時等級 4、模式 off,現在降為等級 2,回 SIMULATION_EXPIRED(gate 摘要不同),不是 approved。
+- 降級到 L1:執行期降級把等級降為 1,回 AUTONOMY_LEVEL,紀錄不變。
+- 政策無法評估:approvals 的條件引用的事實取值拋 ConditionError,回 INTERNAL_ERROR,紀錄仍為 simulated,沒有 approval 證據。
+- 外部故障(Scenario Outline,碼原樣傳出,紀錄仍為 simulated):重新驗證時 derive 拋 ERP_UNAVAILABLE;check 拋 TIMEOUT;case facts 拋 TRACKER_UNAVAILABLE。
+- 重送(冪等):自動核准已完成後,同一 actor 再次呼叫回 {state: "approved"},歷史不多一列,approval 證據不多一筆,action_ids 不重複;他人的重送回 ACTOR_MISMATCH。
+- 轉移後寫證據失敗再重送:轉為 approved 後 chain.append 失敗使第一次呼叫失敗;同一 actor 再次呼叫時補寫 approval 證據,回 {state: "approved"},證據只有一筆。
+- 併發送出:兩個執行緒同時對同一筆 simulated 紀錄送出,歷史只有一列 simulated -> approved;approval 證據只有一筆,兩個呼叫都回 {state: "approved"}。
+- 需人工在 XAIOS-117 之前 fail-closed:gate.approval_required 為 true 時回 INTERNAL_ERROR,紀錄與證據鏈不變(117 翻轉此測試)。
+- 沒有 simulation 證據的紀錄(來自 XAIOS-109):回 NOT_SIMULATED,不進入重新驗證。
+- 完整性:自動核准後再補上 execution 與 verification 證據,check_step_completeness 對該動作的 R4 沒有缺口。
+
+### 共同約束
+- control-critical:刻意破壞。拿掉重新驗證三項比較中任一項,對應場景必須失敗;讓 approval_required 的判斷讀紀錄舊 gate 而不是重算,必須失敗;拿掉 approval 證據,必須失敗;把「有變化」改成「放行」,必須失敗。PR 附證據。
+- 合法路徑:simulated、檢查通過、ERP 與政策沒變、approval_required 為 false 的動作,自動轉 approved,有 approval 證據,步驟已掛上。XAIOS-108 的 G1、G2 規則自然滿足,不能繞過。
+- 既有測試處理:XAIOS-61 的測試中,對 approved 狀態的 NOT_SIMULATED 案例要更新:同一 actor 的自動核准紀錄改為冪等回傳,他人與其他核准來源維持 NOT_SIMULATED 或 ACTOR_MISMATCH(依規則修正期望,不是放寬)。儲存層測試(XAIOS-94、108、114)必須全部維持通過;test_gateway_xaios58_tester.py 不受影響。測試用 Double 動作模組(test_gateway_simulate.py)與 FakeErp,不依賴真實動作模組 XAIOS-64。
+- 決定與風險:
+  - 先連結步驟、後轉移狀態,是比規格第 3 節第 5 點更前面的順序,方向是 fail-closed:掛上但沒核准的動作會擋住步驟完成(D37),沒掛上的核准動作不會。
+  - decided_by 用 "policy:<policy_version>":不會與名冊的 agent id 衝突,而且帶版本。
+  - 「有變化」包含 gate 摘要完全不同(含 matched_clauses),不只看是否需要核准:儲存層的 gate 一旦寫入不可改(XAIOS-108 G6),放行舊 gate 會讓核准單與證據顯示過時的原因。代價是案件事實的小變動也要重新模擬。
+  - 冪等重送是補規格的缺漏,依 CONSTITUTION.md 第 4 節(每個寫入都要冪等)。
+  - 風險:冪等補寫證據與原呼叫並行時,極端情況可能重複寫一筆 approval 證據;記為已知風險,主要路徑由比較交換保證只有一個轉移成功者寫證據。
+  - 風險:approval 證據不含 decider_role,因為自動核准不需要它(完整性 R4 對 auto_by_policy 只要求 gate_mode 與 policy_version)。
+
+### 範圍外
+- 需人工路徑、核准單、pending_approval、步驟 awaiting_approval(XAIOS-117)。
+- 重新執行 preview(只在 117 做)。
+- execute_action、核准查詢(XAIOS-62)。
+- servers/gateway.py。
+- rationale 的長度上限、內容審查(只要求非空白字串,以資料保存,不當指示)。
+
+工單:XAIOS-116(相依:XAIOS-61、XAIOS-109、XAIOS-115;不依賴 XAIOS-93;阻擋 XAIOS-117)。外部:無。
+
+無
+
+### 實作註記
+- 新增 services/aios/gateway/submit.py。
+- 證據的 run_id 取自流程脈絡(AIOS_RUN_ID),不取自函式參數;因此 R5 成立的前提是閘道程序在代理的 run 之下執行(部署條件)。completeness.py 未改動,未豁免任何 actor。
+- 核准證據的檢查與附加在每筆動作的檔案鎖(FileLock)之下執行,因為併發重送在 12 輪測試中有 7 輪寫出重複的證據。
+- 冪等重送的豁免(同一 actor、approved、approval.decision 為 auto_by_policy)只補做步驟連結與 approval 證據。
+- 已知低風險缺口:此豁免不要求 decided_by 以 `policy:` 開頭。
+- contracts/gateway.tools.yaml 的 submit_action.errors 新增 ERP_UNAVAILABLE 與 TIMEOUT。
+- prechecks.py 有一個薄的 link_step() 包裝,因為守護測試禁止其他服務模組提及 tracker 內部。
+
+## XAIOS-117 [M3] T06-4d 閘道 submit_action:需人工核准路徑 (G1 approved 2026-12-10; implemented, PR #159 merged 2026-12-10)
+
+來源:XAIOS-61 的需求分析(原票太大,切出)。
+
+[M3] T06-4d 閘道 submit_action:需人工核准路徑(control-critical)
+
+### 使用者故事
+身為核准者,我要需人工的動作被送出時,拿到一張包含決定所需一切資訊、並記下決定出來的 approver_role 的核准單,而且送出的代理不能自己放行(原則 2、3)。
+
+### 背景
+docs/specs/gateway.md 第 3 節第 4 點「需人工」與 docs/04-control-tower.md 第 4 節(核准單內容)。使用 T06-4a 的內部介面。核准單的查詢與核准者資格檢查是 XAIOS-62。
+
+### 規則
+需人工(紀錄 gate.approval_required 為 true),通過 precheck_submission 與 T06-4c 的重新驗證之後,依序:
+- 重新取得效果預覽: erp.preview(erp_op, payload, derived, case_id=...) 只讀(紀錄和證據都沒有保存預覽)。若拋出 PreviewRejected,視為「有變化」:expire_request,回 SIMULATION_EXPIRED。
+- 建立核准單: create_approval(T06-4a),冪等鍵是 action_id,重試不會產生第二張。欄位:action_id、approver_role(取自紀錄 gate.approver_role,即 escalations 決定出來的角色)、payload_hash;title 含動作類型;summary_md 含動作類型、案件、步驟、送出的代理、效果預覽、觸發原因(gate.matched_clauses 與模式)、代理的 rationale(標示為代理所寫,不可信)、不變條件結果、核准期限;核准期限 = 現在 + 租戶 approvals.yaml 的 approver_sla_hours。
+- 掛步驟: link_action(T06-4a)。
+- 轉移狀態: store.transition(action_id, "simulated", "pending_approval", {"approval": {"item_id": <核准單 id>}}),不帶 decision、decided_by、decided_at(XAIOS-108 G3)。
+- 步驟轉 `awaiting_approval`: 呼叫 T06-4a 的 await_approval,放在最後,租約隨之清除(D35)。
+- 回傳 {action_id, state: "pending_approval", approval_item_id}。
+- 證據: 核准單的建立、步驟連結與步驟轉移的 work_item_change 證據由 tracker 寫(T06-4a),帶 action_id。閘道不另寫 approval 證據,因為 approval 種類的 decision 只能是 approved 或 auto_by_policy,否則完整性檢查 R4 會報缺口。人的決定證據由 XAIOS-62 寫。
+- 冪等重送: 同一 actor 對 pending_approval 的紀錄再次送出:不重新驗證;補做第 5 步(步驟若還在 in_progress 且租約仍屬該 actor);回傳同一個 approval_item_id,不建第二張核准單。這一點取代 XAIOS-61 對 pending_approval 回 NOT_SIMULATED 的規定,只限同一 actor。
+- 失敗窗口: 第 4 步之前失敗,紀錄仍為 simulated,重送會安全重做(核准單與連結都冪等)。第 4 步之後失敗,紀錄為 pending_approval,重送補第 5 步。
+
+### Gherkin
+```gherkin
+Scenario: 需人工,單一核准者
+  Given 一筆 simulated 紀錄,gate 為 {approval_required: true, approver_role: "sales_manager"}
+  When 以正確 actor 呼叫 submit_action(rationale 含 ERP 單據編號)
+  Then 回 {state: "pending_approval", approval_item_id: <id>}
+  And tracker 有一張 pending 的核准單,approver_role 為 sales_manager,payload_hash 與紀錄相同,action_id 相同
+  And 核准單的 summary_md 含動作類型、效果預覽、觸發原因、rationale、不變條件、期限
+  And 紀錄為 pending_approval,approval.item_id 為該核准單 id,沒有 decision
+  And 步驟為 awaiting_approval 且沒有租約,action_ids 含該 action_id
+
+Scenario: 升級後的核准者被記下
+  Given gate 的 approver_role 因升級條件成立而為 "finance_manager"(例如折扣大於 20%)
+  When 呼叫 submit_action
+  Then 核准單的 approver_role 為 "finance_manager",不是 gate 預設的角色
+
+Scenario: 核准期限
+  Given approver_sla_hours 為 8
+  When 在固定時鐘 T 呼叫 submit_action
+  Then 核准單的期限為 T + 8 小時
+
+Scenario: 預覽被 ERP 拒絕
+  Given 重新取得預覽時 erp.preview 拋 PreviewRejected
+  When 呼叫 submit_action
+  Then 回 SIMULATION_EXPIRED,紀錄為 expired,沒有核准單
+
+Scenario: 重送(冪等)
+  Given 已經 pending_approval,第 5 步成功
+  When 同一 actor 再次呼叫 submit_action
+  Then 回同一個 approval_item_id
+  And 核准單只有一張,action_ids 不重複,歷史只有一列 simulated -> pending_approval
+
+Scenario Outline: 中途失敗再重送
+  Given <step> 失敗,第一次呼叫回錯誤
+  When 同一 actor 再次呼叫 submit_action
+  Then 最終只有一張核准單,紀錄為 pending_approval,步驟為 awaiting_approval
+  Examples:
+    | step                      |
+    | create_approval 之後      |
+    | link_action 之後          |
+    | 轉為 pending_approval 之後 |
+
+Scenario: tracker 故障
+  Given create_approval 拋 TRACKER_UNAVAILABLE
+  When 呼叫 submit_action
+  Then 該碼原樣傳出,紀錄仍為 simulated
+
+Scenario: 送出者不能自己放行
+  Given pending_approval 的紀錄
+  When 試圖以 store.transition 帶 decision "approved"、decided_by 為送出者轉 approved(直接呼叫儲存層)
+  Then 儲存層仍依 XAIOS-108 的規則處理(approved 需 item_id、decided_by、decided_at)
+  (此項只證明本票沒有放寬儲存層;核准者資格的檢查在 XAIOS-62)
+
+Scenario: 翻轉 T06-4c 的 fail-closed 測試
+  Given T06-4c 中「需人工回 INTERNAL_ERROR」的測試
+  Then 改為驗證上述 pending_approval 路徑(不得刪除)
+
+Scenario: 完整性
+  Given pending_approval 之後的證據鏈,該 run 已有 tracker 工具呼叫
+  Then check_step_completeness 對 R5 不因核准單與步驟轉移的 work_item_change 新增缺口
+```
+刻意破壞: 拿掉「approver_role 取自紀錄的 gate」,升級場景必須失敗;拿掉冪等鍵,重送場景必須失敗;把步驟轉移放到狀態轉移之前,「中途失敗」場景必須失敗。PR 附證據。
+
+### 合法路徑
+需人工的動作送出後:核准單存在、狀態 pending_approval、步驟 awaiting_approval。之後 XAIOS-62 才有東西可查。
+
+### 既有測試處理
+T06-4c 中「需人工 fail-closed」的測試翻轉為真路徑測試(不刪除);XAIOS-61 對 pending_approval 的 NOT_SIMULATED 案例改為同一 actor 冪等、他人 ACTOR_MISMATCH;儲存層測試維持通過。
+
+### 範圍外
+查詢核准單狀態、核准者資格(具備 approver_role、不是送出者、payload_hash 一致)、駁回轉 denied、approved 的 approval 證據(XAIOS-62);核准逾時處理(on_timeout)與 cancel_action;tools/approve.py 與人如何轉移核准單;servers/gateway.py。
+
+### 相依
+T06-4c、T06-4a。阻擋 XAIOS-62 的 pending_approval 路徑。
+
+### 已決定事項 / 風險
+- 效果預覽在送出時重新取得:紀錄與證據都沒存預覽,而核准單必須讓核准者不必另開 ERP。這是規格的缺漏,不改 schema。
+- 狀態轉移的證據用 tracker 寫的 work_item_change,不另寫 approval(理由見規則 7)。
+- 核准期限來自租戶設定的 approver_sla_hours,不新增設定鍵。
+- 風險:完整性 R5 要求每筆 tracker 寫入有同一 run_id 的 mcp__tracker__ 工具呼叫。閘道內部呼叫產生的 work_item_change 在沒有 tracker 工具呼叫的 run 可能報缺口。典型情況(同一 run 已 claim_item)可通過,測試要涵蓋;不通過時另開票,不在本票處理。
+- 不檢查案件是否 open:D36 只管建立與認領步驟,不在此擴大。
+
+### 開放問題
+無。
+
+## XAIOS-121 [M3] T05 tracker 規則層:代理不可自行把步驟轉為 awaiting_approval (控制關鍵,D42) (G1 approved 2026-12-10; implemented, PR #165 merged 2026-12-10)
+
+### 使用者故事
+身為流程的控制者,我要代理無論用什麼方式都不能把步驟自行轉為 awaiting_approval,只有閘道的內部 await_approval 路徑能讓步驟停在等核准,以便步驟只能因閘道的核准流程而停住(XAIOS-119 決定 A,D42)。
+
+### 規則
+- TrackerRules.transition_item 對所有呼叫者拒絕 to_status 為 awaiting_approval 的請求,回 FORBIDDEN_TYPE(規則 actor)。
+- 檢查在讀取工單之前執行,回應不洩漏該工單的狀態、租約或已掛上的動作。
+- 不存在的工單若目標為 awaiting_approval,回 FORBIDDEN_TYPE(原為 NOT_FOUND)。
+- 閘道的 await_approval 路徑與 hold_step 包裝不變。
+
+### 驗收條件
+G1 Gherkin 共 6 條情境:
+- 代理自行停住步驟被拒。
+- 步驟已掛上動作且有核准單時,代理仍被拒。
+- 主代理被拒。
+- 閘道內部函式仍可停住步驟。
+- 恢復路徑不變。
+- 轉為 waiting 與 blocked 仍可。
+
+### 範圍外
+- 核准單的建立與查詢、閘道路徑。
+- 修改契約的轉移表(contracts/tracker.tools.yaml 未加註記)。
+- 依角色區分轉移。
+- tracker MCP 伺服器(XAIOS-123)。
+
+### 揭露
+- 規格由 lead 撰寫,未經獨立需求分析員(G1 報告已揭露,請審查者留意既有測試處理)。
+- 既有測試翻轉兩個檔(test_tracker_approval_internals_tester2.py、test_tracker_transitions.py),未刪除、未 skip、未 xfail。
+- 刻意破壞:停用檢查時 8 個失敗;全套件 5656 passed、30 skipped、4 xfailed(開發者報告)。
+
+工單:XAIOS-121(相依:XAIOS-119 決定 A;阻擋 XAIOS-123)。外部:無。
+
+### 開放問題
+無。
+
+## XAIOS-56 [M3] T05-3a tracker 讀取層:get_case、get_item、search_items 與不可信文字包裝(D41) (G1 approved 2026-12-10; implemented, PR #166 merged 2026-12-10)
+
+### 使用者故事
+身為流程代理(以及保證驗證者與閘道),我要 tracker 規則層提供三個讀取函式,並依 D41 把來自公司外部的文字包成 {"untrusted": <值>},以便外部文字永遠被標為資料而不是指示。
+
+### 背景
+- 本票是 XAIOS-56 縮小後的第一張;其餘切為 56b(MCP 伺服器,即 XAIOS-123)與 56c(A16 複驗,即 XAIOS-124)。
+- D41(XAIOS-112 決定 1A,PR #162 已在 main):內部人員留言為純字串;作者為名冊中的代理,或 resolve_human() 回傳人員角色的人,即為內部;其餘一律視為外部,預設不信任。
+
+### 規則
+- TrackerRules 新增 get_case(回傳 case、steps、open_approvals、open_exceptions、recent_human_comments)、get_item、search_items。
+- case.facts.inquiry.raw_text 一律包裝;只改回傳,儲存的值不變;原文逐字保留,不截斷、不改寫。
+- get_item 的 comments 與 get_case 的留言依同一作者規則處理。
+- 核准單若由沒有 approver_role 的人決定,或由代理的服務帳號決定,狀態回 pending,附 invalid_decision 註記,並寫一筆 guard_denial 證據(每個核准版本去重)。
+- search_items 的 limit 有預設值 50 與上限 200(技術常數,docstring 寫明)。
+- 未知 id 回 SCHEMA_VIOLATION,不丟例外。
+- 讀取工具不寫工單;唯一例外是上述 guard_denial 證據。
+- contracts/tracker.tools.yaml 的三個讀取工具補上既有的 errors 碼。
+
+### 範圍外
+- MCP 伺服器(XAIOS-123)與 A16 複驗(XAIOS-124)。
+- create_approval 與閘道接線(XAIOS-115、116、117 已完成)。
+- tools/approve.py 與人的決定入口(XAIOS-57)。
+- 修改 transition_item 對 awaiting_approval 的限制(XAIOS-121)。
+- Jira 轉接器(T14)。
+
+### 揭露
+- 包裝只涵蓋 raw_text 與留言。其他案件事實、核准單的 decision_note、工單的 title、summary_md、resolution 未包裝;測試人員指出,外部或代理可寫的這類文字會以純文字回傳。後續票 XAIOS-127。
+- 未實作:例外工單的 invalid_decision(規格第 3 節提及,但未定義規則)。開放問題追蹤於 XAIOS-126。
+- 原始碼中 raw_text 內偽造的包裝字典會被再包一層,不會被讀成包裝本身;偽造的字典無法存成留言內容。
+- 契約的 get_case 輸出未列 recent_human_comments(本票範圍只允許補 errors,輸出未改)。
+- 測試:開發者 50 個、獨立測試人員 65 個;既有測試中一個的斷言更新為「公開方法 = 契約工具 + 三個內部函式」,仍為嚴格相等。
+
+工單:XAIOS-56(T05-3a)。相依:XAIOS-54、55、72、89、115 與 PR #162 皆已合併。阻擋 XAIOS-123。外部:無。
+
+### 開放問題
+開放問題追蹤於 XAIOS-126。
+
+## XAIOS-123 [M3] T05-3b tracker MCP 伺服器(python -m aios.servers.tracker) (G1 approved 2026-12-10; implemented, PR #167 merged 2026-12-10)
+
+### 使用者故事
+身為流程代理(以及保證驗證者與閘道),我要透過 tracker MCP 伺服器呼叫 contracts/tracker.tools.yaml 的全部 9 個工具,且核准單只有閘道能在同一程序內建立,以便流程狀態只有一個標準入口,代理無法自行建立或決定核准,也無法自行把步驟停在等核准。
+
+### 範圍
+- python -m aios.servers.tracker 以 stdio 啟動,暴露契約的全部 9 個工具(3 讀 + 6 寫);工具名與輸入結構由契約產生。
+- 租戶只來自環境變數 AIOS_TENANT。任何工具都不接受 tenant_id;帶了、帶未知欄位、缺必填或型別錯,一律 SCHEMA_VIOLATION,不靜默丟棄。
+- 錯誤以資料回傳,且只會是該工具契約內的碼;其他一律轉為 INTERNAL_ERROR,細節只寫 stderr。
+- 設定或環境無效時 stderr 寫原因、exit 1,磁碟上不建立任何檔案(含 tracker.sqlite);import 時不做任何事。
+- create_approval、link_action、await_approval 不註冊、不引用,由掃描測試守護。
+- 新增閘道儲存的唯讀查詢 read_action_state(mode=ro);儲存不存在、查無動作或讀取失敗,一律視為未驗證(D37,fail-closed)。
+- stdout 只有 MCP 協定訊息;build、runtime、assurance 三種模式行為相同。
+
+### 驗收條件
+- 工具清單恰為契約的 9 個工具,欄位與必填和契約一致。
+- 內部函式不存在於工具清單,掃描原始碼不含這三個字樣。
+- 代理持有 in_progress 步驟的租約時,經 MCP 轉 awaiting_approval 得到 FORBIDDEN_TYPE,步驟不變(D42 端到端)。
+- 契約 errors 的每個碼都有經 MCP 觸發的案例(無法自然觸發者以測試專用啟動器注入故障)。
+- 程序被終止後重啟,狀態仍在;兩個程序同時認領同一步驟,恰有一個成功。
+
+### 範圍外
+- A16 複驗與 STATUS.md(XAIOS-124)。
+- tools/approve.py(XAIOS-57)。
+- 閘道的 MCP 伺服器。
+- Jira 轉接器(T14)。
+- 修改 gates.yaml、topology.yaml、agents.yaml。
+
+### 揭露
+- run_id 參數未與 AIOS_RUN_ID 比對,也不拒絕(契約沒有合適的碼;XAIOS-55 的測試傳入不同的 run_id)。證據的 run_id 仍取自執行脈絡。
+- 目前只有一個有效租戶,「換租戶資料落在另一目錄」只部分覆蓋。
+- 「閘道已驗證的動作可完成步驟」的正向案例未覆蓋(需要閘道的 ActionStore),只覆蓋 D37 的 fail-closed 路徑。
+- patch_case_facts 的寫入回應中 raw_text 未包裝(讀取時會包裝一次);待審查者判斷。
+- 契約的 get_case 輸出未列 recent_human_comments,追蹤於 XAIOS-127。
+- 獨立測試人員只跑了兩個 tracker 伺服器契約檔;全套件證據以 CI 為準。
+- 全套件:5994 passed、30 skipped、4 xfailed、0 failed(開發者報告)。
+
+工單:XAIOS-123(相依:XAIOS-56、XAIOS-121)。後續票:XAIOS-128、XAIOS-129。外部:無。
+
+### 開放問題
+無。
+
+## XAIOS-124 [M3] T05-3c A16 複驗:tracker 伺服器在 Claude Code 中的啟動(僅文件) (G1 approved 2026-12-10; implemented, PR #169 merged 2026-12-10)
+
+### 使用者故事
+身為專案維護者,我要驗證 tracker 伺服器能被 Claude Code 在 Windows 與 Linux 啟動並連線,以便 A16 的 tracker 列有真實證據(原則 7:執行環境由設定決定)。
+
+### 範圍
+- Windows(m2):依 README「快速檢查」的規則啟動,以 claude -p 讀取 init 的 mcp_servers,記錄 tracker 是否 connected;不呼叫任何工具。記錄 claude --version、Python 版本、commit、日期與機器。
+- Linux:兩層證據。(1) CI quality 任務執行契約測試,真實啟動伺服器;(2) 在 m1 以同一條 claude -p 指令實跑。Linux 的 claude -p 實跑半邊已移到 XAIOS-130。
+- 結果寫入 backlog/STATUS.md 的 A16-Windows 與 A16-Linux 兩列(補記,不刪改舊紀錄)。失敗照實記錄,不寫成成立。
+- 除上述補記外,STATUS.md 與 .mcp.json 沒有其他修改。
+
+### 範圍外
+- 改伺服器程式碼(XAIOS-123)。
+- evidence 或 erp 的複驗。
+- CI 新增專用步驟或工作流程(2C 已被需求方否決)。
+
+### 揭露
+- 本票不是控制關鍵(只寫證據紀錄與 STATUS.md),變更為文件。
+- Windows 實跑(2026-12-10,m2,Claude Code 2.1.339):tracker=connected(9 個工具,無 create_approval)、erp 與 evidence connected、gateway failed(閘道 MCP 伺服器尚未實作);Linux 只有 CI 證據。
+- Linux 的 claude -p 實跑未在本票完成,A16-Linux 在該半邊完成前維持「需調整」,不寫成成立。
+
+工單:XAIOS-124(相依:XAIOS-123)。Linux claude -p 實跑移至 XAIOS-130。外部:無。
+
+### 開放問題
+無。

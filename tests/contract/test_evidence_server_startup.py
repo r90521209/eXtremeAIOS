@@ -18,12 +18,12 @@ INITIALIZED = {"jsonrpc": "2.0", "method": "notifications/initialized"}
 LIST = {"jsonrpc": "2.0", "id": 2, "method": "tools/list"}
 
 
-def test_initialize_names_server_evidence_and_lists_verify_chain(harness: Harness) -> None:
+def test_initialize_names_server_evidence_and_lists_verify_chain(harness_readonly: Harness) -> None:
     async def body(session: ClientSession) -> list[str]:
         return [tool.name for tool in (await session.list_tools()).tools]
 
-    assert "verify_chain" in harness.run_session(body)
-    assert harness.server_name == "evidence"
+    assert "verify_chain" in harness_readonly.run_session(body)
+    assert harness_readonly.server_name == "evidence"
 
 
 @pytest.mark.parametrize("mode", ["build", "runtime", "assurance"])

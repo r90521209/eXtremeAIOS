@@ -1,4 +1,4 @@
-"""Work-tracker rules layer (docs/specs/tracker-service.md section 2): create, claim, transition, facts, comments, case status.
+"""Work-tracker rules layer (docs/specs/tracker-service.md sections 2-4): create, claim, transition, facts, comments, case status, reads.
 
 Product-neutral: every check lives here, the adapter only translates and stores. Roles,
 processes, steps, dependencies, events, skip conditions and exception types come from the
@@ -17,6 +17,23 @@ A lease exists only while a step is ``in_progress`` (D35): every transition clea
 resumed step is claimed again. ``wake_on`` and ``wake_at`` exist only while it is ``waiting``.
 The reads of other items (case facts, exceptions) are not atomic with the write; only the
 version of the item being written is guaranteed.
+
+``create_approval``, ``link_action`` and ``await_approval`` are NOT tools: they are internal
+functions the gateway calls in the same process (tracker-service.md section 2). They take no
+actor and make no lease check, so they must never be registered with an MCP server; agents
+keep getting ``FORBIDDEN_TYPE`` for approvals. They refuse with ``SCHEMA_VIOLATION``,
+``INVALID_STATUS`` or ``CONFLICT`` and write no ``guard_denial`` (the gateway records its own
+refusals); their evidence names the ``gateway`` service actor.
+
+The read tools ``get_case``, ``get_item`` and ``search_items`` (section 4, D41) write no work
+item and take no actor. Text from outside the company is returned as ``{"untrusted": <value>}``
+and nowhere else: ``case.facts.inquiry.raw_text`` always, and a comment body unless its author is
+a roster agent or a person ``resolve_human()`` knows (default deny: anyone else is external).
+Only the returned value changes; stored values never do, and text is never cut or rewritten.
+An approval that a decider without the ``approver_role`` (or an agent service account) moved out
+of ``pending`` is returned as ``pending`` with an ``invalid_decision`` note, and one
+``guard_denial`` record per approval version is put on the case's chain (the run is the run
+context's ``AIOS_RUN_ID``). Unknown ids fail with ``SCHEMA_VIOLATION`` and no refusal record.
 
 Common behaviour of the write tools:
 
@@ -82,6 +99,22 @@ _IGNORED_ACTION_STATES = frozenset({"rejected", "denied", "expired"})
 _ECHO_MAX = 200  # how much of a caller's actor / run_id is copied into a denial record
 # Technical bound on re-reading after another writer got in first, not a business threshold.
 _CLAIM_ATTEMPTS = 5
+# Who the evidence of the gateway-only internals names (they have no agent actor).
+_GATEWAY_ID = "gateway"
+_GATEWAY_ACTOR = {"type": "service", "id": _GATEWAY_ID}
+# Fields that must match when create_approval is repeated for the same action.
+_APPROVAL_IDENTITY = ("case_id", "approver_role", "payload_hash")
+# Technical bounds of the reads, not business thresholds: search_items returns at most
+# _SEARCH_MAX items (_SEARCH_DEFAULT when no limit is given); get_case lists the newest
+# _RECENT_COMMENTS human comments of the case.
+_SEARCH_DEFAULT = 50
+_SEARCH_MAX = 200
+_RECENT_COMMENTS = 20
+# The fields of a step / exception / approval that get_case returns (tracker-service.md section 4).
+_STEP_VIEW = ("id", "step_id", "status", "role", "version", "wake_on", "wake_at", "lease", "action_ids", "outcome")
+_EXCEPTION_VIEW = ("id", "exception_type", "owner_role", "step_id", "status")
+_APPROVAL_VIEW = ("id", "action_id", "status", "approver_role")
+_TRACKER_ACTOR = {"type": "service", "id": "tracker"}
 
 
 class Denied(ToolError):
@@ -111,6 +144,11 @@ def _text(name: str, value: Any) -> str:
     if not _is_text(value):
         _deny("input", "SCHEMA_VIOLATION", f"{name} must be a non-blank string; fix it and call again.")
     return value
+
+
+def _is_storable(value: Any) -> bool:
+    """A string (blank allowed) that can be stored."""
+    return isinstance(value, str) and _is_text(value + "x")
 
 
 def _echo(value: Any) -> str:
@@ -394,6 +432,168 @@ class TrackerRules:
         if clock.now() <= expiry:
             _deny("claim", "ALREADY_CLAIMED", "another lease on this step is still valid; leave the step alone.")
 
+    # --- gateway-only internals (not tools) --------------------------------------------
+    def create_approval(
+        self,
+        action_id: str,
+        case_id: str,
+        step_item_id: str,
+        approver_role: str,
+        payload_hash: str,
+        title: str,
+        summary_md: str,
+        run_id: str,
+    ) -> dict[str, Any]:
+        """Create the ``pending`` approval of an action; return ``{"item", "created"}``.
+
+        Idempotent on ``action_id``: a repeat returns the same approval, adds only a missing
+        evidence record, and is refused with ``CONFLICT`` if it names another case, approver
+        role or payload hash than the stored approval.
+        """
+        _text("action_id", action_id)
+        _text("case_id", case_id)
+        _text("approver_role", approver_role)
+        _text("payload_hash", payload_hash)
+        _text("title", title)
+        _text("run_id", run_id)
+        if not _is_storable(summary_md):
+            _deny("input", "SCHEMA_VIOLATION", "summary_md must be a string.")
+        step = self._step_of(step_item_id)
+        if step["case_id"] != case_id:
+            _deny("input", "SCHEMA_VIOLATION", "step_item_id is not a step of case_id.")
+        stored = {
+            "case_id": case_id,
+            "process_id": step["process_id"],
+            "title": title,
+            "summary_md": summary_md,
+            "action_id": action_id,
+            "approver_role": approver_role,
+            "payload_hash": payload_hash,
+        }
+        result = self._adapter.create("approval", stored, content_key("tracker.approval", {"action_id": action_id}))
+        approval = result.item
+        if not result.created and any(approval[name] != stored[name] for name in _APPROVAL_IDENTITY):
+            _deny("idempotency", "CONFLICT", "an approval for this action_id exists with other case, role or hash.")
+        self._write_evidence(
+            "create_approval",
+            {**approval, "step_id": step["step_id"]},
+            _GATEWAY_ID,
+            run_id,
+            recovered=not result.created,
+            data_extra={"action_id": action_id, "step_item_id": step_item_id},
+            identity=_GATEWAY_ACTOR,
+        )
+        return {"item": approval, "created": result.created}
+
+    def link_action(self, step_item_id: str, action_id: str, run_id: str) -> dict[str, Any]:
+        """Append ``action_id`` to the step's ``action_ids`` (once); return ``{"item"}``."""
+        _text("action_id", action_id)
+        _text("run_id", run_id)
+        for _attempt in range(_CLAIM_ATTEMPTS):
+            step = self._step_of(step_item_id)
+            action_ids = [] if step["action_ids"] is None else step["action_ids"]
+            if not isinstance(action_ids, list):
+                _deny("input", "SCHEMA_VIOLATION", "the step's action_ids cannot be read.")
+            linked = action_id in action_ids
+            if not linked:
+                try:
+                    step = self._adapter.update(step["id"], {"action_ids": [*action_ids, action_id]}, step["version"])
+                except ToolError as exc:
+                    if exc.code != "CONFLICT":
+                        raise
+                    continue  # another write got in first: read again, so nothing of it is lost
+            self._write_evidence(
+                "link_action",
+                step,
+                _GATEWAY_ID,
+                run_id,
+                recovered=linked,
+                ref_extra={"action_id": action_id},
+                data_extra={"action_id": action_id},
+                identity=_GATEWAY_ACTOR,
+            )
+            return {"item": self._adapter.get(step["id"])}
+        _deny("optimistic_lock", "CONFLICT", "the step keeps changing; read it again.")
+
+    def await_approval(self, step_item_id: str, action_id: str, run_id: str) -> dict[str, Any]:
+        """Move an in_progress step to awaiting_approval and clear its lease; return ``{"item"}``."""
+        _text("action_id", action_id)
+        _text("run_id", run_id)
+        for _attempt in range(_CLAIM_ATTEMPTS):
+            step = self._step_of(step_item_id)
+            if step["status"] not in ("in_progress", "awaiting_approval"):
+                _deny("transition", "INVALID_STATUS", f"a step in status {step['status']} cannot await approval.")
+            linked_ids = [] if step["action_ids"] is None else step["action_ids"]
+            if not isinstance(linked_ids, list):
+                _deny("input", "SCHEMA_VIOLATION", "the step's action_ids cannot be read.")
+            if action_id not in linked_ids:
+                _deny("approval", "INVALID_STATUS", "the action is not linked to this step.")
+            repeated = step["status"] == "awaiting_approval"
+            known = [
+                approval
+                for approval in self._adapter.search(type="approval", case_id=step["case_id"])
+                if approval["action_id"] == action_id
+            ]
+            # Moving needs a pending approval; an idempotent repeat (nothing moves, only a missing
+            # record is added) also works once the human has decided.
+            if not known or (not repeated and not any(a["status"] == "pending" for a in known)):
+                _deny("approval", "INVALID_STATUS", "the action has no pending approval.")
+            if not repeated:
+                fields = {"lease": None, "wake_on": None, "wake_at": None}
+                try:
+                    step = self._adapter.transition(step["id"], "awaiting_approval", step["version"], fields)
+                except ToolError as exc:
+                    if exc.code != "CONFLICT":
+                        raise
+                    continue
+            try:
+                after_version = self._last_move_version(step)
+            except Exception as exc:  # the move is stored; only its record is missing
+                print(f"evidence not written (await_approval, item {step['id']}): {exc}", file=sys.stderr, flush=True)
+                raise ToolError(
+                    "INTERNAL_ERROR",
+                    "The work item was changed but its evidence could not be written. Do not retry; "
+                    "open an exception work item.",
+                ) from exc
+            self._write_evidence(
+                "await_approval",
+                step,
+                _GATEWAY_ID,
+                run_id,
+                recovered=repeated,
+                ref_extra={"action_id": action_id, "after_version": after_version},
+                data_extra={"action_id": action_id},
+                identity=_GATEWAY_ACTOR,
+            )
+            return {"item": self._adapter.get(step["id"])}
+        _deny("optimistic_lock", "CONFLICT", "the step keeps changing; read it again.")
+
+    @staticmethod
+    def _last_move_version(step: Mapping[str, Any]) -> int:
+        """Version of the step's latest recorded claim or transition (0 if none).
+
+        It is the same for every retry of one wait (comments change the step's version, not this
+        value) and grows when the step has been resumed in between, so each wait is one record.
+        """
+        latest = 0
+        for record in chain.read(step["case_id"]):
+            if record["kind"] != "work_item_change" or record["data"].get("operation") not in (
+                "claim_item",
+                "transition_item",
+            ):
+                continue
+            for ref in record["refs"]:
+                if ref.get("id") == step["id"]:
+                    latest = max(latest, ref.get("version") or ref.get("claimed_version") or 0)
+        return latest
+
+    def _step_of(self, step_item_id: Any) -> dict[str, Any]:
+        _text("step_item_id", step_item_id)
+        step = self._existing(step_item_id)
+        if step["type"] != "step" or not _is_text(step["case_id"]):
+            _deny("input", "SCHEMA_VIOLATION", "step_item_id does not name a step item.")
+        return step
+
     # --- patch_case_facts --------------------------------------------------------------
     def patch_case_facts(
         self, actor: str, run_id: str, case_id: str, patch: Mapping[str, Any], expected_version: int
@@ -537,6 +737,15 @@ class TrackerRules:
             if outcome is not None:
                 _text("outcome", outcome)
             _check_wake_fields(to_status, wake_on, wake_at)
+            if to_status == "awaiting_approval":
+                # D42: refused for every caller before anything about the item is read, so the answer
+                # never depends on (or reveals) its status, lease or linked actions.
+                _deny(
+                    "actor",
+                    "FORBIDDEN_TYPE",
+                    "no agent may move a step to awaiting_approval: only the gateway does, when it holds the "
+                    "step for an approval. To stop, move the step to waiting, or open an exception and block it.",
+                )
             item = self._existing(item_id)
             if item["type"] != "step":
                 _deny("type_restriction", "FORBIDDEN_TYPE", f"agents cannot transition {item['type']} items.")
@@ -679,6 +888,163 @@ class TrackerRules:
             return True
         schema = self._facts_schemas[process_id]["properties"][group]["properties"][name]
         return Draft202012Validator(schema).is_valid(None)
+
+    # --- read tools --------------------------------------------------------------------
+    def get_case(self, case_id: str) -> dict[str, Any]:
+        """Everything about a case at once (tracker-service.md section 4).
+
+        Return ``case``, ``steps``, ``open_approvals``, ``open_exceptions`` and
+        ``recent_human_comments`` (the newest 20 comments of the case's items whose author is not
+        a roster agent, oldest first).
+        """
+        _text("case_id", case_id)
+        case = self._existing(case_id)
+        if case["type"] != "case":
+            _deny("input", "SCHEMA_VIOLATION", "case_id does not name a case item.")
+        items = self._adapter.search(case_id=case_id)
+        approvals = [self._present(item, "get_case") for item in items if item["type"] == "approval"]
+        memo: dict[str, bool] = {}
+        humans = [
+            comment
+            for item in [case, *(i for i in items if i["id"] != case_id)]  # a case's case_id is its own id
+            for comment in self._adapter.get_comments(item["id"])
+            if comment["author"] not in self._roster
+        ]
+        humans.sort(key=lambda comment: comment["created_at"])  # stable: ties keep the store's order
+        return {
+            "case": {
+                **{name: case[name] for name in ("id", "status", "process_id", "version")},
+                "facts": self._wrapped_facts(case["facts"]),
+            },
+            "steps": [{name: item[name] for name in _STEP_VIEW} for item in items if item["type"] == "step"],
+            "open_approvals": [
+                {name: item[name] for name in (*_APPROVAL_VIEW, "invalid_decision") if name in item}
+                for item in approvals
+                if item["status"] == "pending"
+            ],
+            "open_exceptions": [
+                {name: item[name] for name in _EXCEPTION_VIEW}
+                for item in items
+                if item["type"] == "exception" and item["status"] == "open"
+            ],
+            "recent_human_comments": [
+                {"item_id": c["item_id"], "author": c["author"], "body": self._body(c, memo)}
+                for c in humans[-_RECENT_COMMENTS:]
+            ],
+        }
+
+    def get_item(self, item_id: str) -> dict[str, Any]:
+        """One work item and its comments; return ``{"item", "comments"}``."""
+        _text("item_id", item_id)
+        item = self._existing(item_id)
+        memo: dict[str, bool] = {}
+        comments = [{**comment, "body": self._body(comment, memo)} for comment in self._adapter.get_comments(item_id)]
+        return {"item": self._present(item, "get_item"), "comments": comments}
+
+    def search_items(
+        self,
+        type: str,
+        status: list[str],
+        case_id: str | None = None,
+        role: str | None = None,
+        limit: int | None = None,
+    ) -> dict[str, Any]:
+        """Items of ``type`` in any of ``status``, oldest first; return ``{"items"}``.
+
+        ``limit`` defaults to 50 and is capped at 200 (technical bounds, not business thresholds);
+        a limit that is not a positive integer is a ``SCHEMA_VIOLATION``.
+        """
+        _text("type", type)
+        if not isinstance(status, list) or not all(_is_text(value) for value in status):
+            _deny("input", "SCHEMA_VIOLATION", "status must be a list of status names.")
+        for name, value in (("case_id", case_id), ("role", role)):
+            if value is not None:
+                _text(name, value)
+        if limit is None:
+            limit = _SEARCH_DEFAULT
+        elif isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+            _deny("input", "SCHEMA_VIOLATION", "limit must be a positive integer.")
+        found = self._adapter.search(type=type, status=status, case_id=case_id, role=role)
+        return {"items": [self._present(item, "search_items") for item in found[: min(limit, _SEARCH_MAX)]]}
+
+    @staticmethod
+    def _wrapped_facts(facts: Any) -> Any:
+        """A copy of the facts whose ``inquiry.raw_text`` (customer text) is marked untrusted."""
+        shown = copy.deepcopy(facts)
+        inquiry = shown.get("inquiry") if isinstance(shown, dict) else None
+        if isinstance(inquiry, dict) and "raw_text" in inquiry:
+            inquiry["raw_text"] = {"untrusted": inquiry["raw_text"]}
+        return shown
+
+    def _is_internal(self, author: Any, memo: dict[str, bool]) -> bool:
+        """A roster agent or a known person; anyone else, or anything unreadable, is external."""
+        if not isinstance(author, str):
+            return False
+        if author in self._roster:
+            return True
+        if author not in memo:
+            try:
+                memo[author] = bool(self._adapter.resolve_human(author))
+            except ToolError as exc:  # wrapping too much is the safe error
+                print(f"author not resolved ({_echo(author)}): {exc}", file=sys.stderr, flush=True)
+                memo[author] = False
+        return memo[author]
+
+    def _body(self, comment: Mapping[str, Any], memo: dict[str, bool]) -> Any:
+        body = comment["body"]
+        return body if self._is_internal(comment["author"], memo) else {"untrusted": body}
+
+    def _present(self, item: dict[str, Any], tool: str) -> dict[str, Any]:
+        """The item as a reader sees it: customer text marked, a bad decision shown as pending."""
+        if item["type"] == "case":
+            return {**item, "facts": self._wrapped_facts(item["facts"])}
+        if item["type"] == "approval":
+            return self._checked_decision(item, tool)
+        return item
+
+    def _checked_decision(self, approval: dict[str, Any], tool: str) -> dict[str, Any]:
+        if approval["status"] not in ("approved", "rejected"):
+            return approval
+        decider = approval["decided_by"]
+        role = approval["approver_role"]
+        reason = None
+        if not _is_text(decider):
+            reason = "decider_unknown"
+        elif decider in self._roster:
+            reason = "agent_service_account"
+        elif not _is_text(role) or role not in self._adapter.resolve_human(decider):
+            reason = "missing_approver_role"
+        if reason is None:
+            return approval
+        self._record_invalid_decision(approval, tool, reason)
+        note = {"reason": reason, "stored_status": approval["status"], "decided_by": _echo(decider)}
+        return {**approval, "status": "pending", "invalid_decision": note}
+
+    @staticmethod
+    def _record_invalid_decision(approval: Mapping[str, Any], tool: str, reason: str) -> None:
+        """One guard_denial per approval version (the only write a read makes); a failure is only logged."""
+        record = {
+            "kind": "guard_denial",
+            "actor": dict(_TRACKER_ACTOR),
+            "summary": f"{tool}: decision on approval {approval['id']} refused: invalid_decision",
+            "data": {
+                "tool": tool,
+                "rule": "invalid_decision",
+                "code": "INVALID_DECISION",
+                "reason": reason,
+                "approval_id": approval["id"],
+                "stored_status": approval["status"],
+                "decided_by": _echo(approval["decided_by"]),
+            },
+            "step_id": None,
+            "refs": [
+                {"type": "work_item", "id": approval["id"], "operation": "invalid_decision", "version": approval["version"]}
+            ],
+        }
+        try:
+            chain._append_missing(approval["case_id"], [record])
+        except Exception as exc:  # noqa: BLE001 - the reader still gets the safe (pending) answer
+            print(f"guard_denial not written (invalid_decision, {approval['id']}): {exc}", file=sys.stderr, flush=True)
 
     # --- checks ------------------------------------------------------------------------
     def _identify(self, actor: Any) -> Mapping[str, Any]:
@@ -864,6 +1230,7 @@ class TrackerRules:
         recovered: bool = False,
         ref_extra: Mapping[str, Any] | None = None,
         data_extra: Mapping[str, Any] | None = None,
+        identity: Mapping[str, Any] | None = None,
     ) -> None:
         """Put the records of ``operation`` on the case's chain, skipping those already there."""
         data = {
@@ -904,7 +1271,7 @@ class TrackerRules:
                 [
                     {
                         "kind": kind,
-                        "actor": _agent(actor),
+                        "actor": dict(identity) if identity is not None else _agent(actor),
                         "summary": summary,
                         "data": content,
                         "step_id": item.get("step_id"),
