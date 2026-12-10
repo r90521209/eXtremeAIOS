@@ -48,7 +48,7 @@ from aios.common.errors import ToolError
 from aios.common.ids import canonical_json
 from aios.evidence import chain
 
-__all__ = ["Denied", "TrackerRules", "check_simulation", "link_step"]
+__all__ = ["Denied", "TrackerRules", "check_simulation", "hold_step", "link_step", "open_approval"]
 
 TOOL = "simulate_action"
 PLATFORM_CASE = "_platform"
@@ -89,6 +89,37 @@ def link_step(tracker: TrackerRules, step_item_id: str, action_id: str, run_id: 
     of the same run (completeness R5). Only the gateway holds a tracker with these internals.
     """
     return tracker.link_action(step_item_id, action_id, run_id)
+
+
+def open_approval(
+    tracker: TrackerRules,
+    *,
+    action_id: str,
+    case_id: str,
+    step_item_id: str,
+    approver_role: str,
+    payload_hash: str,
+    title: str,
+    summary_md: str,
+    run_id: str,
+) -> Mapping[str, Any]:
+    """The gateway's one way to ask the tracker for the approval item of an action (see ``link_step``).
+
+    Repeating it for the same ``action_id`` returns the item that exists; it never makes a second one.
+    Returns ``{"item", "created"}``.
+    """
+    return tracker.create_approval(
+        action_id, case_id, step_item_id, approver_role, payload_hash, title, summary_md, run_id
+    )
+
+
+def hold_step(tracker: TrackerRules, step_item_id: str, action_id: str, run_id: str) -> Mapping[str, Any]:
+    """The gateway's one way to park a step while its action waits for a person (see ``link_step``).
+
+    The step must be linked to the action and the action must have a pending approval; the step's
+    lease is cleared. A repeat for a step that is already parked changes nothing.
+    """
+    return tracker.await_approval(step_item_id, action_id, run_id)
 
 
 class Denied(ToolError):

@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import threading
+import time
 from collections.abc import Sequence
 from datetime import timedelta
 from decimal import Decimal
@@ -40,6 +41,13 @@ class SubmitTracker:
         self.link_failure: Exception | None = None
         self.link_run_override: str | None = None
         self.link_calls: list[tuple[str, str, str]] = []
+        self.approval_calls: list[tuple[Any, ...]] = []
+        self.hold_calls: list[tuple[str, str, str]] = []
+        self.approval_failure: Exception | None = None
+        self.hold_failure: Exception | None = None
+        self.approval_delay = 0.0  # seconds a create takes: widens a race window
+        self.after_approval: Any = None  # called after create_approval returned
+        self.after_link: Any = None  # called after the link returned
 
     def get_item(self, item_id: str) -> dict[str, Any]:
         if self.failure is not None:
@@ -50,7 +58,27 @@ class SubmitTracker:
         self.link_calls.append((step_item_id, action_id, run_id))
         if self.link_failure is not None:
             raise self.link_failure
-        return self.rules.link_action(step_item_id, action_id, self.link_run_override or run_id)
+        result = self.rules.link_action(step_item_id, action_id, self.link_run_override or run_id)
+        if self.after_link is not None:
+            self.after_link()
+        return result
+
+    def create_approval(self, *args: Any) -> Any:
+        self.approval_calls.append(args)
+        if self.approval_failure is not None:
+            raise self.approval_failure
+        if self.approval_delay:
+            time.sleep(self.approval_delay)
+        result = self.rules.create_approval(*args)
+        if self.after_approval is not None:
+            self.after_approval()
+        return result
+
+    def await_approval(self, step_item_id: str, action_id: str, run_id: str) -> Any:
+        self.hold_calls.append((step_item_id, action_id, run_id))
+        if self.hold_failure is not None:
+            raise self.hold_failure
+        return self.rules.await_approval(step_item_id, action_id, run_id)
 
 
 class S:
@@ -358,15 +386,19 @@ def test_an_unexpected_failure_is_internal_error_without_details(sub):
     assert "secret" not in str(err)
 
 
-# --- needs a person (T06-4d flips this test) ------------------------------------------------------
+# --- needs a person (flipped by XAIOS-117: it used to expect the fail-closed INTERNAL_ERROR of T06-4c) -----
 def test_an_action_that_needs_approval_fails_closed_until_t06_4d(sub):
+    """Name kept on purpose. T06-4d is here: the same record now becomes a pending approval, not INTERNAL_ERROR."""
     sub.double.derived = dict(_sim.BIG)
     result = sub.base.simulate()
     action_id = result["action_id"]
     assert result["approval_required"] is True
-    new = sub.unchanged_after_failure(action_id, "INTERNAL_ERROR")
-    assert new == []  # no approval, no exception, nothing
-    assert sub.record(action_id)["state"] == "simulated" and sub.linked() == []
+    answer = sub.submit(action_id)
+    assert answer["state"] == "pending_approval" and answer["action_id"] == action_id
+    record = sub.record(action_id)
+    assert record["state"] == "pending_approval" and record["approval"] == {"item_id": answer["approval_item_id"]}
+    assert sub.linked() == [action_id] and sub.adapter.get(sub.step_id)["status"] == "awaiting_approval"
+    assert sub.evidence("approval") == []  # only a person's decision is an approval record
 
 
 # --- retry windows ---------------------------------------------------------------------------------
