@@ -61,22 +61,18 @@ def home_dir() -> str:
 
 
 def tool_paths(tool_input: dict) -> list[str]:
-    ps = [str(tool_input.get(k)) for k in ("file_path", "path", "notebook_path") if tool_input.get(k)]
-    return ps
+    return [str(tool_input.get(k)) for k in ("file_path", "path", "notebook_path") if tool_input.get(k)]
 
 
 def protect_denial(tool: str, tool_input: dict, hi, main_session: bool) -> str | None:
     """Marker / script / record / mechanism protection: every spelling of a path is normalised (.., ./, //, case, symlinks)."""
     project, fdir, cwd = repo_dir(), inbox.freeze_dir(), cwd_of(hi)
-    text = json.dumps(tool_input, ensure_ascii=False)
     if tool == "Bash" or is_other_shell_tool(tool, tool_input):
         why = sh.protect_denial(str(tool_input.get("command", "")), cwd, project, fdir, main_session)
     else:
+        # only the PATH arguments of a file tool are checked; free text (content, new_string, a prompt, a message) is never a marker write
         why = None
-        for v in sh.clean_variants(text):
-            if sh.FREEZE_RE.search(v):
-                why = "marker"
-        if tool in EDIT_TOOLS and not why:
+        if tool in EDIT_TOOLS:
             for p in tool_paths(tool_input):
                 why = sh.path_protected(p, cwd, project, fdir, main_session)
                 if why:

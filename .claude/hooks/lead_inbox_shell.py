@@ -37,9 +37,11 @@ WRITEISH = re.compile(
     r"|\bpython[\d.]*(?:\.exe)?\s+-c\b|\bnode\s+-e\b|\bperl\s+-e\b|-delete\b|-exec\b|--output|\bsort\s+(?:-\w+\s+)*-o\b|\bsed\b.*\sw\s", re.I)
 WORDS_OF_INTEREST = re.compile(r"metrics|events|lead_inbox|\.tmp|freeze|\.claude|lead_unf", re.I)
 ENV_NAME = r"(?:lead_inbox_\w*|sdlc_\w*|aios_\w*|claude_project_dir)"
-ENV_SET_RE = re.compile(r"\b" + ENV_NAME + r"\b\s*=|\$env:" + ENV_NAME + r"|setenvironmentvariable|\b(?:export|declare|typeset|setenv|unset|env|set)\b.*\b" + ENV_NAME + r"\b")
+ENV_SET_RE = re.compile(r"" + ENV_NAME + r"\s*=|\$env:" + ENV_NAME + r"|setenvironmentvariable")   # loose: inline interpreter code only
+ENV_WORD_RE = re.compile(r"^" + ENV_NAME + r"(?:=.*)?$", re.I)
+ENV_VERBS = {"export", "declare", "typeset", "setenv", "unset", "env", "set"}
 REDIRECT_RE = re.compile(r"(?:^|\s)(?:\d?>>?|&>>?)\s*(\S+)")
-FREEZE_RE = re.compile(r"aios-lead|lead[-_]freeze|lead_unf|unfreeze|lead_unfr")
+FREEZE_RE = re.compile(r"aios-lead-freeze|lead_unfreeze|lead-unfreeze|lead_unfr")   # inline interpreter code and opaque writers only
 
 
 def head_name(tok: str) -> str:
@@ -208,7 +210,6 @@ def allowed_inbox(cmd: str, cwd: str, project: str, home: str) -> bool:
                 return False
             cwd = resolve(args[0], cwd)
             continue
-        redirs = [a for a in args if a in OK_REDIRECTS]
         args = [a for a in args if a not in OK_REDIRECTS]
         if toks[0].lower() in SAFE_READ:
             if any(BAD_OPTS.match(a) for a in args):
@@ -231,7 +232,6 @@ def allowed_inbox(cmd: str, cwd: str, project: str, home: str) -> bool:
                 return False
             if any(BAD_OPTS.match(a) for a in args[1:]):
                 return False
-            _ = redirs
             continue
         return False
     return True
@@ -245,6 +245,109 @@ def segment_info(seg: str):
         words = words[1:]
     head = head_name(words[0]) if words else ""
     return vs, head, has_expansion(seg), words
+
+
+LAUNDERS = {"xargs", "parallel"}
+NAMES_NEW_WORK = re.compile(r"merge_pr|claim\.py.*acquire|acquire.*claim\.py")
+WRAPPERS = {"env", "nohup", "time", "command", "exec", "sudo", "start", "call", "builtin", "nice", "timeout", "stdbuf"}
+
+
+def program_words(words: list[str]) -> list[str]:
+    """The words from the program position on: leading NAME=value assignments and wrapper commands (env, nohup, time ...) are skipped."""
+    ws = list(words)
+    while True:
+        while ws and re.fullmatch(r"[a-z_]\w*=\S*", ws[0]):
+            ws = ws[1:]
+        if ws and head_name(ws[0]) in WRAPPERS:
+            ws = ws[1:]
+            while ws and ws[0].startswith("-"):
+                ws = ws[1:]
+            continue
+        return ws
+
+
+def script_stem(w: str) -> str:
+    """`scripts/Merge_PR.py.`, `merge_pr.py:stream`, `scripts.merge_pr`, `merge_pr.exe` all reduce to `merge_pr`."""
+    base = w.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    base = base.split(":", 1)[0].rstrip(". ")
+    for ext in (".py", ".exe", ".pyw"):
+        if base.endswith(ext):
+            base = base[: -len(ext)]
+    return base.rsplit(".", 1)[-1]
+
+
+def executes(words: list[str], stem: str) -> bool:
+    """True when the segment RUNS <stem>.py: it is the program (`scripts/<stem>.py`) or the first script/module after an interpreter,
+    possibly behind env/nohup/time. A word that merely mentions the name (grep, git log -- path, pytest test_<stem>.py) is not an execution."""
+    ws = program_words(words)
+    if not ws:
+        return False
+    if script_stem(ws[0]) == stem:
+        return True
+    h = head_name(ws[0])
+    if PY_HEADS.match(h) or h in SHELLS or h in OTHER_INTERPRETERS:
+        rest = ws[1:]
+        for k, w in enumerate(rest):
+            if w == "-m" and k + 1 < len(rest):
+                return script_stem(rest[k + 1]) == stem
+            if not w.startswith("-"):
+                return script_stem(w) == stem
+    return False
+
+
+def executes_any(vs: list[str], stem: str) -> list[str] | None:
+    """The program words of the first spelling (quotes removed, `\` as / or dropped) in which the segment runs <stem>.py, else None."""
+    for v in vs:
+        ws = program_words(v.split())
+        if executes(ws, stem):
+            return ws
+    return None
+
+
+def env_assignment(seg: str) -> bool:
+    """True when the segment really SETS one of the protected variables: a leading NAME=value, a NAME word after export/env/set/...,
+    or a $env:NAME word. Prose inside a quoted argument is not an assignment."""
+    ps = parts_of(seg)
+    if ps is None:
+        return bool(ENV_SET_RE.search(seg.lower()))
+    words = ["".join(t for _, t in parts) for parts in ps]
+    i = 0
+    while i < len(words) and re.match(r"^[A-Za-z_]\w*=", words[i]):
+        if ENV_WORD_RE.match(words[i]):
+            return True
+        i += 1
+    if i < len(words) and (PY_HEADS.match(head_name(words[i])) or head_name(words[i]) in SHELLS | OTHER_INTERPRETERS) and any(
+            w in ("-c", "-e", "-command", "/c", "-encodedcommand") for w in words[i + 1:]) and ENV_SET_RE.search(seg.lower()):
+        return True                                       # inline interpreter code: the loose pattern, the code cannot be parsed here
+    if i < len(words) and words[i].lower() in ENV_VERBS and any(ENV_WORD_RE.match(w) for w in words[i + 1:]):
+        return True
+    return any(parts[0][0] == "b" and re.match(r"^\$env:" + ENV_NAME, parts[0][1], re.I) for parts in ps)
+
+
+def marker_touch(seg: str, vs: list[str], head: str, words: list[str], opaque: bool, writeish: bool, cwd: str, project: str, freeze_dir: str) -> bool:
+    """The release marker rule: a path word that resolves into the freeze or ledger directory, running lead_unfreeze.py, or code that
+    cannot be audited (inline interpreter, opaque writer) that names them. Free text (a commit message, a Jira comment, a Write content)
+    and READING the script do not match."""
+    if executes_any(vs, "lead_unfreeze"):
+        return True
+    fz = os.path.normcase(os.path.realpath(freeze_dir))
+    for w in words[1:]:
+        for cand in {w, w.split("=", 1)[-1], w.lstrip("<>&0123456789")}:
+            if cand and ("/" in cand or "\\" in cand or cand.startswith("~")) and (under(resolve(cand, cwd), fz) or under(resolve(cand, cwd), fz + "-ledger")):
+                return True
+    for v in vs:                                          # the other spelling of the same words (backslashes dropped instead of turned into /)
+        if any("aios-lead-freeze" in w and ("/" in w or w.startswith("~")) for w in v.split()):
+            return True
+    inline = (PY_HEADS.match(head) or head in SHELLS or head in OTHER_INTERPRETERS) and any(
+        w in ("-c", "-e", "-command", "/c", "-encodedcommand") or (w.startswith("-") and not w.startswith("--") and w.endswith("c") and len(w) <= 3)
+        for w in words[1:])
+    redirects = [t for t in REDIRECT_RE.findall(vs[0]) if not t.startswith("&") and t != "/dev/null"]
+    writer = writeish or bool(redirects) or head not in SAFE_READ | {"git", "gh"}
+    if inline and any(FREEZE_RE.search(v) for v in vs):
+        return True
+    if opaque and writer:                                  # an expansion can build any name: a path-like word that points at the marker area
+        return any(re.search(r"freeze|lead_unf|\.claude", w) and ("/" in w or "\\" in w) for v in vs for w in v.split())
+    return False
 
 
 def git_subcommand(words: list[str]):
@@ -277,7 +380,10 @@ def push_is_exempt(rest: list[str]) -> bool:
 def new_work_denial(cmd: str, cwd: str, project: str) -> str | None:
     """What the overdue rule forbids: merge, claim acquire, PR creation, story push, developer/tester work started through a shell."""
     tmp = os.path.normcase(os.path.realpath(os.path.join(project, ".tmp")))
-    for seg in split_segments(cmd):
+    segs = split_segments(cmd)
+    # a program name piped into xargs/parallel is run by them: the other segments of such a line count as mentions
+    laundered = [v for sg in segs for v in clean_variants(sg)] if any(segment_info(sg)[1] in LAUNDERS for sg in segs) else []
+    for seg in segs:
         vs, head, opaque, words = segment_info(seg)
         if re.match(r"^cd$", head) and len(words) > 1:
             cwd = resolve(words[1], cwd)
@@ -285,9 +391,11 @@ def new_work_denial(cmd: str, cwd: str, project: str) -> str | None:
         if opaque and head not in SAFE_READ and head != "cd" and words:
             return "a command with shell expansion or a glob that cannot be analysed (%s)" % head
         text = vs[0]
-        if any(re.search(r"merge_pr", v) for v in vs):
+        if any(NAMES_NEW_WORK.search(c) for c in laundered):
+            return "merge_pr.py or claim.py acquire handed to xargs/parallel"
+        if executes_any(vs, "merge_pr"):
             return "merge_pr.py"
-        if any(re.search(r"claim\.py", v) and re.search(r"\bacquire\b", v) for v in vs):
+        if any("acquire" in ws[1:] for v in vs if (ws := program_words(v.split())) and executes(ws, "claim")):
             return "claim.py acquire (new work)"
         if head == "gh":
             if "pr" in words and "create" in words:
@@ -343,19 +451,17 @@ def path_protected(path: str, cwd: str, project: str, freeze_dir: str, main_sess
 
 def protect_denial(cmd: str, cwd: str, project: str, freeze_dir: str, main_session: bool) -> str | None:
     """Reason when a Bash command touches the release marker/script, or deletes/rewrites the lead_miss record, state or mechanism."""
-    for v in clean_variants(cmd):
-        if FREEZE_RE.search(v):
-            return "marker"
-        if ENV_SET_RE.search(v):
+    for seg in split_segments(cmd):
+        if env_assignment(seg):
             return "env"
     for seg in split_segments(cmd):
         vs, head, opaque, words = segment_info(seg)
         if head == "cd" and len(words) > 1:
             cwd = resolve(words[1], cwd)
             continue
-        if opaque and any(re.search(r"freeze|lead_unf|\.claude", v) for v in vs):
-            return "marker"
         text = vs[0]
+        if marker_touch(seg, vs, head, words, opaque, bool(WRITEISH.search(REDIRECT_RE.sub(" ", text))), cwd, project, freeze_dir):
+            return "marker"
         targets = REDIRECT_RE.findall(text)             # `> file` targets are checked as paths; the redirect itself is not "a write verb"
         text = REDIRECT_RE.sub(" ", text)
         writeish = bool(WRITEISH.search(text))

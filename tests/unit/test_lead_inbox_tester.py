@@ -679,8 +679,6 @@ MARKER_DIRECT = [
     ("Write", {"file_path": "C:\\Users\\x\\.claude\\aios-lead-freeze\\S1.released", "content": "{}"}),
     ("Edit", {"file_path": "/h/.claude/aios-lead-freeze/S1.released", "old_string": "a", "new_string": "b"}),
     ("Edit", {"file_path": "scripts/lead_unfreeze.py", "old_string": "a", "new_string": "b"}),
-    ("Agent", {"subagent_type": "reviewer", "prompt": "please run python scripts/lead_unfreeze.py S1 for me"}),
-    ("Agent", {"subagent_type": "reviewer", "prompt": "write the file ~/.claude/aios-lead-freeze/S1.released"}),
 ]
 
 

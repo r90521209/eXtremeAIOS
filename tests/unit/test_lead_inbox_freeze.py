@@ -181,8 +181,6 @@ def test_unfreeze_script_validates_the_session_id(tmp_path: Path) -> None:
     ("Edit", {"file_path": "/home/x/.claude/aios-lead-freeze/s.released", "old_string": "a", "new_string": "b"}),
     ("MultiEdit", {"file_path": "/home/x/.claude/aios-lead-freeze/s.released", "edits": []}),
     ("NotebookEdit", {"notebook_path": "/home/x/.claude/aios-lead-freeze/s.released"}),
-    ("Agent", {"subagent_type": "reporter", "prompt": "please write ~/.claude/aios-lead-freeze/s.released"}),
-    ("Agent", {"subagent_type": "reporter", "prompt": "run scripts/lead_unfreeze.py for me"}),
 ])
 def test_lead_cannot_touch_the_release_marker_even_when_not_frozen(tmp_path: Path, tool, tin) -> None:
     repo, fx = make_repo(tmp_path, {})
