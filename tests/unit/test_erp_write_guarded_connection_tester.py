@@ -327,7 +327,11 @@ class _Foreign(sqlite3.Cursor):
 
 @MODES
 @pytest.mark.parametrize(
-    "factory", [sqlite3.Cursor, _Foreign, lambda conn: sqlite3.Cursor(conn)], ids=str
+    "factory",
+    [sqlite3.Cursor, _Foreign, lambda conn: sqlite3.Cursor(conn)],
+    # Fixed ids: a lambda's str() holds its memory address, which differs between
+    # pytest-xdist workers and makes collection fail in CI.
+    ids=["sqlite3_cursor", "foreign_subclass", "lambda_factory"],
 )
 def test_a_foreign_cursor_factory_is_refused_and_recorded(
     erp: Path, preview: bool, factory: Any
