@@ -502,7 +502,10 @@ class TrackerRules:
             step = self._step_of(step_item_id)
             if step["status"] not in ("in_progress", "awaiting_approval"):
                 _deny("transition", "INVALID_STATUS", f"a step in status {step['status']} cannot await approval.")
-            if action_id not in (step["action_ids"] or []):
+            linked_ids = [] if step["action_ids"] is None else step["action_ids"]
+            if not isinstance(linked_ids, list):
+                _deny("input", "SCHEMA_VIOLATION", "the step's action_ids cannot be read.")
+            if action_id not in linked_ids:
                 _deny("approval", "INVALID_STATUS", "the action is not linked to this step.")
             repeated = step["status"] == "awaiting_approval"
             known = [
@@ -522,13 +525,22 @@ class TrackerRules:
                     if exc.code != "CONFLICT":
                         raise
                     continue
+            try:
+                after_version = self._last_move_version(step)
+            except Exception as exc:  # the move is stored; only its record is missing
+                print(f"evidence not written (await_approval, item {step['id']}): {exc}", file=sys.stderr, flush=True)
+                raise ToolError(
+                    "INTERNAL_ERROR",
+                    "The work item was changed but its evidence could not be written. Do not retry; "
+                    "open an exception work item.",
+                ) from exc
             self._write_evidence(
                 "await_approval",
                 step,
                 _GATEWAY_ID,
                 run_id,
                 recovered=repeated,
-                ref_extra={"action_id": action_id, "after_version": self._last_move_version(step)},
+                ref_extra={"action_id": action_id, "after_version": after_version},
                 data_extra={"action_id": action_id},
                 identity=_GATEWAY_ACTOR,
             )
