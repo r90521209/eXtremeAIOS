@@ -4,7 +4,9 @@ The database is ``<data_dir>/tracker.sqlite`` (``data_dir`` is the tenant direct
 :func:`aios.common.context.get_context`, so ``AIOS_DATA_DIR`` applies), with tables ``items``,
 ``comments`` and ``changes``. Every write (create, update, transition, set_facts, comment) is
 one ``BEGIN IMMEDIATE`` transaction: the idempotency or version check, the item row and the
-``changes`` row commit together or not at all, and writers in other processes wait. Each write
+``changes`` row commit together or not at all, and writers in other processes wait.
+``create`` and ``transition`` can also require, in that same transaction, that the item's case is
+``open`` (``require_open_case``, D36). Each write
 adds one to the item's ``version``. A new connection is opened per call; no state is kept in
 memory, so a process may be stopped and restarted at any time.
 
@@ -26,6 +28,7 @@ import yaml
 from aios.adapters.tracker.base import (
     INITIAL_STATUS,
     TYPE_FIELDS,
+    CaseNotOpen,
     Change,
     ChangeSet,
     CreateResult,
@@ -160,6 +163,18 @@ class LocalTrackerAdapter(TrackerAdapter):
             raise _invalid(f"item {case_id!r} is a {row['type']}, not a case")
         return row
 
+    def _require_open_case(self, db: sqlite3.Connection, case_id: Any) -> None:
+        """Fail closed unless the case exists, is a case and is exactly ``open``.
+
+        Runs on the caller's connection, inside its ``BEGIN IMMEDIATE`` transaction, so the
+        write lock is held from this read to the write.
+        """
+        row = None
+        if isinstance(case_id, str):
+            row = db.execute("SELECT type, status FROM items WHERE id = ?", (case_id,)).fetchone()
+        if row is None or row["type"] != "case" or row["status"] != "open":
+            raise CaseNotOpen()
+
     @staticmethod
     def _record_change(db: sqlite3.Connection, item_id: str) -> None:
         db.execute(
@@ -237,7 +252,14 @@ class LocalTrackerAdapter(TrackerAdapter):
         items = [self._item(row) for row in rows]
         return items if role is None else [item for item in items if item.get("role") == role]
 
-    def create(self, type: str, fields: Mapping[str, Any], idempotency_key: str) -> CreateResult:
+    def create(
+        self,
+        type: str,
+        fields: Mapping[str, Any],
+        idempotency_key: str,
+        *,
+        require_open_case: bool = False,
+    ) -> CreateResult:
         if type not in TYPE_FIELDS:
             raise _invalid(f"unknown item type {type!r}; use one of {', '.join(TYPE_FIELDS)}")
         _require_text("idempotency_key", idempotency_key)
@@ -246,6 +268,8 @@ class LocalTrackerAdapter(TrackerAdapter):
         status = _require_text("status", stored.pop("status", INITIAL_STATUS[type]))
         case_id = stored.pop("case_id", None)
         with self._transaction() as db:
+            if require_open_case:  # before the idempotency lookup: a closed case refuses a replay too
+                self._require_open_case(db, case_id)
             existing = db.execute("SELECT * FROM items WHERE idempotency_key = ?", (idempotency_key,)).fetchone()
             if existing is not None:
                 result = CreateResult(self._item(existing), created=False)
@@ -276,12 +300,16 @@ class LocalTrackerAdapter(TrackerAdapter):
         to_status: str,
         expected_version: int,
         fields: Mapping[str, Any] | None = None,
+        *,
+        require_open_case: bool = False,
     ) -> dict[str, Any]:
         _require_text("to_status", to_status)
         if fields is not None and not isinstance(fields, Mapping):
             raise _invalid("fields must be an object")
         with self._transaction() as db:
             row = self._row(db, item_id)
+            if require_open_case:
+                self._require_open_case(db, row["case_id"])
             self._check_version(row, expected_version)
             self._write(db, row, status=to_status, fields=_check_fields(row["type"], fields or {}, ()))
             item = self._item(self._row(db, item_id))
