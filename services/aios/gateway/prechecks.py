@@ -64,6 +64,23 @@ class TrackerRules(Protocol):
         """``get_item`` of contracts/tracker.tools.yaml: ``{"item", "comments"}``."""
         ...
 
+    # Gateway-only internals (T06-4a), not tools; the gateway calls them from T06-4c on.
+    def create_approval(
+        self,
+        action_id: str,
+        case_id: str,
+        step_item_id: str,
+        approver_role: str,
+        payload_hash: str,
+        title: str,
+        summary_md: str,
+        run_id: str,
+    ) -> Mapping[str, Any]: ...
+
+    def link_action(self, step_item_id: str, action_id: str, run_id: str) -> Mapping[str, Any]: ...
+
+    def await_approval(self, step_item_id: str, action_id: str, run_id: str) -> Mapping[str, Any]: ...
+
 
 class Denied(ToolError):
     """A call refused by a rule; ``rule`` names the row of the table above."""
