@@ -31,7 +31,7 @@ import yaml
 from aios.common.config import REPO_ROOT, Config, ConfigInvalid, load_for_service
 from aios.common.context import get_context
 from aios.common.errors import ToolError
-from aios.gateway import policy, prechecks, simulate
+from aios.gateway import policy, prechecks, simulate, submission
 from aios.gateway.prechecks import TrackerRules
 from aios.gateway.store import ActionStore
 
@@ -185,6 +185,11 @@ class Gateway:
             action_type=action_type,
             payload=payload,
         )
+
+    def precheck_submission(self, actor: str, run_id: str, action_id: str, rationale: str) -> dict[str, Any]:
+        """Refuse an illegal ``submit_action`` call, else return the action record (see submission)."""
+        self.check_not_suspended(submission.TOOL)
+        return submission.check_submission(self, actor, run_id, action_id, rationale)
 
     def simulate_action(
         self, actor: str, run_id: str, case_id: str, step_item_id: str, action_type: str, payload: Mapping[str, Any]

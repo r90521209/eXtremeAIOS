@@ -1,0 +1,247 @@
+"""Checks that run before ``submit_action`` changes any state (gateway.md section 3, XAIOS-61).
+
+:func:`check_submission` returns the action record when the call may go on, or raises. A call
+that passes writes nothing. The only state change is :func:`expire_request`, which turns a
+``simulated`` request older than :data:`SIMULATION_MAX_AGE` into ``expired``.
+
+``Gateway.precheck_submission`` first calls ``check_not_suspended`` (``SUSPENDED``, no
+``guard_denial``); then the first rule that fails decides:
+
+====  =====================  ===================  ==============================================
+ #    rule                   code                 refused when
+====  =====================  ===================  ==============================================
+ 1    ``input``              SCHEMA_VIOLATION     actor, run_id, action_id or rationale is not a
+                                                  non-blank string
+ 2    ``exists``             NOT_SIMULATED        the store has no such action_id
+ 3    ``actor``              ACTOR_MISMATCH       actor is not the one who simulated it
+ 4    ``state``              NOT_SIMULATED        the state is not ``simulated``
+ 4b   ``state``              SIMULATION_EXPIRED   the state is ``expired`` (record unchanged)
+ 5    ``age``                SIMULATION_EXPIRED   more than 60 minutes old (exactly 60:00 is fine);
+                                                  the request is expired first
+ 6    ``step_claim``         STEP_NOT_CLAIMED     the step is not in progress under the actor's
+                                                  live lease in the same case
+ 7    ``autonomy``           AUTONOMY_LEVEL       ``agent_may_submit`` of the effective level is
+                                                  false, or the downgrade state is unreadable
+ 8    ``separation_of_duties``  SEPARATION_OF_DUTIES  the actor already has a request of a listed
+                                                  action type in this case, in any state
+====  =====================  ===================  ==============================================
+
+XAIOS-109 adds the check that a ``simulated`` record has its simulation evidence after rule 8.
+
+Every refusal of rules 1 to 8 appends one ``guard_denial`` (``data``: ``tool``, ``rule``, ``code``,
+``actor``, ``run_id``, ``action_id``) to the chain of the record's case, or to ``_platform`` when
+there is no such record; the refusal stands even if the record cannot be written.
+``TRACKER_UNAVAILABLE`` is passed on unchanged; any other failure is ``INTERNAL_ERROR`` (a best
+effort ``exception`` record is written) and nothing is changed.
+"""
+
+from __future__ import annotations
+
+import sys
+from collections.abc import Mapping
+from datetime import datetime, timedelta
+from typing import TYPE_CHECKING, Any, NoReturn
+
+from aios.common import clock
+from aios.common.errors import ToolError
+from aios.evidence import chain
+from aios.gateway.policy import AutonomyStateError
+from aios.gateway.prechecks import (
+    PLATFORM_CASE,
+    Denied,
+    _check_step,
+    _echo,
+    _is_text,
+    _read_item,
+)
+from aios.gateway.store import UnknownActionRequest
+
+if TYPE_CHECKING:
+    from aios.gateway.engine import Gateway
+
+__all__ = ["SIMULATION_MAX_AGE", "TOOL", "check_submission", "expire_request"]
+
+TOOL = "submit_action"
+# Fixed by the contract and gateway.md (not a tenant setting); shared with the repeat-simulation rule (XAIOS-93).
+SIMULATION_MAX_AGE = timedelta(minutes=60)
+_SUMMARY_MAX = 400
+
+
+class _Refused(Denied):
+    """A refusal that adds fields to the ``guard_denial`` data."""
+
+    def __init__(self, rule: str, code: str, message: str, extra: Mapping[str, Any] | None = None) -> None:
+        super().__init__(rule, code, message)
+        self.extra = dict(extra or {})
+
+
+def _deny(rule: str, code: str, message: str, extra: Mapping[str, Any] | None = None) -> NoReturn:
+    raise _Refused(rule, code, message, extra)
+
+
+def _step_label(gateway: Gateway, record: Mapping[str, Any]) -> str | None:
+    """Best effort: the process step id of the record's step, only for evidence."""
+    try:
+        item = _read_item(gateway.tracker, record["step_item_id"])
+        if item and item.get("case_id") == record["case_id"]:
+            step_id = item.get("step_id")
+            return step_id if isinstance(step_id, str) else None
+    except Exception:  # noqa: BLE001 - evidence detail must not decide anything
+        return None
+    return None
+
+
+def expire_request(gateway: Gateway, record: Mapping[str, Any], reason: str) -> dict[str, Any]:
+    """Turn a ``simulated`` request into ``expired`` and record it as ``simulation`` evidence.
+
+    The transition comes first (compare-and-set from ``simulated``), then the evidence with
+    ``data`` ``{action_type, payload_hash, state: "expired", reason, run_id}``. Both
+    submit (age) and the repeat-simulation rule (XAIOS-93) use it, so the evidence is the same.
+    """
+    action_id = record["action_id"]
+    expired = gateway.store.transition(action_id, "simulated", "expired")
+    chain.append(
+        record["case_id"],
+        "simulation",
+        {"type": "agent", "id": record["actor"]},
+        f"simulated {record['action_type']}: expired ({reason})"[:_SUMMARY_MAX],
+        data={
+            "action_type": record["action_type"],
+            "payload_hash": record["payload_hash"],
+            "state": "expired",
+            "reason": reason,
+            "run_id": record["run_id"],
+        },
+        step_id=_step_label(gateway, record),
+        action_id=action_id,
+    )
+    return expired
+
+
+def _check(gateway: Gateway, actor: Any, run_id: Any, action_id: Any, rationale: Any) -> dict[str, Any]:
+    for name, value in (("actor", actor), ("run_id", run_id), ("action_id", action_id), ("rationale", rationale)):
+        if not _is_text(value):
+            _deny("input", "SCHEMA_VIOLATION", f"{name} must be a non-blank string; fix it and call again.")
+    try:
+        record = gateway.store.get(action_id)
+    except UnknownActionRequest:
+        _deny("exists", "NOT_SIMULATED", "there is no simulation with this action_id; simulate the action first.")
+    if record["actor"] != actor:
+        _deny("actor", "ACTOR_MISMATCH", "this action was simulated by another actor; submit only your own.")
+    if record["state"] == "expired":
+        _deny("state", "SIMULATION_EXPIRED", "the simulation has expired; simulate again.")
+    if record["state"] != "simulated":
+        _deny("state", "NOT_SIMULATED", "this action request is not in state simulated; it cannot be submitted.")
+    if clock.now() - datetime.fromisoformat(record["created_at"]) > SIMULATION_MAX_AGE:
+        expire_request(gateway, record, "older than 60 minutes at submit")
+        _deny("age", "SIMULATION_EXPIRED", "the simulation is older than 60 minutes; simulate again.")
+    _check_step(gateway.tracker, actor, record["case_id"], record["step_item_id"])
+    try:
+        level = gateway.effective_level(record["action_type"])
+    except AutonomyStateError:
+        _deny(
+            "autonomy",
+            "AUTONOMY_LEVEL",
+            "the autonomy state cannot be read, so this action cannot be submitted.",
+            {"reason": "state_unreadable"},
+        )
+    if gateway.autonomy["level_rules"][str(level)]["agent_may_submit"] is not True:
+        _deny(
+            "autonomy",
+            "AUTONOMY_LEVEL",
+            f"autonomy level {level} does not allow submitting this action; it can only be simulated.",
+            {"level": level},
+        )
+    exclusive = gateway.actions[record["action_type"]].get("separation_of_duties") or []
+    if exclusive and any(
+        other["actor"] == actor for other in gateway.store.list_for_case(record["case_id"], exclusive)
+    ):
+        _deny(
+            "separation_of_duties",
+            "SEPARATION_OF_DUTIES",
+            "you already acted on a conflicting action type in this case; another actor must do this one.",
+        )
+    return record
+
+
+def _locate(gateway: Gateway, action_id: Any) -> Mapping[str, Any] | None:
+    """Best effort: the record, only to know which chain a refusal belongs to."""
+    if not _is_text(action_id):
+        return None
+    try:
+        return gateway.store.get(action_id)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _record_denial(gateway: Gateway, denied: Denied, actor: Any, run_id: Any, action_id: Any) -> None:
+    try:
+        record = _locate(gateway, action_id)
+        data = {
+            "tool": TOOL,
+            "rule": denied.rule,
+            "code": denied.code,
+            "actor": _echo(actor),
+            "run_id": _echo(run_id),
+            "action_id": _echo(action_id),
+            **getattr(denied, "extra", {}),
+        }
+        chain.append(
+            record["case_id"] if record else PLATFORM_CASE,
+            "guard_denial",
+            {"type": "agent", "id": _echo(actor)},
+            f"{TOOL} refused by rule {denied.rule}: {denied.code}",
+            data=data,
+            step_id=_step_label(gateway, record) if record else None,
+            action_id=record["action_id"] if record else None,
+        )
+    except Exception as exc:  # noqa: BLE001 - the refusal must reach the caller whatever happens
+        print(
+            f"guard_denial evidence not written ({TOOL}, {denied.rule}, {denied.code}): {exc}",
+            file=sys.stderr,
+            flush=True,
+        )
+
+
+def _log_exception(gateway: Gateway, error: BaseException, actor: Any, run_id: Any, action_id: Any) -> None:
+    """Best effort: the failure of the call stands even if this record cannot be written."""
+    try:
+        record = _locate(gateway, action_id)
+        chain.append(
+            record["case_id"] if record else PLATFORM_CASE,
+            "exception",
+            {"type": "agent", "id": _echo(actor)},
+            f"{TOOL} failed with INTERNAL_ERROR",
+            data={
+                "tool": TOOL,
+                "code": "INTERNAL_ERROR",
+                "actor": _echo(actor),
+                "run_id": _echo(run_id),
+                "action_id": _echo(action_id),
+                "error": f"{type(error).__name__}: {error}"[:_SUMMARY_MAX],
+            },
+            action_id=record["action_id"] if record else None,
+        )
+    except Exception as exc:  # noqa: BLE001
+        print(f"exception evidence not written ({TOOL}): {exc}", file=sys.stderr, flush=True)
+
+
+def check_submission(gateway: Gateway, actor: Any, run_id: Any, action_id: Any, rationale: Any) -> dict[str, Any]:
+    """Run rules 1 to 8 of one ``submit_action`` call; return the action record that passed."""
+    try:
+        return _check(gateway, actor, run_id, action_id, rationale)
+    except Denied as denied:
+        _record_denial(gateway, denied, actor, run_id, action_id)
+        raise
+    except ToolError as exc:
+        if exc.code == "TRACKER_UNAVAILABLE":
+            raise
+        error: BaseException = exc
+    except Exception as exc:  # noqa: BLE001
+        error = exc
+    print(f"{TOOL} pre-check failed: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
+    _log_exception(gateway, error, actor, run_id, action_id)
+    raise ToolError(
+        "INTERNAL_ERROR",
+        "The gateway could not check this call, so nothing was submitted. Open an exception work item.",
+    ) from error
