@@ -428,11 +428,19 @@ def test_needs_a_person_with_only_the_gate_changed_expires(sub):
 
 
 def test_the_needs_a_person_path_writes_nothing_and_links_nothing(sub):
+    """Flipped by XAIOS-117 (name kept): this was the fail-closed INTERNAL_ERROR of T06-4c.
+
+    The real path now parks the action for a person. What stays true: the gateway writes no ``approval``
+    evidence (only a person's decision is one) and the agent's step is not approved by anything.
+    """
     sub.double.derived = dict(_sim.BIG)
     action_id = sub.base.simulate()["action_id"]
-    new = sub.unchanged_after_failure(action_id, "INTERNAL_ERROR")
-    assert new == [] and sub.linked() == [] and sub.history(action_id) == [(None, "simulated")]
-    assert "person" in str(sub.fails(action_id, "INTERNAL_ERROR"))
+    answer = sub.submit(action_id)
+    assert answer["state"] == "pending_approval"
+    assert sub.evidence("approval") == [] and sub.linked() == [action_id]
+    assert sub.history(action_id) == [(None, "simulated"), ("simulated", "pending_approval")]
+    record = sub.record(action_id)
+    assert record.get("execution") is None and record["approval"] == {"item_id": answer["approval_item_id"]}
 
 
 # --- 5. order of effects and store rules -----------------------------------------------------------------------------
