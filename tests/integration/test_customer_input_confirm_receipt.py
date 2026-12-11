@@ -5,6 +5,7 @@ One test per acceptance criterion (D45). Real MCP server subprocesses, temporary
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -51,7 +52,9 @@ def test_confirm_receipt_records_source_and_delivers(tmp_path: Path) -> None:
 
     database = agent.data_root / "demo-tw-mfg" / "erp.sqlite"
     with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as con:
-        events = con.execute("SELECT related_document_id FROM events WHERE type = 'delivery.confirmed'").fetchall()
+        events = con.execute("SELECT related_document_id, source FROM events WHERE type = 'delivery.confirmed'").fetchall()
         row = con.execute("SELECT status, delivered_at FROM shipments WHERE id = ?", (shipment["id"],)).fetchone()
-    assert events == [(shipment["id"],)]
+    assert len(events) == 1 and events[0][0] == shipment["id"]
+    source = json.loads(events[0][1])
+    assert source["type"] == "demo_operator" and source["transaction_id"] == "T-RECEIPT-1"
     assert row[0] == "delivered" and row[1]
