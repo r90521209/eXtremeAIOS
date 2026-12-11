@@ -108,15 +108,17 @@ def _step_label(gateway: Gateway, record: Mapping[str, Any]) -> str | None:
     return None
 
 
-def expire_request(gateway: Gateway, record: Mapping[str, Any], reason: str) -> dict[str, Any]:
-    """Turn a ``simulated`` request into ``expired`` and record it as ``simulation`` evidence.
+def expire_request(
+    gateway: Gateway, record: Mapping[str, Any], reason: str, from_state: str = "simulated"
+) -> dict[str, Any]:
+    """Turn a ``simulated`` request (``cancel_action``: also ``pending_approval``) into ``expired``; record it.
 
-    The transition comes first (compare-and-set from ``simulated``), then the evidence with
+    The transition comes first (compare-and-set from ``from_state``), then the evidence with
     ``data`` ``{action_type, payload_hash, state: "expired", reason, run_id}``. Both
     submit (age) and the repeat-simulation rule (XAIOS-93) use it, so the evidence is the same.
     """
     action_id = record["action_id"]
-    expired = gateway.store.transition(action_id, "simulated", "expired")
+    expired = gateway.store.transition(action_id, from_state, "expired")
     chain.append(
         record["case_id"],
         "simulation",
