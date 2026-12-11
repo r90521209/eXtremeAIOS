@@ -59,7 +59,7 @@ stack:
 commands:
   setup: "pip install -r requirements.txt"
   build: ""
-  test: "python3 -m pytest tests/unit tests/contract -q"
+  test: "python3 -m pytest tests/unit tests/contract tests/integration -q"
   lint: "ruff check ."
   coverage: "python3 -m pytest tests/unit --cov=services -q"   # report only, no gate (D45)
 
@@ -71,7 +71,7 @@ conventions:
   code_style: "PEP8 via ruff once T01 is merged"
   commit_format: "<type>(<JIRA-KEY>): <summary>"
   branch_format: "story/<JIRA-KEY>-<slug>"
-  test_layout: "tests/unit (service functions), tests/contract (MCP servers as subprocesses), tests/sdlc_integration (hook guard only)"
+  test_layout: "tests/unit (service functions), tests/contract (MCP servers as subprocesses), tests/integration (scripted fake agent over the MCP servers), tests/sdlc_integration (hook guard only)"
   notes: >
     Controls must not be weakened (HANDOFF.md section 4). Tests use temporary directories
     and dynamic ports, never the shared var/ directory. Run scripts/validate_config.py after
