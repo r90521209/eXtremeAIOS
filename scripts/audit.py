@@ -16,6 +16,9 @@ Checks
   merge-without-agent-id  a squash-merged story/hk PR whose merge commit has no Agent-Id trailer (low; expected before the v3 merge fix)
   key-collision           two design docs or two PRD sections for the same ticket key (medium: a key reused across Jira sites/projects)
   stale-claim             a claim whose heartbeat is older than the threshold (medium)
+  lead-miss               a `lead_miss` event (scripts/lead_inbox.py, XAIOS-132): the lead left a worker comment / human reply unanswered for
+                          more than 10 minutes (medium; one finding per item, with minutes_late). `checked.lead_miss` is ALWAYS present
+                          (count, frozen, items), also with count 0: a session report that lacks it is an audit failure. `--session <id>` limits it.
 Overrides for tests: $SDLC_JIRA_CMD, $SDLC_GH_CMD, $SDLC_NOW (epoch).
 """
 import argparse, glob, json, os, re, shlex, subprocess, sys
@@ -24,6 +27,7 @@ from datetime import datetime, timedelta, timezone
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import gate_decision  # noqa: E402
+import lead_inbox  # noqa: E402
 import miniyaml  # noqa: E402
 
 CONTENT_FIELDS = ("description", "summary", "labels", "assignee")
@@ -199,11 +203,29 @@ def audit_claims(repo, findings, checked):
             findings.append(dict(check="stale-claim", severity="medium", ref=c["key"], detail="held by %s/%s, last heartbeat %.0f min ago" % (c["machine"], c["session"], c["age_min"])))
 
 
+def audit_lead_miss(repo, findings, checked, session=None):
+    """Every lead_miss ever recorded (flushed events + local buffer + the inbox state file), optionally one session's."""
+    rows = []
+    for k, v in sorted(lead_inbox.all_misses(repo).items()):
+        if session and v.get("session") != session:
+            continue
+        rows.append(dict(item=k, ticket=k.split(":", 1)[0], kind=v.get("kind"), minutes_late=v.get("minutes_late"), session=v.get("session")))
+    by_session = {}
+    for r in rows:
+        by_session[r["session"]] = by_session.get(r["session"], 0) + 1
+    checked["lead_miss"] = dict(count=len(rows), freeze_threshold=lead_inbox.FREEZE_THRESHOLD, by_session=by_session,
+                                frozen_sessions=sorted(s for s, n in by_session.items() if n >= lead_inbox.FREEZE_THRESHOLD), items=rows)
+    for r in rows:
+        findings.append(dict(check="lead-miss", severity="medium", ref=r["ticket"], by=r["session"],
+                             detail="%s left unanswered for %s minutes (lead_miss %s)" % (r["kind"], r["minutes_late"], r["item"])))
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--repo", default=".")
     p.add_argument("--since", default="1970-01-01", help="only audit PRs merged on/after this date (ISO)")
     p.add_argument("--strict", action="store_true")
+    p.add_argument("--session", help="limit the lead-miss section to one session id (e.g. orch-20261209-3ec8)")
     p.add_argument("--jira-cmd")
     p.add_argument("--gh-cmd")
     p.add_argument("--skip", action="append", default=[], choices=["jira", "github", "artifacts", "claims"])
@@ -220,6 +242,7 @@ def main():
         audit_artifacts(repo, findings)
     if "claims" not in a.skip:
         audit_claims(repo, findings, checked)
+    audit_lead_miss(repo, findings, checked, a.session)
     order = {"high": 0, "medium": 1, "low": 2}
     findings.sort(key=lambda f: (order[f["severity"]], f["check"], f["ref"]))
     bad = [f for f in findings if f["severity"] in ("high", "medium")]

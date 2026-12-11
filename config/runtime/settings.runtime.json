@@ -30,6 +30,8 @@
     ],
     "deny": [
       "Bash",
+      "PowerShell",
+      "Monitor",
       "Write",
       "Edit",
       "NotebookEdit",
