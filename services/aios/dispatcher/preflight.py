@@ -40,6 +40,7 @@ SETTINGS = "config/runtime/settings.runtime.json"
 MAX_ATTEMPTS = 30  # safety bound; the overall timeout is the real limit
 BACKOFF = 1.0  # first wait; doubles per attempt up to BACKOFF_CAP
 BACKOFF_CAP = 8.0
+MIN_PROBE_WINDOW = 10.0  # do not start a retry with less than this left before the deadline
 _MODEL_EVENTS = ("assistant", "result")
 
 
@@ -189,15 +190,28 @@ def check_mcp(
     help; MCP_CONNECTION_NONBLOCKING only goes the other way). So when every non-connected
     server is "pending", probe again after a short backoff, each probe killed at init (no model
     call). The backoff grows so a loaded machine gets time to settle; the overall ``timeout``
-    bounds the whole loop. "failed"/"missing", timeout, or a still-pending server after the last
+    bounds the whole loop; no retry starts with less than ``MIN_PROBE_WINDOW`` left (it would be
+    cut off before init), the last complete probe is reported instead. "failed"/"missing", timeout, or a still-pending server after the last
     attempt fail.
     """
     deadline = time.monotonic() + timeout
     attempts = 0
     backoff = BACKOFF
+    previous: dict[str, Any] | None = None
     while True:
         attempts += 1
         result = _probe(data_dir, mcp_config, max(deadline - time.monotonic(), 1.0))
+        if not result["mcp_servers"] and previous is not None and previous["mcp_servers"]:
+            # Truncated before init: keep the last complete probe's real statuses.
+            result = {
+                **previous,
+                "failures": [
+                    *previous["failures"],
+                    f"last attempt timed out before system/init (--timeout {timeout:g}s)",
+                ],
+            }
+            result["attempts"] = attempts
+            return result
         result["attempts"] = attempts
         servers = result["mcp_servers"]
         bad = (
@@ -215,6 +229,14 @@ def check_mcp(
         # Jitter: concurrent preflights otherwise retry in lockstep and lose the same race.
         time.sleep(backoff * random.uniform(0.5, 1.5))
         backoff = min(backoff * 2, BACKOFF_CAP)
+        if deadline - time.monotonic() < MIN_PROBE_WINDOW:
+            # Too little time for a full probe (it would be cut off before init and report
+            # nothing): report the last complete probe instead.
+            result["failures"].append(
+                f"timeout reached ({timeout:g}s); reporting the last complete probe"
+            )
+            return result
+        previous = result
 
 
 def check_validate(command: str | None, timeout: float = DEFAULT_TIMEOUT) -> dict[str, Any]:
