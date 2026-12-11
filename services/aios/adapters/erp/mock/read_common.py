@@ -62,12 +62,13 @@ MAX_TEXT_CHARS = 1000
 MAX_LIST_ITEMS = 100
 MAX_ECHO_CHARS = 80
 
-# Contract doc_type -> table. Only these three exist in O2C slice A; every other contract
+# Contract doc_type -> table. Only these four exist in O2C slice A; every other contract
 # doc_type is valid but has no data (getdocument: NOT_FOUND, searchdocuments: empty list).
 DOC_TABLES: dict[str, str] = {
     "quotation": "quotations",
     "sales_order": "sales_orders",
     "outbox_message": "outbox",
+    "shipment": "shipments",
 }
 
 # Fixed filter whitelist per doc_type. Column names are written here, never taken from callers.
@@ -75,6 +76,7 @@ FILTER_KEYS: dict[str, tuple[str, ...]] = {
     "quotation": ("case_id", "customer_id", "status"),
     "sales_order": ("case_id", "credit_status", "customer_id", "source_document_id", "status"),
     "outbox_message": ("case_id", "customer_id", "related_document_id", "status"),
+    "shipment": ("case_id", "order_id", "status"),
 }
 
 

@@ -40,6 +40,7 @@ _DOC_COLUMNS = {
     "quotations": "id, case_id, customer_id, lines, payment_terms, valid_until, status",
     "sales_orders": "id, case_id, customer_id, source_document_id, lines, payment_terms, credit_status, status, requested_date",
     "outbox": "id, case_id, customer_id, recipient, template, content, related_document_id, status",
+    "shipments": "id, order_id, case_id, lines, ship_to, status, released_at, delivered_at",
 }
 _EVENT_COLUMNS = "seq, type, case_id, related_document_id, content, occurred_at, processed, source"
 

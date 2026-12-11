@@ -6,6 +6,7 @@ customers:
     name: 鼎暘科技股份有限公司
     tax_id: "00000001"
     contact: {name: 林採購, email: buyer@dingyang.example}
+    registered_address: 台北市內湖區瑞光路100號
     payment_terms: eom30
     credit_limit_twd: 2000000
     ar_open_twd: 350000
@@ -15,6 +16,7 @@ customers:
     name: 禾川電子有限公司
     tax_id: "00000002"
     contact: {name: 陳經理, email: pm@hechuan.example}
+    registered_address: 新北市板橋區文化路200號
     payment_terms: net30
     credit_limit_twd: 500000
     ar_open_twd: 480000
@@ -24,6 +26,7 @@ customers:
     name: 新客戶（尚未建檔，用於詢價建檔情境）
     tax_id: null
     contact: {name: 王先生, email: wang@newco.example}
+    registered_address: null
     payment_terms: null
     credit_limit_twd: 0
     ar_open_twd: 0
