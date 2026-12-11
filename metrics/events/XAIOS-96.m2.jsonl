@@ -1,0 +1,10 @@
+{"ts":"2026-12-10T15:52:29Z","event":"stage_transition","ticket":"XAIOS-96","agent":"m2/orch-20261209-3ec8","machine":"m2","session":"orch-20261209-3ec8","data":{"from":"Refining","to":"AwaitingGate"}}
+{"ts":"2026-12-10T15:52:29Z","event":"gate_report","ticket":"XAIOS-96","agent":"m2/orch-20261209-3ec8","machine":"m2","session":"orch-20261209-3ec8","data":{"gate":"G1"}}
+{"ts":"2026-12-10T16:12:31Z","event":"gate_review","ticket":"XAIOS-96","agent":"m2/orch-20261209-3ec8","machine":"m2","session":"orch-20261209-3ec8","data":{"gate":"G1","decision":"auto-ok"}}
+{"ts":"2026-12-10T16:12:32Z","event":"stage_transition","ticket":"XAIOS-96","agent":"m2/orch-20261209-3ec8","machine":"m2","session":"orch-20261209-3ec8","data":{"from":"AwaitingGate","to":"Ready"}}
+{"ts":"2026-12-10T17:44:05Z","event":"stage_transition","ticket":"XAIOS-96","agent":"m2/orch-20261209-3ec8","machine":"m2","session":"orch-20261209-3ec8","data":{"from":"InReview","to":"AwaitingGate"}}
+{"ts":"2026-12-10T17:44:07Z","event":"gate_report","ticket":"XAIOS-96","agent":"m2/orch-20261209-3ec8","machine":"m2","session":"orch-20261209-3ec8","data":{"gate":"G2"}}
+{"ts":"2026-12-10T18:03:47Z","event":"gate_review","ticket":"XAIOS-96","agent":"m2/orch-20261209-3ec8","machine":"m2","session":"orch-20261209-3ec8","data":{"gate":"G2","decision":"auto-ok"}}
+{"ts":"2026-12-10T18:03:47Z","event":"pr_merged","ticket":"XAIOS-96","agent":"m2/orch-20261209-3ec8","machine":"m2","session":"orch-20261209-3ec8","data":{"pr":172,"sha":"4e158b0"}}
+{"ts":"2026-12-10T18:03:48Z","event":"stage_transition","ticket":"XAIOS-96","agent":"m2/orch-20261209-3ec8","machine":"m2","session":"orch-20261209-3ec8","data":{"from":"AwaitingGate","to":"Done"}}
+{"ts":"2026-12-10T19:02:16Z","event":"claim_reaped","ticket":"XAIOS-96","agent":"m2/orch-20261209-3ec8","machine":"m2","session":"orch-20261209-3ec8","data":{"reason":"worker-release-failed-proxy"}}

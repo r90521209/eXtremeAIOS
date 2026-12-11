@@ -52,34 +52,36 @@ stack:
     ops console (native JS). Demo runs on one Windows laptop; development on Windows + Linux.
     All design is in docs/specs/; Stories implement it.
 
-# pytest, ruff and the coverage gate are configured in pyproject.toml (XAIOS-22, T01).
-# The coverage gate is enforced by pyproject.toml [tool.coverage.report] fail_under, which
-# must equal quality.coverage_threshold below (tests/unit/test_quality_config.py checks it).
-# CI (.github/workflows/ci.yml) also runs scripts/validate_config.py and the SDLC
+# pytest and ruff are configured in pyproject.toml (XAIOS-22, T01). No coverage gate (D45):
+# coverage_threshold is 0 and the coverage command only reports. scripts/check_test_cap.py
+# caps the number of test cases. CI (.github/workflows/ci.yml) also runs scripts/validate_config.py and the SDLC
 # integration tests on Linux and Windows.
 commands:
   setup: "pip install -r requirements.txt"
   build: ""
   test: "python3 -m pytest tests/unit tests/contract -q"
   lint: "ruff check ."
-  coverage: "python3 -m pytest tests/unit --cov=services -q"
+  coverage: "python3 -m pytest tests/unit --cov=services -q"   # report only, no gate (D45)
 
 quality:
-  coverage_threshold: 70
+  coverage_threshold: 0        # D45: no coverage gate
   lint_zero_tolerance: true
 
 conventions:
   code_style: "PEP8 via ruff once T01 is merged"
   commit_format: "<type>(<JIRA-KEY>): <summary>"
   branch_format: "story/<JIRA-KEY>-<slug>"
-  test_layout: "tests/unit, tests/integration; tests/test_*.py at the top are SDLC script tests; tests/sdlc_integration checks the SDLC/x3 integration"
+  test_layout: "tests/unit (service functions), tests/contract (MCP servers as subprocesses), tests/sdlc_integration (hook guard only)"
   notes: >
     Controls must not be weakened (HANDOFF.md section 4). Tests use temporary directories
     and dynamic ports, never the shared var/ directory. Run scripts/validate_config.py after
     changing config/, contracts/ or .claude/agents/.
-    This is a customer demo (CONSTITUTION.md section 2). Tests: one test per acceptance
-    criterion and nothing more. No extra edge-case tests, no break-the-check ("mutation")
-    tests.
+    This is a customer demo (CONSTITUTION.md section 2). Tests: exactly one test per
+    acceptance criterion and nothing more. No extra edge-case tests, no break-the-check
+    ("mutation") tests, no second or adversarial tester round. The whole repository may hold
+    at most 400 test cases (scripts/check_test_cap.py, CI fails above it). When a PR would
+    exceed it, delete tests in the same PR (ones a newer test already covers first) and list
+    them in the PR description. Never raise the cap (D45).
 
 structure:
   src: "services/aios/"

@@ -57,7 +57,8 @@ CREATE TABLE sales_orders (
     lines              TEXT,  -- JSON
     payment_terms      TEXT,
     credit_status      TEXT,  -- credit_hold, released
-    status             TEXT
+    status             TEXT,
+    requested_date     TEXT   -- nullable
 ) STRICT;
 
 -- One row per journal line; the lines of one entry_no must balance (write_framework self-check).

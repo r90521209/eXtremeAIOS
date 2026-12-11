@@ -79,6 +79,10 @@ class TrackerRules(Protocol):
 
     def link_action(self, step_item_id: str, action_id: str, run_id: str) -> Mapping[str, Any]: ...
 
+    def decider_holds_role(self, decider: Any, role: Any) -> bool:
+        """Is ``decider`` a human (not an agent service account) who holds ``role``? (T06-5, execute_action)"""
+        ...
+
     def await_approval(self, step_item_id: str, action_id: str, run_id: str) -> Mapping[str, Any]: ...
 
 

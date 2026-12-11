@@ -5,7 +5,7 @@ server imports it. A preview runs the real operation inside a transaction that i
 the database, including its idempotency table, is left exactly as it was. The idempotency key of a
 preview is never recorded.
 
-Only ``create_quotation`` is wired so far; any other ``erp_op`` is a fault (``ValueError``) and the
+``create_quotation``, ``create_sales_order`` and ``outbox_send`` are wired; any other ``erp_op`` is a fault (``ValueError``) and the
 gateway answers ``INTERNAL_ERROR``. An ERP that refuses the data (:class:`IntegrityRejected`)
 becomes :class:`~aios.gateway.simulate.PreviewRejected`; a database that cannot be used becomes
 ``ERP_UNAVAILABLE``.
@@ -16,6 +16,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from aios.adapters.erp.mock import read_tools
 from aios.adapters.erp.mock.write_framework import (
     DatabaseFailure,
     ErpWriteError,
@@ -39,21 +40,75 @@ class MockGatewayErp:
     def preview(
         self, erp_op: str, payload: Mapping[str, Any], derived: Mapping[str, Any], *, case_id: str
     ) -> Mapping[str, Any]:
-        if erp_op != "create_quotation":
-            raise ValueError(f"the mock ERP has no preview for {erp_op}")
         try:
-            return self._writer.create_quotation(
-                _PREVIEW_KEY,
-                case_id=case_id,
-                customer_id=payload.get("customer_id"),  # type: ignore[arg-type]
-                lines=payload.get("lines"),  # type: ignore[arg-type]
-                payment_terms=payload.get("payment_terms"),  # type: ignore[arg-type]
-                valid_until=payload.get("valid_until"),  # type: ignore[arg-type]
-                preview=True,
-            )
+            return self._write(erp_op, payload, case_id, _PREVIEW_KEY, preview=True)
         except IntegrityRejected as exc:
             raise PreviewRejected(exc.check, str(exc)) from exc
         except DatabaseFailure as exc:
             raise ToolError("ERP_UNAVAILABLE", "ERP database cannot be used; retry later") from exc
         except ErpWriteError as exc:
             raise ValueError(f"the ERP preview failed: {exc}") from exc
+
+    def execute(
+        self, erp_op: str, payload: Mapping[str, Any], derived: Mapping[str, Any], *, case_id: str, idempotency_key: str
+    ) -> Mapping[str, Any]:
+        """The real write; returns the document references."""
+        try:
+            result = self._write(erp_op, payload, case_id, idempotency_key, preview=False)
+        except DatabaseFailure as exc:
+            raise ToolError("ERP_UNAVAILABLE", "ERP database cannot be used; retry later") from exc
+        return {"document_type": result["document_type"], "document_id": result["document_id"]}
+
+    def _write(
+        self, erp_op: str, payload: Mapping[str, Any], case_id: str, key: str, *, preview: bool
+    ) -> Mapping[str, Any]:
+        extra: dict[str, Any] = {"preview": True} if preview else {}
+        if erp_op == "create_quotation":
+            return self._writer.create_quotation(
+                key,
+                case_id=case_id,
+                customer_id=payload.get("customer_id"),  # type: ignore[arg-type]
+                lines=payload.get("lines"),  # type: ignore[arg-type]
+                payment_terms=payload.get("payment_terms"),  # type: ignore[arg-type]
+                valid_until=payload.get("valid_until"),  # type: ignore[arg-type]
+                **extra,
+            )
+        if erp_op == "create_sales_order":
+            return self._writer.create_sales_order(
+                key,
+                case_id=case_id,
+                customer_id=payload.get("customer_id"),  # type: ignore[arg-type]
+                source_document_id=payload.get("source_document_id"),  # type: ignore[arg-type]
+                lines=payload.get("lines"),  # type: ignore[arg-type]
+                payment_terms=payload.get("payment_terms"),  # type: ignore[arg-type]
+                requested_date=payload.get("requested_date"),
+                **extra,
+            )
+        if erp_op == "outbox_send":
+            return self._writer.outbox_send(
+                key,
+                case_id=case_id,
+                to_customer_id=payload.get("to_customer_id"),  # type: ignore[arg-type]
+                template=payload.get("template"),  # type: ignore[arg-type]
+                variables=payload.get("variables"),  # type: ignore[arg-type]
+                related_document_id=payload.get("related_document_id"),
+                **extra,
+            )
+        verb = "preview" if preview else "write"
+        raise ValueError(f"the mock ERP has no {verb} for {erp_op}")
+
+    # Read-only access for the action modules; the shapes are those of the ERP read tools.
+    def get_customer(self, customer_id: Any) -> dict[str, Any]:
+        return read_tools.get_customer(customer_id)
+
+    def get_product(self, product_id: Any) -> dict[str, Any]:
+        return read_tools.get_product(product_id)
+
+    def get_price(self, product_id: Any, qty: Any, customer_id: Any = None) -> dict[str, Any]:
+        return read_tools.get_price(product_id, qty, customer_id)
+
+    def get_document(self, doc_type: Any, doc_id: Any) -> dict[str, Any]:
+        return read_tools.get_document(doc_type, doc_id)
+
+    def search_documents(self, doc_type: Any, filters: Any = None, limit: Any = None) -> dict[str, Any]:
+        return read_tools.search_documents(doc_type, filters, limit)
