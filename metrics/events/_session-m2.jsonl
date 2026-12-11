@@ -26,3 +26,5 @@
 {"ts":"2026-12-09T01:54:58Z","event":"session_start","ticket":null,"agent":"m2/orch-20261209-14c5","machine":"m2","session":"orch-20261209-14c5","data":{"role":"lead+worker"}}
 {"ts":"2026-12-09T06:51:15Z","event":"session_end","ticket":null,"agent":"m2/orch-20261209-14c5","machine":"m2","session":"orch-20261209-14c5","data":{"stories":4}}
 {"ts":"2026-12-09T07:49:16Z","event":"session_start","ticket":null,"agent":"m2/orch-20261209-3ec8","machine":"m2","session":"orch-20261209-3ec8","data":{"role":"lead+worker"}}
+{"ts":"2026-12-10T22:52:17Z","event":"session_start","ticket":null,"agent":"m2/orch-20261209-3ec8","machine":"m2","session":"orch-20261209-3ec8","data":{"note":"rebootstrap-after-constitution-d44"}}
+{"ts":"2026-12-11T02:32:29Z","event":"session_end","ticket":null,"agent":"m2/orch-20261209-3ec8","machine":"m2","session":"orch-20261209-3ec8","data":{"reason":"restart-required-hooks-changed"}}
