@@ -68,44 +68,44 @@ def _mcp_config(path: Path, broken: str | None = None) -> Path:
 
 
 def test_all_servers_connected_and_config_valid_passes(tmp_path: Path) -> None:
-    code, result, _ = _run(tmp_path)
-    assert code == 0
-    assert result["ok"] is True
-    assert {n: result["mcp_servers"][n] for n in SERVERS} == dict.fromkeys(SERVERS, "connected")
-    assert isinstance(result["claude_code_version"], str) and result["claude_code_version"]
-    assert result["validate_config"]["ok"] is True
+    code, result, out = _run(tmp_path)
+    assert code == 0, out
+    assert result["ok"] is True, out
+    assert {n: result["mcp_servers"][n] for n in SERVERS} == dict.fromkeys(SERVERS, "connected"), out
+    assert isinstance(result["claude_code_version"], str) and result["claude_code_version"], out
+    assert result["validate_config"]["ok"] is True, out
 
 
 def test_server_that_cannot_start_fails_preflight(tmp_path: Path) -> None:
     cfg = _mcp_config(tmp_path / "mcp.json", broken="erp")
-    code, result, _ = _run(tmp_path, "--mcp-config", str(cfg))
-    assert code != 0
-    assert result["ok"] is False
-    assert result["mcp_servers"]["erp"] != "connected"
-    assert any("erp" in f for f in result["failures"])
+    code, result, out = _run(tmp_path, "--mcp-config", str(cfg))
+    assert code != 0, out
+    assert result["ok"] is False, out
+    assert result["mcp_servers"]["erp"] != "connected", out
+    assert any("erp" in f for f in result["failures"]), out
     for name in ("tracker", "gateway", "evidence"):
-        assert result["mcp_servers"][name] == "connected"
+        assert result["mcp_servers"][name] == "connected", out
 
 
 def test_failing_validate_config_fails_preflight(tmp_path: Path) -> None:
     cmd = f'"{sys.executable}" -c "import sys; sys.exit(1)"'
-    code, result, _ = _run(tmp_path, "--validate-command", cmd)
-    assert code != 0
-    assert result["ok"] is False
-    assert result["validate_config"]["ok"] is False
-    assert result["validate_config"]["exit_code"] == 1
-    assert any("validate_config" in f for f in result["failures"])
-    assert {n: result["mcp_servers"][n] for n in SERVERS} == dict.fromkeys(SERVERS, "connected")
+    code, result, out = _run(tmp_path, "--validate-command", cmd)
+    assert code != 0, out
+    assert result["ok"] is False, out
+    assert result["validate_config"]["ok"] is False, out
+    assert result["validate_config"]["exit_code"] == 1, out
+    assert any("validate_config" in f for f in result["failures"]), out
+    assert {n: result["mcp_servers"][n] for n in SERVERS} == dict.fromkeys(SERVERS, "connected"), out
 
 
 def test_child_killed_after_init_and_result_file_written(tmp_path: Path) -> None:
     var = REPO / "var"
     before = sorted(p.name for p in var.rglob("*")) if var.exists() else None
-    code, result, stdout = _run(tmp_path)
-    assert code == 0
-    assert result["model_called"] is False
-    assert not {"assistant", "result", "total_cost_usd"} & set(result)
+    code, result, out = _run(tmp_path)
+    assert code == 0, out
+    assert result["model_called"] is False, out
+    assert not {"assistant", "result", "total_cost_usd"} & set(result), out
     written = tmp_path / TENANT / "dispatcher" / "preflight.json"
-    assert written.read_text(encoding="utf-8") == stdout
+    assert written.read_text(encoding="utf-8") == out, out
     after = sorted(p.name for p in var.rglob("*")) if var.exists() else None
-    assert after == before
+    assert after == before, out

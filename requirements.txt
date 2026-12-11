@@ -3,7 +3,9 @@ pyyaml>=6.0
 jsonschema>=4.20
 
 # Test, coverage and lint tooling (T01, XAIOS-22). Pinned exactly.
-pytest==9.2.0
+# XAIOS-140: with pytest 9.2 + pytest-xdist 3.8.0 (latest) `--dist loadgroup` ignores `xdist_group`;
+# 8.4.2 restores grouping. Re-check tests/unit/test_xdist_group.py before upgrading.
+pytest==8.4.2
 pytest-cov==7.1.0
 # XAIOS-104: parallel unit/contract runs in CI (-n auto --dist loadgroup). 3.8.0 requires pytest>=7
 # and execnet>=2.1; pytest-cov combines worker coverage itself (xdist is a documented pytest-cov mode).
