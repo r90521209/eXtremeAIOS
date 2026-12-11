@@ -106,11 +106,12 @@ def _probe(data_dir: Path, mcp_config: Path | None, timeout: float) -> dict[str,
         AIOS_RUN_ID=f"preflight-{stamp}",
         AIOS_DATA_DIR=str(data_dir),
     )
-    # Claude Code connects MCP servers in batches and emits system/init after the
-    # first batch, so later servers show as "pending" at init (observed on CI with
-    # 2.1.341: gateway and evidence pending on every attempt). One batch large
-    # enough for every required server makes init report their real status.
+    # Claude Code emits system/init once its MCP startup wait ends; servers still
+    # connecting then show as "pending" (CI, 2.1.341: some server pending on every
+    # attempt). Connect all servers in one batch and let the startup wait last as
+    # long as this probe may, so init reports each server's real status.
     env.setdefault("MCP_SERVER_CONNECTION_BATCH_SIZE", str(max(10, len(REQUIRED_SERVERS))))
+    env.setdefault("CLAUDE_CODE_MCP_STARTUP_WAIT_MS", str(int(timeout * 1000)))
     popen_kwargs: dict[str, Any] = {}
     if os.name == "nt":
         popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
