@@ -1,11 +1,109 @@
-"""Fail-closed stub of the action stock.reserve (XAIOS-65): not implemented yet, every call is NOT_IMPLEMENTED."""
+"""Action ``stock.reserve``: available and shortage quantity computed by the gateway (sufficient-stock case only).
+
+Available quantity is ``on_hand - reserved`` of the product's inventory record. ``available_qty`` and
+``shortage_qty`` are totals over the distinct products of the lines; an order that cannot be fully
+reserved fails ``not_over_reserve`` (partial reservation is not implemented).
+"""
 
 from __future__ import annotations
 
-from aios.gateway.actions._stub import make_stub
+from collections.abc import Mapping
+from decimal import Decimal, InvalidOperation
+from typing import Any
 
-STUB = True
-DERIVED = ['available_qty', 'shortage_qty']
-INVARIANTS = ['order_released', 'not_over_reserve']
+from aios.gateway.actions import InvariantResult, VerificationResult
+from aios.gateway.actions._common import money, number, read
 
-derive, check_invariants, verify = make_stub("stock.reserve")
+__all__ = ["PAYLOAD_SCHEMA", "check_invariants", "derive", "verify"]
+
+_TEXT = {"type": "string", "minLength": 1}
+PAYLOAD_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "order_id": _TEXT,
+        "lines": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+                "type": "object",
+                "properties": {"product_id": _TEXT, "qty": {"type": "number", "exclusiveMinimum": 0}},
+                "required": ["product_id", "qty"],
+                "additionalProperties": False,
+            },
+        },
+    },
+    "required": ["order_id", "lines"],
+    "additionalProperties": False,
+}
+
+
+def _order(payload: Mapping[str, Any], erp: Any) -> Mapping[str, Any] | None:
+    return read(erp.get_document("sales_order", payload["order_id"]), "document")
+
+
+def _available(erp: Any, product_id: str) -> Decimal | None:
+    value = read(erp.get_stock(product_id), "available")
+    return None if value is None else number(value)
+
+
+def _wanted(lines: Any) -> dict[str, Decimal]:
+    wanted: dict[str, Decimal] = {}
+    for line in lines:
+        wanted[line["product_id"]] = wanted.get(line["product_id"], Decimal(0)) + number(line["qty"])
+    return wanted
+
+
+def derive(payload: Mapping[str, Any], erp: Any, rules: Mapping[str, Any]) -> dict[str, Any]:
+    """Available and shortage quantity; ``None`` when the stock of a product cannot be read."""
+    derived: dict[str, Any] = {"available_qty": None, "shortage_qty": None}
+    try:
+        available_total, shortage_total = Decimal(0), Decimal(0)
+        for product_id, qty in _wanted(payload["lines"]).items():
+            available = _available(erp, product_id)
+            if available is None:
+                return derived
+            available_total += available
+            shortage_total += max(qty - available, Decimal(0))
+        return {"available_qty": money(available_total), "shortage_qty": money(shortage_total)}
+    except (InvalidOperation, KeyError, TypeError, ValueError):
+        return derived
+
+
+def check_invariants(
+    payload: Mapping[str, Any], derived: Mapping[str, Any], erp: Any, rules: Mapping[str, Any]
+) -> list[InvariantResult]:
+    order = _order(payload, erp)
+    status = None if order is None else order.get("credit_status")
+    released = InvariantResult(
+        "order_released", status == "released",
+        "" if status == "released" else f"the credit status of the order is {status!r}, not released",
+    )
+    shortage = derived.get("shortage_qty")
+    ordered: dict[str, Decimal] = {}
+    try:
+        if order is not None:
+            for line in order["lines"]:
+                ordered[line["product_id"]] = ordered.get(line["product_id"], Decimal(0)) + number(line["qty"])
+        wanted = _wanted(payload["lines"])
+    except (InvalidOperation, KeyError, TypeError, ValueError):
+        wanted = {}
+    if shortage is None or order is None or not wanted:
+        detail = "the stock or the order cannot be determined"
+    elif shortage > 0:
+        detail = f"the available stock is short by {shortage}"
+    else:
+        over = [p for p, q in wanted.items() if q > ordered.get(p, Decimal(0))]
+        detail = f"reserved quantity of {', '.join(over)} exceeds the ordered quantity" if over else ""
+    return [released, InvariantResult("not_over_reserve", detail == "", detail)]
+
+
+def verify(payload: Mapping[str, Any], derived: Mapping[str, Any], erp_refs: Mapping[str, Any], erp: Any) -> VerificationResult:
+    order_id = erp_refs.get("document_id")
+    for product_id, qty in _wanted(payload["lines"]).items():
+        stock = erp.get_stock(product_id)
+        if "error" in stock:
+            return VerificationResult(False, f"the stock of {product_id} cannot be read back")
+        reserved = sum((number(r["qty"]) for r in stock["reservations"] if r["order_id"] == order_id), Decimal(0))
+        if reserved != qty:
+            return VerificationResult(False, f"{product_id}: reserved {reserved} for the order, expected {qty}")
+    return VerificationResult(True)

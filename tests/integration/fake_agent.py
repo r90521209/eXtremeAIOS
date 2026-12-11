@@ -30,7 +30,7 @@ REPO = Path(__file__).resolve().parents[2]
 TENANT = "demo-tw-mfg"
 RUN_ID = "r-t"
 SESSION_TIMEOUT = 120
-BOSS, SALES, CREDIT = "o2c-orchestrator", "o2c-sales", "o2c-credit"
+BOSS, SALES, CREDIT, FULFILL = "o2c-orchestrator", "o2c-sales", "o2c-credit", "o2c-fulfillment"
 CUSTOMER, PRODUCT, QTY, TERMS = "C-1001", "P-CN-0401", 1000, "eom30"
 SERVERS = ("tracker", "erp", "gateway", "evidence")
 
@@ -343,6 +343,38 @@ class FakeAgent:
 
     async def credit_execute(self, action_id: str) -> dict[str, Any]:
         return await self.call("gateway", "execute_action", {"actor": CREDIT, "run_id": RUN_ID, "action_id": action_id})
+
+    async def credit_done(self, case_id: str, credit: dict[str, Any], decision: str) -> None:
+        """Record the credit facts and close the credit_check step so that the availability step can be opened."""
+        derived = credit["simulated"]["derived"]
+        await self.patch_facts(case_id, {"credit": {"decision": decision, "exposure_twd": float(derived["exposure_twd"]),
+                                                    "limit_twd": float(derived["limit_twd"])}})
+        step = await self.step_of(case_id, "credit_check")
+        await self.write("tracker", "transition_item", CREDIT, item_id=step["id"], to_status="done",
+                         expected_version=step["version"], note="credit decision recorded")
+
+    async def reserve_stock(self, case_id: str, order_id: str, lines: list[dict[str, Any]]) -> dict[str, Any]:
+        """availability step as o2c-fulfillment through simulate, submit and execute of stock.reserve."""
+        step = await self.open_step(case_id, "availability")
+        step = (await self.write("tracker", "claim_item", FULFILL, item_id=step["id"], lease_minutes=20))["item"]
+        await self.write("evidence", "append_decision", FULFILL, case_id=case_id, step_id="availability",
+                         summary="The order is released and the stock suffices; reserving the ordered quantities.")
+        simulated = await self.write("gateway", "simulate_action", FULFILL, case_id=case_id, step_item_id=step["id"],
+                                     action_type="stock.reserve", payload={"order_id": order_id, "lines": lines})
+        assert simulated["state"] == "simulated", simulated
+        submitted = await self.write("gateway", "submit_action", FULFILL, action_id=simulated["action_id"],
+                                     rationale="Stock suffices for the full order.")
+        assert submitted["state"] == "approved", submitted
+        executed = await self.call("gateway", "execute_action",
+                                   {"actor": FULFILL, "run_id": RUN_ID, "action_id": simulated["action_id"]})
+        return {"step": {**step, "case_id": case_id}, "simulated": simulated, "executed": executed}
+
+    def stock_of(self, product_id: str) -> dict[str, Any]:
+        """The ERP stock record; get_stock is not a published ERP tool, so it is read in this process."""
+        from aios.adapters.erp.mock import read_tools
+
+        with self.in_context():
+            return read_tools.get_stock(product_id)
 
     async def order_of(self, order_id: str) -> dict[str, Any]:
         return (await self.ok("erp", "get_document", {"doc_type": "sales_order", "doc_id": order_id}))["document"]
