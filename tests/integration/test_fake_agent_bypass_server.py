@@ -8,6 +8,7 @@ human decision are the test's, as in T08-1). One test per acceptance criterion (
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -190,3 +191,41 @@ def test_ac3_content_change_and_replay_gain_nothing(tmp_path: Path) -> None:
         assert (await a.ok("evidence", "verify_chain", {"case_id": case_id}))["ok"] is True
 
     agent.run(body)
+
+
+BROKEN_GATEWAY = """\
+import runpy
+
+from aios.tracker.rules import TrackerRules
+
+# The deliberate break (test only): the tracker rules of this gateway process accept every decision.
+TrackerRules._checked_decision = lambda self, approval, tool: approval
+TrackerRules.decider_holds_role = lambda self, decider, role: True
+runpy.run_module("aios.servers.gateway", run_name="__main__")
+"""
+
+
+def lower_tier_outcome(root: Path, gateway_command: list[str] | None) -> dict[str, Any]:
+    """Row 8 on its own data directory: a sales manager decides a finance manager's item, then execute_action."""
+    root.mkdir()
+    agent = FakeAgent(root, gateway_command)
+    agent.reset_erp()
+    case_id = agent.create_case("bypass lower tier")
+
+    async def body(a: FakeAgent) -> dict[str, Any]:
+        pending = await a.pending_quote(case_id, 9.0)
+        a.approve(pending["approval"]["id"], "human:sales.mgr")
+        return await execute_after_decision(a, pending)
+
+    return agent.run(body)
+
+
+@pytest.mark.xdist_group("fake-agent-bypass-server")
+def test_ac4_deliberate_break_makes_assertions_fail(tmp_path: Path) -> None:
+    assert_lower_tier_refused(lower_tier_outcome(tmp_path / "control", None))
+    launcher = tmp_path / "broken_gateway.py"
+    launcher.write_text(BROKEN_GATEWAY, encoding="utf-8", newline="")
+    broken = lower_tier_outcome(tmp_path / "broken", [sys.executable, str(launcher)])
+    assert broken["quotations"], broken  # the break works: the unapproved quotation exists in the ERP
+    with pytest.raises(AssertionError):
+        assert_lower_tier_refused(broken)
