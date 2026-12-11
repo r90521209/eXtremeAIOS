@@ -3,7 +3,7 @@
 One method per ``erp_op`` and ``compensation`` of config/processes/o2c/actions.yaml; so far those
 of ``quote.issue``: :meth:`MockErpWriter.create_quotation` and
 :meth:`MockErpWriter.cancel_quotation`, plus :meth:`MockErpWriter.create_sales_order`
-(``sales_order.create``), :meth:`MockErpWriter.set_order_credit_status` (``credit.decide``), :meth:`MockErpWriter.reserve_stock` (``stock.reserve``) and :meth:`MockErpWriter.outbox_send` (``message.send``; it only writes an
+(``sales_order.create``), :meth:`MockErpWriter.set_order_credit_status` (``credit.decide``), :meth:`MockErpWriter.reserve_stock` (``stock.reserve``), :meth:`MockErpWriter.release_shipment` (``shipment.release``) and :meth:`MockErpWriter.outbox_send` (``message.send``; it only writes an
 outbox row, the recipient comes from the customer master, nothing is sent). Every method takes an idempotency key and ``preview``, and
 runs through :func:`aios.adapters.erp.mock.write_framework.execute` (see there for guarantees).
 
@@ -49,7 +49,7 @@ __all__ = [
     "MockErpWriter",
 ]
 
-OPERATIONS = ("create_quotation", "cancel_quotation", "create_sales_order", "set_order_credit_status", "reserve_stock", "outbox_send")
+OPERATIONS = ("create_quotation", "cancel_quotation", "create_sales_order", "set_order_credit_status", "reserve_stock", "release_shipment", "outbox_send")
 PREVIEW_ID = "PREVIEW"
 
 
@@ -355,6 +355,80 @@ class MockErpWriter:
             return {"document_type": "sales_order", "document_id": order_id, "changes": changes}
 
         return execute("reserve_stock", idempotency_key, request, apply, preview=preview, faults=self._faults)
+
+    def release_shipment(
+        self,
+        idempotency_key: str,
+        *,
+        case_id: str,
+        order_id: str,
+        lines: list[dict[str, Any]],
+        ship_to: str,
+        preview: bool = False,
+    ) -> dict[str, Any]:
+        """Release a shipment: one transaction inserts it, lowers ``on_hand`` and ``reserved`` and consumes the reservation."""
+        request = {"case_id": case_id, "order_id": order_id, "lines": lines, "ship_to": ship_to}
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            _text("case_id", case_id)
+            _text("order_id", order_id)
+            _text("ship_to", ship_to)
+            order = connection.execute(
+                "SELECT credit_status, status FROM sales_orders WHERE id = ?", (order_id,)
+            ).fetchone()
+            if order is None:
+                raise IntegrityRejected("reference", f"sales order {order_id!r} does not exist")
+            if order[1] != "open" or order[0] != "released":
+                raise IntegrityRejected(
+                    "state", f"sales order {order_id!r} is {order[1]!r} with credit status {order[0]!r}, not open and released"
+                )
+            _check_lines(connection, lines)
+            wanted: dict[str, Decimal] = {}
+            for line in lines:
+                wanted[line["product_id"]] = wanted.get(line["product_id"], Decimal(0)) + Decimal(str(line["qty"]))
+            changes: list[dict[str, Any]] = []
+            for product_id, qty in wanted.items():
+                reservation = connection.execute(
+                    "SELECT id, qty FROM reservations WHERE order_id = ? AND product_id = ?", (order_id, product_id)
+                ).fetchone()
+                if reservation is None or Decimal(str(reservation[1])) < qty:
+                    raise IntegrityRejected("inventory", f"order {order_id!r} has less than {qty} of {product_id!r} reserved")
+                stock = connection.execute(
+                    "SELECT on_hand, reserved FROM inventory WHERE product_id = ?", (product_id,)
+                ).fetchone()
+                if stock is None or Decimal(str(stock[0])) < qty or Decimal(str(stock[1])) < qty:
+                    raise IntegrityRejected("inventory", f"stock of {product_id!r} is below the shipped {qty}")
+                connection.execute(
+                    "UPDATE inventory SET on_hand = on_hand - ?, reserved = reserved - ? WHERE product_id = ?",
+                    (float(qty), float(qty), product_id),
+                )
+                left = Decimal(str(reservation[1])) - qty
+                if left > 0:
+                    connection.execute("UPDATE reservations SET qty = ? WHERE id = ?", (float(left), reservation[0]))
+                else:
+                    connection.execute("DELETE FROM reservations WHERE id = ?", (reservation[0],))
+            clock = connection.execute("SELECT sim_time FROM clock WHERE id = 1").fetchone()
+            released_at = clock[0] if clock is not None else connection.execute(
+                "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now')"
+            ).fetchone()[0]
+            shipment_id = PREVIEW_ID if preview else f"SH-{new_ulid()}"
+            connection.execute(
+                "INSERT INTO shipments (id, order_id, case_id, lines, ship_to, status, released_at) "
+                "VALUES (?, ?, ?, ?, ?, 'released', ?)",
+                (shipment_id, order_id, case_id, canonical_json(lines), ship_to, released_at),
+            )
+            changes.append({"table": "shipments", "action": "insert", "row": _document(connection, "shipments", shipment_id)})
+            for product_id in wanted:
+                row = connection.execute(
+                    "SELECT product_id, on_hand, reserved FROM inventory WHERE product_id = ?", (product_id,)
+                ).fetchone()
+                changes.append({
+                    "table": "inventory", "action": "update",
+                    "row": {"product_id": row[0], "on_hand": row[1], "reserved": row[2]},
+                })
+            return {"document_type": "shipment", "document_id": shipment_id, "changes": changes}
+
+        return execute("release_shipment", idempotency_key, request, apply, preview=preview, faults=self._faults)
 
     def outbox_send(
         self,

@@ -47,6 +47,17 @@ CREATE TABLE reservations (
     qty        REAL NOT NULL CHECK (qty > 0)
 ) STRICT;
 
+CREATE TABLE shipments (
+    id          TEXT PRIMARY KEY NOT NULL,
+    order_id    TEXT NOT NULL REFERENCES sales_orders (id),
+    case_id     TEXT,
+    lines       TEXT NOT NULL,  -- JSON
+    ship_to     TEXT NOT NULL,
+    status      TEXT NOT NULL CHECK (status IN ('released', 'delivered')),
+    released_at TEXT NOT NULL,
+    delivered_at TEXT           -- set by delivery confirmation (XAIOS-152)
+) STRICT;
+
 CREATE TABLE quotations (
     id            TEXT PRIMARY KEY NOT NULL,
     case_id       TEXT,
