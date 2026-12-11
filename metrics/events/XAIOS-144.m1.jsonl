@@ -1,0 +1,3 @@
+{"ts":"2026-12-11T19:22:52Z","event":"claim_acquired","ticket":"XAIOS-144","agent":"m1/orch-20261211-2jow","machine":"m1","session":"orch-20261211-2jow","data":{"stage":"Ready"}}
+{"ts":"2026-12-11T19:43:14Z","event":"ready_for_gate","ticket":"XAIOS-144","agent":"m1/orch-20261211-2jow","machine":"m1","session":"orch-20261211-2jow","data":{"gate":"G2"}}
+{"ts":"2026-12-11T19:43:15Z","event":"claim_released","ticket":"XAIOS-144","agent":"m1/orch-20261211-2jow","machine":"m1","session":"orch-20261211-2jow","data":{}}
