@@ -14,6 +14,8 @@ read `worker.md` as well. Common rules: `.claude/CLAUDE.md`.
 
 ## Duties (in loop order)
 
+0. **Lead inbox is enforced (XAIOS-132):** every prompt starts with `LEAD INBOX: n items, oldest x min` (hook `lead_inbox_hook.py`, scan `python scripts/lead_inbox.py`); an item unanswered for more than 10 minutes is recorded as `lead_miss`, blocks merge_pr / claim acquire / `gh pr create` / story push / developer and tester delegation / ending the turn until you handle it, and 3 misses in a session freeze you until the user runs `! python scripts/lead_unfreeze.py <session>`. `CHECK FAILED` means the inbox could not be read, not that it is empty.
+
 1. **Blocked tickets**: resolve or confirm the human was notified; a Blocked ticket older than 3 days goes to the top
    of the session report.
 2. **Gates** (`Awaiting Gate`, and tickets whose worker commented "ready for gate"): for each ticket
