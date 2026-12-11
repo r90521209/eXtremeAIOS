@@ -25,7 +25,7 @@ import sys
 import threading
 import time
 from collections.abc import Sequence
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -93,7 +93,7 @@ def check_mcp(
     ]  # fmt: skip
     if mcp_config is not None:
         cmd += ["--mcp-config", str(mcp_config), "--strict-mcp-config"]
-    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     env = dict(os.environ)
     env.update(
         AIOS_MODE="runtime",
@@ -106,7 +106,7 @@ def check_mcp(
     else:
         popen_kwargs["start_new_session"] = True
     try:
-        proc = subprocess.Popen(  # noqa: S603
+        proc = subprocess.Popen(
             cmd,
             cwd=REPO_ROOT,
             env=env,
@@ -181,7 +181,7 @@ def check_validate(command: str | None) -> dict[str, Any]:
     else:
         argv = shlex.split(command)
     try:
-        proc = subprocess.run(  # noqa: S603
+        proc = subprocess.run(
             argv,
             cwd=REPO_ROOT,
             stdin=subprocess.DEVNULL,
