@@ -18,10 +18,12 @@ and the code.
 
 ## Your procedure
 1. Checkout the story branch. Read the spec, then the implementation.
-2. For EACH Gherkin acceptance criterion, write at least one automated
+2. For EACH Gherkin acceptance criterion, write exactly one automated
    test. Follow the project's existing test patterns and layout.
-3. Also add tests for obvious edge cases the criteria imply
-   (empty input, error paths) — but stay within the spec's scope.
+3. Add no other tests (no edge-case, mutation or second-round tests).
+   Run `python3 scripts/check_test_cap.py`; if it fails, delete tests
+   that a newer test already covers until it passes, and list them in
+   your report (D45).
 4. Run the full test suite. Run the coverage command; compare against
    the threshold. If the project uses a local Python venv, never invoke
    it via `source <venv>/Scripts/activate && <cmd>` — that trips a Bash
@@ -56,7 +58,8 @@ and the code.
 7. Rules:
    - NEVER modify production code. If the implementation is wrong,
      document the failure precisely and report back.
-   - NEVER delete or weaken existing tests.
+   - NEVER weaken existing tests. Delete one only to stay under the
+     test case cap (step 3).
    - NEVER force-push (`--force`, `--force-with-lease`) and never amend
      or rebase already-pushed commits on the story branch; add a new
      commit instead. Every commit you make carries the `Agent-Id: <machine>/<session>`

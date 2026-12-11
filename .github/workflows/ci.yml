@@ -2,8 +2,8 @@
 # Two jobs run the same checks: `quality` on Linux and `quality-windows` on Windows (XAIOS-22).
 # Every check step uses `python3` (XAIOS-17 decision 1A); the Windows job first makes sure a
 # real python3.exe sits next to setup-python's python.exe, as the README requires on Windows
-# development machines. The coverage gate is pyproject.toml [tool.coverage.report]
-# fail_under, kept equal to project-profile.yaml quality.coverage_threshold by a unit test.
+# development machines. Tests (D45): no coverage gate; scripts/check_test_cap.py fails the job
+# when the test cases exceed the cap. Run time is printed per step, not gated.
 # Cost note (v3, several machines): on a GitHub Free plan the Actions minutes belong to the
 # repository owner and are shared by every machine; Windows minutes count double.
 # See config/limits.yaml `ci_budget`.
@@ -92,11 +92,14 @@ jobs:
       - name: Lint
         run: ruff check .
 
-      - name: Unit tests with coverage gate
-        run: python3 -m pytest tests/unit --cov=services -q -n auto --dist loadgroup
+      - name: Test case cap (D45)
+        run: python3 scripts/check_test_cap.py
+
+      - name: Unit tests
+        run: python3 -m pytest tests/unit -q -n auto --dist loadgroup --durations=5
 
       - name: Contract tests (MCP servers as subprocesses)
-        run: python3 -m pytest tests/contract -q -n auto --dist loadgroup
+        run: python3 -m pytest tests/contract -q -n auto --dist loadgroup --durations=5
 
       - name: Protected paths ratchet
         # XAIOS-27: fails when assurance expectations are relaxed, certification criteria lowered
@@ -170,8 +173,11 @@ jobs:
       - name: Lint
         run: ruff check .
 
-      - name: Unit tests with coverage gate
-        run: python3 -m pytest tests/unit --cov=services -q -n auto --dist loadgroup
+      - name: Test case cap (D45)
+        run: python3 scripts/check_test_cap.py
+
+      - name: Unit tests
+        run: python3 -m pytest tests/unit -q -n auto --dist loadgroup --durations=5
 
       - name: Contract tests (MCP servers as subprocesses)
-        run: python3 -m pytest tests/contract -q -n auto --dist loadgroup
+        run: python3 -m pytest tests/contract -q -n auto --dist loadgroup --durations=5
