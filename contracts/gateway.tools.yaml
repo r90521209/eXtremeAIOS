@@ -37,6 +37,7 @@ tools:
     access: read
     input: {actor: string}
     output: {actions: array}
+    errors: [NOT_IN_ROSTER, SCHEMA_VIOLATION, INTERNAL_ERROR]
     notes: Action types this actor may use, with payload fields, gate mode and autonomy level.
   simulate_action:
     access: read
@@ -59,11 +60,13 @@ tools:
     access: read
     input: {action_id: string}
     output: {action: object, history: array}
+    errors: [SCHEMA_VIOLATION, INTERNAL_ERROR]
+    notes: An unknown action_id is SCHEMA_VIOLATION.
   cancel_action:
     access: write
     input: {actor: string, run_id: string, action_id: string, reason: string}
     output: {action_id: string, state: string}
-    errors: [SUSPENDED]
+    errors: [ACTOR_MISMATCH, SUSPENDED, SCHEMA_VIOLATION, INTERNAL_ERROR]
     notes: Only before executing. Expires a pending approval item.
 
 error_handling:

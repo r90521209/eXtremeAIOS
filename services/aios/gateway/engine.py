@@ -32,8 +32,8 @@ from aios.common.config import REPO_ROOT, Config, ConfigInvalid, load_for_servic
 from aios.common.context import get_context
 from aios.common.errors import ToolError
 from aios.gateway import execute, policy, prechecks, simulate, submission, submit
-from aios.gateway.prechecks import TrackerRules
-from aios.gateway.store import ActionStore
+from aios.gateway.prechecks import TrackerRules, _is_text
+from aios.gateway.store import ActionStore, IllegalTransition, UnknownActionRequest
 
 __all__ = [
     "SUSPEND_FLAG_NAME",
@@ -227,6 +227,69 @@ class Gateway:
     def execute_action(self, actor: str, run_id: str, action_id: str) -> dict[str, Any]:
         """Execute an approved action and verify it (see :mod:`aios.gateway.execute`)."""
         return execute.execute(self, actor, run_id, action_id)
+
+    def list_actions(self, actor: str) -> dict[str, Any]:
+        """The action types the roster grants ``actor``, with payload fields, gate mode and autonomy level."""
+        if not _is_text(actor):
+            raise ToolError("SCHEMA_VIOLATION", "actor must be a non-blank string; fix it and call again.")
+        if actor not in self.roster:
+            raise ToolError("NOT_IN_ROSTER", "actor is not a registered agent in the roster; use your own agent id.")
+        listed = []
+        for action_type in self.roster[actor]["actions"]:
+            action = self.actions.get(action_type)
+            if action is None:
+                continue
+            listed.append(
+                {
+                    "action_type": action_type,
+                    "risk": action.get("risk"),
+                    "payload": list(action["payload"]),
+                    "gate_mode": self.approvals["gates"][action_type]["mode"],
+                    "autonomy_level": self.effective_level(action_type),
+                }
+            )
+        return {"actions": listed}
+
+    def _record(self, action_id: Any) -> dict[str, Any]:
+        if not _is_text(action_id):
+            raise ToolError("SCHEMA_VIOLATION", "action_id must be a non-blank string; fix it and call again.")
+        try:
+            return self.store.get(action_id)
+        except UnknownActionRequest:
+            raise ToolError("SCHEMA_VIOLATION", "there is no action with this action_id.") from None
+
+    def get_action(self, action_id: str) -> dict[str, Any]:
+        """One action request and its state history (read only; ``SCHEMA_VIOLATION`` for an unknown id)."""
+        record = self._record(action_id)
+        return {"action": record, "history": self.store.history(action_id)}
+
+    def cancel_action(self, actor: str, run_id: str, action_id: str, reason: str) -> dict[str, Any]:
+        """Expire a ``simulated`` or ``pending_approval`` request of ``actor`` (gateway.md section 7).
+
+        An already expired request answers the same (idempotent); any other state is refused.
+        The tracker's approval item is not touched here: only a human decision changes it.
+        """
+        self.check_not_suspended("cancel_action")
+        for name, value in (("actor", actor), ("run_id", run_id), ("reason", reason)):
+            if not _is_text(value):
+                raise ToolError("SCHEMA_VIOLATION", f"{name} must be a non-blank string; fix it and call again.")
+        record = self._record(action_id)
+        if record["actor"] != actor:
+            raise ToolError("ACTOR_MISMATCH", "this action was simulated by another actor; cancel only your own.")
+        state = record["state"]
+        if state == "expired":
+            return {"action_id": action_id, "state": "expired"}
+        if state not in ("simulated", "pending_approval"):
+            raise ToolError("SCHEMA_VIOLATION", f"an action in state {state} cannot be cancelled.")
+        try:
+            expired = submission.expire_request(self, record, f"cancelled by {actor}: {reason}"[:400], state)
+        except IllegalTransition:  # another call moved it first: answer from what it is now
+            expired = self.store.get(action_id)
+            if expired["state"] != "expired":
+                raise ToolError(
+                    "SCHEMA_VIOLATION", f"an action in state {expired['state']} cannot be cancelled."
+                ) from None
+        return {"action_id": action_id, "state": expired["state"]}
 
     def check_not_suspended(self, tool: str) -> None:
         """Raise ``SUSPENDED`` if ``tool`` can write and the suspend flag is there.
