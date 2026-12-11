@@ -39,6 +39,14 @@ CREATE TABLE inventory (
     reserved   REAL NOT NULL CHECK (reserved >= 0)
 ) STRICT;
 
+CREATE TABLE reservations (
+    id         TEXT PRIMARY KEY NOT NULL,
+    case_id    TEXT,
+    order_id   TEXT NOT NULL REFERENCES sales_orders (id),
+    product_id TEXT NOT NULL REFERENCES products (id),
+    qty        REAL NOT NULL CHECK (qty > 0)
+) STRICT;
+
 CREATE TABLE quotations (
     id            TEXT PRIMARY KEY NOT NULL,
     case_id       TEXT,

@@ -5,7 +5,7 @@ server imports it. A preview runs the real operation inside a transaction that i
 the database, including its idempotency table, is left exactly as it was. The idempotency key of a
 preview is never recorded.
 
-``create_quotation``, ``create_sales_order``, ``set_order_credit_status`` and ``outbox_send`` are wired; any other ``erp_op`` is a fault (``ValueError``) and the
+``create_quotation``, ``create_sales_order``, ``set_order_credit_status``, ``reserve_stock`` and ``outbox_send`` are wired; any other ``erp_op`` is a fault (``ValueError``) and the
 gateway answers ``INTERNAL_ERROR``. An ERP that refuses the data (:class:`IntegrityRejected`)
 becomes :class:`~aios.gateway.simulate.PreviewRejected`; a database that cannot be used becomes
 ``ERP_UNAVAILABLE``.
@@ -92,6 +92,14 @@ class MockGatewayErp:
                 credit_status="released",
                 **extra,
             )
+        if erp_op == "reserve_stock":
+            return self._writer.reserve_stock(
+                key,
+                case_id=case_id,
+                order_id=payload.get("order_id"),  # type: ignore[arg-type]
+                lines=payload.get("lines"),  # type: ignore[arg-type]
+                **extra,
+            )
         if erp_op == "outbox_send":
             return self._writer.outbox_send(
                 key,
@@ -111,6 +119,9 @@ class MockGatewayErp:
 
     def get_product(self, product_id: Any) -> dict[str, Any]:
         return read_tools.get_product(product_id)
+
+    def get_stock(self, product_id: Any) -> dict[str, Any]:
+        return read_tools.get_stock(product_id)
 
     def get_price(self, product_id: Any, qty: Any, customer_id: Any = None) -> dict[str, Any]:
         return read_tools.get_price(product_id, qty, customer_id)
