@@ -70,6 +70,9 @@ class SubmitTracker:
             self.after_approval()
         return result
 
+    def decider_holds_role(self, decider: Any, role: Any) -> bool:
+        return self.rules.decider_holds_role(decider, role)
+
     def await_approval(self, step_item_id: str, action_id: str, run_id: str) -> Any:
         self.hold_calls.append((step_item_id, action_id, run_id))
         if self.hold_failure is not None:

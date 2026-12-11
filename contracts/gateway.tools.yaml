@@ -54,7 +54,7 @@ tools:
     access: write
     input: {actor: string, run_id: string, action_id: string}
     output: {action_id: string, state: "verified | failed | compensated | pending_approval | denied", erp_refs: object, verification: object}
-    errors: [NOT_APPROVED, ACTOR_MISMATCH, EXPIRED, SUSPENDED]
+    errors: [NOT_APPROVED, ACTOR_MISMATCH, EXPIRED, SUSPENDED, ERP_UNAVAILABLE, TIMEOUT, TRACKER_UNAVAILABLE, INTERNAL_ERROR, SCHEMA_VIOLATION]
   get_action:
     access: read
     input: {action_id: string}
