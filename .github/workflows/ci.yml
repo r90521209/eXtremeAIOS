@@ -104,6 +104,9 @@ jobs:
       - name: Contract tests (MCP servers as subprocesses)
         run: python3 -m pytest tests/contract -q -n auto --dist loadgroup --durations=5
 
+      - name: Integration tests (scripted agent against the MCP servers)
+        run: python3 -m pytest tests/integration -q -n auto --dist loadgroup --durations=5
+
       - name: Protected paths ratchet
         # XAIOS-27: fails when assurance expectations are relaxed, certification criteria lowered
         # or autonomy_cap changed without a `棘輪例外` line in docs/decisions.md. Exit 2 = error.
@@ -187,3 +190,6 @@ jobs:
 
       - name: Contract tests (MCP servers as subprocesses)
         run: python3 -m pytest tests/contract -q -n auto --dist loadgroup --durations=5
+
+      - name: Integration tests (scripted agent against the MCP servers)
+        run: python3 -m pytest tests/integration -q -n auto --dist loadgroup --durations=5
