@@ -45,18 +45,21 @@ _MODEL_EVENTS = ("assistant", "result")
 
 def _kill_tree(proc: subprocess.Popen[str]) -> None:
     """Kill the child and its descendants on Windows and POSIX."""
-    if proc.poll() is None:
-        if os.name == "nt":
+    # The group kill runs even when the direct child has exited: MCP servers it started may
+    # still be alive in its process group (POSIX).
+    if os.name == "nt":
+        if proc.poll() is None:
             subprocess.run(
                 ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
                 capture_output=True,
                 check=False,
             )
-        else:
-            try:
-                os.killpg(proc.pid, signal.SIGKILL)
-            except (ProcessLookupError, PermissionError):
-                pass
+    else:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+    if proc.poll() is None:
         try:
             proc.kill()
         except OSError:
@@ -214,7 +217,7 @@ def check_mcp(
         backoff = min(backoff * 2, BACKOFF_CAP)
 
 
-def check_validate(command: str | None) -> dict[str, Any]:
+def check_validate(command: str | None, timeout: float = DEFAULT_TIMEOUT) -> dict[str, Any]:
     if command is None:
         argv: Sequence[str] | str = [
             shutil.which("python3") or sys.executable,
@@ -231,8 +234,11 @@ def check_validate(command: str | None) -> dict[str, Any]:
             stdin=subprocess.DEVNULL,
             capture_output=True,
             check=False,
+            timeout=timeout,
         )
         code = proc.returncode
+    except subprocess.TimeoutExpired:
+        code = 124
     except OSError:
         code = 127
     return {"ok": code == 0, "exit_code": code}
@@ -252,11 +258,11 @@ def run_preflight(
     timeout: float,
 ) -> dict[str, Any]:
     mcp = check_mcp(data_dir, mcp_config, timeout)
-    validate = check_validate(validate_command)
+    validate = check_validate(validate_command, timeout)
     failures: list[str] = list(mcp["failures"])
     pinned = _pinned_version()
     version = mcp["claude_code_version"]
-    if pinned is not None and version is not None and version != pinned:
+    if pinned is not None and version != pinned:  # an unknown version fails too (fail-closed)
         failures.append(f"claude code version {version} differs from pinned {pinned}")
     if not validate["ok"]:
         failures.append(
