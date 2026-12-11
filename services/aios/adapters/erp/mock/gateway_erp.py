@@ -5,7 +5,7 @@ server imports it. A preview runs the real operation inside a transaction that i
 the database, including its idempotency table, is left exactly as it was. The idempotency key of a
 preview is never recorded.
 
-``create_quotation``, ``create_sales_order`` and ``outbox_send`` are wired; any other ``erp_op`` is a fault (``ValueError``) and the
+``create_quotation``, ``create_sales_order``, ``set_order_credit_status`` and ``outbox_send`` are wired; any other ``erp_op`` is a fault (``ValueError``) and the
 gateway answers ``INTERNAL_ERROR``. An ERP that refuses the data (:class:`IntegrityRejected`)
 becomes :class:`~aios.gateway.simulate.PreviewRejected`; a database that cannot be used becomes
 ``ERP_UNAVAILABLE``.
@@ -82,6 +82,14 @@ class MockGatewayErp:
                 lines=payload.get("lines"),  # type: ignore[arg-type]
                 payment_terms=payload.get("payment_terms"),  # type: ignore[arg-type]
                 requested_date=payload.get("requested_date"),
+                **extra,
+            )
+        if erp_op == "set_order_credit_status":
+            # Both release decisions end in "released"; the action's invariants decide which one is allowed.
+            return self._writer.set_order_credit_status(
+                key,
+                order_id=payload.get("order_id"),  # type: ignore[arg-type]
+                credit_status="released",
                 **extra,
             )
         if erp_op == "outbox_send":

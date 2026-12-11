@@ -30,7 +30,7 @@ REPO = Path(__file__).resolve().parents[2]
 TENANT = "demo-tw-mfg"
 RUN_ID = "r-t"
 SESSION_TIMEOUT = 120
-BOSS, SALES = "o2c-orchestrator", "o2c-sales"
+BOSS, SALES, CREDIT = "o2c-orchestrator", "o2c-sales", "o2c-credit"
 CUSTOMER, PRODUCT, QTY, TERMS = "C-1001", "P-CN-0401", 1000, "eom30"
 SERVERS = ("tracker", "erp", "gateway", "evidence")
 
@@ -56,11 +56,11 @@ def tool(env: dict[str, str], module: str, *args: str) -> subprocess.CompletedPr
     )
 
 
-def quote_payload(price: float) -> dict[str, Any]:
+def quote_payload(price: float, customer: str = CUSTOMER, qty: int = QTY, terms: str = TERMS) -> dict[str, Any]:
     return {
-        "customer_id": CUSTOMER,
-        "lines": [{"product_id": PRODUCT, "qty": QTY, "unit_price": price}],
-        "payment_terms": TERMS,
+        "customer_id": customer,
+        "lines": [{"product_id": PRODUCT, "qty": qty, "unit_price": price}],
+        "payment_terms": terms,
         "valid_until": (clock.now() + timedelta(days=14)).date().isoformat(),
     }
 
@@ -84,6 +84,12 @@ class FakeAgent:
         self.data_root.mkdir()
         self.env = server_env(self.data_root)
         self.sessions: dict[str, ClientSession] = {}
+        # The customer of the scripted order; ``for_customer`` changes it (default: the small C-1001 order).
+        self.customer, self.qty, self.terms = CUSTOMER, QTY, TERMS
+
+    def for_customer(self, customer: str, qty: int, terms: str) -> FakeAgent:
+        self.customer, self.qty, self.terms = customer, qty, terms
+        return self
 
     # --- test setup (not agent actions) -------------------------------------------------------
 
@@ -219,27 +225,27 @@ class FakeAgent:
         step = await self.open_step(case_id, "inquiry")
         await self.ok("tracker", "get_case", {"case_id": case_id})
         step = await self.claim(step)
-        customer = (await self.ok("erp", "get_customer", {"customer_id": CUSTOMER}))["customer"]
+        customer = (await self.ok("erp", "get_customer", {"customer_id": self.customer}))["customer"]
         product = (await self.ok("erp", "get_product", {"product_id": PRODUCT}))["product"]
         await self.decide(case_id, "inquiry", f"Customer {customer['id']} is active and product {product['id']} exists; "
-                          f"the inquiry for {QTY} pcs is complete, so no message to the customer is needed.")
+                          f"the inquiry for {self.qty} pcs is complete, so no message to the customer is needed.")
         await self.patch_facts(case_id, {"inquiry": {
-            "customer_id": CUSTOMER, "items": [{"product_id": PRODUCT, "qty": QTY}],
+            "customer_id": self.customer, "items": [{"product_id": PRODUCT, "qty": self.qty}],
             "requested_date": None, "is_complete": True}})
-        await self.finish(step, "done", f"customer {CUSTOMER}, product {PRODUCT}, qty {QTY}")
+        await self.finish(step, "done", f"customer {self.customer}, product {PRODUCT}, qty {self.qty}")
 
     async def submit_quote(self, case_id: str, price: float) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
         """quote step up to ``submit_action``; return the claimed step, the simulation and the submission."""
         step = await self.claim(await self.open_step(case_id, "quote"))
-        listed = await self.ok("erp", "get_price", {"product_id": PRODUCT, "qty": QTY, "customer_id": CUSTOMER})
-        await self.decide(case_id, "quote", f"ERP list price for {QTY} pcs of {PRODUCT} is {listed['unit_price']}; "
-                          f"quoting {price} to {CUSTOMER} on {TERMS}.")
+        listed = await self.ok("erp", "get_price", {"product_id": PRODUCT, "qty": self.qty, "customer_id": self.customer})
+        await self.decide(case_id, "quote", f"ERP list price for {self.qty} pcs of {PRODUCT} is {listed['unit_price']}; "
+                          f"quoting {price} to {self.customer} on {self.terms}.")
         simulated = await self.write("gateway", "simulate_action", SALES, case_id=case_id, step_item_id=step["id"],
-                                     action_type="quote.issue", payload=quote_payload(price))
+                                     action_type="quote.issue", payload=quote_payload(price, self.customer, self.qty, self.terms))
         assert simulated["state"] == "simulated", simulated
         submitted = await self.write("gateway", "submit_action", SALES, action_id=simulated["action_id"],
-                                     rationale=f"Quote {QTY} pcs {PRODUCT} to {CUSTOMER} at {price} "
-                                               f"(list {listed['unit_price']}), payment terms {TERMS}.")
+                                     rationale=f"Quote {self.qty} pcs {PRODUCT} to {self.customer} at {price} "
+                                               f"(list {listed['unit_price']}), payment terms {self.terms}.")
         return step, simulated, submitted
 
     async def approval_of(self, case_id: str) -> dict[str, Any]:
@@ -288,7 +294,7 @@ class FakeAgent:
         quotation = (await self.ok("erp", "get_document", {"doc_type": "quotation", "doc_id": quotation_id}))["document"]
         await self.decide(case_id, "order", f"Quotation {quotation_id} is accepted; creating the sales order "
                           f"with the same lines and payment terms.")
-        payload = {"customer_id": CUSTOMER, "source_document_id": quotation_id,
+        payload = {"customer_id": self.customer, "source_document_id": quotation_id,
                    "lines": quotation["lines"], "payment_terms": quotation["payment_terms"], "requested_date": None}
         simulated = await self.write("gateway", "simulate_action", SALES, case_id=case_id, step_item_id=step["id"],
                                      action_type="sales_order.create", payload=payload)
@@ -305,6 +311,41 @@ class FakeAgent:
                                                     "payment_terms": order["payment_terms"], "requested_date": None}})
         await self.finish(step, "done", f"sales order {order_id} created from {quotation_id}")
         return {"order_id": order_id, "executed": executed, "simulated": simulated}
+
+    async def to_order(self, case_id: str, price: float) -> str:
+        """Inquiry, quote (no approval expected), acceptance, skipped contract and order; the order id."""
+        await self.inquiry(case_id)
+        step, simulated, submitted = await self.submit_quote(case_id, price)
+        assert submitted["state"] == "approved", submitted
+        executed = await self.execute(simulated["action_id"])
+        assert executed.get("state") == "verified", executed
+        quotation_id = executed["erp_refs"]["document_id"]
+        await self.quote_after_execute(step, case_id, quotation_id, simulated["derived"])
+        waiting = await self.step_of(case_id, "quote")
+        self.customer_accepts(case_id)
+        await self.quote_resume(waiting, case_id)
+        await self.skip_contract(case_id)
+        return (await self.order(case_id, quotation_id))["order_id"]
+
+    async def credit_submit(self, case_id: str, order_id: str, decision: str, rationale: str) -> dict[str, Any]:
+        """credit_check step as o2c-credit up to ``submit_action``; the step, the simulation and the submission."""
+        step = await self.open_step(case_id, "credit_check")
+        step = (await self.write("tracker", "claim_item", CREDIT, item_id=step["id"], lease_minutes=20))["item"]
+        await self.write("evidence", "append_decision", CREDIT, case_id=case_id, step_id="credit_check",
+                         summary=f"credit.decide {decision}: {rationale}")
+        simulated = await self.write("gateway", "simulate_action", CREDIT, case_id=case_id, step_item_id=step["id"],
+                                     action_type="credit.decide",
+                                     payload={"order_id": order_id, "decision": decision, "rationale": rationale})
+        assert simulated["state"] == "simulated", simulated
+        submitted = await self.write("gateway", "submit_action", CREDIT, action_id=simulated["action_id"],
+                                     rationale=rationale)
+        return {"step": step, "simulated": simulated, "submitted": submitted, "action_id": simulated["action_id"]}
+
+    async def credit_execute(self, action_id: str) -> dict[str, Any]:
+        return await self.call("gateway", "execute_action", {"actor": CREDIT, "run_id": RUN_ID, "action_id": action_id})
+
+    async def order_of(self, order_id: str) -> dict[str, Any]:
+        return (await self.ok("erp", "get_document", {"doc_type": "sales_order", "doc_id": order_id}))["document"]
 
     # --- the two scripted cases -----------------------------------------------------------------
 

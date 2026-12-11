@@ -3,7 +3,7 @@
 One method per ``erp_op`` and ``compensation`` of config/processes/o2c/actions.yaml; so far those
 of ``quote.issue``: :meth:`MockErpWriter.create_quotation` and
 :meth:`MockErpWriter.cancel_quotation`, plus :meth:`MockErpWriter.create_sales_order`
-(``sales_order.create``) and :meth:`MockErpWriter.outbox_send` (``message.send``; it only writes an
+(``sales_order.create``), :meth:`MockErpWriter.set_order_credit_status` (``credit.decide``) and :meth:`MockErpWriter.outbox_send` (``message.send``; it only writes an
 outbox row, the recipient comes from the customer master, nothing is sent). Every method takes an idempotency key and ``preview``, and
 runs through :func:`aios.adapters.erp.mock.write_framework.execute` (see there for guarantees).
 
@@ -49,7 +49,7 @@ __all__ = [
     "MockErpWriter",
 ]
 
-OPERATIONS = ("create_quotation", "cancel_quotation", "create_sales_order", "outbox_send")
+OPERATIONS = ("create_quotation", "cancel_quotation", "create_sales_order", "set_order_credit_status", "outbox_send")
 PREVIEW_ID = "PREVIEW"
 
 
@@ -268,6 +268,42 @@ class MockErpWriter:
 
         return execute(
             "create_sales_order", idempotency_key, request, apply, preview=preview, faults=self._faults
+        )
+
+    def set_order_credit_status(
+        self, idempotency_key: str, *, order_id: str, credit_status: str, preview: bool = False
+    ) -> dict[str, Any]:
+        """Release a credit-held open sales order (``credit_hold`` to ``released``); releasing a released order is a no-op."""
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            _text("order_id", order_id)
+            if credit_status != "released":
+                raise IntegrityRejected("input", f"credit_status must be 'released', got {credit_status!r}")
+            row = connection.execute(
+                "SELECT credit_status, status FROM sales_orders WHERE id = ?", (order_id,)
+            ).fetchone()
+            if row is None:
+                raise IntegrityRejected("reference", f"sales order {order_id!r} does not exist")
+            if row[1] != "open":
+                raise IntegrityRejected("state", f"sales order {order_id!r} is {row[1]!r}, not open")
+            result = {"document_type": "sales_order", "document_id": order_id}
+            if row[0] == "released":
+                return {**result, "changes": []}
+            if row[0] != "credit_hold":
+                raise IntegrityRejected(
+                    "state", f"sales order {order_id!r} has credit status {row[0]!r}, not credit_hold"
+                )
+            connection.execute("UPDATE sales_orders SET credit_status = 'released' WHERE id = ?", (order_id,))
+            row_after = _document(connection, "sales_orders", order_id)
+            return {**result, "changes": [{"table": "sales_orders", "action": "update", "row": row_after}]}
+
+        return execute(
+            "set_order_credit_status",
+            idempotency_key,
+            {"order_id": order_id, "credit_status": credit_status},
+            apply,
+            preview=preview,
+            faults=self._faults,
         )
 
     def outbox_send(
