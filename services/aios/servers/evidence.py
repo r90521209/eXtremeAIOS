@@ -46,6 +46,8 @@ from aios.evidence import chain, completeness, spool
 
 __all__ = [
     "SERVER_NAME",
+    "ActionSource",
+    "StepSource",
     "build_server",
     "create_server",
     "main",
@@ -340,6 +342,86 @@ class _UnwiredSource:
         return self._refuse()
 
 
+class StepSource:
+    """The tracker side of check_step_completeness: reads the local tracker (read-only use).
+
+    The adapter is opened on first use, so starting the server creates no tracker file.
+    """
+
+    def __init__(self, adapter: Any = None) -> None:
+        self._adapter = adapter
+
+    def _tracker(self) -> Any:
+        if self._adapter is None:
+            from aios.adapters.tracker.local import LocalTrackerAdapter
+
+            self._adapter = LocalTrackerAdapter()
+        return self._adapter
+
+    def process_id(self, case_id: str) -> str | None:
+        try:
+            case = self._tracker().get(case_id)
+        except ToolError:
+            return None
+        if case.get("type") != "case" or not isinstance(case.get("process_id"), str):
+            return None
+        return str(case["process_id"])
+
+    def step_item(self, case_id: str, step_id: str) -> completeness.StepItem | None:
+        for item in self._tracker().search(type="step", case_id=case_id):
+            if item.get("step_id") == step_id:
+                return completeness.StepItem(
+                    item_id=item["id"],
+                    status=item["status"],
+                    outcome=item.get("outcome"),
+                    action_ids=tuple(item.get("action_ids") or ()),
+                )
+        return None
+
+
+def _as_request(record: Mapping[str, Any]) -> completeness.ActionRequest:
+    return completeness.ActionRequest(
+        action_id=record["action_id"],
+        action=record["action_type"],
+        status=record["state"],
+        step_item_id=record.get("step_item_id"),
+    )
+
+
+class ActionSource:
+    """The gateway side of check_step_completeness: reads the gateway's action store.
+
+    The store is opened only when its file exists, so reading creates no gateway data.
+    """
+
+    def __init__(self, store: Any = None) -> None:
+        self._store = store
+
+    def _open(self) -> Any:
+        if self._store is None:
+            from aios.gateway.store import DB_NAME, ActionStore
+
+            if not (get_context().data_dir / "gateway" / DB_NAME).is_file():
+                return None
+            self._store = ActionStore()
+        return self._store
+
+    def requests_for_step_item(self, step_item_id: str) -> list[completeness.ActionRequest]:
+        store = self._open()
+        return [] if store is None else [_as_request(r) for r in store.list_for_step_item(step_item_id)]
+
+    def get_request(self, action_id: str) -> completeness.ActionRequest | None:
+        from aios.gateway.store import UnknownActionRequest
+
+        store = self._open()
+        if store is None:
+            return None
+        try:
+            return _as_request(store.get(action_id))
+        except UnknownActionRequest:
+            return None
+
+
 def _check_limit(limit: Any) -> int:
     if limit is None:
         return DEFAULT_LIMIT
@@ -448,11 +530,16 @@ def build_server(
 def create_server(tracker: Any = None, gateway: Any = None, *, config: Config | None = None) -> Any:
     """Build the server from the validated config (loaded here if not given).
 
-    ``tracker``/``gateway`` default to None = sources not wired yet (T05, T06): check_step_completeness
-    then fails closed with INTERNAL_ERROR and never reports a step as complete.
+    ``tracker``/``gateway`` default to the real sources (:class:`StepSource` over the local tracker,
+    :class:`ActionSource` over the gateway store); tests may pass their own.
     """
     cfg = load_for_service() if config is None else config
-    return build_server(cfg.roster, processes=cfg.processes, tracker=tracker, gateway=gateway)
+    return build_server(
+        cfg.roster,
+        processes=cfg.processes,
+        tracker=StepSource() if tracker is None else tracker,
+        gateway=ActionSource() if gateway is None else gateway,
+    )
 
 
 def main() -> None:

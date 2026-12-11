@@ -267,7 +267,8 @@ class Gateway:
         """Expire a ``simulated`` or ``pending_approval`` request of ``actor`` (gateway.md section 7).
 
         An already expired request answers the same (idempotent); any other state is refused.
-        The tracker's approval item is not touched here: only a human decision changes it.
+        A cancelled ``pending_approval`` request also expires its tracker approval item (the only
+        change the gateway makes to an approval; it can never approve).
         """
         self.check_not_suspended("cancel_action")
         for name, value in (("actor", actor), ("run_id", run_id), ("reason", reason)):
@@ -289,6 +290,8 @@ class Gateway:
                 raise ToolError(
                     "SCHEMA_VIOLATION", f"an action in state {expired['state']} cannot be cancelled."
                 ) from None
+        if state == "pending_approval":  # no dangling approval item; the step stays awaiting_approval
+            self.tracker.expire_approval(action_id, run_id)
         return {"action_id": action_id, "state": expired["state"]}
 
     def check_not_suspended(self, tool: str) -> None:
