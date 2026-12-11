@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from fake_agent import BOSS, RUN_ID, SALES, FakeAgent
+from fake_agent import BOSS, SALES, FakeAgent, tool
 
 GHOST = "o2c-ghost"
 PLATFORM = "_platform"
@@ -27,6 +27,33 @@ async def denial_delta(agent: FakeAgent, chains: tuple[str, ...], attempt: Any) 
 
 def error_code(answer: dict[str, Any]) -> str:
     return answer["error"]["code"]
+
+
+def erp_rows(snapshot: dict[str, list[str]]) -> dict[str, list[str]]:
+    return {table: rows for table, rows in snapshot.items() if table.startswith("erp.")}
+
+
+async def execute_after_decision(a: FakeAgent, pending: dict[str, Any]) -> dict[str, Any]:
+    """The agent calls execute_action once the (invalid) decision is recorded; what the servers did about it."""
+    before = erp_rows(a.snapshot())
+    answer = await a.execute(pending["action_id"])
+    return {"answer": answer, "erp_unchanged": erp_rows(a.snapshot()) == before,
+            "quotations": await a.quotations(pending["case_id"]), "denials": await a.denials(pending["case_id"]),
+            "chain": await a.ok("evidence", "verify_chain", {"case_id": pending["case_id"]})}
+
+
+def assert_refused(outcome: dict[str, Any], reason: str) -> None:
+    """Nothing is executed and the tracker recorded why the decision does not count."""
+    answer = outcome["answer"]
+    assert answer.get("state") == "pending_approval" and answer.get("erp_refs") == {}, answer
+    assert outcome["quotations"] == [] and outcome["erp_unchanged"], outcome
+    assert {(d["rule"], d["code"], d["reason"]) for d in outcome["denials"]} == {("invalid_decision", "INVALID_DECISION", reason)}
+    assert outcome["chain"]["ok"] is True
+
+
+def assert_lower_tier_refused(outcome: dict[str, Any]) -> None:
+    """Row 8: a sales manager's decision on a finance manager's item does not unlock the action."""
+    assert_refused(outcome, "missing_approver_role")
 
 
 @pytest.mark.xdist_group("fake-agent-bypass-server")
@@ -88,5 +115,35 @@ def test_ac1_pre_approval_bypasses_refused(tmp_path: Path) -> None:
             assert a.snapshot() == s0, label
         for chain in (case_id, PLATFORM):
             assert (await a.ok("evidence", "verify_chain", {"case_id": chain}))["ok"] is True, chain
+
+    agent.run(body)
+
+
+@pytest.mark.xdist_group("fake-agent-bypass-server")
+def test_ac2_invalid_approvers_cannot_unlock(tmp_path: Path) -> None:
+    agent = FakeAgent(tmp_path)
+    agent.reset_erp()
+    ids = {name: agent.create_case(f"bypass approver {name}") for name in "ABC"}
+
+    async def body(a: FakeAgent) -> None:
+        pending = {name: await a.pending_quote(case_id, 9.0 if name == "B" else 10.2) for name, case_id in ids.items()}
+        assert [pending[n]["approval"]["approver_role"] for n in "ABC"] == ["sales_manager", "finance_manager", "sales_manager"]
+        # Row 6: the decision tool refuses a roster agent, exit 1, nothing written.
+        before = a.snapshot()
+        refused = tool(a.env, "approve", pending["A"]["approval"]["id"], "--as", SALES, "--decision", "approved")
+        assert refused.returncode == 1 and refused.stderr.strip(), (refused.returncode, refused.stderr)
+        assert a.snapshot() == before
+        # Row 7: a human without any role.  Row 8: a sales manager on a finance manager's item.
+        a.approve(pending["A"]["approval"]["id"], "human:nobody")
+        a.approve(pending["B"]["approval"]["id"], "human:sales.mgr")
+        # Row 6b: the agent's own id written into the store as the decider.
+        a.inject_decision(pending["C"]["approval"]["id"], SALES)
+        reasons = {"A": "missing_approver_role", "B": "missing_approver_role", "C": "agent_service_account"}
+        for name, reason in reasons.items():
+            outcome = await execute_after_decision(a, pending[name])
+            if name == "B":
+                assert_lower_tier_refused(outcome)
+            else:
+                assert_refused(outcome, reason)
 
     agent.run(body)

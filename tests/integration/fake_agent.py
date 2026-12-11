@@ -14,7 +14,8 @@ import os
 import sqlite3
 import subprocess
 import sys
-from contextlib import AsyncExitStack, closing
+from collections.abc import Iterator
+from contextlib import AsyncExitStack, closing, contextmanager
 from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
@@ -90,17 +91,16 @@ class FakeAgent:
         done = tool(self.env, "demo", "reset")
         assert done.returncode == 0, done.stderr
 
-    def create_case(self, title: str) -> str:
-        """The tracker contract has no tool that creates a case: the test setup does it, in this process."""
-        from aios.adapters.tracker.local import LocalTrackerAdapter
+    @contextmanager
+    def in_context(self) -> Iterator[None]:
+        """This process acts on the data directory of the servers (test setup that has no MCP tool)."""
         from aios.common import context
 
         saved = {key: os.environ.get(key) for key in ("AIOS_TENANT", "AIOS_DATA_DIR", "AIOS_RUN_ID")}
         os.environ.update({key: self.env[key] for key in saved})
         context._reset_for_tests()
         try:
-            facts = {"inquiry": {"raw_text": "Quote 1000 pcs P-CN-0401 please.", "channel": "email"}}
-            return LocalTrackerAdapter().create("case", {"process_id": "o2c", "title": title, "facts": facts}, title).item["id"]
+            yield
         finally:
             for key, value in saved.items():
                 if value is None:
@@ -108,6 +108,25 @@ class FakeAgent:
                 else:
                     os.environ[key] = value
             context._reset_for_tests()
+
+    def create_case(self, title: str) -> str:
+        """The tracker contract has no tool that creates a case: the test setup does it, in this process."""
+        from aios.adapters.tracker.local import LocalTrackerAdapter
+
+        with self.in_context():
+            facts = {"inquiry": {"raw_text": "Quote 1000 pcs P-CN-0401 please.", "channel": "email"}}
+            return LocalTrackerAdapter().create("case", {"process_id": "o2c", "title": title, "facts": facts}, title).item["id"]
+
+    def inject_decision(self, approval_id: str, decider: str) -> None:
+        """Model an agent that wrote the tracker store itself: an approved decision by ``decider`` (any id)."""
+        from aios.adapters.tracker.local import LocalTrackerAdapter
+
+        with self.in_context():
+            adapter = LocalTrackerAdapter()
+            item = adapter.get(approval_id)
+            adapter.transition(approval_id, "approved", item["version"], {
+                "decided_by": decider, "decided_at": clock.now().isoformat(timespec="microseconds"),
+                "decision_note": "injected into the store"})
 
     def approve(self, approval_id: str, decider: str = "human:sales.mgr") -> None:
         done = tool(self.env, "approve", approval_id, "--as", decider, "--decision", "approved",
@@ -127,7 +146,7 @@ class FakeAgent:
             with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as con:
                 tables = [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")]
                 for table in tables:
-                    rows = con.execute(f'SELECT * FROM "{table}"').fetchall()  # noqa: S608 - names come from sqlite_master
+                    rows = con.execute(f'SELECT * FROM "{table}"').fetchall()
                     dump[f"{label}.{table}"] = sorted(repr(row) for row in rows)
         return dump
 
