@@ -23,7 +23,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path[:0] = [str(HERE), str(HERE.parents[1] / "services")]
 
-from fake_agent import FakeAgent, tool  # noqa: E402
+from fake_agent import FakeAgent, tool
 
 
 def _section(title: str, done: object) -> int:
