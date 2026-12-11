@@ -79,6 +79,9 @@ class SubmitTracker:
             raise self.hold_failure
         return self.rules.await_approval(step_item_id, action_id, run_id)
 
+    def expire_approval(self, action_id: str, run_id: str) -> Any:
+        return self.rules.expire_approval(action_id, run_id)
+
 
 class S:
     """The simulate environment plus helpers for submitting."""

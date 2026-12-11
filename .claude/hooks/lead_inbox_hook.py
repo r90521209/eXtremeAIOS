@@ -239,6 +239,9 @@ def handle_stop(hi):
     res = inbox.get_result(repo_dir())
     if not inbox.is_lead_session(res) or not res["overdue"]:
         return 0, "", ""
+    res = inbox.get_result(repo_dir(), force=True)        # a cached scan may predate the answer: re-scan before blocking (XAIOS-138)
+    if not inbox.is_lead_session(res) or not res["overdue"]:
+        return 0, "", ""
     reason = ("The lead inbox has overdue items (more than %g min unanswered); do not end the turn yet:\n%s\n%s"
               % (res["overdue_minutes"], describe(overdue_items(res)), CLEAR_HINT))
     return 0, json.dumps({"decision": "block", "reason": reason}, ensure_ascii=False), ""
