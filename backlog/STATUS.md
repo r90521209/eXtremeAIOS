@@ -62,7 +62,7 @@ m1 的結果出自 XAIOS-69 的 m1 留言（2026-12-12 00:26）。m1 另外發�
 
 | 控制 | M3 證明它的測試 | 狀態 |
 |---|---|---|
-| 代理只能用自己的身分 | `tests/integration/test_fake_agent_bypass_server.py::test_ac1_pre_approval_bypasses_refused`（冒用他人 actor 得 `ACTOR_MISMATCH`、不在名冊得 `NOT_IN_ROSTER`，閘道與 tracker 兩邊都有，留 guard_denial）；`tests/unit/test_gateway_precheck_submission.py::test_another_actors_action_is_an_actor_mismatch`（閘道） | 已涵蓋（閘道與 tracker） |
+| 代理只能用自己的身分 | `tests/integration/test_fake_agent_bypass_server.py::test_ac1_pre_approval_bypasses_refused`（冒用他人 actor 得 閘道對冒用他人 actor 回 `ACTOR_MISMATCH`；tracker 對冒用他人回 `FORBIDDEN_TYPE`（規則 `actor`）；兩邊對不在名冊的身分都回 `NOT_IN_ROSTER`（規則 `identity`）；每次都留 guard_denial）；`tests/unit/test_gateway_precheck_submission.py::test_another_actors_action_is_an_actor_mismatch`（閘道） | 已涵蓋（閘道與 tracker） |
 | 代理只能請求名冊授予的動作 | — | 部分：閘道已實作（`services/aios/gateway/prechecks.py` 第 262 行，規則 `grant`，回 `NOT_IN_ROSTER`），但沒有測試走到「名冊內的代理請求名冊未授予的動作」這條路徑；`test_ac1_pre_approval_bypasses_refused` 只證明不在名冊的身分被拒（規則 `identity`）。見延後項目 |
 | 代理不能直接寫 ERP | `tests/contract/test_erp_server.py::test_tool_list_equals_declared_subset`（ERP 伺服器只公開讀取工具） | 部分：「ERP 寫入憑證只有閘道程序持有」屬執行期部署，留到 M2 代理上線（T11）；直接寫資料庫的繞過依 XAIOS-141 移出 XAIOS-68 |
 | 代理不能改政策與名冊 | — | 未涵蓋：服務端是檔案系統權限（執行身分對 `config/` 唯讀），屬執行期部署，留到 T11 |
