@@ -11,7 +11,9 @@ holder of the `_lead` claim; an "AI account" is a jira_account_id listed in conf
   worker_request    a comment by an AI account that is not the lead, addressed to the lead ("請 lead", or "lead" together
                     with reap / release / decide), with no later lead comment
   stale_claim_done  claim.py list shows a stale claim held by ANOTHER machine than the lead's, on a ticket that is Done
-Age = minutes since the comment was created (claim: minutes since the last heartbeat). OVERDUE = more than OVERDUE_MINUTES.
+Age = minutes since the comment was created (claim: minutes since the claim went stale, i.e. last heartbeat + claim_stale_minutes
+of config/topology.yaml; before that moment claim.py refuses to reap it, so the lead cannot be late yet; XAIOS-138).
+OVERDUE = more than OVERDUE_MINUTES.
 
 Output: one JSON object on stdout {items[], overdue, lead, check_failed, ...}. Exit codes:
   0 clean (no overdue item)   1 at least one overdue item   3 the check itself failed (Jira or claims unreachable) and
@@ -216,6 +218,15 @@ def build_clients(repo):
 
 
 # ---- config -----------------------------------------------------------------------------------------------------
+def claim_stale_minutes(repo):
+    """config/topology.yaml claim_stale_minutes (claim.py's default 60 when unreadable)."""
+    try:
+        v = (miniyaml.load(os.path.join(repo, "config", "topology.yaml")) or {}).get("claim_stale_minutes")
+        return float(v) if v is not None else 60.0
+    except (OSError, ValueError, TypeError):
+        return 60.0
+
+
 def load_config(repo):
     """(AI account ids, Done status names). Nothing hardcoded: config/agents.yaml and project-profile.yaml."""
     ai, done = set(), set(DONE_DEFAULT)
@@ -416,12 +427,14 @@ def scan_inner(res, failures, jira, claims_fn, ai, done, now, first_seen, lead_a
     wanted = {i["key"] for i in open_t} | human_keys
     for k in sorted(wanted & set(tickets)):
         res["items"] += detect_ticket(k, tickets[k], now, ai, done, lead_id, k in human_keys, since, (lead_accounts or {}).get(lead.get('machine')) if lead else None)
+    stale_min = claim_stale_minutes(os.path.join(HERE, os.pardir))
     for c in done_claims:
         t = tickets.get(c["key"])
         if t and t.get("status") in done:
+            waited = max(0.0, float(c.get("age_min") or 0) - stale_min)   # the wait starts when the claim went stale (XAIOS-138)
             res["items"].append({"key": "%s:claim-%s:stale_claim_done" % (c["key"], c.get("sha")), "ticket": c["key"], "comment_id": "claim-%s" % c.get("sha"),
                                  "kind": "stale_claim_done", "author": "%s/%s" % (c.get("machine"), c.get("session")),
-                                 "created_epoch": now - float(c.get("age_min") or 0) * 60, "minutes": float(c.get("age_min") or 0),
+                                 "created_epoch": now - waited * 60, "minutes": waited,
                                  "summary": "stale claim on a Done ticket held by %s/%s" % (c.get("machine"), c.get("session"))})
     if any(t.get("history_unavailable") for t in tickets.values()):
         res["notes"] = ["jira.py has no --history: status changes cannot clear a ready item (comment-only rule)"]
