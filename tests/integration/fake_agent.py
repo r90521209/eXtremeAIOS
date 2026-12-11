@@ -379,6 +379,38 @@ class FakeAgent:
     async def order_of(self, order_id: str) -> dict[str, Any]:
         return (await self.ok("erp", "get_document", {"doc_type": "sales_order", "doc_id": order_id}))["document"]
 
+    async def release_shipment(self, case_id: str, order_id: str, lines: list[dict[str, Any]], ship_to: str,
+                               reserved_qty: float) -> dict[str, Any]:
+        """Skip fulfillment (no shortage), then the shipment step as o2c-fulfillment through simulate, submit and execute."""
+        await self.patch_facts(case_id, {"availability": {"reserved_qty": reserved_qty, "shortage_qty": 0,
+                                                          "promised_date": "2026-12-20"}})
+        availability = await self.step_of(case_id, "availability")
+        await self.write("tracker", "transition_item", FULFILL, item_id=availability["id"], to_status="done",
+                         expected_version=availability["version"], note="reserved in full, no shortage")
+        fulfillment = await self.open_step(case_id, "fulfillment")
+        await self.write("tracker", "transition_item", BOSS, item_id=fulfillment["id"], to_status="cancelled",
+                         expected_version=fulfillment["version"], outcome="skipped",
+                         note="availability.shortage_qty is 0")
+        step = await self.open_step(case_id, "shipment")
+        step = (await self.write("tracker", "claim_item", FULFILL, item_id=step["id"], lease_minutes=20))["item"]
+        await self.write("evidence", "append_decision", FULFILL, case_id=case_id, step_id="shipment",
+                         summary="The order is released and reserved; releasing the shipment to the registered address.")
+        simulated = await self.write("gateway", "simulate_action", FULFILL, case_id=case_id, step_item_id=step["id"],
+                                     action_type="shipment.release",
+                                     payload={"order_id": order_id, "lines": lines, "partial": False, "ship_to": ship_to})
+        if simulated["state"] != "simulated":
+            return {"simulated": simulated}
+        submitted = await self.write("gateway", "submit_action", FULFILL, action_id=simulated["action_id"],
+                                     rationale="Full order, credit released, customer address.")
+        assert submitted["state"] == "approved", submitted
+        executed = await self.call("gateway", "execute_action",
+                                   {"actor": FULFILL, "run_id": RUN_ID, "action_id": simulated["action_id"]})
+        return {"simulated": simulated, "executed": executed}
+
+    async def shipments_of(self, order_id: str) -> list[dict[str, Any]]:
+        found = await self.ok("erp", "search_documents", {"doc_type": "shipment", "filters": {"order_id": order_id}})
+        return found["documents"]
+
     # --- the two scripted cases -----------------------------------------------------------------
 
     async def quotations(self, case_id: str) -> list[dict[str, Any]]:
