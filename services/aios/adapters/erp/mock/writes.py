@@ -337,7 +337,7 @@ class MockErpWriter:
             )
             row_after = _document(connection, "outbox", message_id)
             return {
-                "document_type": "outbox",
+                "document_type": "outbox_message",
                 "document_id": message_id,
                 "changes": [{"table": "outbox", "action": "insert", "row": row_after}],
             }
