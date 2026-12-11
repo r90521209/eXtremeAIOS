@@ -2,7 +2,9 @@
 
 One method per ``erp_op`` and ``compensation`` of config/processes/o2c/actions.yaml; so far those
 of ``quote.issue``: :meth:`MockErpWriter.create_quotation` and
-:meth:`MockErpWriter.cancel_quotation`. Every method takes an idempotency key and ``preview``, and
+:meth:`MockErpWriter.cancel_quotation`, plus :meth:`MockErpWriter.create_sales_order`
+(``sales_order.create``) and :meth:`MockErpWriter.outbox_send` (``message.send``; it only writes an
+outbox row, the recipient comes from the customer master, nothing is sent). Every method takes an idempotency key and ``preview``, and
 runs through :func:`aios.adapters.erp.mock.write_framework.execute` (see there for guarantees).
 
 The result is ``{"document_type", "document_id", "changes"}`` where ``changes`` lists the rows as
@@ -47,7 +49,7 @@ __all__ = [
     "MockErpWriter",
 ]
 
-OPERATIONS = ("create_quotation", "cancel_quotation")
+OPERATIONS = ("create_quotation", "cancel_quotation", "create_sales_order", "outbox_send")
 PREVIEW_ID = "PREVIEW"
 
 
@@ -82,6 +84,14 @@ def _quotation(connection: sqlite3.Connection, quotation_id: str) -> dict[str, A
         return None
     record = dict(zip((column[0] for column in cursor.description), row, strict=True))
     if record["lines"] is not None:
+        record["lines"] = json.loads(record["lines"])
+    return record
+
+
+def _document(connection: sqlite3.Connection, table: str, document_id: str) -> dict[str, Any]:
+    cursor = connection.execute(f"SELECT * FROM {table} WHERE id = ?", (document_id,))
+    record = dict(zip((column[0] for column in cursor.description), cursor.fetchone(), strict=True))
+    if record.get("lines") is not None:
         record["lines"] = json.loads(record["lines"])
     return record
 
@@ -179,3 +189,157 @@ class MockErpWriter:
             preview=preview,
             faults=self._faults,
         )
+
+    def create_sales_order(
+        self,
+        idempotency_key: str,
+        *,
+        case_id: str,
+        customer_id: str,
+        source_document_id: str,
+        lines: list[dict[str, Any]],
+        payment_terms: str,
+        requested_date: str | None = None,
+        preview: bool = False,
+    ) -> dict[str, Any]:
+        """Create an open, credit-held sales order from an accepted quotation of the same customer."""
+        request = {
+            "case_id": case_id,
+            "customer_id": customer_id,
+            "source_document_id": source_document_id,
+            "lines": lines,
+            "payment_terms": payment_terms,
+            "requested_date": requested_date,
+        }
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            for name in ("case_id", "customer_id", "source_document_id", "payment_terms"):
+                _text(name, request[name])
+            if requested_date is not None:
+                _text("requested_date", requested_date)
+            row = connection.execute("SELECT status FROM customers WHERE id = ?", (customer_id,)).fetchone()
+            if row is None:
+                raise IntegrityRejected("reference", f"customer {customer_id!r} does not exist")
+            if row[0] != "active":
+                raise IntegrityRejected("state", f"customer {customer_id!r} is {row[0]!r}, not active")
+            source = _quotation(connection, source_document_id)
+            if source is None:
+                raise IntegrityRejected("reference", f"quotation {source_document_id!r} does not exist")
+            if source["customer_id"] != customer_id:
+                raise IntegrityRejected(
+                    "reference", f"quotation {source_document_id!r} belongs to another customer"
+                )
+            if source["status"] != "accepted":
+                raise IntegrityRejected(
+                    "state", f"quotation {source_document_id!r} is {source['status']!r}, not accepted"
+                )
+            if (
+                connection.execute(
+                    "SELECT 1 FROM sales_orders WHERE source_document_id = ? AND status = 'open'",
+                    (source_document_id,),
+                ).fetchone()
+                is not None
+            ):
+                raise IntegrityRejected(
+                    "state", f"quotation {source_document_id!r} already has an open sales order"
+                )
+            _check_lines(connection, lines)
+            order_id = PREVIEW_ID if preview else f"SO-{new_ulid()}"
+            connection.execute(
+                "INSERT INTO sales_orders (id, case_id, customer_id, source_document_id, lines, "
+                "payment_terms, credit_status, status, requested_date) "
+                "VALUES (?, ?, ?, ?, ?, ?, 'credit_hold', 'open', ?)",
+                (
+                    order_id,
+                    case_id,
+                    customer_id,
+                    source_document_id,
+                    canonical_json(lines),
+                    payment_terms,
+                    requested_date,
+                ),
+            )
+            row_after = _document(connection, "sales_orders", order_id)
+            return {
+                "document_type": "sales_order",
+                "document_id": order_id,
+                "changes": [{"table": "sales_orders", "action": "insert", "row": row_after}],
+            }
+
+        return execute(
+            "create_sales_order", idempotency_key, request, apply, preview=preview, faults=self._faults
+        )
+
+    def outbox_send(
+        self,
+        idempotency_key: str,
+        *,
+        case_id: str,
+        to_customer_id: str,
+        template: str,
+        variables: dict[str, Any],
+        related_document_id: str | None = None,
+        preview: bool = False,
+    ) -> dict[str, Any]:
+        """Record a message as sent to the customer's master-data contact; nothing leaves the system."""
+        request = {
+            "case_id": case_id,
+            "to_customer_id": to_customer_id,
+            "template": template,
+            "variables": variables,
+            "related_document_id": related_document_id,
+        }
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            for name in ("case_id", "to_customer_id", "template"):
+                _text(name, request[name])
+            if not isinstance(variables, dict):
+                raise IntegrityRejected("input", f"variables must be an object, got {variables!r}")
+            if related_document_id is not None:
+                _text("related_document_id", related_document_id)
+            row = connection.execute(
+                "SELECT contact_email FROM customers WHERE id = ?", (to_customer_id,)
+            ).fetchone()
+            if row is None:
+                raise IntegrityRejected("reference", f"customer {to_customer_id!r} does not exist")
+            if not isinstance(row[0], str) or not row[0].strip():
+                raise IntegrityRejected("state", f"customer {to_customer_id!r} has no contact_email")
+            if related_document_id is not None:
+                related = None
+                for table in ("quotations", "sales_orders"):
+                    related = connection.execute(
+                        f"SELECT customer_id FROM {table} WHERE id = ?",
+                        (related_document_id,),
+                    ).fetchone()
+                    if related is not None:
+                        break
+                if related is None:
+                    raise IntegrityRejected(
+                        "reference", f"related document {related_document_id!r} does not exist"
+                    )
+                if related[0] != to_customer_id:
+                    raise IntegrityRejected(
+                        "reference", f"related document {related_document_id!r} belongs to another customer"
+                    )
+            message_id = PREVIEW_ID if preview else f"OB-{new_ulid()}"
+            connection.execute(
+                "INSERT INTO outbox (id, case_id, customer_id, recipient, template, content, "
+                "related_document_id, status) VALUES (?, ?, ?, ?, ?, ?, ?, 'sent')",
+                (
+                    message_id,
+                    case_id,
+                    to_customer_id,
+                    row[0],
+                    template,
+                    canonical_json(variables),
+                    related_document_id,
+                ),
+            )
+            row_after = _document(connection, "outbox", message_id)
+            return {
+                "document_type": "outbox",
+                "document_id": message_id,
+                "changes": [{"table": "outbox", "action": "insert", "row": row_after}],
+            }
+
+        return execute("outbox_send", idempotency_key, request, apply, preview=preview, faults=self._faults)
