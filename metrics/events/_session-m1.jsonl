@@ -19,3 +19,4 @@
 {"ts":"2026-12-08T02:43:55Z","event":"session_end","ticket":null,"agent":"m1/orch-20261208-000l","machine":"m1","session":"orch-20261208-000l","data":{"stories":0,"reason":"no_claimable_work"}}
 {"ts":"2026-12-10T22:52:29Z","event":"session_start","ticket":null,"agent":"m1/orch-20261208-000l","machine":"m1","session":"orch-20261208-000l","data":{"role":"worker","resumed":true}}
 {"ts":"2026-12-11T01:58:47Z","event":"session_start","ticket":null,"agent":"m1/orch-20261208-000l","machine":"m1","session":"orch-20261208-000l","data":{"role":"worker","note":"restart-after-XAIOS-132"}}
+{"ts":"2026-12-11T04:02:35Z","event":"session_start","ticket":null,"agent":"m1/orch-20261208-000l","machine":"m1","session":"orch-20261208-000l","data":{"role":"worker","note":"continue-after-D45"}}
