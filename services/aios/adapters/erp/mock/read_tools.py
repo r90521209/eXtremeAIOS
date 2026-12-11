@@ -26,6 +26,7 @@ __all__ = [
     "get_events",
     "get_price",
     "get_product",
+    "get_stock",
     "search_documents",
 ]
 
@@ -159,6 +160,26 @@ def get_price(product_id: Any, qty: Any, customer_id: Any = None) -> dict[str, A
             "or ask for a quantity at or above the first price break",
         )
     return {"unit_price": row["unit_price"], "currency": row["currency"], "price_break_min_qty": row["min_qty"]}
+
+
+@common.tool
+def get_stock(product_id: Any) -> dict[str, Any]:
+    key = common.check_str("product_id", product_id)
+    with closing(_connect()) as connection:
+        row = connection.execute(
+            f"SELECT on_hand, reserved FROM {common.q('inventory')} WHERE product_id = ?", (key,)
+        ).fetchone()
+        if row is None:
+            raise ToolError("NOT_FOUND", f"no stock record for product {common.shown(key)}; check the id with get_product")
+        rows = connection.execute(
+            f"SELECT id, case_id, order_id, qty FROM {common.q('reservations')} WHERE product_id = ? ORDER BY id", (key,)
+        ).fetchall()
+    return {
+        "on_hand": row["on_hand"],
+        "reserved": row["reserved"],
+        "available": row["on_hand"] - row["reserved"],
+        "reservations": [dict(r) for r in rows],
+    }
 
 
 def _doc_type(value: Any) -> str:

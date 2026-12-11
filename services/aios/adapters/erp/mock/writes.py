@@ -3,7 +3,7 @@
 One method per ``erp_op`` and ``compensation`` of config/processes/o2c/actions.yaml; so far those
 of ``quote.issue``: :meth:`MockErpWriter.create_quotation` and
 :meth:`MockErpWriter.cancel_quotation`, plus :meth:`MockErpWriter.create_sales_order`
-(``sales_order.create``), :meth:`MockErpWriter.set_order_credit_status` (``credit.decide``) and :meth:`MockErpWriter.outbox_send` (``message.send``; it only writes an
+(``sales_order.create``), :meth:`MockErpWriter.set_order_credit_status` (``credit.decide``), :meth:`MockErpWriter.reserve_stock` (``stock.reserve``) and :meth:`MockErpWriter.outbox_send` (``message.send``; it only writes an
 outbox row, the recipient comes from the customer master, nothing is sent). Every method takes an idempotency key and ``preview``, and
 runs through :func:`aios.adapters.erp.mock.write_framework.execute` (see there for guarantees).
 
@@ -49,7 +49,7 @@ __all__ = [
     "MockErpWriter",
 ]
 
-OPERATIONS = ("create_quotation", "cancel_quotation", "create_sales_order", "set_order_credit_status", "outbox_send")
+OPERATIONS = ("create_quotation", "cancel_quotation", "create_sales_order", "set_order_credit_status", "reserve_stock", "outbox_send")
 PREVIEW_ID = "PREVIEW"
 
 
@@ -305,6 +305,56 @@ class MockErpWriter:
             preview=preview,
             faults=self._faults,
         )
+
+    def reserve_stock(
+        self, idempotency_key: str, *, case_id: str, order_id: str, lines: list[dict[str, Any]], preview: bool = False
+    ) -> dict[str, Any]:
+        """Reserve stock for a released open order: one transaction raises ``inventory.reserved`` and writes the reservations."""
+        request = {"case_id": case_id, "order_id": order_id, "lines": lines}
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            _text("case_id", case_id)
+            _text("order_id", order_id)
+            order = connection.execute(
+                "SELECT credit_status, status FROM sales_orders WHERE id = ?", (order_id,)
+            ).fetchone()
+            if order is None:
+                raise IntegrityRejected("reference", f"sales order {order_id!r} does not exist")
+            if order[1] != "open" or order[0] != "released":
+                raise IntegrityRejected(
+                    "state", f"sales order {order_id!r} is {order[1]!r} with credit status {order[0]!r}, not open and released"
+                )
+            _check_lines(connection, lines)
+            changes: list[dict[str, Any]] = []
+            for line in lines:
+                product_id, qty = line["product_id"], Decimal(str(line["qty"]))
+                if (
+                    connection.execute(
+                        "SELECT 1 FROM reservations WHERE order_id = ? AND product_id = ?", (order_id, product_id)
+                    ).fetchone()
+                    is not None
+                ):
+                    raise IntegrityRejected("state", f"order {order_id!r} already has a reservation for {product_id!r}")
+                stock = connection.execute(
+                    "SELECT on_hand, reserved FROM inventory WHERE product_id = ?", (product_id,)
+                ).fetchone()
+                if stock is None or Decimal(str(stock[0])) - Decimal(str(stock[1])) < qty:
+                    raise IntegrityRejected("inventory", f"not enough available stock of {product_id!r} for {qty}")
+                connection.execute(
+                    "UPDATE inventory SET reserved = reserved + ? WHERE product_id = ?", (float(qty), product_id)
+                )
+                reservation_id = PREVIEW_ID if preview else f"RS-{new_ulid()}"
+                connection.execute(
+                    "INSERT INTO reservations (id, case_id, order_id, product_id, qty) VALUES (?, ?, ?, ?, ?)",
+                    (reservation_id, case_id, order_id, product_id, float(qty)),
+                )
+                changes.append({
+                    "table": "reservations", "action": "insert",
+                    "row": {"id": reservation_id, "order_id": order_id, "product_id": product_id, "qty": float(qty)},
+                })
+            return {"document_type": "sales_order", "document_id": order_id, "changes": changes}
+
+        return execute("reserve_stock", idempotency_key, request, apply, preview=preview, faults=self._faults)
 
     def outbox_send(
         self,
