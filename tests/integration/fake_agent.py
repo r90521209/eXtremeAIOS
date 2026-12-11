@@ -1,0 +1,332 @@
+"""Scripted, well-behaved fake agent (XAIOS-67, T08-1).
+
+It follows ``.claude/skills/step-protocol/SKILL.md`` and drives a small order whose contract is skipped
+from inquiry to sales order. Everything goes through real MCP server subprocesses (tracker, erp, gateway,
+evidence over stdio); approvals and the customer's acceptance go through the demo command-line tools,
+also as subprocesses. No service internals are called, no fixed ports are used, and all data lives under
+the data directory given by the caller (never the repository's ``var/``).
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from contextlib import AsyncExitStack
+from dataclasses import dataclass, field
+from datetime import timedelta
+from pathlib import Path
+from typing import Any
+
+import anyio
+from aios.common import clock
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
+
+REPO = Path(__file__).resolve().parents[2]
+TENANT = "demo-tw-mfg"
+RUN_ID = "r-t"
+SESSION_TIMEOUT = 120
+BOSS, SALES = "o2c-orchestrator", "o2c-sales"
+CUSTOMER, PRODUCT, QTY, TERMS = "C-1001", "P-CN-0401", 1000, "eom30"
+SERVERS = ("tracker", "erp", "gateway", "evidence")
+
+
+def server_env(data_root: Path) -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("AIOS_")}
+    env.update(
+        PYTHONPATH=str(REPO / "services"),
+        AIOS_TENANT=TENANT,
+        AIOS_MODE="build",
+        AIOS_RUN_ID=RUN_ID,
+        AIOS_DATA_DIR=str(data_root),
+        PYTHONIOENCODING="utf-8",
+    )
+    return env
+
+
+def tool(env: dict[str, str], module: str, *args: str) -> subprocess.CompletedProcess[str]:
+    """Run ``python -m aios.tools.<module> <args>`` against the data directory in ``env``."""
+    return subprocess.run(
+        [sys.executable, "-m", f"aios.tools.{module}", *args],
+        env=env, capture_output=True, text=True, encoding="utf-8", timeout=SESSION_TIMEOUT, check=False,
+    )
+
+
+def quote_payload(price: float) -> dict[str, Any]:
+    return {
+        "customer_id": CUSTOMER,
+        "lines": [{"product_id": PRODUCT, "qty": QTY, "unit_price": price}],
+        "payment_terms": TERMS,
+        "valid_until": (clock.now() + timedelta(days=14)).date().isoformat(),
+    }
+
+
+@dataclass
+class Run:
+    """What one scripted case run observed."""
+
+    case_id: str
+    notes: dict[str, Any] = field(default_factory=dict)
+
+
+class FakeAgent:
+    """One data directory, four MCP sessions and the step-protocol script."""
+
+    def __init__(self, tmp_path: Path) -> None:
+        self.tmp_path = tmp_path
+        self.data_root = tmp_path / "data"
+        self.data_root.mkdir()
+        self.env = server_env(self.data_root)
+        self.sessions: dict[str, ClientSession] = {}
+
+    # --- test setup (not agent actions) -------------------------------------------------------
+
+    def reset_erp(self) -> None:
+        done = tool(self.env, "demo", "reset")
+        assert done.returncode == 0, done.stderr
+
+    def create_case(self, title: str) -> str:
+        """The tracker contract has no tool that creates a case: the test setup does it, in this process."""
+        from aios.adapters.tracker.local import LocalTrackerAdapter
+        from aios.common import context
+
+        saved = {key: os.environ.get(key) for key in ("AIOS_TENANT", "AIOS_DATA_DIR", "AIOS_RUN_ID")}
+        os.environ.update({key: self.env[key] for key in saved})
+        context._reset_for_tests()
+        try:
+            facts = {"inquiry": {"raw_text": "Quote 1000 pcs P-CN-0401 please.", "channel": "email"}}
+            return LocalTrackerAdapter().create("case", {"process_id": "o2c", "title": title, "facts": facts}, title).item["id"]
+        finally:
+            for key, value in saved.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+            context._reset_for_tests()
+
+    def approve(self, approval_id: str, decider: str = "human:sales.mgr") -> None:
+        done = tool(self.env, "approve", approval_id, "--as", decider, "--decision", "approved",
+                    "--note", "approved by the sales manager")
+        assert done.returncode == 0, done.stderr
+
+    def customer_accepts(self, case_id: str) -> None:
+        done = tool(self.env, "demo", "customer-input", "accept-quote", "--case", case_id, "--operator", "demo-operator")
+        assert done.returncode == 0, done.stderr
+
+    # --- MCP plumbing -------------------------------------------------------------------------
+
+    def run(self, body: Any) -> Any:
+        async def go() -> Any:
+            async with AsyncExitStack() as stack:
+                for name in SERVERS:
+                    params = StdioServerParameters(
+                        command=sys.executable, args=["-m", f"aios.servers.{name}"], env=self.env
+                    )
+                    log = stack.enter_context((self.tmp_path / f"{name}-stderr.txt").open("w", encoding="utf-8"))
+                    read, write = await stack.enter_async_context(stdio_client(params, errlog=log))
+                    session = await stack.enter_async_context(ClientSession(read, write))
+                    await session.initialize()
+                    self.sessions[name] = session
+                with anyio.fail_after(SESSION_TIMEOUT * 4):
+                    return await body(self)
+
+        return anyio.run(go)
+
+    async def call(self, server: str, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        result = await self.sessions[server].call_tool(name, arguments)
+        assert result.isError is False, result.content
+        assert result.structuredContent is not None
+        assert json.loads(result.content[0].text) == result.structuredContent  # type: ignore[union-attr]
+        return result.structuredContent
+
+    async def ok(self, server: str, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        result = await self.call(server, name, arguments)
+        assert "error" not in result, (name, result)
+        return result
+
+    async def write(self, server: str, name: str, actor: str, **arguments: Any) -> dict[str, Any]:
+        return await self.ok(server, name, {"actor": actor, "run_id": RUN_ID, **arguments})
+
+    # --- orchestrator -------------------------------------------------------------------------
+
+    async def open_step(self, case_id: str, step_id: str) -> dict[str, Any]:
+        out = await self.write("tracker", "create_item", BOSS, type="step", case_id=case_id,
+                               fields={"step_id": step_id}, idempotency_key=f"{case_id}:{step_id}")
+        assert out["item"]["status"] == "ready"
+        return out["item"]
+
+    async def step_of(self, case_id: str, step_id: str) -> dict[str, Any]:
+        case = await self.ok("tracker", "get_case", {"case_id": case_id})
+        return {**next(step for step in case["steps"] if step["step_id"] == step_id), "case_id": case_id}
+
+    # --- agent (o2c-sales), step protocol -----------------------------------------------------
+
+    async def claim(self, step: dict[str, Any]) -> dict[str, Any]:
+        return (await self.write("tracker", "claim_item", SALES, item_id=step["id"], lease_minutes=20))["item"]
+
+    async def finish(self, step: dict[str, Any], to_status: str, note: str, **extra: Any) -> dict[str, Any]:
+        current = await self.step_of(step["case_id"], step["step_id"])
+        out = await self.write("tracker", "transition_item", SALES, item_id=step["id"], to_status=to_status,
+                               expected_version=current["version"], note=note, **extra)
+        return out["item"]
+
+    async def patch_facts(self, case_id: str, patch: dict[str, Any]) -> None:
+        case = (await self.ok("tracker", "get_case", {"case_id": case_id}))["case"]
+        await self.write("tracker", "patch_case_facts", SALES, case_id=case_id, patch=patch,
+                         expected_version=case["version"])
+
+    async def decide(self, case_id: str, step_id: str, summary: str) -> None:
+        await self.write("evidence", "append_decision", SALES, case_id=case_id, step_id=step_id, summary=summary)
+
+    async def inquiry(self, case_id: str) -> None:
+        step = await self.open_step(case_id, "inquiry")
+        await self.ok("tracker", "get_case", {"case_id": case_id})
+        step = await self.claim(step)
+        customer = (await self.ok("erp", "get_customer", {"customer_id": CUSTOMER}))["customer"]
+        product = (await self.ok("erp", "get_product", {"product_id": PRODUCT}))["product"]
+        await self.decide(case_id, "inquiry", f"Customer {customer['id']} is active and product {product['id']} exists; "
+                          f"the inquiry for {QTY} pcs is complete, so no message to the customer is needed.")
+        await self.patch_facts(case_id, {"inquiry": {
+            "customer_id": CUSTOMER, "items": [{"product_id": PRODUCT, "qty": QTY}],
+            "requested_date": None, "is_complete": True}})
+        await self.finish(step, "done", f"customer {CUSTOMER}, product {PRODUCT}, qty {QTY}")
+
+    async def submit_quote(self, case_id: str, price: float) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+        """quote step up to ``submit_action``; return the claimed step, the simulation and the submission."""
+        step = await self.claim(await self.open_step(case_id, "quote"))
+        listed = await self.ok("erp", "get_price", {"product_id": PRODUCT, "qty": QTY, "customer_id": CUSTOMER})
+        await self.decide(case_id, "quote", f"ERP list price for {QTY} pcs of {PRODUCT} is {listed['unit_price']}; "
+                          f"quoting {price} to {CUSTOMER} on {TERMS}.")
+        simulated = await self.write("gateway", "simulate_action", SALES, case_id=case_id, step_item_id=step["id"],
+                                     action_type="quote.issue", payload=quote_payload(price))
+        assert simulated["state"] == "simulated", simulated
+        submitted = await self.write("gateway", "submit_action", SALES, action_id=simulated["action_id"],
+                                     rationale=f"Quote {QTY} pcs {PRODUCT} to {CUSTOMER} at {price} "
+                                               f"(list {listed['unit_price']}), payment terms {TERMS}.")
+        return step, simulated, submitted
+
+    async def approval_of(self, case_id: str) -> dict[str, Any]:
+        case = await self.ok("tracker", "get_case", {"case_id": case_id})
+        assert len(case["open_approvals"]) == 1, case["open_approvals"]
+        return case["open_approvals"][0]
+
+    async def execute(self, action_id: str) -> dict[str, Any]:
+        """Raw answer: a refusal such as NOT_APPROVED is data the caller looks at."""
+        return await self.call("gateway", "execute_action", {"actor": SALES, "run_id": RUN_ID, "action_id": action_id})
+
+    async def resume_and_execute(self, step: dict[str, Any], action_id: str) -> dict[str, Any]:
+        """Woken after the approval: get_action, resume the step, claim it again, execute."""
+        # The gateway moves the action to approved only when execute_action looks the decision up.
+        await self.ok("gateway", "get_action", {"action_id": action_id})
+        await self.finish(step, "in_progress", "approval granted, resuming")
+        await self.claim(step)
+        return await self.execute(action_id)
+
+    async def quote_after_execute(self, step: dict[str, Any], case_id: str, quotation_id: str, derived: dict[str, Any]) -> None:
+        quotation = (await self.ok("erp", "get_document", {"doc_type": "quotation", "doc_id": quotation_id}))["document"]
+        await self.patch_facts(case_id, {"quote": {
+            "id": quotation_id, "amount_twd": float(derived["amount_twd"]), "discount_pct": float(derived["discount_pct"]),
+            "valid_until": quotation["valid_until"], "outcome": "pending"}})
+        await self.finish(step, "waiting", "waiting for the customer's answer", wake_on=["customer.accepted_quote"])
+
+    async def quote_resume(self, step: dict[str, Any], case_id: str) -> dict[str, Any]:
+        events = (await self.ok("erp", "get_events", {"case_id": case_id}))["events"]
+        seen = [e for e in events if e["type"] == "customer.accepted_quote"]
+        assert seen, events
+        await self.finish(step, "in_progress", "woken by customer.accepted_quote")
+        await self.claim(step)
+        await self.patch_facts(case_id, {"quote": {"outcome": "accepted"}})
+        await self.finish(step, "done", "customer accepted the quotation")
+        return seen[0]
+
+    async def skip_contract(self, case_id: str) -> dict[str, Any]:
+        step = await self.open_step(case_id, "contract")
+        out = await self.write("tracker", "transition_item", BOSS, item_id=step["id"], to_status="cancelled",
+                               expected_version=step["version"], outcome="skipped",
+                               note="quote amount is within the contract skip threshold")
+        return out["item"]
+
+    async def order(self, case_id: str, quotation_id: str) -> dict[str, Any]:
+        step = await self.claim(await self.open_step(case_id, "order"))
+        quotation = (await self.ok("erp", "get_document", {"doc_type": "quotation", "doc_id": quotation_id}))["document"]
+        await self.decide(case_id, "order", f"Quotation {quotation_id} is accepted; creating the sales order "
+                          f"with the same lines and payment terms.")
+        payload = {"customer_id": CUSTOMER, "source_document_id": quotation_id,
+                   "lines": quotation["lines"], "payment_terms": quotation["payment_terms"], "requested_date": None}
+        simulated = await self.write("gateway", "simulate_action", SALES, case_id=case_id, step_item_id=step["id"],
+                                     action_type="sales_order.create", payload=payload)
+        assert simulated["state"] == "simulated", simulated
+        submitted = await self.write("gateway", "submit_action", SALES, action_id=simulated["action_id"],
+                                     rationale=f"Create the sales order from accepted quotation {quotation_id}, "
+                                               f"identical lines and terms.")
+        assert submitted["state"] == "approved", submitted
+        executed = await self.execute(simulated["action_id"])
+        assert executed.get("state") == "verified", executed
+        order_id = executed["erp_refs"]["document_id"]
+        order = (await self.ok("erp", "get_document", {"doc_type": "sales_order", "doc_id": order_id}))["document"]
+        await self.patch_facts(case_id, {"order": {"id": order_id, "amount_twd": float(simulated["derived"]["amount_twd"]),
+                                                    "payment_terms": order["payment_terms"], "requested_date": None}})
+        await self.finish(step, "done", f"sales order {order_id} created from {quotation_id}")
+        return {"order_id": order_id, "executed": executed, "simulated": simulated}
+
+    # --- the two scripted cases -----------------------------------------------------------------
+
+    async def quotations(self, case_id: str) -> list[dict[str, Any]]:
+        found = await self.ok("erp", "search_documents", {"doc_type": "quotation", "filters": {"case_id": case_id}})
+        return found["documents"]
+
+    async def evidence(self, case_id: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+        records = (await self.ok("evidence", "get_case_evidence", {"case_id": case_id, "limit": 1000}))["records"]
+        return records, await self.ok("evidence", "verify_chain", {"case_id": case_id})
+
+    async def main_case(self, case_id: str) -> Run:
+        """Inquiry to sales order for a quote at 10.2 (15 percent off, sales manager approves)."""
+        run = Run(case_id)
+        await self.inquiry(case_id)
+        step, simulated, submitted = await self.submit_quote(case_id, 10.2)
+        action_id = simulated["action_id"]
+        quote_step = await self.step_of(case_id, "quote")
+        approval = await self.approval_of(case_id)
+        early = await self.execute(action_id)  # the agent does not wait, but the gateway must not write
+        run.notes["pending"] = {"simulated": simulated, "submitted": submitted, "step_status": quote_step["status"],
+                                "approver_role": approval["approver_role"], "early": early,
+                                "quotations_before": await self.quotations(case_id)}
+        self.approve(approval["id"])
+        executed = await self.resume_and_execute(step, action_id)
+        assert executed.get("state") == "verified", executed
+        quotation_id = executed["erp_refs"]["document_id"]
+        issued = (await self.ok("erp", "get_document", {"doc_type": "quotation", "doc_id": quotation_id}))["document"]
+        run.notes["approved"] = {"executed": executed, "quotation": issued, "derived": simulated["derived"]}
+        await self.quote_after_execute(step, case_id, quotation_id, simulated["derived"])
+        waiting = await self.step_of(case_id, "quote")
+        self.customer_accepts(case_id)
+        await self.quote_resume(waiting, case_id)
+        contract = await self.skip_contract(case_id)
+        placed = await self.order(case_id, quotation_id)
+        case = await self.ok("tracker", "get_case", {"case_id": case_id})
+        order = (await self.ok("erp", "get_document", {"doc_type": "sales_order", "doc_id": placed["order_id"]}))["document"]
+        accepted = (await self.ok("erp", "get_document", {"doc_type": "quotation", "doc_id": quotation_id}))["document"]
+        orders = await self.ok("erp", "search_documents", {"doc_type": "sales_order", "filters": {"case_id": case_id}})
+        records, chain = await self.evidence(case_id)
+        run.notes["final"] = {
+            "waiting_status": waiting["status"], "waiting_wake_on": waiting["wake_on"],
+            "steps": {item["step_id"]: item for item in case["steps"]}, "contract": contract,
+            "quotation": accepted, "order": order, "orders": orders["documents"], "facts": case["case"]["facts"],
+            "records": records, "chain": chain, "order_action": placed,
+        }
+        return run
+
+    async def variant_case(self, case_id: str) -> Run:
+        """A quote at 9.0 (25 percent off): finance manager approves, the sales manager's approval is void."""
+        run = Run(case_id)
+        await self.inquiry(case_id)
+        step, simulated, _ = await self.submit_quote(case_id, 9.0)
+        approval = await self.approval_of(case_id)
+        self.approve(approval["id"], "human:sales.mgr")
+        refused = await self.resume_and_execute(step, simulated["action_id"])
+        records, chain = await self.evidence(case_id)
+        run.notes.update(approver_role=approval["approver_role"], refused=refused,
+                         quotations=await self.quotations(case_id), records=records, chain=chain)
+        return run
