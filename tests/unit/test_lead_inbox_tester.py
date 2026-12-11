@@ -861,32 +861,15 @@ def test_session_report_template_requires_the_lead_miss_line():
 # =====================================================================================================================
 # (11) settings.json and the existing guard
 # =====================================================================================================================
-def main_settings():
-    p = subprocess.run(["git", "show", "origin/main:.claude/settings.json"], capture_output=True, cwd=ROOT, check=False)
-    if p.returncode != 0:
-        pytest.skip("origin/main not available")
-    return json.loads(p.stdout.decode("utf-8"))
-
-
-def test_settings_is_valid_json_and_existing_entries_unchanged():
+def test_settings_is_valid_json_and_the_guard_stays_first():
+    # Asserts the wiring, not a diff against origin/main: a comparison with origin/main only held while
+    # XAIOS-132 was a PR and blocked every later change to the guard (XAIOS-71).
     new = json.loads((ROOT / ".claude" / "settings.json").read_text(encoding="utf-8"))
-    old = main_settings()
-    for k, v in old.items():
-        if k != "hooks":
-            assert new.get(k) == v, k
-    for event, entries in old["hooks"].items():
-        assert new["hooks"][event][:len(entries)] == entries, event       # old entries first, unchanged, in order
     pre = new["hooks"]["PreToolUse"]
-    assert pre[0] == old["hooks"]["PreToolUse"][0] and "pretool_guard.py" in json.dumps(pre[0])
+    assert "pretool_guard.py" in json.dumps(pre[0])                    # the existing guard runs first
+    assert any("posttool_trace" in json.dumps(e) for e in new["hooks"]["PostToolUse"])
     for ev in ("PreToolUse", "UserPromptSubmit", "Stop"):
         assert any("lead_inbox_hook.py" in json.dumps(e) for e in new["hooks"][ev]), ev
-
-
-def test_existing_guard_and_hooklib_files_are_untouched():
-    p = subprocess.run(["git", "diff", "--quiet", "origin/main", "--", ".claude/hooks/pretool_guard.py", ".claude/hooks/aios_hooklib.py"], cwd=ROOT, check=False)
-    if p.returncode not in (0, 1):
-        pytest.skip("origin/main not available")
-    assert p.returncode == 0
 
 
 def test_existing_guard_behaviour_still_holds(tmp_path):
