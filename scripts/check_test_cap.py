@@ -1,6 +1,6 @@
 """Fail when the repository holds more test cases than the cap (D45).
 
-Counts what CI runs: pytest cases collected from tests/unit and tests/contract, plus the
+Counts what CI runs: pytest cases collected from tests/unit, tests/contract and tests/integration, plus the
 unittest cases in tests/sdlc_integration. The cap is never raised; a PR that would exceed it
 deletes a test in the same PR (project-profile.yaml conventions.notes).
 """
@@ -17,7 +17,7 @@ CAP = 400
 
 def main() -> int:
     out = subprocess.run(
-        [sys.executable, "-m", "pytest", "tests/unit", "tests/contract", "--collect-only", "-q", "-p", "no:xdist"],
+        [sys.executable, "-m", "pytest", "tests/unit", "tests/contract", "tests/integration", "--collect-only", "-q", "-p", "no:xdist"],
         capture_output=True,
         text=True,
         check=False,
