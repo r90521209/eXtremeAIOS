@@ -37,7 +37,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import aios_hooklib as lib  # noqa: E402
 
 WRITE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
-SHELL_TOOLS = {"Bash", "BashOutput", "KillShell"}
+SHELL_TOOLS = {"Bash", "BashOutput", "KillShell", "PowerShell", "Monitor"}
 ALWAYS_PROTECTED = ("var/",)
 RUNTIME_PROTECTED = ("config/", "contracts/", ".claude/", "assurance/", "services/", ".mcp.json", "CLAUDE.md")
 SECRET_MARKERS = (".env", "secrets/", "credentials", ".pem", "id_rsa")

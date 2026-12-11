@@ -7,7 +7,10 @@ here accepts a tenant.
 - :func:`connect_readonly` is for the read tools: the database file is opened with
   ``mode=ro`` and no other database can be attached, so SQLite itself rejects every write.
 - :func:`connect_readwrite` is only for the ERP write functions (called by the gateway);
-  foreign keys are enforced on it.
+  foreign keys are enforced on it. It returns a :class:`GuardedConnection`: while the write
+  framework protects it (from ``_guard_transaction`` until the authorizer is removed) it expands
+  ``executemany()`` parameters first and refuses ``blobopen()`` and foreign cursor factories;
+  otherwise it behaves exactly like ``sqlite3.Connection``.
 
 Neither connection creates a missing database; run ``python -m aios.tools.demo reset``.
 The caller closes the connection.
@@ -24,6 +27,8 @@ import yaml
 from aios.common.context import DATA_ROOT_NAME, REPO_ROOT, get_context
 
 __all__ = [
+    "GuardedConnection",
+    "GuardedCursor",
     "StorageConfigError",
     "adapter_config",
     "connect_readonly",
@@ -77,7 +82,64 @@ def seed_path() -> Path:
     return REPO_ROOT / _storage()["seed"].replace(_TENANT_FIELD, get_context().tenant)
 
 
-def _connect(mode: str, **options: Any) -> sqlite3.Connection:
+class GuardedCursor(sqlite3.Cursor):
+    """Cursor of a :class:`GuardedConnection`; ``executemany()`` expands first while protected."""
+
+    def executemany(self, sql: str, seq_of_parameters: Any, /) -> Any:
+        connection = self.connection
+        if isinstance(connection, GuardedConnection) and connection.protected:
+            # A ROLLBACK conflict swallowed inside a lazy parameter generator would otherwise
+            # happen after the statement was authorized, and later rows would autocommit.
+            seq_of_parameters = list(seq_of_parameters)
+        return super().executemany(sql, seq_of_parameters)
+
+
+class GuardedConnection(sqlite3.Connection):
+    """``sqlite3.Connection`` with a protected period (see the module docstring).
+
+    ``protect(refused)`` turns it on; the refusals it makes itself are appended to ``refused``.
+    ``set_authorizer(None)`` turns it off, so the authorizer and the restrictions end together.
+    """
+
+    _refused: list[int] | None = None
+
+    @property
+    def protected(self) -> bool:
+        return self._refused is not None
+
+    def protect(self, refused: list[int]) -> None:
+        self._refused = refused
+
+    def set_authorizer(self, authorizer_callback: Any) -> None:
+        if authorizer_callback is None:
+            self._refused = None
+        super().set_authorizer(authorizer_callback)
+
+    def _refuse(self, what: str) -> sqlite3.DatabaseError:
+        if self._refused is not None:
+            self._refused.append(sqlite3.SQLITE_DENY)
+        return sqlite3.DatabaseError(f"{what} is not allowed while a write is protected")
+
+    def cursor(self, factory: Any = None) -> Any:  # type: ignore[override]
+        if factory is None:
+            factory = GuardedCursor
+        elif self.protected and not (isinstance(factory, type) and issubclass(factory, GuardedCursor)):
+            raise self._refuse("a cursor factory that is not GuardedCursor")
+        return super().cursor(factory)
+
+    def execute(self, sql: str, parameters: Any = (), /) -> Any:
+        return self.cursor().execute(sql, parameters)
+
+    def executemany(self, sql: str, parameters: Any, /) -> Any:
+        return self.cursor().executemany(sql, parameters)
+
+    def blobopen(self, *args: Any, **kwargs: Any) -> Any:
+        if self.protected:
+            raise self._refuse("blobopen()")
+        return super().blobopen(*args, **kwargs)
+
+
+def _connect(mode: str, **options: Any) -> Any:
     uri = f"{database_path().resolve().as_uri()}?mode={mode}"
     return sqlite3.connect(uri, uri=True, **options)
 
@@ -90,8 +152,8 @@ def connect_readonly() -> sqlite3.Connection:
     return connection
 
 
-def connect_readwrite() -> sqlite3.Connection:
+def connect_readwrite() -> GuardedConnection:
     # No statement cache: every statement is prepared anew, so an authorizer judges each execution.
-    connection = _connect("rw", cached_statements=0)
+    connection = _connect("rw", cached_statements=0, factory=GuardedConnection)
     connection.execute("PRAGMA foreign_keys = ON")
     return connection

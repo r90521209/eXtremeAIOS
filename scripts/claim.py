@@ -106,7 +106,7 @@ def read_claims(a):
 
 def view(rec, stale_s):
     v = {"key": rec["key"], "machine": rec["machine"], "session": rec["session"], "sha": rec["sha"][:10],
-         "age_min": round(rec["age_s"] / 60, 1), "stale": rec["age_s"] > stale_s}
+         "age_min": round(rec["age_s"] / 60, 1), "stale": rec["age_s"] > stale_s, "started": rec["started"]}
     if rec.get("meta"):
         v["meta"] = rec["meta"]
     return v
