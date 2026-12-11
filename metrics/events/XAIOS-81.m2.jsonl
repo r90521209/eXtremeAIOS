@@ -8,3 +8,4 @@
 {"ts":"2026-12-10T23:52:08Z","event":"pr_merged","ticket":"XAIOS-81","agent":"m2/orch-20261209-3ec8","machine":"m2","session":"orch-20261209-3ec8","data":{"pr":173,"sha":"c604a3d"}}
 {"ts":"2026-12-10T23:52:09Z","event":"stage_transition","ticket":"XAIOS-81","agent":"m2/orch-20261209-3ec8","machine":"m2","session":"orch-20261209-3ec8","data":{"from":"AwaitingGate","to":"Done"}}
 {"ts":"2026-12-11T02:32:05Z","event":"lead_miss","ticket":"XAIOS-81","agent":"m2/orch-20261209-3ec8","machine":"m2","session":"orch-20261209-3ec8","data":{"kind":"stale_claim_done","minutes_late":163.4,"item":"XAIOS-81:claim-61da73905b:stale_claim_done","comment_id":"claim-61da73905b"}}
+{"ts":"2026-12-11T01:54:24Z","event":"lead_miss","ticket":"XAIOS-81","agent":"m2/orch-20261209-3ec8","machine":"m2","session":"orch-20261209-3ec8","data":{"kind":"stale_claim_done","minutes_late":125.7,"item":"XAIOS-81:claim-61da73905b:stale_claim_done","comment_id":"claim-61da73905b"}}
