@@ -5038,3 +5038,199 @@ G1 Gherkin 共 6 條情境:
 
 ### 開放問題
 無。
+
+## XAIOS-52 [M3] T04-2 訂單與寄件匣寫入(control-critical) (G1 approved 2026-12-11; not yet implemented)
+
+來源:XAIOS-52 定稿規格留言(id 11025,D45 範圍,取代描述中的舊草稿)。
+
+### 使用者故事
+身為閘道(唯一能寫 ERP 的呼叫者),我要 MockErpWriter 提供 create_sales_order 與 outbox_send,讓 sales_order.create 與 message.send 兩個動作能在示範中真的改變 mock ERP 的狀態,以便操作者在示範中看到報價被接受後建立訂單、並寄出(寫入寄件匣)的訊息。
+
+### 範圍
+- 在 services/aios/adapters/erp/mock/writes.py 的 MockErpWriter 新增兩個方法,並加入 OPERATIONS(故障注入因此可對它們設定)。兩者都經 write_framework.execute,預覽、冪等、故障注入由框架提供,方式同 create_quotation。
+- create_sales_order(idempotency_key, *, case_id, customer_id, source_document_id, lines, payment_terms, requested_date=None, preview=False)
+- outbox_send(idempotency_key, *, case_id, to_customer_id, template, variables, related_document_id=None, preview=False)。刻意沒有收件人參數。
+- 建立訂單時 status = open、credit_status = credit_hold(XAIOS-91、D38);id 為 SO-<ulid>;requested_date 可為空。
+- 把 requested_date 欄位加入 schema.sql 的 sales_orders 與 read_tools.py 的欄位清單,使 get_document 回傳它(規格 PR 已合併,此處是實作對齊)。
+- 寄件匣:status = sent、id 為 OB-<ulid>、recipient 取自客戶主檔 contact_email、content 為 variables 的 canonical JSON。不實際寄出。
+- ERP 在同一交易內強制的完整性檢查(控制,保留):訂單來源必須是同一客戶、狀態 accepted 的報價;同一來源不得已有另一張 open 訂單;訂單客戶必須 active;寄件匣收件人只從客戶主檔取得,呼叫者不能指定;related_document_id 若有給,必須是同一客戶的單據。
+- 不新增任何 MCP 工具;contracts/erp.tools.yaml 不變,既有的不可達掃描必須仍通過。
+- 不做自動事件排程(切片 A,XAIOS-91)。
+
+### 驗收條件
+```gherkin
+Feature: 訂單與寄件匣寫入
+
+  Scenario: AC1 為已接受的報價建立訂單
+    Given 客戶 C-1001 為 active,且有一張已被客戶接受的報價 Q-1
+    When 閘道以冪等鍵 "k-1" 呼叫 create_sales_order,來源為 Q-1,未給 requested_date
+    Then 回傳 document_type 為 sales_order,document_id 以 "SO-" 開頭
+    And sales_orders 新增一列:status 為 open、credit_status 為 credit_hold、source_document_id 為 Q-1、requested_date 為空
+    And get_document 讀得到該訂單
+
+  Scenario: AC2 預覽不留痕跡,重複的冪等鍵不重複寫入
+    Given 一張已被接受的報價 Q-1
+    When 閘道以 preview 呼叫 create_sales_order
+    Then 資料庫內容與呼叫前完全相同,回傳的 document_id 為 "PREVIEW"
+    When 閘道以同一冪等鍵 "k-1" 正式呼叫兩次
+    Then 兩次回傳相同結果,sales_orders 只有一列
+
+  Scenario: AC3 訂單的來源與重複控制
+    Given 報價 Q-1 的狀態為 issued(尚未被接受)
+    When 閘道呼叫 create_sales_order,來源為 Q-1
+    Then 被 IntegrityRejected 拒絕,sales_orders 沒有新增列
+    When 客戶接受 Q-1 後,閘道以新冪等鍵建立訂單
+    Then 成功建立一張 open 訂單
+    When 閘道以另一個新冪等鍵再次對 Q-1 建立訂單
+    Then 被 IntegrityRejected 拒絕,sales_orders 仍只有一列
+
+  Scenario: AC4 寄件匣的收件人來自客戶主檔
+    Given 客戶 C-1001 有 contact_email,且有屬於 C-1001 的報價 Q-1 與屬於另一客戶的報價 D-2
+    When 閘道呼叫 outbox_send,to_customer_id 為 C-1001,related_document_id 為 Q-1
+    Then outbox 新增一列:status 為 sent、recipient 等於 C-1001 主檔的 contact_email、related_document_id 為 Q-1
+    And outbox_send 沒有收件人參數
+    When 閘道以新冪等鍵呼叫 outbox_send,to_customer_id 為 C-1001,related_document_id 為 D-2
+    Then 被 IntegrityRejected 拒絕,outbox 仍只有一列
+
+  Scenario: AC5 故障注入失敗不留資料,以同一冪等鍵重試成功
+    Given 設定 create_sales_order 注入 1 次失敗
+    When 閘道以冪等鍵 "k-1" 呼叫 create_sales_order
+    Then 拋出 InjectedFailure,sales_orders 與 idempotency 都沒有新增列
+    When 閘道以同一冪等鍵 "k-1" 再呼叫一次
+    Then 成功建立一張訂單,sales_orders 只有一列
+```
+每個 AC 恰好一個測試(D45),共 5 個,放在 tests/unit/test_erp_write_orders_outbox.py,沿用 test_erp_write_quotation.py 的 fixture 寫法。
+
+### 判斷說明(AI 自行決定,不屬四類)
+- 訂單來源只接受已接受的報價:create_contract 尚未實作,合約來源待該操作存在後再加。
+- variables 以既有 canonical_json 存進 content,不另立格式。
+- 範本是否合法屬閘道政策(template_exists),ERP 不檢查,與 create_quotation 不檢查付款條件同理。
+- 客戶非 active 的檢查沿用 create_quotation 的寫法與錯誤分類。
+
+### 原則檢查(HANDOFF.md 第 4 節)
+- 外部狀態只經閘道改變:觸及。不新增 MCP 工具,既有不可達掃描維持通過。
+- 模擬、核准、執行分離:觸及。preview 只計算並回滾(AC2);ERP 不做核准判斷。
+- 代理不能核准、改政策、提高等級、改證據:不觸及。
+- 金額由閘道自 ERP 計算:ERP 原樣儲存閘道給的明細,不計價;收件人由 ERP 自主檔取得(AC4)。
+- 流程狀態只在工單系統:ERP 只存單據狀態,不存流程狀態。
+- 標準語彙:不引入 Jira 名稱。
+- 不接受呼叫方傳入租戶:兩個函式都沒有租戶參數。
+- 寫入冪等並留證據:冪等由框架提供(AC2、AC5);證據由閘道依回傳的單據編號寫入(沿用 XAIOS-51)。
+- 規則放設定檔:範本清單、付款條件、核准門檻不寫進 ERP;本張只做資料完整性。
+
+### 已知限制
+- 訂單來源不接受已簽合約(create_contract 尚未存在)。
+- 客戶非 active、來源報價屬於其他客戶兩項檢查有實作,但沒有獨立驗收條件(D45 上限)。
+- 不驗證 requested_date 是否為有效日期。
+- 寄件匣不檢查範本名稱,也不實際寄出。
+
+### 範圍外
+- cancel_sales_order(D45)、自動事件排程、set_order_credit_status。
+- 任何新 MCP 工具或 contracts/erp.tools.yaml 的變更;閘道政策(範本、付款條件、價格、信用)。
+- 邊界、故意破壞、並行的測試情境(D45)。
+
+### 依賴
+- XAIOS-51、XAIOS-90、XAIOS-91、XAIOS-99(皆完成)。
+- 客戶接受報價:customer_input.py 的 accept_quote。
+
+### 規模預估
+約 0.5 開發日,不拆分。
+
+### 開放問題
+無。
+
+## XAIOS-57 tools/approve.py 與人的決定 (G1 approved 2026-12-11; not yet implemented)
+
+來源:XAIOS-57 定稿規格留言(D45 範圍,取代描述中的舊草稿)。
+
+### 使用者故事
+no data(定稿規格未提供使用者故事)。
+
+### 範圍
+- 新增 CLI services/aios/tools/approve.py:`python -m aios.tools.approve <item_id> --as human:<id> --decision approved|rejected [--note "..."]`;同時提供 record_decision(adapter, item_id, decider, decision, note) 與 main(argv),供日後保證執行器注入人的決定(tracker-service.md 第 5 節)。
+- CLI 只記錄決定(decided_by、decided_at、decision_note,經 LocalTrackerAdapter.transition);角色與服務帳號的有效性由既有讀取端 TrackerRules._checked_decision 判斷(tracker-service.md 第 3 節「讀取時判斷」),與人直接在工單系統操作走同一條路。
+- 租戶與資料目錄只取自執行環境(同 demo.py),沒有 --tenant 或路徑參數。
+- approve 不是 MCP 工具,contracts/ 不變。
+
+### 驗收條件
+每條恰好一個測試,臨時目錄,不寫 var/(D45)。
+```gherkin
+Scenario: AC1 正確角色的核准生效
+  Given 一張 approver_role 為 finance_manager 的待決核准單,與人員 human:fin.mgr
+  When 以 --as human:fin.mgr --decision approved --note "ok" 執行 aios.tools.approve
+  Then 結束碼 0,get_item 回傳 status approved、decided_by human:fin.mgr、decision_note ok、有 decided_at,且沒有 invalid_decision
+Scenario: AC2 錯誤角色的決定無效並留證據
+  Given 同樣的待決核准單
+  When human:sales.mgr(角色 sales_manager)以 CLI 核准
+  Then get_item 回傳 status pending 並附 invalid_decision(原因 missing_approver_role),證據鏈有恰好一筆該核准單的 guard_denial(rule invalid_decision)
+Scenario: AC3 approve 不是 MCP 工具
+  Then contracts/tracker.tools.yaml 沒有含 approve 的工具名,aios/servers/ 下沒有模組匯入 aios.tools.approve
+```
+
+### AI 自行判斷(D44)
+- 寫入時不檢角色、讀取時判斷:與規格第 3 節一致,真實工單系統 UI 的決定也走同一路徑。
+- 項目不存在、不是 approval、或已非 pending:結束碼 1,不覆寫既有決定。
+- --as 為 roster 代理身分:直接拒絕(結束碼 1);讀取端檢查仍涵蓋已存入者。不另設驗收(D45)。
+- 無效決定的證據由既有讀取端寫入,CLI 不另寫。
+- 依 D45 不寫故意破壞測試。
+
+### 範圍外
+MCP 工具或契約、讀取端檢查與 create_approval/await_approval 的變更、閘道使用決定(T06)、Jira adapter、逾時與 cancel_action。
+
+### 規模
+約 0.5 開發日。開放問題:無。
+
+## XAIOS-62 閘道 execute_action (G1 approved 2026-12-11; not yet implemented)
+
+來源:XAIOS-62 定稿規格留言(D45 範圍,取代描述中的舊草稿)。
+
+### 使用者故事
+no data(定稿規格未提供使用者故事)。
+
+### 範圍
+- Gateway.execute_action(actor, run_id, action_id):新模組 services/aios/gateway/execute.py(寫法同 submit.py),engine.py 加薄包裝。
+- pending_approval:向 tracker 查核准單。待決回 pending_approval 不改變任何東西;駁回轉 denied 並寫證據;核准單存在但紀錄不是 pending_approval 視為未核准(XAIOS-120 第 7 項)。
+- 已核准:決定者須具 approver_role、不得是送出者身分、payload_hash 須與紀錄相同,且 decided_by、decided_at、decision 須齊全(XAIOS-108 提醒);通過轉 approved 並寫 approval 證據,否則回 NOT_APPROVED 並寫 guard_denial。
+- approved:重跑不變條件(失敗轉 expired、回 EXPIRED);approved→executing 的 compare-and-set 即「核准只消耗一次」;以 action_id 為冪等鍵寫 ERP;executed 寫 execution 證據(含 ERP 單據編號);verify 讀回比對,通過 verified、否則 failed。
+- verified 再呼叫回傳既有結果。引擎依動作目錄的 erp_op 與 verify 運作,不寫動作專屬程式碼;測試以 quote.issue 為主,另兩個動作的 ERP 寫入方法由 XAIOS-52 提供,動作模組不在本票。
+- contracts/gateway.tools.yaml 的 execute_action.errors 補上既有錯誤碼 ERP_UNAVAILABLE、TIMEOUT、TRACKER_UNAVAILABLE、INTERNAL_ERROR、SCHEMA_VIOLATION(同一 PR)。
+
+### 驗收條件
+每條恰好一個測試(D45)。
+```gherkin
+Scenario: AC1 已核准的動作執行並通過讀回驗證
+  Given 一個 approved 的動作(人核准,decided_by/decided_at/decision 齊全一致),ERP 寫入會成功
+  When 送出者呼叫 execute_action
+  Then ERP 以 action_id 為鍵寫入一次,狀態 executing→executed→verified,有 execution(含單據編號)與 verification 證據,回傳 state verified 與 erp_refs
+Scenario: AC2 未核准不執行,核准後才執行
+  Given 一個 pending_approval 的動作,其核准單尚未決定
+  When 呼叫 execute_action
+  Then 回傳 pending_approval,ERP 無寫入、紀錄不變
+  When 具 approver_role 且非送出者的人核准(payload_hash 相同)後再呼叫
+  Then 狀態轉 approved 並寫 approval 證據,接著如 AC1 執行
+Scenario: AC3 核准後內容被改,原核准不適用
+  Given 核准單的 payload_hash 與動作紀錄不同
+  When 呼叫 execute_action
+  Then 回傳 NOT_APPROVED,寫一筆 guard_denial,ERP 無寫入
+Scenario: AC4 同一核准只用一次,重送不重複寫入
+  Given 一個已 verified 的動作
+  When 以同一 action_id 再呼叫 execute_action
+  Then 回傳既有結果,ERP 列數不變,沒有新證據
+Scenario: AC5 讀回不符即失敗
+  Given ERP 寫入後讀回與預期不符
+  When 呼叫 execute_action
+  Then 狀態 failed、verification.passed 為 false
+```
+
+### AI 自行判斷(D44)
+- 進入時見 executing 或 executed:回 NOT_APPROVED(不做續跑);failed、compensated 回既有結果;denied 回 state denied。
+- 寫入前 ERP_UNAVAILABLE/TIMEOUT:回該錯誤,紀錄維持 approved,可安全重試;進入 executing 後 ERP 失敗:轉 failed。
+- 「消耗核准與 ERP 寫入同交易語意」以 store 的 compare-and-set 加 ERP 冪等鍵達成,不另建消耗表。
+- 證據 run_id 取自 AIOS_RUN_ID(XAIOS-116)。
+- 依 D45 不寫故意破壞測試;gateway.md 第 8 節拒絕情況由 XAIOS-68 端到端證明。
+
+### 範圍外
+併發執行、executing 中斷續跑、補償、降級計數、超出原樣傳遞的重試政策、M4 通用引擎、三個動作的動作模組。
+
+### 規模
+約 1 開發日,不拆。開放問題:無。
