@@ -36,6 +36,8 @@ REQUIRED_SERVERS = ("tracker", "erp", "gateway", "evidence")
 DEFAULT_TIMEOUT = 60.0
 DEFAULT_TENANT = "demo-tw-mfg"
 SETTINGS = "config/runtime/settings.runtime.json"
+MAX_ATTEMPTS = 8
+BACKOFF = 2.0
 _MODEL_EVENTS = ("assistant", "result")
 
 
@@ -73,9 +75,7 @@ def _pump(stream: Any, out: queue.Queue[str | None]) -> None:
         out.put(None)
 
 
-def check_mcp(
-    data_dir: Path, mcp_config: Path | None, timeout: float
-) -> dict[str, Any]:
+def _probe(data_dir: Path, mcp_config: Path | None, timeout: float) -> dict[str, Any]:
     """Run claude until system/init, kill it, and return what init said."""
     result: dict[str, Any] = {
         "claude_code_version": None,
@@ -138,7 +138,9 @@ def check_mcp(
             except queue.Empty:
                 continue
             if line is None:
-                result["failures"].append("claude output ended without a system/init event")
+                result["failures"].append(
+                    "claude output ended without a system/init event"
+                )
                 break
             try:
                 event = json.loads(line)
@@ -166,8 +168,43 @@ def check_mcp(
     result["mcp_servers"] = servers
     for name in REQUIRED_SERVERS:
         if servers[name] != "connected":
-            result["failures"].append(f"MCP server {name} is {servers[name]}, not connected")
+            result["failures"].append(
+                f"MCP server {name} is {servers[name]}, not connected"
+            )
     return result
+
+
+def check_mcp(
+    data_dir: Path, mcp_config: Path | None, timeout: float
+) -> dict[str, Any]:
+    """Probe until no server is "pending" (fail-closed).
+
+    Claude Code 2.1.345 can emit system/init while stdio servers are still connecting
+    ("pending") on a busy machine. No supported option makes ``-p`` wait (MCP_TIMEOUT does not
+    help; MCP_CONNECTION_NONBLOCKING only goes the other way). So when every non-connected
+    server is "pending", probe again after a short backoff, each probe killed at init (no model
+    call). "failed"/"missing", timeout, or a still-pending server after the last attempt fail.
+    """
+    deadline = time.monotonic() + timeout
+    attempts = 0
+    while True:
+        attempts += 1
+        result = _probe(data_dir, mcp_config, max(deadline - time.monotonic(), 1.0))
+        result["attempts"] = attempts
+        servers = result["mcp_servers"]
+        bad = (
+            [servers[n] for n in REQUIRED_SERVERS if servers.get(n) != "connected"]
+            if servers
+            else []
+        )
+        only_pending = bool(bad) and all(status == "pending" for status in bad)
+        if (
+            not only_pending
+            or attempts >= MAX_ATTEMPTS
+            or time.monotonic() + BACKOFF >= deadline
+        ):
+            return result
+        time.sleep(BACKOFF)
 
 
 def check_validate(command: str | None) -> dict[str, Any]:
@@ -202,7 +239,10 @@ def _pinned_version() -> str | None:
 
 
 def run_preflight(
-    data_dir: Path, mcp_config: Path | None, validate_command: str | None, timeout: float
+    data_dir: Path,
+    mcp_config: Path | None,
+    validate_command: str | None,
+    timeout: float,
 ) -> dict[str, Any]:
     mcp = check_mcp(data_dir, mcp_config, timeout)
     validate = check_validate(validate_command)
@@ -212,7 +252,9 @@ def run_preflight(
     if pinned is not None and version is not None and version != pinned:
         failures.append(f"claude code version {version} differs from pinned {pinned}")
     if not validate["ok"]:
-        failures.append(f"validate_config failed with exit code {validate['exit_code']}")
+        failures.append(
+            f"validate_config failed with exit code {validate['exit_code']}"
+        )
     return {
         "ok": not failures,
         "claude_code_version": version,
@@ -220,15 +262,22 @@ def run_preflight(
         "validate_config": validate,
         "failures": failures,
         "model_called": mcp["model_called"],
+        "attempts": mcp.get("attempts", 1),
     }
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m aios.dispatcher.preflight")
-    parser.add_argument("--data-dir", help="data root (default AIOS_DATA_DIR, else <repo>/var)")
+    parser.add_argument(
+        "--data-dir", help="data root (default AIOS_DATA_DIR, else <repo>/var)"
+    )
     parser.add_argument("--timeout", type=float, default=DEFAULT_TIMEOUT)
-    parser.add_argument("--mcp-config", help="test/ops override: use this MCP config only")
-    parser.add_argument("--validate-command", help="test/ops override of the validate command")
+    parser.add_argument(
+        "--mcp-config", help="test/ops override: use this MCP config only"
+    )
+    parser.add_argument(
+        "--validate-command", help="test/ops override of the validate command"
+    )
     args = parser.parse_args(argv)
     raw = args.data_dir or os.environ.get("AIOS_DATA_DIR")
     data_dir = Path(raw).resolve() if raw else REPO_ROOT / "var"
