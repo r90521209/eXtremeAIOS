@@ -1,0 +1,81 @@
+"""Acceptance tests of ``aios.tools.approve`` (XAIOS-57): one test per criterion (D45)."""
+
+from __future__ import annotations
+
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+
+import pytest
+import yaml
+from aios.adapters.tracker.local import LocalTrackerAdapter
+from aios.common import context
+from aios.common.config import load_for_service
+from aios.evidence import chain
+from aios.tools import approve
+from aios.tracker.rules import TrackerRules
+
+REPO = Path(__file__).resolve().parents[2]
+TENANT = "demo-tw-mfg"
+
+
+@dataclass
+class Env:
+    adapter: LocalTrackerAdapter
+    rules: TrackerRules
+    case_id: str
+    approval_id: str
+
+
+@pytest.fixture
+def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Env]:
+    monkeypatch.setenv("AIOS_TENANT", TENANT)
+    monkeypatch.setenv("AIOS_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("AIOS_RUN_ID", "run-ctx")
+    monkeypatch.delenv("AIOS_MODE", raising=False)
+    context._reset_for_tests()
+    config = load_for_service()
+    adapter = LocalTrackerAdapter()
+    rules = TrackerRules(adapter, roster=config.roster, processes=config.processes)
+    case_id = adapter.create("case", {"process_id": "o2c", "title": "case-1"}, "case-1").item["id"]
+    approval = adapter.create(
+        "approval",
+        {
+            "case_id": case_id,
+            "process_id": "o2c",
+            "title": "approve payment",
+            "action_id": "act-1",
+            "approver_role": "finance_manager",
+            "payload_hash": "h1",
+        },
+        "approval-1",
+    ).item
+    yield Env(adapter, rules, case_id, approval["id"])
+    context._reset_for_tests()
+
+
+def test_ac1_authorised_human_approves(env):
+    code = approve.main([env.approval_id, "--as", "human:fin.mgr", "--decision", "approved", "--note", "ok"])
+    assert code == 0
+    item = env.rules.get_item(env.approval_id)["item"]
+    assert (item["status"], item["decided_by"], item["decision_note"]) == ("approved", "human:fin.mgr", "ok")
+    assert item["decided_at"]
+    assert "invalid_decision" not in item
+
+
+def test_ac2_decider_without_role_is_invalid_on_read(env):
+    code = approve.main([env.approval_id, "--as", "human:sales.mgr", "--decision", "approved"])
+    assert code == 0
+    item = env.rules.get_item(env.approval_id)["item"]
+    assert item["status"] == "pending"
+    assert item["invalid_decision"]["reason"] == "missing_approver_role"
+    denials = [r for r in chain.read(env.case_id) if r["kind"] == "guard_denial"]
+    assert [r["data"]["rule"] for r in denials] == ["invalid_decision"]
+    assert denials[0]["data"]["approval_id"] == env.approval_id
+
+
+def test_ac3_approve_is_not_an_mcp_tool():
+    tools = yaml.safe_load((REPO / "contracts" / "tracker.tools.yaml").read_text(encoding="utf-8"))["tools"]
+    assert not [name for name in tools if "approve" in name]
+    for module in (REPO / "services" / "aios" / "servers").rglob("*.py"):
+        assert "aios.tools.approve" not in module.read_text(encoding="utf-8"), module
