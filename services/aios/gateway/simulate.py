@@ -64,7 +64,7 @@ __all__ = ["PreviewRejected", "simulate"]
 
 TOOL = "simulate_action"
 ERP_PREVIEW_ID = "erp_preview"  # invariant_results entry that carries an ERP refusal
-_PASS_THROUGH = frozenset({"ERP_UNAVAILABLE", "TIMEOUT", "TRACKER_UNAVAILABLE"})
+_PASS_THROUGH = frozenset({"ERP_UNAVAILABLE", "TIMEOUT", "TRACKER_UNAVAILABLE", "NOT_IMPLEMENTED"})
 _SUMMARY_MAX = 400
 
 
