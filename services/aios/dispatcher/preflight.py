@@ -17,6 +17,7 @@ import argparse
 import json
 import os
 import queue
+import random
 import shlex
 import shutil
 import signal
@@ -36,8 +37,9 @@ REQUIRED_SERVERS = ("tracker", "erp", "gateway", "evidence")
 DEFAULT_TIMEOUT = 60.0
 DEFAULT_TENANT = "demo-tw-mfg"
 SETTINGS = "config/runtime/settings.runtime.json"
-MAX_ATTEMPTS = 8
-BACKOFF = 2.0
+MAX_ATTEMPTS = 30  # safety bound; the overall timeout is the real limit
+BACKOFF = 1.0  # first wait; doubles per attempt up to BACKOFF_CAP
+BACKOFF_CAP = 8.0
 _MODEL_EVENTS = ("assistant", "result")
 
 
@@ -179,14 +181,17 @@ def check_mcp(
 ) -> dict[str, Any]:
     """Probe until no server is "pending" (fail-closed).
 
-    Claude Code 2.1.345 can emit system/init while stdio servers are still connecting
-    ("pending") on a busy machine. No supported option makes ``-p`` wait (MCP_TIMEOUT does not
+    Claude Code 2.1.345 emits system/init right after the SessionStart hooks finish (about 2 s),
+    not after the stdio servers have connected, so on a busy machine some are still "pending". No supported option makes ``-p`` wait (MCP_TIMEOUT does not
     help; MCP_CONNECTION_NONBLOCKING only goes the other way). So when every non-connected
     server is "pending", probe again after a short backoff, each probe killed at init (no model
-    call). "failed"/"missing", timeout, or a still-pending server after the last attempt fail.
+    call). The backoff grows so a loaded machine gets time to settle; the overall ``timeout``
+    bounds the whole loop. "failed"/"missing", timeout, or a still-pending server after the last
+    attempt fail.
     """
     deadline = time.monotonic() + timeout
     attempts = 0
+    backoff = BACKOFF
     while True:
         attempts += 1
         result = _probe(data_dir, mcp_config, max(deadline - time.monotonic(), 1.0))
@@ -201,10 +206,12 @@ def check_mcp(
         if (
             not only_pending
             or attempts >= MAX_ATTEMPTS
-            or time.monotonic() + BACKOFF >= deadline
+            or time.monotonic() + backoff >= deadline
         ):
             return result
-        time.sleep(BACKOFF)
+        # Jitter: concurrent preflights otherwise retry in lockstep and lose the same race.
+        time.sleep(backoff * random.uniform(0.5, 1.5))
+        backoff = min(backoff * 2, BACKOFF_CAP)
 
 
 def check_validate(command: str | None) -> dict[str, Any]:
