@@ -10,3 +10,4 @@
 {"ts":"2026-12-11T14:16:00Z","event":"stage_transition","ticket":"XAIOS-68","agent":"m1/orch-20261208-000l","machine":"m1","session":"orch-20261208-000l","data":{"to":"Testing"}}
 {"ts":"2026-12-11T14:19:55Z","event":"stage_transition","ticket":"XAIOS-68","agent":"m1/orch-20261208-000l","machine":"m1","session":"orch-20261208-000l","data":{"to":"Review","pr":191}}
 {"ts":"2026-12-11T14:23:32Z","event":"ready_for_gate","ticket":"XAIOS-68","agent":"m1/orch-20261208-000l","machine":"m1","session":"orch-20261208-000l","data":{"gate":"G2","pr":191}}
+{"ts":"2026-12-11T14:43:49Z","event":"claim_released","ticket":"XAIOS-68","agent":"m1/orch-20261208-000l","machine":"m1","session":"orch-20261208-000l","data":{"result":"lost_race"}}
