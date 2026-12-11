@@ -41,9 +41,14 @@ def _order(payload: Mapping[str, Any], erp: Any) -> Mapping[str, Any] | None:
     return read(erp.get_document("sales_order", payload["order_id"]), "document")
 
 
-def _available(erp: Any, product_id: str) -> Decimal | None:
-    value = read(erp.get_stock(product_id), "available")
-    return None if value is None else number(value)
+def _available(erp: Any, product_id: str, order_id: str) -> Decimal | None:
+    """``on_hand - reserved`` without this order's own reservation (gateway.md section 6); ``None`` if unreadable."""
+    stock = erp.get_stock(product_id)
+    value = read(stock, "available")
+    if value is None:
+        return None
+    own = sum((number(r["qty"]) for r in stock["reservations"] if r["order_id"] == order_id), Decimal(0))
+    return number(value) + own
 
 
 def _wanted(lines: Any) -> dict[str, Decimal]:
@@ -59,7 +64,7 @@ def derive(payload: Mapping[str, Any], erp: Any, rules: Mapping[str, Any]) -> di
     try:
         available_total, shortage_total = Decimal(0), Decimal(0)
         for product_id, qty in _wanted(payload["lines"]).items():
-            available = _available(erp, product_id)
+            available = _available(erp, product_id, payload["order_id"])
             if available is None:
                 return derived
             available_total += available

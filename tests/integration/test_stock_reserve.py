@@ -51,8 +51,10 @@ def test_fulfillment_skipped_when_no_shortage(tmp_path: Path) -> None:
 
     async def script(a: FakeAgent) -> dict[str, Any]:
         order_id, _ = await _released_order(a, case_id)
-        availability = (await a.reserve_stock(case_id, order_id, [{"product_id": PRODUCT, "qty": QTY}]))["step"]
-        await a.patch_facts(case_id, {"availability": {"reserved_qty": QTY, "shortage_qty": 0, "promised_date": "2026-12-20"}})
+        reserved = await a.reserve_stock(case_id, order_id, [{"product_id": PRODUCT, "qty": QTY}])
+        availability, shortage = reserved["step"], reserved["simulated"]["derived"]["shortage_qty"]
+        assert float(shortage) == 0
+        await a.patch_facts(case_id, {"availability": {"reserved_qty": QTY, "shortage_qty": float(shortage), "promised_date": "2026-12-20"}})
         current = await a.step_of(case_id, "availability")
         await a.write("tracker", "transition_item", "o2c-fulfillment", item_id=availability["id"], to_status="done",
                       expected_version=current["version"], note="reserved in full, no shortage")
