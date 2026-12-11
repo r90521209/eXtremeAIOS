@@ -510,6 +510,40 @@ class TrackerRules:
         )
         return {"item": approval, "created": result.created}
 
+    def expire_approval(self, action_id: str, run_id: str) -> dict[str, Any]:
+        """Gateway-only (``cancel_action``): move the ``pending`` approval of an action to ``expired``.
+
+        Not a tool. It can only set ``expired``, never ``approved`` or ``rejected``. An approval that
+        is already expired, or that a human has decided, is left as it is. Returns ``{"item"}``
+        (``None`` when the action has no approval). The step's status is not changed.
+        """
+        _text("action_id", action_id)
+        _text("run_id", run_id)
+        known = [a for a in self._adapter.search(type="approval") if a["action_id"] == action_id]
+        if not known:
+            return {"item": None}
+        approval = known[0]
+        if approval["status"] == "pending":
+            try:
+                approval = self._adapter.transition(approval["id"], "expired", approval["version"])
+            except ToolError as exc:
+                if exc.code != "CONFLICT":
+                    raise
+                approval = self._adapter.get(approval["id"])  # a human decided first: leave it
+        if approval["status"] == "expired":
+            steps = self._adapter.search(type="step", case_id=approval["case_id"])
+            step = next((s for s in steps if action_id in (s.get("action_ids") or [])), None)
+            self._write_evidence(
+                "expire_approval",
+                {**approval, "step_id": step["step_id"] if step else None},
+                _GATEWAY_ID,
+                run_id,
+                recovered=False,
+                data_extra={"action_id": action_id},
+                identity=_GATEWAY_ACTOR,
+            )
+        return {"item": approval}
+
     def decider_holds_role(self, decider: Any, role: Any) -> bool:
         """Gateway-only: is ``decider`` a human (not an agent service account) who holds ``role``?"""
         if not _is_text(decider) or not _is_text(role) or decider in self._roster:
