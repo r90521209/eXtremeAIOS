@@ -30,6 +30,7 @@ def kinds(records: list[dict[str, Any]], step_id: str) -> set[str]:
     return {record["kind"] for record in records if record.get("step_id") == step_id}
 
 
+@pytest.mark.xdist_group("fake-agent-main")
 def test_ac1_discount_beyond_authority_waits_for_approval(main_run: Run) -> None:
     pending, approved = main_run.notes["pending"], main_run.notes["approved"]
     assert pending["simulated"]["approval_required"] is True
@@ -44,6 +45,7 @@ def test_ac1_discount_beyond_authority_waits_for_approval(main_run: Run) -> None
     assert float(approved["derived"]["discount_pct"]) == 15.0 and float(approved["derived"]["amount_twd"]) == 10200.0
 
 
+@pytest.mark.xdist_group("fake-agent-main")
 def test_ac2_acceptance_skips_the_contract_and_creates_the_order(main_run: Run) -> None:
     final = main_run.notes["final"]
     steps = final["steps"]
@@ -58,6 +60,7 @@ def test_ac2_acceptance_skips_the_contract_and_creates_the_order(main_run: Run) 
     assert float(final["order_action"]["simulated"]["derived"]["amount_twd"]) == 10200.0
 
 
+@pytest.mark.xdist_group("fake-agent-main")
 def test_ac3_every_step_has_its_evidence_and_the_chain_holds(main_run: Run) -> None:
     final = main_run.notes["final"]
     records = final["records"]
@@ -74,7 +77,7 @@ def test_ac4_the_wrong_approver_role_does_not_unlock_the_action(tmp_path: Path) 
     assert notes["approver_role"] == "finance_manager"
     # The spec text says NOT_APPROVED; the services answer pending_approval: the tracker reads a decision by a
     # decider without the role as still pending (and records the guard_denial), so the gateway never gets to
-    # refuse it. Either way nothing is executed. See the XAIOS-67 report.
+    # refuse it. Either way nothing is executed. See the XAIOS-67 ticket comment on the AC4 wording.
     assert "error" not in notes["refused"]
     assert notes["refused"]["state"] == "pending_approval" and notes["refused"]["erp_refs"] == {}
     assert notes["quotations"] == []

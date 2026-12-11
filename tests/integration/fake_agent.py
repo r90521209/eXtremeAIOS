@@ -271,7 +271,6 @@ class FakeAgent:
         await self.finish(step, "done", f"sales order {order_id} created from {quotation_id}")
         return {"order_id": order_id, "executed": executed, "simulated": simulated}
 
-
     # --- the two scripted cases -----------------------------------------------------------------
 
     async def quotations(self, case_id: str) -> list[dict[str, Any]]:
