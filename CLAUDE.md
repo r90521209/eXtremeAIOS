@@ -86,6 +86,11 @@ Project-specific SDLC settings (this project only; the framework files are uncha
 - Tests never write to the shared `var/` directory and never use fixed ports; use temporary
   directories and dynamic ports, because several worktrees run on one machine.
 - Run `claim.py` only from the main checkout's root directory, never inside a worktree.
+- Tests (D45): one tester round per Story, exactly one test per acceptance criterion. No
+  second or adversarial tester round, no extra edge-case or mutation tests. The repository
+  holds at most 400 test cases (`scripts/check_test_cap.py`, CI fails above it); a PR that
+  would exceed it deletes tests in the same PR. Never raise the cap. There is no coverage
+  gate.
 
 Essentials:
 
