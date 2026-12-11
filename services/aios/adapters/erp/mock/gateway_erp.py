@@ -57,3 +57,22 @@ class MockGatewayErp:
             raise ToolError("ERP_UNAVAILABLE", "ERP database cannot be used; retry later") from exc
         except ErpWriteError as exc:
             raise ValueError(f"the ERP preview failed: {exc}") from exc
+
+    def execute(
+        self, erp_op: str, payload: Mapping[str, Any], derived: Mapping[str, Any], *, case_id: str, idempotency_key: str
+    ) -> Mapping[str, Any]:
+        """The real write (T06-5); only ``create_quotation`` is wired. Returns the document references."""
+        if erp_op != "create_quotation":
+            raise ValueError(f"the mock ERP has no write for {erp_op}")
+        try:
+            result = self._writer.create_quotation(
+                idempotency_key,
+                case_id=case_id,
+                customer_id=payload.get("customer_id"),  # type: ignore[arg-type]
+                lines=payload.get("lines"),  # type: ignore[arg-type]
+                payment_terms=payload.get("payment_terms"),  # type: ignore[arg-type]
+                valid_until=payload.get("valid_until"),  # type: ignore[arg-type]
+            )
+        except DatabaseFailure as exc:
+            raise ToolError("ERP_UNAVAILABLE", "ERP database cannot be used; retry later") from exc
+        return {"document_type": result["document_type"], "document_id": result["document_id"]}

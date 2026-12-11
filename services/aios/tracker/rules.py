@@ -510,6 +510,12 @@ class TrackerRules:
         )
         return {"item": approval, "created": result.created}
 
+    def decider_holds_role(self, decider: Any, role: Any) -> bool:
+        """Gateway-only: is ``decider`` a human (not an agent service account) who holds ``role``?"""
+        if not _is_text(decider) or not _is_text(role) or decider in self._roster:
+            return False
+        return role in self._adapter.resolve_human(decider)
+
     def link_action(self, step_item_id: str, action_id: str, run_id: str) -> dict[str, Any]:
         """Append ``action_id`` to the step's ``action_ids`` (once); return ``{"item"}``."""
         _text("action_id", action_id)

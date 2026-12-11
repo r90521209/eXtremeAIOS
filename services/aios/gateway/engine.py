@@ -31,7 +31,7 @@ import yaml
 from aios.common.config import REPO_ROOT, Config, ConfigInvalid, load_for_service
 from aios.common.context import get_context
 from aios.common.errors import ToolError
-from aios.gateway import policy, prechecks, simulate, submission, submit
+from aios.gateway import execute, policy, prechecks, simulate, submission, submit
 from aios.gateway.prechecks import TrackerRules
 from aios.gateway.store import ActionStore
 
@@ -59,6 +59,17 @@ class ErpAdapter(Protocol):
         ``case_id`` is the case the pre-checks verified. Raises
         :class:`~aios.gateway.simulate.PreviewRejected` when the ERP refuses the data for an
         integrity reason, ``ToolError`` ``ERP_UNAVAILABLE`` when it cannot be reached.
+        """
+        ...
+
+    def execute(
+        self, erp_op: str, payload: Mapping[str, Any], derived: Mapping[str, Any], *, case_id: str, idempotency_key: str
+    ) -> Mapping[str, Any]:
+        """Carry out ``erp_op`` once per ``idempotency_key`` (gateway.md section 4.3).
+
+        Returns the ERP references of the result (``document_type``, ``document_id``). Raises
+        ``ToolError`` ``ERP_UNAVAILABLE`` or ``TIMEOUT`` when the ERP cannot be reached; any other
+        failure is an exception and the write did not happen.
         """
         ...
 
@@ -200,6 +211,10 @@ class Gateway:
     def submit_action(self, actor: str, run_id: str, action_id: str, rationale: str) -> dict[str, Any]:
         """Submit a simulated action (see :mod:`aios.gateway.submit`); pre-check refusals pass unchanged."""
         return submit.submit(self, actor, run_id, action_id, rationale)
+
+    def execute_action(self, actor: str, run_id: str, action_id: str) -> dict[str, Any]:
+        """Execute an approved action and verify it (see :mod:`aios.gateway.execute`)."""
+        return execute.execute(self, actor, run_id, action_id)
 
     def check_not_suspended(self, tool: str) -> None:
         """Raise ``SUSPENDED`` if ``tool`` can write and the suspend flag is there.
