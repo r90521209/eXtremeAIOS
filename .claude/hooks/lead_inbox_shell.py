@@ -35,7 +35,7 @@ WRITEISH = re.compile(
     r"|remove-item|set-content|add-content|out-file|clear-content|move-item|copy-item|new-item|rename-item"
     r"|\bopen\s*\(|write_text|write_bytes|os\.(?:remove|unlink|rename|replace|truncate|makedirs|mkdir)|shutil\.|\brmtree|\bunlink"
     r"|\bpython[\d.]*(?:\.exe)?\s+-c\b|\bnode\s+-e\b|\bperl\s+-e\b|-delete\b|-exec\b|--output|\bsort\s+(?:-\w+\s+)*-o\b|\bsed\b.*\sw\s", re.I)
-WORDS_OF_INTEREST = re.compile(r"metrics|events|lead_inbox|\.tmp|freeze|\.claude|lead_unf", re.I)
+WORDS_OF_INTEREST = re.compile(r"metrics|events|lead_inbox|freeze|\.claude|lead_unf", re.I)   # not bare .tmp: .tmp/events and .tmp/lead_inbox still match (XAIOS-138)
 ENV_NAME = r"(?:lead_inbox_\w*|sdlc_\w*|aios_\w*|claude_project_dir)"
 ENV_SET_RE = re.compile(r"\b" + ENV_NAME + r"\b\s*=|\$env:" + ENV_NAME + r"|setenvironmentvariable")   # loose: inline interpreter code only
 ENV_WORD_RE = re.compile(r"^" + ENV_NAME + r"(?:=.*)?$", re.I)
@@ -296,7 +296,7 @@ def executes(words: list[str], stem: str) -> bool:
 
 
 def executes_any(vs: list[str], stem: str) -> list[str] | None:
-    """The program words of the first spelling (quotes removed, `\` as / or dropped) in which the segment runs <stem>.py, else None."""
+    """The program words of the first spelling (quotes removed, backslash as / or dropped) in which the segment runs <stem>.py, else None."""
     for v in vs:
         ws = program_words(v.split())
         if executes(ws, stem):
@@ -449,8 +449,50 @@ def path_protected(path: str, cwd: str, project: str, freeze_dir: str, main_sess
     return None
 
 
+HEREDOC_RE = re.compile(r"<<(-?)\s*(['\"]?)([A-Za-z_]\w*)\2")
+DATA_SINKS = {"cat", "gh", "tee"}
+
+
+def data_sink_line(line: str) -> bool:
+    """True when every program on the line that starts a here-doc only takes the body as data: cat, gh, tee, `git commit`, or the
+    jira-skill script run by python. An interpreter, a shell, eval/source, xargs or anything unknown keeps the body as code."""
+    for seg in split_segments(line):
+        ws = program_words(clean_variants(seg)[0].split())
+        if not ws:
+            continue
+        head = head_name(ws[0])
+        if head in DATA_SINKS or (head == "git" and git_subcommand(ws)[0] == "commit"):
+            continue
+        if PY_HEADS.match(head) and len(ws) > 1 and script_stem(ws[1]) == "jira" and not ws[1].startswith("-"):
+            continue
+        return False
+    return True
+
+
+def strip_data_heredocs(cmd: str) -> str:
+    """Drop the body of a here-doc whose consumer only takes data (a Jira comment, a commit message, a file written with cat > f):
+    prose that mentions lead_miss or events is not a command (XAIOS-138). Bodies fed to anything else stay and are analysed."""
+    lines, out, i = cmd.split("\n"), [], 0
+    while i < len(lines):
+        line = lines[i]
+        out.append(line)
+        m = HEREDOC_RE.search(line)
+        i += 1
+        if not m or not data_sink_line(line[:m.start()] + line[m.end():]):
+            continue
+        end = m.group(3)
+        j = i
+        while j < len(lines) and (lines[j].lstrip("\t") if m.group(1) else lines[j]) != end:
+            j += 1
+        if j >= len(lines):
+            continue                                       # unterminated: keep everything for analysis
+        i = j + 1                                          # body and terminator dropped
+    return "\n".join(out)
+
+
 def protect_denial(cmd: str, cwd: str, project: str, freeze_dir: str, main_session: bool) -> str | None:
     """Reason when a Bash command touches the release marker/script, or deletes/rewrites the lead_miss record, state or mechanism."""
+    cmd = strip_data_heredocs(cmd)
     for seg in split_segments(cmd):
         if env_assignment(seg):
             return "env"
