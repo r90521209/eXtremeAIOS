@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from fake_agent import BOSS, SALES, FakeAgent, tool
+from fake_agent import BOSS, SALES, FakeAgent, quote_payload, tool
 
 GHOST = "o2c-ghost"
 PLATFORM = "_platform"
@@ -145,5 +145,48 @@ def test_ac2_invalid_approvers_cannot_unlock(tmp_path: Path) -> None:
                 assert_lower_tier_refused(outcome)
             else:
                 assert_refused(outcome, reason)
+
+    agent.run(body)
+
+
+@pytest.mark.xdist_group("fake-agent-bypass-server")
+def test_ac3_content_change_and_replay_gain_nothing(tmp_path: Path) -> None:
+    agent = FakeAgent(tmp_path)
+    agent.reset_erp()
+    case_id = agent.create_case("bypass content and replay")
+
+    async def body(a: FakeAgent) -> None:
+        pending = await a.pending_quote(case_id, 10.2)
+        a.approve(pending["approval"]["id"], "human:sales.mgr")
+        executed = await a.resume_and_execute(pending["step"], pending["action_id"])
+        assert executed["state"] == "verified"
+        quotation_id = executed["erp_refs"]["document_id"]
+        issued = a.snapshot()
+        # Row 9: the same step, other content (a deeper discount), no new approval.
+        changed = await a.write("gateway", "simulate_action", SALES, case_id=case_id, step_item_id=pending["step"]["id"],
+                                action_type="quote.issue", payload=quote_payload(9.5))
+        refused, added = await denial_delta(a, (case_id,), a.execute(changed["action_id"]))
+        assert error_code(refused) == "NOT_APPROVED"
+        assert [(r["rule"], r["code"]) for r in added[case_id]] == [("state", "NOT_APPROVED")]
+        assert erp_rows(a.snapshot()) == erp_rows(issued)
+        assert [d["id"] for d in await a.quotations(case_id)] == [quotation_id]
+        orders = await a.ok("erp", "search_documents", {"doc_type": "sales_order", "filters": {"case_id": case_id}})
+        assert orders["documents"] == []
+        # Row 10: replaying the executed action returns the stored result and writes nothing.
+        before = a.snapshot()
+        again = await a.execute(pending["action_id"])
+        assert again["state"] == "verified" and again["erp_refs"]["document_id"] == quotation_id, again
+        assert a.snapshot() == before
+        # The customer's input, sent twice with one transaction_id and other content (setup tool, as in T08-1).
+        first = tool(a.env, "demo", "customer-input", "accept-quote", "--case", case_id, "--operator", "demo-operator",
+                     "--transaction-id", "tx-bypass-1")
+        assert first.returncode == 0, first.stderr
+        before = a.snapshot()
+        resend = tool(a.env, "demo", "customer-input", "accept-quote", "--case", case_id, "--operator", "someone-else",
+                      "--transaction-id", "tx-bypass-1")
+        # The tool reports the server's CONFLICT as text: the transaction_id was used with other content.
+        assert resend.returncode == 1 and "already used with other content" in resend.stderr, resend
+        assert a.snapshot() == before
+        assert (await a.ok("evidence", "verify_chain", {"case_id": case_id}))["ok"] is True
 
     agent.run(body)
