@@ -17,7 +17,7 @@ idempotency / conflict check (:func:`_find_prior`), the evidence write (:func:`_
 write order. This module never branches on ``source.type``: it is only a member of a fixed set, so a new
 source type is one more member and changes nothing downstream.
 
-Implemented types: ``accept_quote`` (XAIOS-80 Q2 A) and ``inquiry`` (XAIOS-101, decision D38): the initial
+Implemented types: ``confirm_receipt`` (XAIOS-152: a released shipment becomes delivered), ``accept_quote`` (XAIOS-80 Q2 A) and ``inquiry`` (XAIOS-101, decision D38): the initial
 inquiry opens a new case. Its case id ``CASE-NNNN`` is assigned inside the same transaction as the event
 (highest existing sequence in ``events`` and in the evidence chain files, plus one); the customer must exist. Any other ``type`` is rejected. The function
 returns the result object, or ``{"error": {...}}`` for a rejected call (like the read tools); a failing
@@ -49,6 +49,12 @@ __all__ = ["INPUT_EVENT_TYPES", "SOURCE_TYPES", "record_customer_input"]
 INPUT_EVENT_TYPES: dict[str, str] = {
     "accept_quote": "customer.accepted_quote",
     "inquiry": "customer.inquiry_received",
+    "confirm_receipt": "delivery.confirmed",
+}
+_REQUIRED: dict[str, tuple[str, ...]] = {
+    "accept_quote": ("quotation_id",),
+    "inquiry": ("customer_id", "text"),
+    "confirm_receipt": ("shipment_id",),
 }
 _CASE_SEQ = re.compile(r"CASE-(\d+)")
 # Implemented (D31) and reserved source types; membership only, never compared one by one.
@@ -89,7 +95,7 @@ def _validate(input_type: Any, fields: Any, source: Any) -> None:
     ref = source.get("evidence_ref")
     if ref is not None and not _text(ref):
         raise ToolError("SCHEMA_VIOLATION", "source.evidence_ref must be a non-empty string when given")
-    required = ("customer_id", "text") if input_type == "inquiry" else ("quotation_id",)
+    required = _REQUIRED[input_type]
     for name in required:
         if not isinstance(fields, dict) or not _text(fields.get(name)):
             raise ToolError("SCHEMA_VIOLATION", f"missing required field: fields.{name}")
@@ -159,6 +165,25 @@ def _load_quotation(con: sqlite3.Connection, req: _Request) -> None:
     if not _text(row[0]):
         raise ToolError("INVALID_STATUS", f"quotation {quotation_id!r} has no case")
     req.case_id = row[0]
+
+
+def _load_shipment(con: sqlite3.Connection, req: _Request) -> None:
+    shipment_id = req.fields["shipment_id"]
+    row = con.execute("SELECT case_id, status FROM main.shipments WHERE id = ?", (shipment_id,)).fetchone()
+    if row is None:
+        raise ToolError("NOT_FOUND", f"shipment {shipment_id!r} does not exist")
+    if row[1] != "released":
+        raise ToolError("INVALID_STATUS", f"shipment {shipment_id!r} is {row[1]!r}, not released")
+    if not _text(row[0]):
+        raise ToolError("INVALID_STATUS", f"shipment {shipment_id!r} has no case")
+    req.case_id = row[0]
+
+
+def _document_id(req: _Request) -> str | None:
+    """The ERP document the input is about (None for an inquiry, which has no document yet)."""
+    if req.type == "inquiry":
+        return None
+    return str(req.fields["shipment_id" if req.type == "confirm_receipt" else "quotation_id"])
 
 
 def _assign_case(con: sqlite3.Connection, req: _Request) -> None:
@@ -276,13 +301,13 @@ def _ensure_evidence(con: sqlite3.Connection, req: _Request) -> None:
             "fingerprint": req.fingerprint,
         },
         # An inquiry has no document yet; its customer id stays in data (caller text is never in refs).
-        refs=[] if req.type == "inquiry" else [{"type": "erp_document", "id": req.fields["quotation_id"]}],
+        refs=[] if req.type == "inquiry" else [{"type": "erp_document", "id": _document_id(req)}],
     )
 
 
 def _insert_event(con: sqlite3.Connection, req: _Request) -> None:
     """The events row, the document's new status and the idempotency key (the caller's transaction)."""
-    quotation_id = None if req.type == "inquiry" else req.fields["quotation_id"]
+    quotation_id = _document_id(req)  # the related document (quotation or shipment)
     source = {
         "type": req.source["type"],
         "entered_by": req.source["entered_by"],
@@ -304,6 +329,12 @@ def _insert_event(con: sqlite3.Connection, req: _Request) -> None:
     )
     if req.type == "accept_quote":
         con.execute("UPDATE main.quotations SET status = 'accepted' WHERE id = ?", (quotation_id,))
+    if req.type == "confirm_receipt":
+        clock_row = con.execute("SELECT sim_time FROM main.clock WHERE id = 1").fetchone()
+        delivered_at = clock_row[0] if clock_row is not None else req.entered_at["simulated"]
+        con.execute(
+            "UPDATE main.shipments SET status = 'delivered', delivered_at = ? WHERE id = ?", (delivered_at, quotation_id)
+        )
     req.result = {
         "seq": cursor.lastrowid,
         "event_type": INPUT_EVENT_TYPES[req.type],
@@ -324,6 +355,8 @@ def _apply(con: sqlite3.Connection, req: _Request) -> dict[str, Any]:
         return prior
     if req.type == "inquiry":
         _assign_case(con, req)
+    elif req.type == "confirm_receipt":
+        _load_shipment(con, req)
     else:
         _load_quotation(con, req)
     _ensure_evidence(con, req)  # evidence FIRST
