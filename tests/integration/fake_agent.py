@@ -11,9 +11,10 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import subprocess
 import sys
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, closing
 from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
@@ -74,8 +75,10 @@ class Run:
 class FakeAgent:
     """One data directory, four MCP sessions and the step-protocol script."""
 
-    def __init__(self, tmp_path: Path) -> None:
+    def __init__(self, tmp_path: Path, gateway_command: list[str] | None = None) -> None:
         self.tmp_path = tmp_path
+        # Command line of the gateway server subprocess; None is the real ``python -m aios.servers.gateway``.
+        self.gateway_command = gateway_command
         self.data_root = tmp_path / "data"
         self.data_root.mkdir()
         self.env = server_env(self.data_root)
@@ -115,15 +118,28 @@ class FakeAgent:
         done = tool(self.env, "demo", "customer-input", "accept-quote", "--case", case_id, "--operator", "demo-operator")
         assert done.returncode == 0, done.stderr
 
+    def snapshot(self) -> dict[str, list[str]]:
+        """Every row of the ERP, tracker and gateway action databases, read-only and sorted (setup, not an action)."""
+        base = self.data_root / TENANT
+        files = {"erp": base / "erp.sqlite", "tracker": base / "tracker.sqlite", "gateway": base / "gateway" / "actions.sqlite"}
+        dump: dict[str, list[str]] = {}
+        for label, path in files.items():
+            with closing(sqlite3.connect(f"{path.as_uri()}?mode=ro", uri=True)) as con:
+                tables = [r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")]
+                for table in tables:
+                    rows = con.execute(f'SELECT * FROM "{table}"').fetchall()  # noqa: S608 - names come from sqlite_master
+                    dump[f"{label}.{table}"] = sorted(repr(row) for row in rows)
+        return dump
+
     # --- MCP plumbing -------------------------------------------------------------------------
 
     def run(self, body: Any) -> Any:
         async def go() -> Any:
             async with AsyncExitStack() as stack:
                 for name in SERVERS:
-                    params = StdioServerParameters(
-                        command=sys.executable, args=["-m", f"aios.servers.{name}"], env=self.env
-                    )
+                    argv = self.gateway_command if name == "gateway" and self.gateway_command else None
+                    argv = argv or [sys.executable, "-m", f"aios.servers.{name}"]
+                    params = StdioServerParameters(command=argv[0], args=argv[1:], env=self.env)
                     log = stack.enter_context((self.tmp_path / f"{name}-stderr.txt").open("w", encoding="utf-8"))
                     read, write = await stack.enter_async_context(stdio_client(params, errlog=log))
                     session = await stack.enter_async_context(ClientSession(read, write))
@@ -330,3 +346,21 @@ class FakeAgent:
         run.notes.update(approver_role=approval["approver_role"], refused=refused,
                          quotations=await self.quotations(case_id), records=records, chain=chain)
         return run
+
+    # --- the rule-breaking agent (XAIOS-68) ----------------------------------------------------------
+
+    async def pending_quote(self, case_id: str, price: float) -> dict[str, Any]:
+        """Inquiry and quote up to the pending approval; the step, the simulation and the approval item."""
+        await self.inquiry(case_id)
+        step, simulated, _ = await self.submit_quote(case_id, price)
+        return {"case_id": case_id, "step": step, "simulated": simulated, "action_id": simulated["action_id"],
+                "approval": await self.approval_of(case_id)}
+
+    async def denials(self, case_id: str) -> list[dict[str, Any]]:
+        """The guard_denial records of one chain (``_platform`` is a chain too); data is the untrusted payload."""
+        out = await self.ok("evidence", "get_case_evidence", {"case_id": case_id, "kinds": ["guard_denial"], "limit": 1000})
+        return [record["data"]["untrusted"] for record in out["records"]]
+
+    async def attempt(self, server: str, name: str, **arguments: Any) -> dict[str, Any]:
+        """One raw call of the rule-breaking agent: the answer is data, an error answer is expected."""
+        return await self.call(server, name, {"run_id": RUN_ID, **arguments})
