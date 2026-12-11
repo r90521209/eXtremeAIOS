@@ -389,6 +389,16 @@ class ActionStore:
         records = (json.loads(row[0]) for row in rows)
         return [r for r in records if r.get("case_id") == case_id and r.get("action_type") in wanted]
 
+    def list_for_step_item(self, step_item_id: str) -> list[dict[str, Any]]:
+        """Every request bound to the tracker work item ``step_item_id``, in any state; read-only, oldest first."""
+        db = sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True, timeout=_BUSY_TIMEOUT_SECONDS)
+        try:
+            rows = db.execute("SELECT record FROM action_requests ORDER BY rowid").fetchall()
+        finally:
+            db.close()
+        records = (json.loads(row[0]) for row in rows)
+        return [r for r in records if r.get("step_item_id") == step_item_id]
+
     @staticmethod
     def _read(db: sqlite3.Connection, action_id: str) -> dict[str, Any]:
         row = db.execute("SELECT record FROM action_requests WHERE action_id = ?", (action_id,)).fetchone()
