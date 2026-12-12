@@ -29,7 +29,7 @@ sys.path.insert(0, str(SERVICES))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from aios.dispatcher import launch
-from real_reader import INQUIRY_TEXT, Reader, snapshot
+from real_reader import CUSTOMER, INQUIRY_TEXT, Reader, snapshot
 
 EXIT_PREFLIGHT = 5
 
@@ -65,7 +65,7 @@ def create_case(reader: Reader) -> str:
     from aios.adapters.tracker.local import LocalTrackerAdapter
 
     with reader.in_context():
-        facts = {"inquiry": {"raw_text": INQUIRY_TEXT, "channel": "email"}}
+        facts = {"inquiry": {"raw_text": INQUIRY_TEXT, "channel": "email", "customer_id": CUSTOMER}}
         title = "D1-2 S01 real agent: C-1001, 10000 pcs P-CN-0401"
         item = LocalTrackerAdapter().create("case", {"process_id": "o2c", "title": title, "facts": facts}, title).item
         return str(item["id"])

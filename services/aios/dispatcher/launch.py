@@ -91,6 +91,36 @@ def _inline_schema() -> dict[str, Any]:
     return schema
 
 
+def _run_result_from_text(text: str) -> dict[str, Any] | None:
+    """The orchestrator's final JSON object when claude returned it as text, not structured_output.
+
+    Observed with Claude Code 2.1.345 (XAIOS-167): the agent ends with the JSON object its prompt
+    asks for, inside the result text, and ``structured_output`` is absent. The last ``{...}``
+    block that validates against the run-result schema is used; anything else gives None.
+    """
+    import jsonschema
+
+    schema = _inline_schema()
+    end = text.rfind("}")
+    while end != -1:
+        start = text.rfind("{", 0, end)
+        while start != -1:
+            try:
+                candidate = json.loads(text[start : end + 1])
+            except ValueError:
+                start = text.rfind("{", 0, start)
+                continue
+            if isinstance(candidate, dict):
+                try:
+                    jsonschema.validate(candidate, schema)
+                except jsonschema.ValidationError:
+                    return None
+                return candidate
+            start = text.rfind("{", 0, start)
+        end = text.rfind("}", 0, end)
+    return None
+
+
 def _fill(text: str, values: Mapping[str, str]) -> str:
     for key, value in values.items():
         text = text.replace("{" + key + "}", value)
@@ -196,6 +226,8 @@ def launch_run(
         with ledger.open("a", encoding="utf-8", newline="") as fh:
             fh.write(json.dumps(line, ensure_ascii=False) + "\n")
     structured = result.get("structured_output")
+    if not isinstance(structured, dict):
+        structured = _run_result_from_text(str(result.get("result") or ""))
     outcome = structured.get("outcome") if isinstance(structured, dict) else None
 
     denials: int | None = None
