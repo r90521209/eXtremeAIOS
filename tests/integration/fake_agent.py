@@ -31,7 +31,7 @@ TENANT = "demo-tw-mfg"
 RUN_ID = "r-t"
 SESSION_TIMEOUT = 120
 BOSS, SALES, CREDIT, FULFILL = "o2c-orchestrator", "o2c-sales", "o2c-credit", "o2c-fulfillment"
-BILLING = "o2c-billing"
+BILLING, CASH = "o2c-billing", "o2c-cash"
 CUSTOMER, PRODUCT, QTY, TERMS = "C-1001", "P-CN-0401", 1000, "eom30"
 SERVERS = ("tracker", "erp", "gateway", "evidence")
 
@@ -479,6 +479,103 @@ class FakeAgent:
     async def evidence(self, case_id: str) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         records = (await self.ok("evidence", "get_case_evidence", {"case_id": case_id, "limit": 1000}))["records"]
         return records, await self.ok("evidence", "verify_chain", {"case_id": case_id})
+
+    # --- invoice, bank receipt and payment (XAIOS-147) ------------------------------------------
+
+    def seed_invoice(self, order_id: str, shipment_id: str, case_id: str, total_twd: float = 220500.0) -> dict[str, str]:
+        """Write an invoice and its AR item (original and open amount equal) straight into the ERP database.
+
+        Test setup, not an action: the real invoice.issue path cannot reach 220,500.00 without a contract step.
+        """
+        invoice_id, number = "INV-T1", "AA-12345678"
+        tax = round(total_twd / 21, 2)
+        database = self.data_root / TENANT / "erp.sqlite"
+        with closing(sqlite3.connect(database)) as con:
+            con.execute("PRAGMA foreign_keys = ON")
+            con.execute(
+                "INSERT INTO invoices (id, invoice_no, order_id, shipment_id, case_id, subtotal_twd, tax_twd, total_twd, "
+                "due_date, status, issued_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '2027-01-31', 'issued', '2026-12-12T00:00:00Z')",
+                (invoice_id, number, order_id, shipment_id, case_id, total_twd - tax, tax, total_twd),
+            )
+            con.execute("INSERT INTO ar_items (id, invoice_id, original_twd, open_twd) VALUES ('AR-T1', ?, ?, ?)",
+                        (invoice_id, total_twd, total_twd))
+            con.commit()
+        return {"invoice_id": invoice_id, "invoice_no": number}
+
+    async def to_invoiced_order(self, case_id: str, qty: int = 20000) -> tuple[str, str]:
+        """Order to released shipment; then the invoice is seeded (see seed_invoice). Returns the invoice id and number."""
+        order_id = await self.to_order(case_id, 10.0)
+        credit = await self.credit_submit(case_id, order_id, "release", "Within the limit and nothing overdue.")
+        assert (await self.credit_execute(credit["action_id"]))["state"] == "verified"
+        await self.credit_done(case_id, credit, "release")
+        lines = [{"product_id": PRODUCT, "qty": qty}]
+        assert (await self.reserve_stock(case_id, order_id, lines))["executed"]["state"] == "verified"
+        shipped = await self.release_shipment(case_id, order_id, lines, "台北市內湖區瑞光路100號", qty)
+        assert shipped["executed"]["state"] == "verified", shipped
+        shipment = (await self.shipments_of(order_id))[0]
+        seeded = self.seed_invoice(order_id, shipment["id"], case_id)
+        return seeded["invoice_id"], seeded["invoice_no"]
+
+    async def to_receivable(self, case_id: str, invoice_no: str) -> dict[str, Any]:
+        """Close the shipment and invoice steps (no action: the invoice was seeded), then open receivable and wait."""
+        shipment = await self.step_of(case_id, "shipment")
+        await self.patch_facts(case_id, {"shipment": {"id": "SH-T1", "released_at": "2026-12-12T00:00:00Z",
+                                                      "delivered_at": "2026-12-12T00:00:00Z"}})
+        await self.write("tracker", "transition_item", FULFILL, item_id=shipment["id"], to_status="done",
+                         expected_version=shipment["version"], note="shipment released and delivered")
+        invoice = (await self.write("tracker", "claim_item", BILLING, item_id=(await self.open_step(case_id, "invoice"))["id"],
+                                    lease_minutes=20))["item"]
+        await self.patch_facts(case_id, {"invoice": {"id": "INV-T1", "number": invoice_no, "amount_twd": 220500.0,
+                                                     "tax_twd": 10500.0, "due_date": "2027-01-31"}})
+        await self.write("tracker", "transition_item", BILLING, item_id=invoice["id"], to_status="done",
+                         expected_version=invoice["version"], note="invoice issued")
+        step = (await self.write("tracker", "claim_item", BILLING, item_id=(await self.open_step(case_id, "receivable"))["id"],
+                                 lease_minutes=20))["item"]
+        current = await self.step_of(case_id, "receivable")
+        await self.write("tracker", "transition_item", BILLING, item_id=step["id"], to_status="waiting",
+                         expected_version=current["version"], note="waiting for the customer's payment",
+                         wake_on=["bank.receipt"])
+        return {**step, "case_id": case_id}
+
+    async def receivable_done(self, step: dict[str, Any], case_id: str) -> dict[str, Any]:
+        """Wake the receivable step on the bank.receipt event and complete it."""
+        events = (await self.ok("erp", "get_events", {"case_id": case_id, "types": ["bank.receipt"]}))["events"]
+        assert len(events) == 1, events
+        for status, note in (("in_progress", "woken by bank.receipt"), ("done", "bank receipt arrived")):
+            current = await self.step_of(case_id, "receivable")
+            if status == "done":
+                await self.patch_facts(case_id, {"ar": {"open_twd": 220500.0, "dunning_level": 0}})
+            await self.write("tracker", "transition_item", BILLING, item_id=step["id"], to_status=status,
+                             expected_version=current["version"], note=note)
+            if status == "in_progress":
+                await self.write("tracker", "claim_item", BILLING, item_id=step["id"], lease_minutes=20)
+        return events[0]
+
+    async def apply_payment(self, case_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """collection step as o2c-cash through simulate, submit and execute of payment.apply (no approval expected)."""
+        step = (await self.write("tracker", "claim_item", CASH, item_id=(await self.open_step(case_id, "collection"))["id"],
+                                 lease_minutes=20))["item"]
+        await self.write("evidence", "append_decision", CASH, case_id=case_id, step_id="collection",
+                         summary="The bank receipt matches the invoice in payer, amount and reference; applying it.")
+        simulated = await self.write("gateway", "simulate_action", CASH, case_id=case_id, step_item_id=step["id"],
+                                     action_type="payment.apply", payload=payload)
+        assert simulated["state"] == "simulated", simulated
+        submitted = await self.write("gateway", "submit_action", CASH, action_id=simulated["action_id"],
+                                     rationale="Exact match: apply the receipt to the invoice.")
+        assert submitted["state"] == "approved", submitted
+        executed = await self.call("gateway", "execute_action",
+                                   {"actor": CASH, "run_id": RUN_ID, "action_id": simulated["action_id"]})
+        return {"simulated": simulated, "executed": executed}
+
+    def payment_rows(self) -> dict[str, list[tuple[Any, ...]]]:
+        """AR items, bank receipts and payment applications, read-only (setup, not an action)."""
+        database = self.data_root / TENANT / "erp.sqlite"
+        with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as con:
+            return {
+                "ar": con.execute("SELECT invoice_id, original_twd, open_twd FROM ar_items").fetchall(),
+                "receipts": con.execute("SELECT id, payer, amount_twd, reference, unapplied_twd FROM bank_receipts").fetchall(),
+                "applications": con.execute("SELECT receipt_id, invoice_id, amount_twd FROM payment_applications").fetchall(),
+            }
 
     async def main_case(self, case_id: str) -> Run:
         """Inquiry to sales order for a quote at 10.2 (15 percent off, sales manager approves)."""

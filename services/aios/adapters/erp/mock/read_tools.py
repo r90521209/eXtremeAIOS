@@ -22,6 +22,7 @@ __all__ = [
     "find_customers",
     "find_products",
     "get_ar_items",
+    "get_bank_receipts",
     "get_customer",
     "get_document",
     "get_events",
@@ -247,6 +248,28 @@ def get_ar_items(customer_id: Any = None, invoice_id: Any = None, only_open: Any
     )
     with closing(_connect()) as connection:
         return {"items": [dict(r) for r in connection.execute(sql, values).fetchall()]}
+
+
+@common.tool
+def get_bank_receipts(customer_id: Any = None, only_unapplied: Any = None, since: Any = None) -> dict[str, Any]:
+    """Bank receipts (contract marker: undeclared, read by the gateway through the adapter). ``payer`` is a customer id."""
+    customer = common.check_optional_str("customer_id", customer_id)
+    after = common.check_optional_str("since", since)
+    clauses, values = "", []
+    if customer is not None:
+        clauses += " AND payer = ?"
+        values.append(customer)
+    if after is not None:
+        clauses += " AND received_at >= ?"
+        values.append(after)
+    if only_unapplied is True:
+        clauses += " AND unapplied_twd > 0"
+    sql = (
+        "SELECT id, case_id, payer, amount_twd, reference, unapplied_twd, received_at "
+        f"FROM main.bank_receipts WHERE 1 = 1{clauses} ORDER BY id"
+    )
+    with closing(_connect()) as connection:
+        return {"receipts": [dict(r) for r in connection.execute(sql, values).fetchall()]}
 
 
 def _parse_time(text: str) -> datetime | None:

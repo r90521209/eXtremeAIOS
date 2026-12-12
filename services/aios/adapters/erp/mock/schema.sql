@@ -124,6 +124,27 @@ CREATE TABLE outbox (
     status              TEXT
 ) STRICT;
 
+-- Customer payments (XAIOS-147). payer holds the customer id and reference the invoice number; both are
+-- compared by exact string. unapplied_twd is reduced by payment.apply; no GL entry is written here.
+CREATE TABLE bank_receipts (
+    id           TEXT PRIMARY KEY NOT NULL,
+    case_id      TEXT,
+    payer        TEXT NOT NULL,
+    amount_twd   REAL NOT NULL CHECK (amount_twd > 0),
+    reference    TEXT NOT NULL,
+    unapplied_twd REAL NOT NULL CHECK (unapplied_twd >= 0),
+    received_at  TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE payment_applications (
+    id          TEXT PRIMARY KEY NOT NULL,
+    case_id     TEXT,
+    receipt_id  TEXT NOT NULL REFERENCES bank_receipts (id),
+    invoice_id  TEXT NOT NULL REFERENCES invoices (id),
+    amount_twd  REAL NOT NULL CHECK (amount_twd > 0),
+    applied_at  TEXT NOT NULL
+) STRICT;
+
 CREATE TABLE events (
     seq                 INTEGER PRIMARY KEY,
     type                TEXT NOT NULL,
