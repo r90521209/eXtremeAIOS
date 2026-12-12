@@ -17,7 +17,7 @@ idempotency / conflict check (:func:`_find_prior`), the evidence write (:func:`_
 write order. This module never branches on ``source.type``: it is only a member of a fixed set, so a new
 source type is one more member and changes nothing downstream.
 
-Implemented types: ``confirm_receipt`` (XAIOS-152: a released shipment becomes delivered), ``accept_quote`` (XAIOS-80 Q2 A) and ``inquiry`` (XAIOS-101, decision D38): the initial
+Implemented types: ``customer_payment`` (XAIOS-147: a bank receipt of a customer; event ``bank.receipt``, one ``bank_receipts`` row whose id is derived from the transaction id), ``confirm_receipt`` (XAIOS-152: a released shipment becomes delivered), ``accept_quote`` (XAIOS-80 Q2 A) and ``inquiry`` (XAIOS-101, decision D38): the initial
 inquiry opens a new case. Its case id ``CASE-NNNN`` is assigned inside the same transaction as the event
 (highest existing sequence in ``events`` and in the evidence chain files, plus one); the customer must exist. Any other ``type`` is rejected. The function
 returns the result object, or ``{"error": {...}}`` for a rejected call (like the read tools); a failing
@@ -33,6 +33,7 @@ import re
 import sqlite3
 from contextlib import closing
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -50,11 +51,13 @@ INPUT_EVENT_TYPES: dict[str, str] = {
     "accept_quote": "customer.accepted_quote",
     "inquiry": "customer.inquiry_received",
     "confirm_receipt": "delivery.confirmed",
+    "customer_payment": "bank.receipt",
 }
 _REQUIRED: dict[str, tuple[str, ...]] = {
     "accept_quote": ("quotation_id",),
     "inquiry": ("customer_id", "text"),
     "confirm_receipt": ("shipment_id",),
+    "customer_payment": ("customer_id", "amount_twd", "reference"),
 }
 _CASE_SEQ = re.compile(r"CASE-(\d+)")
 # Implemented (D31) and reserved source types; membership only, never compared one by one.
@@ -99,6 +102,13 @@ def _validate(input_type: Any, fields: Any, source: Any) -> None:
     for name in required:
         if not isinstance(fields, dict) or not _text(fields.get(name)):
             raise ToolError("SCHEMA_VIOLATION", f"missing required field: fields.{name}")
+    if input_type == "customer_payment":
+        try:
+            positive = Decimal(fields["amount_twd"]).is_finite() and Decimal(fields["amount_twd"]) > 0
+        except InvalidOperation:
+            positive = False
+        if not positive:
+            raise ToolError("SCHEMA_VIOLATION", "fields.amount_twd must be a positive number")
     try:
         canonical_json(fields).encode("utf-8")  # a lone surrogate cannot be stored
         for value in (input_type, transaction_id, source["type"], source["entered_by"], ref):
@@ -137,6 +147,8 @@ class _Request:
         self.fingerprint = _fingerprint(input_type, fields, source)
         self.evidence_ref: str = source.get("evidence_ref") or _digest(fields)
         self.case_id: str = ""
+        # A bank receipt's id comes from its transaction id, so a resend after a failed event write reuses it.
+        self.receipt_id = "BR-" + hashlib.sha256(self.transaction_id.encode("utf-8")).hexdigest()[:20].upper()
         self.entered_at: dict[str, str] = {}
         self.result: dict[str, Any] = {}
 
@@ -179,10 +191,26 @@ def _load_shipment(con: sqlite3.Connection, req: _Request) -> None:
     req.case_id = row[0]
 
 
+def _load_payment_case(con: sqlite3.Connection, req: _Request) -> None:
+    """The customer must exist; the case is the one of the invoice whose number is the payment reference."""
+    customer_id = req.fields["customer_id"]
+    if con.execute("SELECT 1 FROM main.customers WHERE id = ?", (customer_id,)).fetchone() is None:
+        raise ToolError("NOT_FOUND", f"customer {customer_id!r} does not exist")
+    reference = req.fields["reference"]
+    row = con.execute("SELECT case_id FROM main.invoices WHERE invoice_no = ?", (reference,)).fetchone()
+    if row is None:
+        raise ToolError("NOT_FOUND", f"no invoice has the number {reference!r}")
+    if not _text(row[0]):
+        raise ToolError("INVALID_STATUS", f"invoice {reference!r} has no case")
+    req.case_id = row[0]
+
+
 def _document_id(req: _Request) -> str | None:
     """The ERP document the input is about (None for an inquiry, which has no document yet)."""
     if req.type == "inquiry":
         return None
+    if req.type == "customer_payment":
+        return req.receipt_id
     return str(req.fields["shipment_id" if req.type == "confirm_receipt" else "quotation_id"])
 
 
@@ -335,6 +363,21 @@ def _insert_event(con: sqlite3.Connection, req: _Request) -> None:
         con.execute(
             "UPDATE main.shipments SET status = 'delivered', delivered_at = ? WHERE id = ?", (delivered_at, quotation_id)
         )
+    if req.type == "customer_payment":
+        amount = Decimal(req.fields["amount_twd"])
+        con.execute(
+            "INSERT INTO main.bank_receipts (id, case_id, payer, amount_twd, reference, unapplied_twd, received_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (
+                quotation_id,
+                req.case_id,
+                req.fields["customer_id"],
+                float(amount),
+                req.fields["reference"],
+                float(amount),
+                req.entered_at["simulated"],
+            ),
+        )
     req.result = {
         "seq": cursor.lastrowid,
         "event_type": INPUT_EVENT_TYPES[req.type],
@@ -357,6 +400,8 @@ def _apply(con: sqlite3.Connection, req: _Request) -> dict[str, Any]:
         _assign_case(con, req)
     elif req.type == "confirm_receipt":
         _load_shipment(con, req)
+    elif req.type == "customer_payment":
+        _load_payment_case(con, req)
     else:
         _load_quotation(con, req)
     _ensure_evidence(con, req)  # evidence FIRST

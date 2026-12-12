@@ -5,7 +5,7 @@ server imports it. A preview runs the real operation inside a transaction that i
 the database, including its idempotency table, is left exactly as it was. The idempotency key of a
 preview is never recorded.
 
-``create_quotation``, ``create_sales_order``, ``set_order_credit_status``, ``reserve_stock``, ``release_shipment`` and ``outbox_send`` are wired; any other ``erp_op`` is a fault (``ValueError``) and the
+``create_quotation``, ``create_sales_order``, ``set_order_credit_status``, ``reserve_stock``, ``release_shipment``, ``apply_payment`` and ``outbox_send`` are wired; any other ``erp_op`` is a fault (``ValueError``) and the
 gateway answers ``INTERNAL_ERROR``. An ERP that refuses the data (:class:`IntegrityRejected`)
 becomes :class:`~aios.gateway.simulate.PreviewRejected`; a database that cannot be used becomes
 ``ERP_UNAVAILABLE``.
@@ -109,6 +109,15 @@ class MockGatewayErp:
                 ship_to=payload.get("ship_to"),  # type: ignore[arg-type]
                 **extra,
             )
+        if erp_op == "apply_payment":
+            return self._writer.apply_payment(
+                key,
+                case_id=case_id,
+                receipt_id=payload.get("receipt_id"),  # type: ignore[arg-type]
+                invoice_id=payload.get("invoice_id"),  # type: ignore[arg-type]
+                amount_twd=payload.get("amount_twd"),
+                **extra,
+            )
         if erp_op == "outbox_send":
             return self._writer.outbox_send(
                 key,
@@ -134,6 +143,12 @@ class MockGatewayErp:
 
     def get_price(self, product_id: Any, qty: Any, customer_id: Any = None) -> dict[str, Any]:
         return read_tools.get_price(product_id, qty, customer_id)
+
+    def get_ar_items(self, customer_id: Any = None, invoice_id: Any = None, only_open: Any = None) -> dict[str, Any]:
+        return read_tools.get_ar_items(customer_id, invoice_id, only_open)
+
+    def get_bank_receipts(self, customer_id: Any = None, only_unapplied: Any = None, since: Any = None) -> dict[str, Any]:
+        return read_tools.get_bank_receipts(customer_id, only_unapplied, since)
 
     def get_document(self, doc_type: Any, doc_id: Any) -> dict[str, Any]:
         return read_tools.get_document(doc_type, doc_id)
