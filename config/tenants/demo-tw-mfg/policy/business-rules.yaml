@@ -11,6 +11,8 @@ pricing:
 payment_terms:
   allowed: [prepaid, net30, net60, eom30]   # eom30 = 月結 30 天
   default: eom30
+  # Due dates (XAIOS-153): eom30 = last day of the invoice month + 30 days; net30/net60 = invoice date + 30/60 days;
+  # prepaid = invoice date. Computed in services/aios/gateway/actions/invoice_issue.py.
 
 credit:
   check_at: order                   # order is created in status credit_hold until credit.decide
