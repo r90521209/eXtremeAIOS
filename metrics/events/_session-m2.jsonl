@@ -37,3 +37,5 @@
 {"ts":"2026-12-11T21:12:35Z","event":"session_end","ticket":null,"agent":"m2/orch-20261212-iq4q","machine":"m2","session":"orch-20261212-iq4q","data":{"reason":"story_cap","stories":4}}
 {"ts":"2026-12-12T04:08:00Z","event":"session_start","ticket":null,"agent":"m2/orch-20261212-iq4q","machine":"m2","session":"orch-20261212-iq4q","data":{"note":"resumed-per-owner-XAIOS-153"}}
 {"ts":"2026-12-12T05:28:41Z","event":"session_end","ticket":null,"agent":"m2/orch-20261212-iq4q","machine":"m2","session":"orch-20261212-iq4q","data":{"reason":"restart-required-XAIOS-158"}}
+{"ts":"2026-12-12T08:33:04Z","event":"session_end","ticket":null,"agent":"m2/orch-20261212-iq4q","machine":"m2","session":"orch-20261212-iq4q","data":{"reason":"re-bootstrap-sdlc-start"}}
+{"ts":"2026-12-12T08:33:16Z","event":"session_start","ticket":null,"agent":"m2/orch-20261212-2isi","machine":"m2","session":"orch-20261212-2isi","data":{"role":"lead+worker"}}
