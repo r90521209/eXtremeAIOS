@@ -16,7 +16,7 @@ from test_gateway_simulate import NOW, FakeErp, env  # noqa: F401  (env is a fix
 
 REPO = Path(__file__).resolve().parents[2]
 STUBS = ["contract.finalize", "production_order.create",
-         "invoice.issue", "payment.apply", "reconciliation.close", "revenue.recognize", "report.publish"]
+         "payment.apply", "reconciliation.close", "revenue.recognize", "report.publish"]
 
 
 class RecordingErp(FakeErp):

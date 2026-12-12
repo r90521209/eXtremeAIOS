@@ -118,7 +118,7 @@ actions:
     external_effect: true
     erp_op: issue_invoice
     payload: [order_id, shipment_id]
-    derived: [amount_twd, tax_twd, due_date]
+    derived: [subtotal_twd, amount_twd, tax_twd, due_date]
     invariants:
       - {id: shipment_released, rule: referenced shipment is released and not yet invoiced}
       - {id: amounts_computed_by_gateway, rule: invoice amounts are computed from shipped qty x order price plus tenant VAT}
