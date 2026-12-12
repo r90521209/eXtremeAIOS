@@ -10,6 +10,10 @@ simulated clock to ``clock_start`` of the ERP adapter config (docs/specs/mock-er
 ``clock_start`` the reset is refused before anything is changed). The tenant comes only from the
 run context (``AIOS_TENANT``); there is no ``--tenant`` option.
 
+``--data-dir DIR`` (before the command) names the data root and sets ``AIOS_DATA_DIR`` for this
+process, so a human can act on a recorded real run without setting ``AIOS_*`` variables in the
+shell. When ``AIOS_TENANT`` is unset it then defaults to the demo tenant (as the launcher does).
+
 Exit codes: 0 success, 1 the command failed (nothing changed), 2 usage error,
 4 invalid run context or storage configuration. Errors are one line on stderr.
 """
@@ -18,12 +22,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sqlite3
 import sys
 import uuid
 from collections.abc import Sequence
 from contextlib import closing
 from datetime import UTC, datetime
+from pathlib import Path
 
 from aios.adapters.erp.mock import db, read_tools, sim_clock
 from aios.adapters.erp.mock.customer_input import record_customer_input
@@ -33,6 +39,7 @@ from aios.common.context import ContextError
 
 __all__ = ["main"]
 
+DEFAULT_TENANT = "demo-tw-mfg"
 EXIT_OK = 0
 EXIT_FAILED = 1
 EXIT_USAGE = 2
@@ -264,6 +271,7 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m aios.tools.demo", description="Demo tool."
     )
+    parser.add_argument("--data-dir", help="data root of the services (sets AIOS_DATA_DIR)")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser(
         "reset", help="clear the mock ERP and load the seed data"
@@ -323,6 +331,9 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)  # exits 2 on a usage error
+    if args.data_dir:
+        os.environ["AIOS_DATA_DIR"] = str(Path(args.data_dir).resolve())
+        os.environ.setdefault("AIOS_TENANT", DEFAULT_TENANT)
     try:
         return int(args.run(args))
     except (ContextError, StorageConfigError) as exc:

@@ -109,6 +109,13 @@ m1 的結果出自 XAIOS-69 的 m1 留言（2026-12-12 00:26）。m1 另外發�
 
 兩個案件都完成且證據鏈驗證通過時，結尾印 `RESULT: OK` 並以結束碼 0 離開。
 
+## D1 真實代理執行紀錄（XAIOS-167）
+
+指令：`python tests/real_agent/run_s01_real.py [--attempt-note "調整原因"]`（花真實費用，由主導者執行）。列由 `python tests/real_agent/status_rows.py <執行目錄>` 印出後貼在下表；驗收測試：`python -m pytest tests/real_agent --real-run-dir <執行目錄>`。
+
+| run_id | 案件 | 回合數 | 費用 USD | 守衛拒絕 | 調整與原因 |
+|---|---|---|---|---|---|
+
 ## 垂直切片的順序
 
 需求方 2026-12-05 決定：垂直切片先做 O2C。出處：Jira XAIOS-14；`docs/decisions.md` 的 Q7 已同步改為已決定。
