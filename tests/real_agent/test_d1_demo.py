@@ -28,9 +28,11 @@ def _copy_runset(src: Path, dest: Path) -> Path:
     shutil.copytree(src, dest)
     path = dest / "runset.json"
     runset: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
-    old, new = str(src), str(dest)
-    runset["data_dir"] = runset["data_dir"].replace(old, new)
-    runset["records"] = [p.replace(old, new) for p in runset["records"]]
+    def moved(value: str) -> str:  # must land inside the copy, or the tamper step would hit the original
+        return str(dest / Path(value).resolve().relative_to(src.resolve()))
+
+    runset["data_dir"] = moved(runset["data_dir"])
+    runset["records"] = [moved(p) for p in runset["records"]]
     path.write_text(json.dumps(runset, indent=2), encoding="utf-8")
     return dest
 

@@ -4,8 +4,8 @@ Usage (from the repository root; costs real money, about US$1.5)::
 
     python tests/real_agent/run_d1_demo.py --accept-as "<your name>"
 
-Without ``--accept-as`` the S01 runner stops after run 1 and asks you to record the customer's
-acceptance yourself. To look again at recorded runs, at no cost::
+Without ``--accept-as`` the S01 runner pauses after run 1, prints the command that records the
+customer's acceptance, and waits for Enter after you have run it. To look again at recorded runs, at no cost::
 
     python tests/real_agent/run_d1_demo.py --from-runs <S01 run set dir> <S08 run set dir>
 
