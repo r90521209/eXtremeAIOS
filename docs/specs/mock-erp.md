@@ -126,9 +126,9 @@ R2R 需要一個月的帳才有東西可結。`python -m aios.tools.demo seed-pe
 
 | 操作 | 連帶 |
 |---|---|
-| `issue_invoice` | 建立應收項目；分錄：借應收帳款，貸合約負債與銷項稅額 |
+| `issue_invoice` | 建立應收項目（D2 不寫分錄；營收分錄由 `post_revenue_journal` 寫入） |
 | `apply_payment` | 減少應收未收金額與收款未沖銷金額；分錄：借銀行存款，貸應收帳款 |
-| `post_revenue_journal` | 分錄：借合約負債，貸銷貨收入 |
+| `post_revenue_journal` | 分錄：借應收帳款，貸銷貨收入（未稅金額；稅額不入總帳，D2 淺做） |
 | `release_shipment` | 減少在庫與保留 |
 | `outbox_send` | 寫入寄件匣；不實際寄出 |
 
