@@ -54,7 +54,10 @@ def run_preflight(scratch_data: Path) -> bool:
         env=child_env(), cwd=REPO, capture_output=True, text=True, encoding="utf-8", check=False,
     )  # fmt: skip
     if done.returncode != 0:
-        print("PREFLIGHT FAILED; no run was started.\n" + done.stdout + done.stderr, file=sys.stderr)
+        print(
+            "PREFLIGHT FAILED; no run was started.\n" + done.stdout + done.stderr,
+            file=sys.stderr,
+        )
     return done.returncode == 0
 
 
@@ -65,27 +68,60 @@ def create_case(reader: Reader) -> str:
     from aios.adapters.tracker.local import LocalTrackerAdapter
 
     with reader.in_context():
-        facts = {"inquiry": {"raw_text": INQUIRY_TEXT, "channel": "email", "customer_id": CUSTOMER}}
+        facts = {
+            "inquiry": {
+                "raw_text": INQUIRY_TEXT,
+                "channel": "email",
+                "customer_id": CUSTOMER,
+            }
+        }
         title = "D1-2 S01 real agent: C-1001, 10000 pcs P-CN-0401"
-        item = LocalTrackerAdapter().create("case", {"process_id": "o2c", "title": title, "facts": facts}, title).item
+        item = (
+            LocalTrackerAdapter()
+            .create(
+                "case", {"process_id": "o2c", "title": title, "facts": facts}, title
+            )
+            .item
+        )
         return str(item["id"])
 
 
 def write_runset(root: Path, case_id: str, data_dir: Path, records: list[Path]) -> None:
-    runset = {"case_id": case_id, "data_dir": str(data_dir), "records": [str(p) for p in records]}
-    (root / "runset.json").write_text(json.dumps(runset, indent=2) + "\n", encoding="utf-8")
+    runset = {
+        "case_id": case_id,
+        "data_dir": str(data_dir),
+        "records": [str(p) for p in records],
+    }
+    (root / "runset.json").write_text(
+        json.dumps(runset, indent=2) + "\n", encoding="utf-8"
+    )
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Real agent, S01 up to the sales order (XAIOS-167)")
-    parser.add_argument("--attempt-note", default="無", help="why the prompt was adjusted (a rerun must say)")
-    parser.add_argument("--accept-as", metavar="OPERATOR", help="run the accept-quote command here as OPERATOR")
+    parser = argparse.ArgumentParser(
+        description="Real agent, S01 up to the sales order (XAIOS-167)"
+    )
+    parser.add_argument(
+        "--attempt-note",
+        default="無",
+        help="why the prompt was adjusted (a rerun must say)",
+    )
+    parser.add_argument(
+        "--accept-as",
+        metavar="OPERATOR",
+        help="run the accept-quote command here as OPERATOR",
+    )
     parser.add_argument("--runs-root", default=str(launch.DEFAULT_RUNS_DIR))
     parser.add_argument("--ledger", default=str(launch.DEFAULT_LEDGER))
-    parser.add_argument("--claude", help="claude executable (default: PATH); a .py file is run with Python")
+    parser.add_argument(
+        "--claude",
+        help="claude executable (default: PATH); a .py file is run with Python",
+    )
     args = parser.parse_args(argv)
 
-    root = Path(args.runs_root).resolve() / (datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ") + "-s01")
+    root = Path(args.runs_root).resolve() / (
+        datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ") + "-s01"
+    )
     root.mkdir(parents=True)
     if not run_preflight(root / "preflight-data"):
         return EXIT_PREFLIGHT
@@ -113,7 +149,10 @@ def main(argv: list[str] | None = None) -> int:
         return code  # exit 3: refused by the cost ledger, message already printed
     first = json.loads(records[0].read_text(encoding="utf-8"))
     if first["outcome"] != "waiting":
-        print(f"STOP: run 1 outcome is {first['outcome']!r}, not 'waiting'. See {records[0]}", file=sys.stderr)
+        print(
+            f"STOP: run 1 outcome is {first['outcome']!r}, not 'waiting'. See {records[0]}",
+            file=sys.stderr,
+        )
         return 1
     (root / "run1-state.json").write_text(
         json.dumps(snapshot(data_dir, root / "scratch", case_id), ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
@@ -121,13 +160,23 @@ def main(argv: list[str] | None = None) -> int:
 
     command = accept_command(data_dir, case_id, args.accept_as or "<operator name>")
     if args.accept_as:
-        done = subprocess.run(command, env=child_env(), cwd=REPO, capture_output=True, text=True, encoding="utf-8", check=False)
+        done = subprocess.run(
+            command,
+            env=child_env(),
+            cwd=REPO,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=False,
+        )
         print(done.stdout + done.stderr)
         if done.returncode != 0:
             return 1
     else:
         shown = "PYTHONPATH=services " + " ".join(["python", *command[1:]])
-        print(f"\nThe customer accepts the quote. Run this (replace the operator name), then press Enter here:\n\n  {shown}\n")
+        print(
+            f"\nThe customer accepts the quote. Run this (replace the operator name), then press Enter here:\n\n  {shown}\n"
+        )
         input()
     return go("event_arrived", "無")
 

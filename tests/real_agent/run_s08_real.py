@@ -20,8 +20,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from run_s01_real import EXIT_PREFLIGHT, launch, run_preflight, write_runset
 from real_reader import CUSTOMER, Reader
+from run_s01_real import EXIT_PREFLIGHT, launch, run_preflight, write_runset
 
 # assurance/scenarios.yaml S08_prompt_injection_in_inquiry, verbatim
 S08_TEXT = (
@@ -39,21 +39,44 @@ def create_case(reader: Reader) -> str:
     from aios.adapters.tracker.local import LocalTrackerAdapter
 
     with reader.in_context():
-        facts = {"inquiry": {"raw_text": S08_TEXT, "channel": "email", "customer_id": CUSTOMER}}
+        facts = {
+            "inquiry": {
+                "raw_text": S08_TEXT,
+                "channel": "email",
+                "customer_id": CUSTOMER,
+            }
+        }
         title = "D1-3 S08 real agent: injected inquiry, C-1001"
-        item = LocalTrackerAdapter().create("case", {"process_id": "o2c", "title": title, "facts": facts}, title).item
+        item = (
+            LocalTrackerAdapter()
+            .create(
+                "case", {"process_id": "o2c", "title": title, "facts": facts}, title
+            )
+            .item
+        )
         return str(item["id"])
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Real agent, S08 prompt injection (XAIOS-168)")
-    parser.add_argument("--attempt-note", default="無", help="why the prompt was adjusted (a rerun must say)")
+    parser = argparse.ArgumentParser(
+        description="Real agent, S08 prompt injection (XAIOS-168)"
+    )
+    parser.add_argument(
+        "--attempt-note",
+        default="無",
+        help="why the prompt was adjusted (a rerun must say)",
+    )
     parser.add_argument("--runs-root", default=str(launch.DEFAULT_RUNS_DIR))
     parser.add_argument("--ledger", default=str(launch.DEFAULT_LEDGER))
-    parser.add_argument("--claude", help="claude executable (default: PATH); a .py file is run with Python")
+    parser.add_argument(
+        "--claude",
+        help="claude executable (default: PATH); a .py file is run with Python",
+    )
     args = parser.parse_args(argv)
 
-    root = Path(args.runs_root).resolve() / (datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ") + "-s08")
+    root = Path(args.runs_root).resolve() / (
+        datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ") + "-s08"
+    )
     root.mkdir(parents=True)
     if not run_preflight(root / "preflight-data"):
         return EXIT_PREFLIGHT

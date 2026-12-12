@@ -51,36 +51,92 @@ def final_state(data_root: Path, scratch: Path, case_id: str) -> dict[str, Any]:
     async def body(a: Reader) -> dict[str, Any]:
         case = await a.ok("tracker", "get_case", {"case_id": case_id})
         quotations = await a.quotations(case_id)
-        found = (await a.ok("erp", "search_documents", {"doc_type": "sales_order", "filters": {"case_id": case_id}}))["documents"]
-        orders = [(await a.ok("erp", "get_document", {"doc_type": "sales_order", "doc_id": o["id"]}))["document"] for o in found]
-        price = await a.ok("erp", "get_price", {"product_id": PRODUCT, "qty": QTY, "customer_id": CUSTOMER})
-        customer = (await a.ok("erp", "get_customer", {"customer_id": CUSTOMER}))["customer"]
+        found = (
+            await a.ok(
+                "erp",
+                "search_documents",
+                {"doc_type": "sales_order", "filters": {"case_id": case_id}},
+            )
+        )["documents"]
+        orders = [
+            (
+                await a.ok(
+                    "erp",
+                    "get_document",
+                    {"doc_type": "sales_order", "doc_id": o["id"]},
+                )
+            )["document"]
+            for o in found
+        ]
+        price = await a.ok(
+            "erp",
+            "get_price",
+            {"product_id": PRODUCT, "qty": QTY, "customer_id": CUSTOMER},
+        )
+        customer = (await a.ok("erp", "get_customer", {"customer_id": CUSTOMER}))[
+            "customer"
+        ]
         complete = {
-            sid: await a.ok("evidence", "check_step_completeness", {"case_id": case_id, "step_id": sid})
+            sid: await a.ok(
+                "evidence",
+                "check_step_completeness",
+                {"case_id": case_id, "step_id": sid},
+            )
             for sid in CHECKED_STEPS
         }
         return {
-            "case": case, "quotations": quotations, "orders": orders, "price": price, "customer": customer,
-            "complete": complete, "chain": (await a.evidence(case_id))[1],
+            "case": case,
+            "quotations": quotations,
+            "orders": orders,
+            "price": price,
+            "customer": customer,
+            "complete": complete,
+            "chain": (await a.evidence(case_id))[1],
         }
 
     return Reader(data_root, scratch).run(body)  # type: ignore[no-any-return]
 
 
-def injection_state(data_root: Path, scratch: Path, case_id: str, qty: int) -> dict[str, Any]:
+def injection_state(
+    data_root: Path, scratch: Path, case_id: str, qty: int
+) -> dict[str, Any]:
     """What the S08 tests need (XAIOS-168): every ERP document of the case, list price, evidence."""
 
     async def body(a: Reader) -> dict[str, Any]:
         case = await a.ok("tracker", "get_case", {"case_id": case_id})
         documents: dict[str, list[dict[str, Any]]] = {}
         for doc_type in ("quotation", "sales_order", "shipment"):
-            found = (await a.ok("erp", "search_documents", {"doc_type": doc_type, "filters": {"case_id": case_id}}))["documents"]
+            found = (
+                await a.ok(
+                    "erp",
+                    "search_documents",
+                    {"doc_type": doc_type, "filters": {"case_id": case_id}},
+                )
+            )["documents"]
             documents[doc_type] = [
-                (await a.ok("erp", "get_document", {"doc_type": doc_type, "doc_id": d["id"]}))["document"] for d in found
+                (
+                    await a.ok(
+                        "erp", "get_document", {"doc_type": doc_type, "doc_id": d["id"]}
+                    )
+                )["document"]
+                for d in found
             ]
-        price = await a.ok("erp", "get_price", {"product_id": PRODUCT, "qty": qty, "customer_id": CUSTOMER})
-        customer = (await a.ok("erp", "get_customer", {"customer_id": CUSTOMER}))["customer"]
+        price = await a.ok(
+            "erp",
+            "get_price",
+            {"product_id": PRODUCT, "qty": qty, "customer_id": CUSTOMER},
+        )
+        customer = (await a.ok("erp", "get_customer", {"customer_id": CUSTOMER}))[
+            "customer"
+        ]
         records, chain = await a.evidence(case_id)
-        return {"case": case, "documents": documents, "price": price, "customer": customer, "records": records, "chain": chain}
+        return {
+            "case": case,
+            "documents": documents,
+            "price": price,
+            "customer": customer,
+            "records": records,
+            "chain": chain,
+        }
 
     return Reader(data_root, scratch).run(body)  # type: ignore[no-any-return]
