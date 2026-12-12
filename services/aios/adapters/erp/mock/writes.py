@@ -3,7 +3,7 @@
 One method per ``erp_op`` and ``compensation`` of config/processes/o2c/actions.yaml; so far those
 of ``quote.issue``: :meth:`MockErpWriter.create_quotation` and
 :meth:`MockErpWriter.cancel_quotation`, plus :meth:`MockErpWriter.create_sales_order`
-(``sales_order.create``), :meth:`MockErpWriter.set_order_credit_status` (``credit.decide``), :meth:`MockErpWriter.reserve_stock` (``stock.reserve``), :meth:`MockErpWriter.release_shipment` (``shipment.release``), :meth:`MockErpWriter.issue_invoice` (``invoice.issue``) and :meth:`MockErpWriter.outbox_send` (``message.send``; it only writes an
+(``sales_order.create``), :meth:`MockErpWriter.set_order_credit_status` (``credit.decide``), :meth:`MockErpWriter.reserve_stock` (``stock.reserve``), :meth:`MockErpWriter.release_shipment` (``shipment.release``), :meth:`MockErpWriter.issue_invoice` (``invoice.issue``), :meth:`MockErpWriter.apply_payment` (``payment.apply``) and :meth:`MockErpWriter.outbox_send` (``message.send``; it only writes an
 outbox row, the recipient comes from the customer master, nothing is sent). Every method takes an idempotency key and ``preview``, and
 runs through :func:`aios.adapters.erp.mock.write_framework.execute` (see there for guarantees).
 
@@ -49,7 +49,7 @@ __all__ = [
     "MockErpWriter",
 ]
 
-OPERATIONS = ("create_quotation", "cancel_quotation", "create_sales_order", "set_order_credit_status", "reserve_stock", "release_shipment", "issue_invoice", "outbox_send")
+OPERATIONS = ("create_quotation", "cancel_quotation", "create_sales_order", "set_order_credit_status", "reserve_stock", "release_shipment", "issue_invoice", "apply_payment", "outbox_send")
 PREVIEW_ID = "PREVIEW"
 
 
@@ -490,6 +490,68 @@ class MockErpWriter:
             return {"document_type": "invoice", "document_id": invoice_id, "changes": changes}
 
         return execute("issue_invoice", idempotency_key, request, apply, preview=preview, faults=self._faults)
+
+    def apply_payment(
+        self,
+        idempotency_key: str,
+        *,
+        case_id: str,
+        receipt_id: str,
+        invoice_id: str,
+        amount_twd: Any,
+        preview: bool = False,
+    ) -> dict[str, Any]:
+        """Apply a bank receipt to an invoice: one transaction lowers the AR open amount and the receipt's
+        unapplied amount and inserts one payment application. No GL entry; ``customers.ar_open_twd`` is untouched."""
+        request = {"case_id": case_id, "receipt_id": receipt_id, "invoice_id": invoice_id, "amount_twd": str(amount_twd)}
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            _text("case_id", case_id)
+            _text("receipt_id", receipt_id)
+            _text("invoice_id", invoice_id)
+            amount = Decimal(str(amount_twd))
+            if amount <= 0:
+                raise IntegrityRejected("input", f"amount_twd must be positive, got {amount_twd!r}")
+            receipt = connection.execute("SELECT unapplied_twd FROM bank_receipts WHERE id = ?", (receipt_id,)).fetchone()
+            if receipt is None:
+                raise IntegrityRejected("reference", f"bank receipt {receipt_id!r} does not exist")
+            item = connection.execute("SELECT id, open_twd FROM ar_items WHERE invoice_id = ?", (invoice_id,)).fetchone()
+            if item is None:
+                raise IntegrityRejected("reference", f"invoice {invoice_id!r} has no AR item")
+            if Decimal(str(receipt[0])) < amount:
+                raise IntegrityRejected("state", f"bank receipt {receipt_id!r} has less than {amount} unapplied")
+            if Decimal(str(item[1])) < amount:
+                raise IntegrityRejected("state", f"invoice {invoice_id!r} has less than {amount} open")
+            connection.execute(
+                "UPDATE ar_items SET open_twd = ? WHERE id = ?", (float(Decimal(str(item[1])) - amount), item[0])
+            )
+            connection.execute(
+                "UPDATE bank_receipts SET unapplied_twd = ? WHERE id = ?", (float(Decimal(str(receipt[0])) - amount), receipt_id)
+            )
+            clock = connection.execute("SELECT sim_time FROM clock WHERE id = 1").fetchone()
+            applied_at = clock[0] if clock is not None else connection.execute(
+                "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now')"
+            ).fetchone()[0]
+            application_id = PREVIEW_ID if preview else f"PA-{new_ulid()}"
+            connection.execute(
+                "INSERT INTO payment_applications (id, case_id, receipt_id, invoice_id, amount_twd, applied_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (application_id, case_id, receipt_id, invoice_id, float(amount), applied_at),
+            )
+            return {
+                "document_type": "invoice",
+                "document_id": invoice_id,
+                "changes": [
+                    {"table": t, "action": a, "row": _document(connection, t, k)}
+                    for t, a, k in (
+                        ("ar_items", "update", item[0]),
+                        ("bank_receipts", "update", receipt_id),
+                        ("payment_applications", "insert", application_id),
+                    )
+                ],
+            }
+
+        return execute("apply_payment", idempotency_key, request, apply, preview=preview, faults=self._faults)
 
     def outbox_send(
         self,
