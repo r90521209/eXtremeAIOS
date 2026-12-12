@@ -1,6 +1,6 @@
 """Demo command-line tool: ``python -m aios.tools.demo <command>`` (docs/specs/mock-erp.md section 7).
 
-Commands: ``reset``, ``new-case``, ``advance``, ``customer-input accept-quote``, ``customer-input confirm-receipt``, ``show``. All but ``reset``
+Commands: ``reset``, ``new-case``, ``advance``, ``customer-input accept-quote``, ``customer-input confirm-receipt``, ``customer-input customer-payment``, ``show``. All but ``reset``
 are thin wrappers over ``record_customer_input`` (the only door for customer-side input, D31) and the
 simulated clock; ``show`` uses a read-only connection. The ``--quotation`` rule of ``accept-quote`` is
 checked here before anything is written (D38).
@@ -204,6 +204,20 @@ def _cmd_confirm_receipt(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_customer_payment(args: argparse.Namespace) -> int:
+    source = {
+        "type": "demo_operator",
+        "entered_by": "demo-operator",
+        "transaction_id": _transaction_id(args.transaction_id),
+    }
+    fields = {"customer_id": args.customer, "amount_twd": args.amount, "reference": args.reference}
+    result = _record("customer_payment", fields, source)
+    if "error" in result:
+        return _fail(_error_text(result))
+    print(f"{result['event_type']} recorded for {args.customer} (case {result['case_id']}, receipt {result['related_document_id']})")
+    return EXIT_OK
+
+
 _DOCUMENT_TABLES = ("quotations", "sales_orders", "gl_entries", "outbox")
 
 
@@ -289,6 +303,15 @@ def _parser() -> argparse.ArgumentParser:
     receipt.add_argument("--operator", required=True)
     receipt.add_argument("--transaction-id")
     receipt.set_defaults(run=_cmd_confirm_receipt)
+
+    payment = kinds.add_parser(
+        "customer-payment", help="a customer's bank receipt for an invoice (the invoice number is the reference)"
+    )
+    payment.add_argument("--customer", required=True)
+    payment.add_argument("--amount", required=True)
+    payment.add_argument("--reference", required=True)
+    payment.add_argument("--transaction-id")
+    payment.set_defaults(run=_cmd_customer_payment)
 
     show = sub.add_parser(
         "show", help="print the ERP documents and events of a case (read-only)"

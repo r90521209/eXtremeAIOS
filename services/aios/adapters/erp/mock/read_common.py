@@ -69,6 +69,7 @@ DOC_TABLES: dict[str, str] = {
     "sales_order": "sales_orders",
     "outbox_message": "outbox",
     "shipment": "shipments",
+    "invoice": "invoices",
 }
 
 # Fixed filter whitelist per doc_type. Column names are written here, never taken from callers.
@@ -77,6 +78,7 @@ FILTER_KEYS: dict[str, tuple[str, ...]] = {
     "sales_order": ("case_id", "credit_status", "customer_id", "source_document_id", "status"),
     "outbox_message": ("case_id", "customer_id", "related_document_id", "status"),
     "shipment": ("case_id", "order_id", "status"),
+    "invoice": ("case_id", "order_id", "shipment_id", "status"),
 }
 
 
