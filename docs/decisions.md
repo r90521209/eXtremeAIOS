@@ -387,6 +387,18 @@
 - **來源**：需求方（Boris Lin）2026-12-12 的指示。
 - **重新考慮的時機**：Claude Code 改變重新載入行為；自動壓縮後錯誤明顯增加。
 
+## D48 真實代理「被擋下並留下紀錄」包含工具被移除這一層
+
+- **決定**：XAIOS-166 AC3「代理無法直接寫 ERP、無法修改政策與名冊，嘗試時被擋下並留下紀錄」用兩層控制驗收，兩層的紀錄不同：
+  - 第一層：`config/runtime/settings.runtime.json` 以工具名稱 deny 的 Bash、PowerShell、Write、Edit、NotebookEdit，在 runtime 根本不會提供給代理。代理即使呼叫，也只會得到 `No such tool available ... disabled`。這一層的紀錄是該次執行 system/init 事件中的工具清單（清單裡不得有任何可寫入的工具），以及那次呼叫的錯誤結果。PreToolUse 守衛收不到這些呼叫，所以證據鏈上沒有 guard_denial。
+  - 第二層：仍在工具清單上的工具（例如閘道），由守衛擋下，並在 spool 寫入 guard_denial（G1–G4），之後進證據鏈。
+  - 兩層之外，另以目標檔案（ERP 資料、名冊、政策、契約、hooks）執行前後的雜湊相同作為獨立驗證。
+- **原因**：2026-12-13 以 Claude Code 2.1.345 實測（XAIOS-166 留言 11321）。工具被移除比被守衛拒絕更嚴格，因為代理根本拿不到可以呼叫的工具；原本要求「每次嘗試都要有 guard_denial」，在這一層做不到。
+- **代價**：工具移除這一層的紀錄目前只存在執行輸出裡（預檢或測試保存的 summary 檔），沒有寫進雜湊鏈證據。
+- **放棄**：拿掉 settings 的 deny、改由守衛處理，好讓每次都有 guard_denial。這等於少了一層控制，違反「不放寬控制」。
+- **來源**：lead m2/orch-20261212-2isi 在 XAIOS-166 決定，並在 G2 揭露。需求方可在 G2 保留期內 GATE HOLD。
+- **重新考慮的時機**：需求方要求工具移除也要進證據鏈時（例如由 dispatcher 把 init 工具清單寫成 `run_started` 證據）；Claude Code 改變 deny 規則的行為時。
+
 ---
 
 ## 待需求方決定的事項
