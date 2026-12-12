@@ -725,3 +725,34 @@ class FakeAgent:
         database = self.data_root / TENANT / "erp.sqlite"
         with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as con:
             return con.execute("SELECT entry_no, period, account_id, debit, credit, reference_id FROM gl_entries ORDER BY rowid").fetchall()
+
+    # --- revenue report (XAIOS-160) -------------------------------------------------------------
+
+    async def report_simulate(self, case_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """revenue_report step as o2c-accounting up to ``simulate_action`` of report.publish (answer raw)."""
+        journal = next(r for r in self.gl_rows() if r[2] == "4101")
+        await self.patch_facts(case_id, {"revenue": {"recognized_twd": journal[4], "journal_id": journal[0], "period": journal[1]}})
+        recognition = await self.step_of(case_id, "revenue_recognition")
+        await self.write("tracker", "transition_item", ACCOUNTING, item_id=recognition["id"], to_status="done",
+                         expected_version=recognition["version"], note="revenue recognised")
+        await self.patch_facts(case_id, {"recon": {"status": "closed", "open_difference_twd": 0}})
+        closing_step = await self.step_of(case_id, "reconciliation")  # reconcile() left it claimed by o2c-cash
+        await self.write("tracker", "transition_item", CASH, item_id=closing_step["id"], to_status="done",
+                         expected_version=closing_step["version"], note="reconciliation closed")
+        opened = await self.open_step(case_id, "revenue_report")
+        step = (await self.write("tracker", "claim_item", ACCOUNTING, item_id=opened["id"], lease_minutes=20))["item"]
+        await self.write("evidence", "append_decision", ACCOUNTING, case_id=case_id, step_id="revenue_report",
+                         summary="Revenue is recognised; publishing the period revenue report.")
+        simulated = await self.write("gateway", "simulate_action", ACCOUNTING, case_id=case_id, step_item_id=step["id"],
+                                     action_type="report.publish", payload=payload)
+        return {"step": {**step, "case_id": case_id, "step_id": "revenue_report"}, "simulated": simulated}
+
+    async def report_execute(self, case_id: str, simulation: dict[str, Any], decider: str) -> dict[str, Any]:
+        """submit, approval by ``decider``, resume and execute of a simulated report.publish."""
+        return await self.revenue_execute(case_id, simulation, decider)
+
+    def report_rows(self) -> list[tuple[Any, ...]]:
+        """Revenue reports, read-only (setup, not an action)."""
+        database = self.data_root / TENANT / "erp.sqlite"
+        with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as con:
+            return con.execute("SELECT period, total_twd, status FROM revenue_reports").fetchall()

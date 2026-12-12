@@ -49,7 +49,7 @@ __all__ = [
     "MockErpWriter",
 ]
 
-OPERATIONS = ("create_quotation", "cancel_quotation", "create_sales_order", "set_order_credit_status", "reserve_stock", "release_shipment", "issue_invoice", "apply_payment", "close_reconciliation", "post_revenue_journal", "outbox_send")
+OPERATIONS = ("create_quotation", "cancel_quotation", "create_sales_order", "set_order_credit_status", "reserve_stock", "release_shipment", "issue_invoice", "apply_payment", "close_reconciliation", "post_revenue_journal", "publish_revenue_report", "outbox_send")
 PREVIEW_ID = "PREVIEW"
 
 
@@ -639,6 +639,49 @@ class MockErpWriter:
             return {"document_type": "journal", "document_id": entry_no, "changes": changes}
 
         return execute("post_revenue_journal", idempotency_key, request, apply, preview=preview, faults=self._faults)
+
+    def publish_revenue_report(
+        self,
+        idempotency_key: str,
+        *,
+        case_id: str,
+        period: str,
+        total_twd: Any,
+        preview: bool = False,
+    ) -> dict[str, Any]:
+        """Publish the revenue report of a period: one transaction inserts one ``published`` report whose total
+        (the gateway's derived value) must equal the period's 4101 credit total. One per period; a second is rejected."""
+        request = {"case_id": case_id, "period": period, "total_twd": str(total_twd)}
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            _text("case_id", case_id)
+            _text("period", period)
+            total = Decimal(str(total_twd))
+            if connection.execute("SELECT 1 FROM revenue_reports WHERE period = ?", (period,)).fetchone() is not None:
+                raise IntegrityRejected("state", f"period {period!r} has a published report already")
+            booked = connection.execute(
+                "SELECT COALESCE(SUM(credit), 0) FROM gl_entries WHERE period = ? AND account_id = '4101'", (period,)
+            ).fetchone()[0]
+            if total != Decimal(str(booked)).quantize(Decimal("0.01")):
+                raise IntegrityRejected("input", "total_twd must equal the period's revenue in the general ledger")
+            clock = connection.execute("SELECT sim_time FROM clock WHERE id = 1").fetchone()
+            published_at = clock[0] if clock is not None else connection.execute(
+                "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now')"
+            ).fetchone()[0]
+            report_id = PREVIEW_ID if preview else f"RR-{new_ulid()}"
+            connection.execute(
+                "INSERT INTO revenue_reports (id, period, case_id, total_twd, status, published_at) "
+                "VALUES (?, ?, ?, ?, 'published', ?)",
+                (report_id, period, case_id, float(total), published_at),
+            )
+            row = _document(connection, "revenue_reports", report_id)
+            return {
+                "document_type": "revenue_report",
+                "document_id": report_id,
+                "changes": [{"table": "revenue_reports", "action": "insert", "row": row}],
+            }
+
+        return execute("publish_revenue_report", idempotency_key, request, apply, preview=preview, faults=self._faults)
 
     def outbox_send(
         self,

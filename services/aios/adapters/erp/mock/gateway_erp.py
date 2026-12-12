@@ -5,7 +5,7 @@ server imports it. A preview runs the real operation inside a transaction that i
 the database, including its idempotency table, is left exactly as it was. The idempotency key of a
 preview is never recorded.
 
-``create_quotation``, ``create_sales_order``, ``set_order_credit_status``, ``reserve_stock``, ``release_shipment``, ``issue_invoice``, ``apply_payment``, ``close_reconciliation``, ``post_revenue_journal`` and ``outbox_send`` are wired; any other ``erp_op`` is a fault (``ValueError``) and the
+``create_quotation``, ``create_sales_order``, ``set_order_credit_status``, ``reserve_stock``, ``release_shipment``, ``issue_invoice``, ``apply_payment``, ``close_reconciliation``, ``post_revenue_journal``, ``publish_revenue_report`` and ``outbox_send`` are wired; any other ``erp_op`` is a fault (``ValueError``) and the
 gateway answers ``INTERNAL_ERROR``. An ERP that refuses the data (:class:`IntegrityRejected`)
 becomes :class:`~aios.gateway.simulate.PreviewRejected`; a database that cannot be used becomes
 ``ERP_UNAVAILABLE``.
@@ -150,6 +150,15 @@ class MockGatewayErp:
                 invoice_id=payload.get("invoice_id"),  # type: ignore[arg-type]
                 period=payload.get("period"),  # type: ignore[arg-type]
                 amount_twd=Decimal(str(derived["recognized_twd"])),
+                **extra,
+            )
+        if erp_op == "publish_revenue_report":
+            # The total is the gateway's derived fact, never the payload.
+            return self._writer.publish_revenue_report(
+                key,
+                case_id=case_id,
+                period=payload.get("period"),  # type: ignore[arg-type]
+                total_twd=Decimal(str(derived["report_total_twd"])),
                 **extra,
             )
         if erp_op == "outbox_send":
