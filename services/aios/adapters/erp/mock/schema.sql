@@ -155,6 +155,16 @@ CREATE TABLE reconciliations (
     closed_at      TEXT NOT NULL
 ) STRICT;
 
+-- report.publish (XAIOS-160): one published revenue report per period; the total is the gateway's derived fact.
+CREATE TABLE revenue_reports (
+    id        TEXT PRIMARY KEY NOT NULL,
+    period    TEXT NOT NULL UNIQUE,
+    case_id   TEXT,
+    total_twd REAL NOT NULL,
+    status    TEXT NOT NULL CHECK (status IN ('published')),
+    published_at TEXT NOT NULL
+) STRICT;
+
 CREATE TABLE events (
     seq                 INTEGER PRIMARY KEY,
     type                TEXT NOT NULL,

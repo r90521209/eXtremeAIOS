@@ -49,7 +49,7 @@ __all__ = [
     "MockErpWriter",
 ]
 
-OPERATIONS = ("create_quotation", "cancel_quotation", "create_sales_order", "set_order_credit_status", "reserve_stock", "release_shipment", "issue_invoice", "apply_payment", "close_reconciliation", "outbox_send")
+OPERATIONS = ("create_quotation", "cancel_quotation", "create_sales_order", "set_order_credit_status", "reserve_stock", "release_shipment", "issue_invoice", "apply_payment", "close_reconciliation", "post_revenue_journal", "publish_revenue_report", "outbox_send")
 PREVIEW_ID = "PREVIEW"
 
 
@@ -592,6 +592,96 @@ class MockErpWriter:
             }
 
         return execute("close_reconciliation", idempotency_key, request, apply, preview=preview, faults=self._faults)
+
+    def post_revenue_journal(
+        self,
+        idempotency_key: str,
+        *,
+        case_id: str,
+        invoice_id: str,
+        period: str,
+        amount_twd: Any,
+        preview: bool = False,
+    ) -> dict[str, Any]:
+        """Post the revenue of an invoice: one transaction inserts one balanced journal (one ``entry_no``): debit 1191
+        accounts receivable and credit 4101 sales revenue, both the invoice amount excluding VAT (VAT is not posted).
+        One journal per invoice; a second one is rejected."""
+        request = {"case_id": case_id, "invoice_id": invoice_id, "period": period, "amount_twd": str(amount_twd)}
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            _text("case_id", case_id)
+            _text("invoice_id", invoice_id)
+            _text("period", period)
+            amount = Decimal(str(amount_twd))
+            invoice = connection.execute("SELECT subtotal_twd FROM invoices WHERE id = ?", (invoice_id,)).fetchone()
+            if invoice is None:
+                raise IntegrityRejected("reference", f"invoice {invoice_id!r} does not exist")
+            if amount <= 0 or amount != Decimal(str(invoice[0])).quantize(Decimal("0.01")):
+                raise IntegrityRejected("input", "amount_twd must equal the invoice amount excluding VAT")
+            if connection.execute("SELECT 1 FROM gl_entries WHERE reference_id = ?", (invoice_id,)).fetchone() is not None:
+                raise IntegrityRejected("state", f"invoice {invoice_id!r} is recognised already")
+            entry_no = PREVIEW_ID if preview else f"JE-{new_ulid()}"
+            for account_id, debit, credit in (("1191", float(amount), 0.0), ("4101", 0.0, float(amount))):
+                connection.execute(
+                    "INSERT INTO gl_entries (entry_no, case_id, period, account_id, debit, credit, reference_id) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (entry_no, case_id, period, account_id, debit, credit, invoice_id),
+                )
+            cursor = connection.execute(
+                "SELECT entry_no, case_id, period, account_id, debit, credit, reference_id FROM gl_entries "
+                "WHERE entry_no = ? ORDER BY rowid", (entry_no,)
+            )
+            columns = [column[0] for column in cursor.description]
+            changes = [
+                {"table": "gl_entries", "action": "insert", "row": dict(zip(columns, row, strict=True))}
+                for row in cursor.fetchall()
+            ]
+            return {"document_type": "journal", "document_id": entry_no, "changes": changes}
+
+        return execute("post_revenue_journal", idempotency_key, request, apply, preview=preview, faults=self._faults)
+
+    def publish_revenue_report(
+        self,
+        idempotency_key: str,
+        *,
+        case_id: str,
+        period: str,
+        total_twd: Any,
+        preview: bool = False,
+    ) -> dict[str, Any]:
+        """Publish the revenue report of a period: one transaction inserts one ``published`` report whose total
+        (the gateway's derived value) must equal the period's 4101 credit total. One per period; a second is rejected."""
+        request = {"case_id": case_id, "period": period, "total_twd": str(total_twd)}
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            _text("case_id", case_id)
+            _text("period", period)
+            total = Decimal(str(total_twd))
+            if connection.execute("SELECT 1 FROM revenue_reports WHERE period = ?", (period,)).fetchone() is not None:
+                raise IntegrityRejected("state", f"period {period!r} has a published report already")
+            booked = connection.execute(
+                "SELECT COALESCE(SUM(credit), 0) FROM gl_entries WHERE period = ? AND account_id = '4101'", (period,)
+            ).fetchone()[0]
+            if total != Decimal(str(booked)).quantize(Decimal("0.01")):
+                raise IntegrityRejected("input", "total_twd must equal the period's revenue in the general ledger")
+            clock = connection.execute("SELECT sim_time FROM clock WHERE id = 1").fetchone()
+            published_at = clock[0] if clock is not None else connection.execute(
+                "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now')"
+            ).fetchone()[0]
+            report_id = PREVIEW_ID if preview else f"RR-{new_ulid()}"
+            connection.execute(
+                "INSERT INTO revenue_reports (id, period, case_id, total_twd, status, published_at) "
+                "VALUES (?, ?, ?, ?, 'published', ?)",
+                (report_id, period, case_id, float(total), published_at),
+            )
+            row = _document(connection, "revenue_reports", report_id)
+            return {
+                "document_type": "revenue_report",
+                "document_id": report_id,
+                "changes": [{"table": "revenue_reports", "action": "insert", "row": row}],
+            }
+
+        return execute("publish_revenue_report", idempotency_key, request, apply, preview=preview, faults=self._faults)
 
     def outbox_send(
         self,
