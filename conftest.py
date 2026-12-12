@@ -34,13 +34,26 @@ def is_race_sensitive(nodeid: str) -> bool:
     return any(pattern in nodeid for pattern in RACE_PATTERNS)
 
 
+def pytest_addoption(parser: pytest.Parser) -> None:
+    # A command-line option, not an environment variable: build sessions may not set AIOS_* in
+    # commands (lead-inbox hook, XAIOS-132), and the lead is the one who runs the D1 real tests.
+    parser.addoption(
+        "--real-run-dir", default=None,
+        help="directory of a recorded real agent run (experiments/d1/runs/<stamp>); enables real_agent tests",
+    )  # fmt: skip
+
+
 def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line("markers", "race_sensitive: file lock / spool / multi-process / atomicity test; runs serially in its own xdist group")
+    config.addinivalue_line("markers", "real_agent: needs a recorded real agent run (--real-run-dir); skipped otherwise")
     config.addinivalue_line("markers", "xdist_group(name): tests of one group run on the same xdist worker (--dist loadgroup)")
 
 
-def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    real_run_dir = config.getoption("--real-run-dir", default=None)
     for item in items:
+        if item.get_closest_marker("real_agent") and not real_run_dir:
+            item.add_marker(pytest.mark.skip(reason="needs a recorded real run"))
         if is_race_sensitive(item.nodeid):
             item.add_marker(pytest.mark.race_sensitive)
             item.add_marker(pytest.mark.xdist_group(RACE_GROUP))
