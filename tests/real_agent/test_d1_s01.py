@@ -64,9 +64,10 @@ def test_ac2_after_acceptance_agent_creates_order(runset: dict[str, Any], after:
     [quotation] = after["quotations"]
     [order] = after["orders"]
     assert order["source_document_id"] == quotation["id"]
+    # The case is still open: D1 checks the agent up to the order. A real orchestrator does not
+    # stop there by itself (run 2 went on into credit_check and availability), so the steps after
+    # the order are not asserted here (lead decision, XAIOS-167 comment; out of D1 scope).
     assert case["case"]["status"] == "open"
-    credit = steps.get("credit_check")  # the step may exist as ready, but nobody may have worked on it
-    assert credit is None or (credit["status"] == "ready" and credit["lease"] is None and not credit["action_ids"]), credit
 
 
 def test_ac3_price_and_address_come_from_erp(after: dict[str, Any]) -> None:
