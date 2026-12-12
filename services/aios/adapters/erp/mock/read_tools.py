@@ -26,6 +26,7 @@ __all__ = [
     "get_customer",
     "get_document",
     "get_events",
+    "get_gl_entries",
     "get_payment_applications",
     "get_price",
     "get_product",
@@ -250,6 +251,27 @@ def get_ar_items(customer_id: Any = None, invoice_id: Any = None, only_open: Any
     )
     with closing(_connect()) as connection:
         return {"items": [dict(r) for r in connection.execute(sql, values).fetchall()]}
+
+
+@common.tool
+def get_gl_entries(period: Any = None, account_id: Any = None, reference_id: Any = None) -> dict[str, Any]:
+    """GL journal lines (contract marker: undeclared, read by the gateway through the adapter)."""
+    checked = {
+        "period": common.check_optional_str("period", period),
+        "account_id": common.check_optional_str("account_id", account_id),
+        "reference_id": common.check_optional_str("reference_id", reference_id),
+    }
+    clauses, values = "", []
+    for column, value in checked.items():
+        if value is not None:
+            clauses += f" AND {column} = ?"
+            values.append(value)
+    sql = (
+        "SELECT entry_no, case_id, period, account_id, debit, credit, reference_id "
+        f"FROM main.gl_entries WHERE 1 = 1{clauses} ORDER BY rowid"
+    )
+    with closing(_connect()) as connection:
+        return {"entries": [dict(r) for r in connection.execute(sql, values).fetchall()]}
 
 
 @common.tool
