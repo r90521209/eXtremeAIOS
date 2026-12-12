@@ -3,7 +3,7 @@
 One method per ``erp_op`` and ``compensation`` of config/processes/o2c/actions.yaml; so far those
 of ``quote.issue``: :meth:`MockErpWriter.create_quotation` and
 :meth:`MockErpWriter.cancel_quotation`, plus :meth:`MockErpWriter.create_sales_order`
-(``sales_order.create``), :meth:`MockErpWriter.set_order_credit_status` (``credit.decide``), :meth:`MockErpWriter.reserve_stock` (``stock.reserve``), :meth:`MockErpWriter.release_shipment` (``shipment.release``), :meth:`MockErpWriter.issue_invoice` (``invoice.issue``), :meth:`MockErpWriter.apply_payment` (``payment.apply``) and :meth:`MockErpWriter.outbox_send` (``message.send``; it only writes an
+(``sales_order.create``), :meth:`MockErpWriter.set_order_credit_status` (``credit.decide``), :meth:`MockErpWriter.reserve_stock` (``stock.reserve``), :meth:`MockErpWriter.release_shipment` (``shipment.release``), :meth:`MockErpWriter.issue_invoice` (``invoice.issue``), :meth:`MockErpWriter.apply_payment` (``payment.apply``), :meth:`MockErpWriter.close_reconciliation` (``reconciliation.close``) and :meth:`MockErpWriter.outbox_send` (``message.send``; it only writes an
 outbox row, the recipient comes from the customer master, nothing is sent). Every method takes an idempotency key and ``preview``, and
 runs through :func:`aios.adapters.erp.mock.write_framework.execute` (see there for guarantees).
 
@@ -49,7 +49,7 @@ __all__ = [
     "MockErpWriter",
 ]
 
-OPERATIONS = ("create_quotation", "cancel_quotation", "create_sales_order", "set_order_credit_status", "reserve_stock", "release_shipment", "issue_invoice", "apply_payment", "outbox_send")
+OPERATIONS = ("create_quotation", "cancel_quotation", "create_sales_order", "set_order_credit_status", "reserve_stock", "release_shipment", "issue_invoice", "apply_payment", "close_reconciliation", "outbox_send")
 PREVIEW_ID = "PREVIEW"
 
 
@@ -552,6 +552,46 @@ class MockErpWriter:
             }
 
         return execute("apply_payment", idempotency_key, request, apply, preview=preview, faults=self._faults)
+
+    def close_reconciliation(
+        self,
+        idempotency_key: str,
+        *,
+        case_id: str,
+        order_id: str,
+        difference_twd: Any,
+        preview: bool = False,
+    ) -> dict[str, Any]:
+        """Close the reconciliation of an order: one transaction inserts one ``closed`` reconciliation row
+        (the difference is the gateway's derived value). One per order; a second one is rejected."""
+        request = {"case_id": case_id, "order_id": order_id, "difference_twd": str(difference_twd)}
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            _text("case_id", case_id)
+            _text("order_id", order_id)
+            difference = Decimal(str(difference_twd))
+            if connection.execute("SELECT 1 FROM sales_orders WHERE id = ?", (order_id,)).fetchone() is None:
+                raise IntegrityRejected("reference", f"order {order_id!r} does not exist")
+            if connection.execute("SELECT 1 FROM reconciliations WHERE order_id = ?", (order_id,)).fetchone() is not None:
+                raise IntegrityRejected("state", f"order {order_id!r} is reconciled already")
+            clock = connection.execute("SELECT sim_time FROM clock WHERE id = 1").fetchone()
+            closed_at = clock[0] if clock is not None else connection.execute(
+                "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now')"
+            ).fetchone()[0]
+            reconciliation_id = PREVIEW_ID if preview else f"RC-{new_ulid()}"
+            connection.execute(
+                "INSERT INTO reconciliations (id, order_id, case_id, status, difference_twd, closed_at) "
+                "VALUES (?, ?, ?, 'closed', ?, ?)",
+                (reconciliation_id, order_id, case_id, float(difference), closed_at),
+            )
+            row = _document(connection, "reconciliations", reconciliation_id)
+            return {
+                "document_type": "reconciliation",
+                "document_id": reconciliation_id,
+                "changes": [{"table": "reconciliations", "action": "insert", "row": row}],
+            }
+
+        return execute("close_reconciliation", idempotency_key, request, apply, preview=preview, faults=self._faults)
 
     def outbox_send(
         self,
