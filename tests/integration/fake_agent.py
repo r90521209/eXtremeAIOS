@@ -344,6 +344,15 @@ class FakeAgent:
     async def credit_execute(self, action_id: str) -> dict[str, Any]:
         return await self.call("gateway", "execute_action", {"actor": CREDIT, "run_id": RUN_ID, "action_id": action_id})
 
+    async def credit_resume(self, case_id: str, action_id: str) -> dict[str, Any]:
+        """Woken after the credit manager's approval: get_action, resume the step, claim it again, execute."""
+        await self.ok("gateway", "get_action", {"action_id": action_id})
+        step = await self.step_of(case_id, "credit_check")
+        await self.write("tracker", "transition_item", CREDIT, item_id=step["id"], to_status="in_progress",
+                         expected_version=step["version"], note="approval granted, resuming")
+        await self.write("tracker", "claim_item", CREDIT, item_id=step["id"], lease_minutes=20)
+        return await self.credit_execute(action_id)
+
     async def credit_done(self, case_id: str, credit: dict[str, Any], decision: str) -> None:
         """Record the credit facts and close the credit_check step so that the availability step can be opened."""
         derived = credit["simulated"]["derived"]
