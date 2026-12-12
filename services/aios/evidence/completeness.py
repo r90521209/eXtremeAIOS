@@ -30,8 +30,8 @@ Rules (``rule`` is one of ``CHAIN``, ``R1``..``R7``):
 - R6: only if the step config says ``verification: independent``: the latest
   ``independent_review`` of the step has ``data.verdict == "pass"`` (decision C2).
 - R7: a skipped step (tracker cancelled / outcome skipped, or a skip record in the chain) has a
-  ``decision`` whose ``data.data_refs`` contains a fact path of the step's ``skip_when``
-  (decision C1).
+  ``decision`` that cites a fact path of the step's ``skip_when``, either as a string in
+  ``data.data_refs`` or as a record ref ``{"type": "case_fact", "id": <path>}`` (decision C1).
 
 ``UnknownStep`` (ValueError) is raised if the tracker does not know the case or the step is not
 in the case's process; the evidence server maps it to an error code (T02-4, not here).
@@ -329,6 +329,10 @@ def check_step(
             isinstance(ref, str) and ref in paths
             for r in decisions
             for ref in (_data(r).get(F_DATA_REFS) if isinstance(_data(r).get(F_DATA_REFS), list) else [])
+        ) or any(
+            isinstance(ref, dict) and ref.get("type") == "case_fact" and ref.get("id") in paths
+            for r in decisions
+            for ref in (r.get("refs") if isinstance(r.get("refs"), list) else [])
         )
         if not cited:
             out["R7"].append(f"略過的步驟 {step_id} 缺少引用案件事實的 decision 紀錄")
