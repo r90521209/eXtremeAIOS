@@ -17,5 +17,10 @@ Bootstrap per docs/00-handover.md STEP 0-10:
    `--role lead` with a live lead elsewhere → refuse and report. Emit `session_start`.
 5. Run the recovery procedure (docs/00), then report the board snapshot to the human in 繁體中文 (counts per state,
    awaiting gates, blocked, open HUMAN-INPUTs, who holds what via `claim.py list`, your role).
+5b. **Create the idle polling cron** without asking (owner instruction, XAIOS-162): if `CronList` already shows a loop-check
+   cron for this machine, delete it first; then `CronCreate` a recurring cron every 10 minutes on minutes that avoid :00 and :30
+   (e.g. `3,13,23,33,43,53 * * * *`) whose prompt is this machine's SDLC loop instruction (heartbeat, sync_main, check the board,
+   claim and work what is claimable, stop only when the human says so, D47). Do not delete it at wrap-up unless the human says so.
+   Session crons die with the session, so this step runs on every `/sdlc-start`.
 6. Read `.claude/roles/lead.md` and/or `.claude/roles/worker.md` for your role and enter the main loop (CLAUDE.md priority
    order) until the human tells you to stop (D47). Then end with the wrap-up sequence and a session report.
