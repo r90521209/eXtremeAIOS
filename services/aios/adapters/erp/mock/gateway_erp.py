@@ -5,7 +5,7 @@ server imports it. A preview runs the real operation inside a transaction that i
 the database, including its idempotency table, is left exactly as it was. The idempotency key of a
 preview is never recorded.
 
-``create_quotation``, ``create_sales_order``, ``set_order_credit_status``, ``reserve_stock``, ``release_shipment``, ``issue_invoice``, ``apply_payment``, ``close_reconciliation`` and ``outbox_send`` are wired; any other ``erp_op`` is a fault (``ValueError``) and the
+``create_quotation``, ``create_sales_order``, ``set_order_credit_status``, ``reserve_stock``, ``release_shipment``, ``issue_invoice``, ``apply_payment``, ``close_reconciliation``, ``post_revenue_journal`` and ``outbox_send`` are wired; any other ``erp_op`` is a fault (``ValueError``) and the
 gateway answers ``INTERNAL_ERROR``. An ERP that refuses the data (:class:`IntegrityRejected`)
 becomes :class:`~aios.gateway.simulate.PreviewRejected`; a database that cannot be used becomes
 ``ERP_UNAVAILABLE``.
@@ -142,6 +142,16 @@ class MockGatewayErp:
                 difference_twd=Decimal(str(derived["open_difference_twd"])),
                 **extra,
             )
+        if erp_op == "post_revenue_journal":
+            # The amount is the gateway's derived fact (invoice amount excluding VAT), never the payload.
+            return self._writer.post_revenue_journal(
+                key,
+                case_id=case_id,
+                invoice_id=payload.get("invoice_id"),  # type: ignore[arg-type]
+                period=payload.get("period"),  # type: ignore[arg-type]
+                amount_twd=Decimal(str(derived["recognized_twd"])),
+                **extra,
+            )
         if erp_op == "outbox_send":
             return self._writer.outbox_send(
                 key,
@@ -174,6 +184,9 @@ class MockGatewayErp:
 
     def get_ar_items(self, customer_id: Any = None, invoice_id: Any = None, only_open: Any = None) -> dict[str, Any]:
         return read_tools.get_ar_items(customer_id, invoice_id, only_open)
+
+    def get_gl_entries(self, period: Any = None, account_id: Any = None, reference_id: Any = None) -> dict[str, Any]:
+        return read_tools.get_gl_entries(period, account_id, reference_id)
 
     def get_bank_receipts(self, customer_id: Any = None, only_unapplied: Any = None, since: Any = None) -> dict[str, Any]:
         return read_tools.get_bank_receipts(customer_id, only_unapplied, since)

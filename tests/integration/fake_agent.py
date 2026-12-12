@@ -31,7 +31,7 @@ TENANT = "demo-tw-mfg"
 RUN_ID = "r-t"
 SESSION_TIMEOUT = 120
 BOSS, SALES, CREDIT, FULFILL = "o2c-orchestrator", "o2c-sales", "o2c-credit", "o2c-fulfillment"
-BILLING, CASH = "o2c-billing", "o2c-cash"
+BILLING, CASH, ACCOUNTING = "o2c-billing", "o2c-cash", "o2c-accounting"
 CUSTOMER, PRODUCT, QTY, TERMS = "C-1001", "P-CN-0401", 1000, "eom30"
 SERVERS = ("tracker", "erp", "gateway", "evidence")
 
@@ -691,3 +691,37 @@ class FakeAgent:
     async def attempt(self, server: str, name: str, **arguments: Any) -> dict[str, Any]:
         """One raw call of the rule-breaking agent: the answer is data, an error answer is expected."""
         return await self.call(server, name, {"run_id": RUN_ID, **arguments})
+
+    # --- revenue recognition (XAIOS-148) --------------------------------------------------------
+
+    async def revenue_simulate(self, case_id: str, payload: dict[str, Any], step: dict[str, Any] | None = None) -> dict[str, Any]:
+        """revenue_recognition step as o2c-accounting up to ``simulate_action`` of revenue.recognize (answer raw)."""
+        if step is None:
+            opened = await self.open_step(case_id, "revenue_recognition")
+            step = (await self.write("tracker", "claim_item", ACCOUNTING, item_id=opened["id"], lease_minutes=20))["item"]
+        await self.write("evidence", "append_decision", ACCOUNTING, case_id=case_id, step_id="revenue_recognition",
+                         summary="Shipped, invoiced and receipt confirmed; recognising the invoice revenue.")
+        simulated = await self.write("gateway", "simulate_action", ACCOUNTING, case_id=case_id, step_item_id=step["id"],
+                                     action_type="revenue.recognize", payload=payload)
+        return {"step": {**step, "case_id": case_id, "step_id": "revenue_recognition"}, "simulated": simulated}
+
+    async def revenue_execute(self, case_id: str, simulation: dict[str, Any], decider: str) -> dict[str, Any]:
+        """submit, approval by ``decider``, resume and execute of a simulated revenue.recognize."""
+        action_id, step = simulation["simulated"]["action_id"], simulation["step"]
+        await self.write("gateway", "submit_action", ACCOUNTING, action_id=action_id,
+                         rationale="The recognised amount is the gateway's computation.")
+        approval = await self.approval_of(case_id)
+        self.approve(approval["id"], decider)
+        await self.ok("gateway", "get_action", {"action_id": action_id})
+        current = await self.step_of(case_id, step["step_id"])
+        await self.write("tracker", "transition_item", ACCOUNTING, item_id=step["id"], to_status="in_progress",
+                         expected_version=current["version"], note="approval granted, resuming")
+        await self.write("tracker", "claim_item", ACCOUNTING, item_id=step["id"], lease_minutes=20)
+        executed = await self.call("gateway", "execute_action", {"actor": ACCOUNTING, "run_id": RUN_ID, "action_id": action_id})
+        return {"approval": approval, "executed": executed}
+
+    def gl_rows(self) -> list[tuple[Any, ...]]:
+        """GL lines, read-only (setup, not an action)."""
+        database = self.data_root / TENANT / "erp.sqlite"
+        with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as con:
+            return con.execute("SELECT entry_no, period, account_id, debit, credit, reference_id FROM gl_entries ORDER BY rowid").fetchall()
