@@ -79,8 +79,15 @@ Project-specific SDLC settings (this project only; the framework files are uncha
   `gh pr update-branch` and wait for CI again. GitHub Free may not report BEHIND.
 - Push the story branch after every sub-step; unpushed work is lost if the machine dies.
 - After `scripts/sync_main.py`, run `git diff --name-only <from> <to>`; if any of
-  `CLAUDE.md`, `HANDOFF.md`, `CONSTITUTION.md`, `.claude/settings.json`, `.claude/hooks/`,
-  `.claude/agents/` changed, tell the human to restart the session, then stop.
+  `CLAUDE.md`, `HANDOFF.md`, `CONSTITUTION.md`, `.claude/CLAUDE.md`, `.claude/roles/` changed,
+  read the changed files again and follow the new text from then on. Do not stop and do not ask
+  for a restart: Claude Code reloads `.claude/settings.json` (hooks included) and `.claude/agents/`
+  by itself, and hook scripts run fresh on every call (official docs, checked 2026-12-12, D47).
+- Nobody watches the session conversation (D47). Never ask the human in the conversation to run a
+  command, restart, or reply, and never wait for an answer there. Something only a human can do
+  goes into a HUMAN-INPUT ticket assigned to a supervisor; then keep working on every other
+  claimable ticket and check the ticket again each loop. While the board has no claimable work,
+  keep polling; a session ends only when the human tells it to.
 - Merged branches are deleted automatically. Do not treat a Done ticket without a branch,
   or a branch of a Done ticket, as a half-finished state (docs/00-handover.md recovery 2).
 - Tests never write to the shared `var/` directory and never use fixed ports; use temporary
