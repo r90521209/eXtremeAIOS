@@ -47,6 +47,7 @@ _DOC_COLUMNS = {
     "shipments": "id, order_id, case_id, lines, ship_to, status, released_at, delivered_at",
     "invoices": "id, invoice_no, order_id, shipment_id, case_id, subtotal_twd, tax_twd, total_twd, due_date, status, issued_at",
     "reconciliations": "id, order_id, case_id, status, difference_twd, closed_at",
+    "revenue_reports": "id, period, case_id, total_twd, status, published_at",
 }
 _EVENT_COLUMNS = "seq, type, case_id, related_document_id, content, occurred_at, processed, source"
 

@@ -15,8 +15,7 @@ from aios.gateway import simulate
 from test_gateway_simulate import NOW, FakeErp, env  # noqa: F401  (env is a fixture)
 
 REPO = Path(__file__).resolve().parents[2]
-STUBS = ["contract.finalize", "production_order.create",
-         "report.publish"]
+STUBS = ["contract.finalize", "production_order.create"]
 
 
 class RecordingErp(FakeErp):
