@@ -11,6 +11,7 @@ tests/unit/test_race_sensitive_marker.py checks that this set cannot shrink sile
 from __future__ import annotations
 
 import os
+from pathlib import Path
 
 import pytest
 
@@ -50,6 +51,14 @@ def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line("markers", "race_sensitive: file lock / spool / multi-process / atomicity test; runs serially in its own xdist group")
     config.addinivalue_line("markers", "real_agent: needs a recorded real agent run (--real-run-dir); skipped otherwise")
     config.addinivalue_line("markers", "xdist_group(name): tests of one group run on the same xdist worker (--dist loadgroup)")
+
+
+@pytest.fixture(scope="session")
+def real_run_dir(request: pytest.FixtureRequest) -> Path:
+    """The run-set directory given with ``--real-run-dir`` (only real_agent tests ask for it)."""
+    value = request.config.getoption("--real-run-dir")
+    assert value, "--real-run-dir is required for real_agent tests"
+    return Path(value).resolve()
 
 
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
