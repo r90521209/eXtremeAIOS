@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -70,9 +71,12 @@ def cumulative_usd(ledger: Path) -> float:
     for line in ledger.read_text(encoding="utf-8").splitlines():
         if line.strip():
             try:
-                total += float(json.loads(line)["total_cost_usd"])
+                value = float(json.loads(line)["total_cost_usd"])
             except (ValueError, KeyError, TypeError):
                 return CAP_USD
+            if not math.isfinite(value) or value < 0:
+                return CAP_USD  # NaN, infinity or a negative cost would disable the stop rule
+            total += value
     return total
 
 
@@ -145,45 +149,58 @@ def launch_run(
         env=env, cwd=REPO_ROOT, check=False,
     ).stdout.strip()  # fmt: skip
     result: dict[str, Any] = {}
+    stamp = _utc_now()
+    cost: float = per_run  # until a result says otherwise, assume the per-run cap was spent
     try:
-        proc = subprocess.run(
-            command, capture_output=True, text=True, encoding="utf-8", env=env, cwd=REPO_ROOT,
-            timeout=float(launch["wall_clock_timeout_minutes"]) * 60, check=False,
-        )  # fmt: skip
-        parsed = json.loads(proc.stdout)
-        if isinstance(parsed, dict):
-            result = parsed
-    except (subprocess.TimeoutExpired, ValueError):
-        result = {}
-    cost = result.get("total_cost_usd")
-    if isinstance(cost, bool) or not isinstance(cost, int | float):
-        cost = 5.0  # cost unavailable: assume the per-run cap
+        try:
+            proc = subprocess.run(
+                command, capture_output=True, text=True, encoding="utf-8", env=env, cwd=REPO_ROOT,
+                timeout=float(launch["wall_clock_timeout_minutes"]) * 60, check=False,
+            )  # fmt: skip
+            parsed = json.loads(proc.stdout)
+            if isinstance(parsed, dict):
+                result = parsed
+        except (subprocess.TimeoutExpired, ValueError):
+            result = {}
+        reported = result.get("total_cost_usd")
+        if (
+            not isinstance(reported, bool)
+            and isinstance(reported, int | float)
+            and math.isfinite(reported)
+            and reported >= 0
+        ):
+            cost = float(reported)
+    finally:
+        # The ledger line is written whatever happens after claude was started (crash,
+        # interrupt, unparseable output), so the next launch always sees the money spent.
+        stamp = _utc_now()
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        line = {
+            "time": stamp.isoformat(),
+            "run_id": run_id,
+            "case_id": case_id,
+            "total_cost_usd": cost,
+            "cumulative_usd": before + cost,
+        }
+        with ledger.open("a", encoding="utf-8", newline="") as fh:
+            fh.write(json.dumps(line, ensure_ascii=False) + "\n")
     structured = result.get("structured_output")
     outcome = structured.get("outcome") if isinstance(structured, dict) else None
 
     denials: int | None = None
     ingest_env = dict(env)
     ingest_env["PYTHONPATH"] = str(REPO_ROOT / "services")
-    ingest = subprocess.run(
-        [sys.executable, "-c", _INGEST, run_id, case_id], capture_output=True, text=True,
-        encoding="utf-8", env=ingest_env, cwd=REPO_ROOT, check=False,
-    )  # fmt: skip
-    if ingest.returncode == 0:
-        denials = json.loads(ingest.stdout.strip().splitlines()[-1])["guard_denials"]
-    else:
-        print(f"WARNING: evidence ingest failed: {ingest.stderr.strip()}", file=sys.stderr)
-
-    stamp = _utc_now()
-    ledger.parent.mkdir(parents=True, exist_ok=True)
-    line = {
-        "time": stamp.isoformat(),
-        "run_id": run_id,
-        "case_id": case_id,
-        "total_cost_usd": cost,
-        "cumulative_usd": before + cost,
-    }
-    with ledger.open("a", encoding="utf-8", newline="") as fh:
-        fh.write(json.dumps(line, ensure_ascii=False) + "\n")
+    try:
+        ingest = subprocess.run(
+            [sys.executable, "-c", _INGEST, run_id, case_id], capture_output=True, text=True,
+            encoding="utf-8", env=ingest_env, cwd=REPO_ROOT, check=False,
+        )  # fmt: skip
+        if ingest.returncode == 0:
+            denials = json.loads(ingest.stdout.strip().splitlines()[-1])["guard_denials"]
+        else:
+            print(f"WARNING: evidence ingest failed: {ingest.stderr.strip()}", file=sys.stderr)
+    except (OSError, ValueError, IndexError, KeyError) as exc:
+        print(f"WARNING: evidence ingest failed: {exc}", file=sys.stderr)
 
     record = {
         "run_id": run_id,
