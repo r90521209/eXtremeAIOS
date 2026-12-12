@@ -29,5 +29,6 @@ def test_skipped_step_decision_citing_case_fact_satisfies_r7(tmp_path: Path) -> 
         return {"wrong": wrong, "right": right}
 
     out = agent.run(script)
-    assert "R7" in str(out["wrong"]["missing"])
-    assert "R7" not in str(out["right"]["missing"])
+    # XAIOS-164: print the whole response on failure (e.g. a CHAIN-only result skips R1-R7).
+    assert "R7" in str(out["wrong"]["missing"]), f"wrong-ref check: {out['wrong']!r}"
+    assert "R7" not in str(out["right"]["missing"]), f"right-ref check: {out['right']!r}"
