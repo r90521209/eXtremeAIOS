@@ -14,6 +14,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+import yaml
+
 REPO = Path(__file__).resolve().parents[2]
 LEDGER_FIELDS = {"time", "run_id", "case_id", "total_cost_usd", "cumulative_usd"}
 
@@ -117,6 +119,12 @@ def test_launch_records_run_and_ledger(tmp_path: Path) -> None:
     args = json.loads((tmp_path / "invoked.json").read_text(encoding="utf-8"))
     assert args[args.index("--max-budget-usd") + 1] == "5"
     assert args[args.index("--agent") + 1] == "o2c-orchestrator"
+    expected = yaml.safe_load((REPO / "config/runtime/dispatcher.yaml").read_text("utf-8"))
+    expected = expected["launch"]["args"]
+    assert len(args) == len(expected)
+    for got, want in zip(args, expected, strict=True):
+        if "{" not in str(want):
+            assert got == str(want)
 
 
 def test_launch_refused_at_budget_threshold(tmp_path: Path) -> None:
