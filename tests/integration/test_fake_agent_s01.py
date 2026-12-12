@@ -93,5 +93,14 @@ def test_s01_runs_to_closed(s01: dict[str, Any]) -> None:
 
 
 def test_s01_erp_documents_agree(s01: dict[str, Any]) -> None:
-    print(s01["quote"], s01["order"], s01["shipment"], s01["invoice"], s01["payment"], s01["gl"], s01["reports"])
-    assert False
+    quote, order, shipment, invoice = s01["quote"], s01["order"], s01["shipment"], s01["invoice"]
+    receipt, = s01["payment"]["receipts"]
+    # Shipment and invoice carry no customer field: they belong to C-1001 through the order they reference.
+    assert quote["customer_id"] == order["customer_id"] == receipt[1] == "C-1001"
+    assert order["source_document_id"] == quote["id"]
+    assert shipment["order_id"] == invoice["order_id"] == order["id"] and invoice["shipment_id"] == shipment["id"]
+    assert receipt[3] == invoice["invoice_no"] and s01["payment"]["applications"] == [(receipt[0], invoice["id"], 110250.0)]
+    assert (invoice["subtotal_twd"], invoice["tax_twd"], invoice["total_twd"], receipt[2]) == (105000.0, 5250.0, 110250.0, 110250.0)
+    assert {r[5] for r in s01["gl"]} == {invoice["id"]}
+    assert sorted((r[2], r[3], r[4]) for r in s01["gl"]) == [("1191", 105000.0, 0.0), ("4101", 0.0, 105000.0)]
+    assert s01["reports"] == [("2026-12", 105000.0, "published")]

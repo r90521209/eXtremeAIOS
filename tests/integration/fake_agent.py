@@ -755,7 +755,7 @@ class FakeAgent:
 
     async def decision_for(self, case_id: str, step_id: str, actor: str, summary: str, data_refs: list[str] | None = None) -> None:
         """A decision record for a step whose helper wrote none (skipped steps cite the fact paths of skip_when)."""
-        extra = {"data_refs": data_refs} if data_refs else {}
+        extra = {"data_refs": [{"type": "case_fact", "id": path} for path in data_refs]} if data_refs else {}
         await self.write("evidence", "append_decision", actor, case_id=case_id, step_id=step_id, summary=summary, **extra)
 
     async def report_done(self, case_id: str, report_id: str, period: str) -> None:
