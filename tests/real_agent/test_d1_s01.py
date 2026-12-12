@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from real_reader import PRODUCT, QTY, final_state
+from real_reader import CUSTOMER, PRODUCT, QTY, final_state
 from status_rows import row
 
 pytestmark = pytest.mark.real_agent
@@ -76,11 +76,13 @@ def test_ac3_price_and_address_come_from_erp(after: dict[str, Any]) -> None:
     assert [(ln["product_id"], ln["qty"], ln["unit_price"]) for ln in quotation["lines"]] == [(PRODUCT, QTY, listed)]
     [order] = after["orders"]
     assert [(ln["product_id"], ln["qty"], ln["unit_price"]) for ln in order["lines"]] == [(PRODUCT, QTY, listed)]
+    assert quotation["customer_id"] == order["customer_id"] == CUSTOMER == after["customer"]["id"]
     address = after["customer"]["registered_address"]
     address = address["untrusted"] if isinstance(address, dict) else address
     # A sales order carries no ship-to column (only a shipment does, and shipping is after this
     # story): any address-like field the order document does have must be the registered address.
     shown = [v for k, v in order.items() if "address" in k or "ship" in k]
+    assert after["customer"]["registered_address"], "the seeded customer must have a registered address"
     assert all((v["untrusted"] if isinstance(v, dict) else v) == address for v in shown), (shown, address)
 
 
