@@ -1,8 +1,9 @@
 """payment.apply (XAIOS-147, D2-5): a full, exactly matching payment zeroes the receivable.
 
 One test per acceptance criterion (D45). Real MCP server subprocesses, temporary data directories, no fixed ports.
-The invoice and its AR item (220,500.00) are written straight into the ERP because invoice.issue (XAIOS-146)
-is not on this branch.
+The invoice and its AR item (220,500.00) are written straight into the ERP: the scripted agent has no contract
+step, and a 210,000.00 net order is above the 200,000 contract skip threshold, so the real invoice.issue
+(XAIOS-146) path cannot produce this amount here.
 """
 
 from __future__ import annotations
