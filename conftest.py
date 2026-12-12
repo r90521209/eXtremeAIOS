@@ -10,6 +10,8 @@ tests/unit/test_race_sensitive_marker.py checks that this set cannot shrink sile
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 RACE_GROUP = "race"
@@ -35,6 +37,7 @@ def is_race_sensitive(nodeid: str) -> bool:
 
 
 def pytest_addoption(parser: pytest.Parser) -> None:
+    parser.addoption("--real-claude", action="store_true", default=False, help="run tests marked real_claude (real claude CLI, spends money)")
     # A command-line option, not an environment variable: build sessions may not set AIOS_* in
     # commands (lead-inbox hook, XAIOS-132), and the lead is the one who runs the D1 real tests.
     parser.addoption(
@@ -57,3 +60,9 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
         if is_race_sensitive(item.nodeid):
             item.add_marker(pytest.mark.race_sensitive)
             item.add_marker(pytest.mark.xdist_group(RACE_GROUP))
+
+    skip_real = pytest.mark.skip(reason="needs --real-claude (spends money)")
+    if os.environ.get("CI") or not config.getoption("--real-claude"):
+        for item in items:
+            if "real_claude" in item.keywords:
+                item.add_marker(skip_real)

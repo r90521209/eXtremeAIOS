@@ -88,7 +88,7 @@ launch:
 # Preflight is run once at dispatcher start and after every Claude Code upgrade.
 # A failed preflight stops the dispatcher: an agent run without its controls must never start.
 preflight:
-  pinned_claude_code_version: null      # set by backlog task T03 after verification
+  pinned_claude_code_version: "2.1.345"  # owner decision XAIOS-171; change only after a human re-verifies the controls
   checks:
     - all four AIOS MCP servers report status connected in system/init
     - PreToolUse guard denies a canary Bash call in runtime mode
