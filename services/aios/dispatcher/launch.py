@@ -80,6 +80,17 @@ def cumulative_usd(ledger: Path) -> float:
     return total
 
 
+def _inline_schema() -> dict[str, Any]:
+    """The run-result schema as passed to ``--json-schema``.
+
+    Claude Code 2.1.345 rejects the draft 2020-12 ``$schema`` URI ("no schema with key or ref"),
+    so the meta-schema pointer is dropped; the constraints themselves are unchanged.
+    """
+    schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+    schema.pop("$schema", None)
+    return schema
+
+
 def _fill(text: str, values: Mapping[str, str]) -> str:
     for key, value in values.items():
         text = text.replace("{" + key + "}", value)
@@ -133,9 +144,7 @@ def launch_run(
         "run_id": run_id,
         "wake_reason": wake_reason,
         "orchestrator": config["orchestrators"][process_id],
-        "run_result_schema_json": json.dumps(
-            json.loads(SCHEMA_PATH.read_text(encoding="utf-8")), separators=(",", ":")
-        ),
+        "run_result_schema_json": json.dumps(_inline_schema(), separators=(",", ":")),
     }
     values["prompt"] = _fill(launch["prompt_template"], values)
     exe = _claude_command(claude)
@@ -149,6 +158,7 @@ def launch_run(
         env=env, cwd=REPO_ROOT, check=False,
     ).stdout.strip()  # fmt: skip
     result: dict[str, Any] = {}
+    out_text, err_text = "", ""
     stamp = _utc_now()
     cost: float = per_run  # until a result says otherwise, assume the per-run cap was spent
     try:
@@ -157,6 +167,7 @@ def launch_run(
                 command, capture_output=True, text=True, encoding="utf-8", env=env, cwd=REPO_ROOT,
                 timeout=float(launch["wall_clock_timeout_minutes"]) * 60, check=False,
             )  # fmt: skip
+            out_text, err_text = proc.stdout or "", proc.stderr or ""
             parsed = json.loads(proc.stdout)
             if isinstance(parsed, dict):
                 result = parsed
@@ -220,6 +231,9 @@ def launch_run(
     target.mkdir(parents=True, exist_ok=True)
     path = target / "record.json"
     path.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    # Raw claude output, so a failed or unparseable run can be diagnosed without paying again.
+    (target / "claude.stdout.txt").write_text(out_text, encoding="utf-8")
+    (target / "claude.stderr.txt").write_text(err_text, encoding="utf-8")
     return 0, path
 
 
