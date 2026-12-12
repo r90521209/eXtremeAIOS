@@ -751,6 +751,27 @@ class FakeAgent:
         """submit, approval by ``decider``, resume and execute of a simulated report.publish."""
         return await self.revenue_execute(case_id, simulation, decider)
 
+    # --- closing the case (XAIOS-149) -----------------------------------------------------------
+
+    async def decision_for(self, case_id: str, step_id: str, actor: str, summary: str, data_refs: list[str] | None = None) -> None:
+        """A decision record for a step whose helper wrote none (skipped steps cite the fact paths of skip_when)."""
+        extra = {"data_refs": [{"type": "case_fact", "id": path} for path in data_refs]} if data_refs else {}
+        await self.write("evidence", "append_decision", actor, case_id=case_id, step_id=step_id, summary=summary, **extra)
+
+    async def report_done(self, case_id: str, report_id: str, period: str) -> None:
+        """Record the report fact and close the revenue_report step claimed by report_execute."""
+        await self.patch_facts(case_id, {"report": {"id": report_id, "period": period}})
+        step = await self.step_of(case_id, "revenue_report")
+        await self.write("tracker", "transition_item", ACCOUNTING, item_id=step["id"], to_status="done",
+                         expected_version=step["version"], note="revenue report published")
+
+    async def close_case(self, case_id: str) -> dict[str, Any]:
+        """The orchestrator closes the case; the tracker refuses while a step, approval or exception is open."""
+        case = (await self.ok("tracker", "get_case", {"case_id": case_id}))["case"]
+        out = await self.write("tracker", "set_case_status", BOSS, case_id=case_id, to_status="closed",
+                               expected_version=case["version"], note="every step is done or skipped")
+        return out["case"]
+
     def report_rows(self) -> list[tuple[Any, ...]]:
         """Revenue reports, read-only (setup, not an action)."""
         database = self.data_root / TENANT / "erp.sqlite"
