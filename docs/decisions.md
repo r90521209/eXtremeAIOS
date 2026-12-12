@@ -365,6 +365,15 @@
 - **來源**：需求方（Boris Lin）2026-12-11 的指示。
 - **重新考慮的時機**：示範之後轉為正式產品。
 
+## D46 取消每個 session 的 story 數上限；Jira 有工作就不停
+
+- **決定**：刪除 `config/limits.yaml` 的 `max_stories_per_session`；session 只受 WIP 限制（`topology.yaml` `wip_per_session`）。`wrapup_signal`、`.claude/CLAUDE.md` 規則 8 與「Session wrap-up」、`docs/09-multi-session.md` 同步修改。只有 context 過重或人類要求時才收尾，且收尾後交接給新 session。
+- **原因**：2026-12-12 m2 session 在推進 4 張 Story 後依 story cap 收尾，看板在有工作的情況下閒置約 7 小時，直到需求方發現。
+- **代價**：單一 session 的 context 會更長；靠 context 過重的收尾訊號與交接處理。
+- **放棄**：把上限調高而不取消：需求方明確表示只有 WIP 限制。
+- **來源**：需求方（Boris Lin）2026-12-12 在 XAIOS-153 的留言。
+- **重新考慮的時機**：context 過重造成錯誤增加時。
+
 ---
 
 ## 待需求方決定的事項
