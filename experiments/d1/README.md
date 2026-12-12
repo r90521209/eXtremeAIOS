@@ -11,5 +11,5 @@ Infrastructure for launching one real orchestrator run: `python -m aios.dispatch
   the lead then opens a HUMAN-INPUT ticket.
 - `runs/<UTC timestamp>/record.json`: run_id, case_id, wake_reason, claude_code_version, model,
   num_turns, total_cost_usd, is_error, subtype, outcome, guard_denials, adjustments.
-  `runs/` is git-ignored; tests marked `real_agent` read a recorded run via `AIOS_REAL_RUN_DIR`
+  `runs/` is git-ignored; tests marked `real_agent` read a recorded run via `pytest --real-run-dir experiments/d1/runs/<stamp>`
   and skip without it.

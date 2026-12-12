@@ -1,4 +1,4 @@
-"""XAIOS-170: tests marked ``real_agent`` skip unless AIOS_REAL_RUN_DIR names a recorded run."""
+"""XAIOS-170: tests marked ``real_agent`` skip unless --real-run-dir names a recorded run."""
 
 from __future__ import annotations
 
@@ -16,7 +16,6 @@ def test_real_agent_marker_skips_without_recorded_run(tmp_path: Path) -> None:
         encoding="utf-8",
     )
     env = dict(os.environ)
-    env.pop("AIOS_REAL_RUN_DIR", None)
     env["PYTHONPATH"] = str(REPO) + os.pathsep + env.get("PYTHONPATH", "")
     proc = subprocess.run(
         [sys.executable, "-m", "pytest", "-p", "conftest", "-p", "no:cacheprovider",
