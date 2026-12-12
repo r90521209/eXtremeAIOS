@@ -226,7 +226,7 @@ def launch_run(
         with ledger.open("a", encoding="utf-8", newline="") as fh:
             fh.write(json.dumps(line, ensure_ascii=False) + "\n")
     structured = result.get("structured_output")
-    if not isinstance(structured, dict):
+    if not isinstance(structured, dict) and result.get("is_error") is False:
         structured = _run_result_from_text(str(result.get("result") or ""))
     outcome = structured.get("outcome") if isinstance(structured, dict) else None
 
