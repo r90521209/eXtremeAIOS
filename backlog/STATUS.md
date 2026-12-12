@@ -98,6 +98,17 @@ m1 的結果出自 XAIOS-69 的 m1 留言（2026-12-12 00:26）。m1 另外發�
   - 需求方確定切片 B 的範圍（至少包含交期核准的接線）；
   - M3 延後項目中屬於 M4 的部分已排入。
 
+## D2 驗收示範（XAIOS-150）
+
+指令：`python tests/integration/run_d2_demo.py`（可加 `--keep DIR` 保留資料；與 `run_fake_agent_demo.py` 同樣用暫存資料目錄、不碰 `var/`、不呼叫模型，Windows 與 Linux 皆可）。
+
+它依序跑兩個案件，並用唯讀工具（`aios.tools.demo show`、`aios.tools.evidence show/verify`）印出每個案件的 ERP 文件、逐步證據摘要與證據鏈驗證：
+
+- S01：1 萬件、單價 10.5，從詢價跑到案件 `closed`（報價、訂單、信用、出貨、發票、收款、對帳、營收認列、營收報表）。
+- S04：逾期且超額度的客戶，信用經理核准前動作停在 `pending_approval`，核准後放行並出貨。
+
+兩個案件都完成且證據鏈驗證通過時，結尾印 `RESULT: OK` 並以結束碼 0 離開。
+
 ## 垂直切片的順序
 
 需求方 2026-12-05 決定：垂直切片先做 O2C。出處：Jira XAIOS-14；`docs/decisions.md` 的 Q7 已同步改為已決定。
