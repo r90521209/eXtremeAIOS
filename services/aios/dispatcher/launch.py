@@ -63,12 +63,16 @@ def _arg_after(args: Sequence[str], flag: str) -> str:
 
 
 def cumulative_usd(ledger: Path) -> float:
+    """Sum of the ledger; an unreadable line counts as the whole cap (fail closed, refuse)."""
     if not ledger.is_file():
         return 0.0
     total = 0.0
     for line in ledger.read_text(encoding="utf-8").splitlines():
         if line.strip():
-            total += float(json.loads(line)["total_cost_usd"])
+            try:
+                total += float(json.loads(line)["total_cost_usd"])
+            except (ValueError, KeyError, TypeError):
+                return CAP_USD
     return total
 
 
