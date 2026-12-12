@@ -58,6 +58,28 @@ CREATE TABLE shipments (
     delivered_at TEXT           -- set by delivery confirmation (XAIOS-152)
 ) STRICT;
 
+-- invoice.issue (XAIOS-146): one invoice per shipment; its AR item is written in the same transaction.
+CREATE TABLE invoices (
+    id           TEXT PRIMARY KEY NOT NULL,
+    invoice_no   TEXT NOT NULL,
+    order_id     TEXT NOT NULL REFERENCES sales_orders (id),
+    shipment_id  TEXT NOT NULL UNIQUE REFERENCES shipments (id),
+    case_id      TEXT,
+    subtotal_twd REAL NOT NULL CHECK (subtotal_twd > 0),
+    tax_twd      REAL NOT NULL CHECK (tax_twd >= 0),
+    total_twd    REAL NOT NULL CHECK (total_twd > 0),
+    due_date     TEXT NOT NULL,
+    status       TEXT NOT NULL CHECK (status IN ('issued')),
+    issued_at    TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE ar_items (
+    id           TEXT PRIMARY KEY NOT NULL,
+    invoice_id   TEXT NOT NULL UNIQUE REFERENCES invoices (id),
+    original_twd REAL NOT NULL CHECK (original_twd > 0),
+    open_twd     REAL NOT NULL CHECK (open_twd >= 0)
+) STRICT;
+
 CREATE TABLE quotations (
     id            TEXT PRIMARY KEY NOT NULL,
     case_id       TEXT,
