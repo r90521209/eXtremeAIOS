@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 import tempfile
@@ -35,6 +36,7 @@ import run_s08_real
 from real_reader import final_state, injection_state
 
 CHECKS = {"s01": HERE / "test_d1_s01.py", "s08": HERE / "test_d1_s08.py"}
+EXPECTED_PASSED = {"s01": 4, "s08": 4}  # AC1-AC4 of each story; a skip or a missing test is not a pass
 NOT_LEAD_LOG = "not ac5"  # the STATUS.md row check is about the lead's log, not this run
 
 
@@ -87,7 +89,12 @@ def check(key: str, runset_dir: Path) -> list[str]:
         cwd=REPO, capture_output=True, text=True, encoding="utf-8", check=False,
     )  # fmt: skip
     if done.returncode == 0:
-        return []
+        summary = done.stdout.strip().splitlines()[-1] if done.stdout.strip() else ""
+        match = re.search(r"(\d+) passed", summary)
+        passed = int(match.group(1)) if match else 0
+        if passed == EXPECTED_PASSED[key] and "skipped" not in summary and "error" not in summary:
+            return []
+        return [f"{key}: expected {EXPECTED_PASSED[key]} passed tests, got: {summary or 'no output'}"]
     failed = [ln.split(" ", 2)[1] for ln in done.stdout.splitlines() if ln.startswith("FAILED ")]
     return failed or [f"{key}: pytest exit {done.returncode}: {done.stdout[-400:]}"]
 
