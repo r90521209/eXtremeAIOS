@@ -3,7 +3,7 @@
 ``difference_twd`` (invoice open amount minus receipt amount) and ``match_confidence`` are computed by the
 gateway from the ERP, never taken from the agent. The confidence is 1.0 only when payer, amount and
 reference all match exactly: the receipt's payer is the invoice's customer id, the receipt amount equals the
-invoice open amount, and the receipt reference is the invoice number (exact string comparison, no fuzzy
+invoice open amount, the applied amount_twd equals the receipt amount (no partial application), and the receipt reference is the invoice number (exact string comparison, no fuzzy
 match). Anything else is 0.0, which the approval policy routes to the finance manager.
 """
 
@@ -56,11 +56,13 @@ def derive(payload: Mapping[str, Any], erp: Any, rules: Mapping[str, Any]) -> di
         return derived
     try:
         difference = number(item["open_twd"]) - number(receipt["amount_twd"])
+        full = number(payload["amount_twd"]) == number(receipt["amount_twd"])
     except (InvalidOperation, KeyError, TypeError, ValueError):
         return derived
     exact = (
         receipt.get("payer") == item.get("customer_id")
         and difference == 0
+        and full
         and receipt.get("reference") == _invoice_no(payload, erp)
     )
     return {"match_confidence": Decimal("1.0") if exact else Decimal("0.0"), "difference_twd": money(difference)}
