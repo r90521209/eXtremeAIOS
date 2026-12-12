@@ -26,6 +26,7 @@ __all__ = [
     "get_customer",
     "get_document",
     "get_events",
+    "get_payment_applications",
     "get_price",
     "get_product",
     "get_stock",
@@ -44,6 +45,7 @@ _DOC_COLUMNS = {
     "outbox": "id, case_id, customer_id, recipient, template, content, related_document_id, status",
     "shipments": "id, order_id, case_id, lines, ship_to, status, released_at, delivered_at",
     "invoices": "id, invoice_no, order_id, shipment_id, case_id, subtotal_twd, tax_twd, total_twd, due_date, status, issued_at",
+    "reconciliations": "id, order_id, case_id, status, difference_twd, closed_at",
 }
 _EVENT_COLUMNS = "seq, type, case_id, related_document_id, content, occurred_at, processed, source"
 
@@ -270,6 +272,22 @@ def get_bank_receipts(customer_id: Any = None, only_unapplied: Any = None, since
     )
     with closing(_connect()) as connection:
         return {"receipts": [dict(r) for r in connection.execute(sql, values).fetchall()]}
+
+
+@common.tool
+def get_payment_applications(invoice_id: Any = None) -> dict[str, Any]:
+    """Payment applications (contract marker: undeclared, read by the gateway through the adapter)."""
+    invoice = common.check_optional_str("invoice_id", invoice_id)
+    clauses, values = "", []
+    if invoice is not None:
+        clauses += " AND invoice_id = ?"
+        values.append(invoice)
+    sql = (
+        "SELECT id, case_id, receipt_id, invoice_id, amount_twd, applied_at "
+        f"FROM main.payment_applications WHERE 1 = 1{clauses} ORDER BY id"
+    )
+    with closing(_connect()) as connection:
+        return {"applications": [dict(r) for r in connection.execute(sql, values).fetchall()]}
 
 
 def _parse_time(text: str) -> datetime | None:

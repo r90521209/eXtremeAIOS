@@ -577,6 +577,53 @@ class FakeAgent:
                 "applications": con.execute("SELECT receipt_id, invoice_id, amount_twd FROM payment_applications").fetchall(),
             }
 
+    # --- real invoice to reconciliation (XAIOS-154) ---------------------------------------------
+
+    async def invoiced_to_receivable(self, case_id: str, invoice: dict[str, Any]) -> dict[str, Any]:
+        """After a real invoice.issue: close the invoice step, then open the receivable step and wait for the receipt."""
+        step = await self.step_of(case_id, "invoice")
+        await self.patch_facts(case_id, {"invoice": {"id": invoice["id"], "number": invoice["invoice_no"],
+                                                     "amount_twd": invoice["total_twd"], "tax_twd": invoice["tax_twd"],
+                                                     "due_date": invoice["due_date"]}})
+        await self.write("tracker", "transition_item", BILLING, item_id=step["id"], to_status="done",
+                         expected_version=step["version"], note="invoice issued")
+        waiting = (await self.write("tracker", "claim_item", BILLING, item_id=(await self.open_step(case_id, "receivable"))["id"],
+                                    lease_minutes=20))["item"]
+        current = await self.step_of(case_id, "receivable")
+        await self.write("tracker", "transition_item", BILLING, item_id=waiting["id"], to_status="waiting",
+                         expected_version=current["version"], note="waiting for the customer's payment",
+                         wake_on=["bank.receipt"])
+        return {**waiting, "case_id": case_id}
+
+    async def collection_done(self, case_id: str, receipt_id: str, applied_twd: float) -> None:
+        """Close the collection step claimed by apply_payment."""
+        step = await self.step_of(case_id, "collection")
+        await self.patch_facts(case_id, {"payment": {"receipt_id": receipt_id, "applied_twd": applied_twd,
+                                                     "difference_twd": 0}})
+        await self.write("tracker", "transition_item", CASH, item_id=step["id"], to_status="done",
+                         expected_version=step["version"], note="bank receipt applied")
+
+    async def reconcile(self, case_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """reconciliation step as o2c-cash through simulate, submit and execute of reconciliation.close."""
+        step = (await self.write("tracker", "claim_item", CASH, item_id=(await self.open_step(case_id, "reconciliation"))["id"],
+                                 lease_minutes=20))["item"]
+        await self.write("evidence", "append_decision", CASH, case_id=case_id, step_id="reconciliation",
+                         summary="The order, shipment, invoice and payment are all present; closing the reconciliation.")
+        simulated = await self.write("gateway", "simulate_action", CASH, case_id=case_id, step_item_id=step["id"],
+                                     action_type="reconciliation.close", payload=payload)
+        assert simulated["state"] == "simulated", simulated
+        submitted = await self.write("gateway", "submit_action", CASH, action_id=simulated["action_id"],
+                                     rationale="The four documents agree; close the reconciliation.")
+        executed = await self.call("gateway", "execute_action",
+                                   {"actor": CASH, "run_id": RUN_ID, "action_id": simulated["action_id"]})
+        return {"simulated": simulated, "submitted": submitted, "executed": executed}
+
+    def reconciliation_rows(self) -> list[tuple[Any, ...]]:
+        """Reconciliations, read-only (setup, not an action)."""
+        database = self.data_root / TENANT / "erp.sqlite"
+        with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as con:
+            return con.execute("SELECT order_id, status, difference_twd FROM reconciliations").fetchall()
+
     async def main_case(self, case_id: str) -> Run:
         """Inquiry to sales order for a quote at 10.2 (15 percent off, sales manager approves)."""
         run = Run(case_id)

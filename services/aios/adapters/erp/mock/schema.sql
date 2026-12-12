@@ -145,6 +145,16 @@ CREATE TABLE payment_applications (
     applied_at  TEXT NOT NULL
 ) STRICT;
 
+-- reconciliation.close (XAIOS-154): one reconciliation per order; the difference is the gateway's derived fact.
+CREATE TABLE reconciliations (
+    id             TEXT PRIMARY KEY NOT NULL,
+    order_id       TEXT NOT NULL UNIQUE REFERENCES sales_orders (id),
+    case_id        TEXT,
+    status         TEXT NOT NULL CHECK (status IN ('closed')),
+    difference_twd REAL NOT NULL,
+    closed_at      TEXT NOT NULL
+) STRICT;
+
 CREATE TABLE events (
     seq                 INTEGER PRIMARY KEY,
     type                TEXT NOT NULL,
