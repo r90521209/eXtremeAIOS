@@ -9,11 +9,10 @@ session:
 # v3: the sum over all machines is capped by topology.yaml `wip_global` (optional).
 # A session's effective room = min(wip_limit, wip_global - claims held by everyone).
   wrapup_signal: |
-    When context feels heavy (long transcript, repeated summarization): write
-    all state to Jira, emit session_end event, produce session report, and hand
-    over to a fresh session (the human restarts with /sdlc-start). There is no
-    per-session story cap; a session never stops while claimable work exists on
-    the board.
+    A session wraps up only when the human tells it to stop (D47). A heavy
+    context is not a reason: keep all state in Jira and let automatic
+    compaction handle it. There is no per-session story cap; a session never
+    stops while claimable work exists on the board.
   bootstrap_budget: |
     Read only the bootstrap set (docs/00 STEP 1-7). Do NOT read reference
     docs (03/04/05/07) unless the current task requires them.
@@ -30,7 +29,8 @@ delegation:
 pacing:
   on_rate_limit: |
     1st hit: wait 60s, retry once.
-    2nd hit in same session: finish current ticket only, then wrap up session.
+    Later hits: wait and retry with backoff (5, 10, then every 30 minutes).
+    Never wrap up the session because of rate limits (D47).
   persistent_limits: "Lower session.wip_limit by 1; note in session report."
 
 model_budget:
