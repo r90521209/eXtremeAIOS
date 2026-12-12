@@ -96,8 +96,9 @@ Commands in these docs are written with `python`; on a machine that only has `py
    review, reopen, escalation, block/unblock. Never write JSON by hand or append with a shell
    heredoc. Flush with `python scripts/housekeeping.py flush --machine <m> --session <s>` when a
    ticket parks and at session end.
-8. **Respect token discipline** (`config/limits.yaml`): WIP limit, story cap per session, clean
-   wrap-up when context gets heavy. Premium-model use (escalation) is capped per machine.
+8. **Respect token discipline** (`config/limits.yaml`): WIP limit and clean
+   wrap-up when context gets heavy. There is no per-session story cap: while the board has claimable
+   work a session keeps working (owner decision, XAIOS-153 / D46). Premium-model use (escalation) is capped per machine.
 9. **A lesson learned beyond this single session must be promoted into a durable, git-tracked
    rule** — this file, the relevant agent's `.md`, or `docs/*.md` — not left as only a memory
    entry. Memory is local to one installation and invisible to other machines' sessions; in a
@@ -170,7 +171,7 @@ Never retry indefinitely.
 
 ## Session wrap-up
 
-When limits.yaml wrap-up conditions hit or no work remains: write all state to Jira → release every
+When context gets heavy (limits.yaml `wrapup_signal`) or the human asks you to stop — never only because no work is claimable right now (keep the loop polling) and never because of a story count: write all state to Jira → release every
 claim you hold → `emit_event session_end` → `housekeeping.py flush` → (lead) merge the housekeeping PR
 per rule 4c (`merge_pr.py`) → (lead) run `scripts/audit.py` and put its findings in the report → produce the session report (`templates/session-report.md`) → release `_lead` and
 `_session-<machine>` → end. A dead session must always be recoverable from the board and the

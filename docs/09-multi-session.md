@@ -114,7 +114,7 @@ worker 與 lead 的細則見 `.claude/roles/worker.md`、`.claude/roles/lead.md`
 |---|---|---|
 | 每台機器 | `wip_per_session`（預設 2） | 該機器同時持有的 claim 數，永遠生效 |
 | 全域 | `wip_global`（選填，預設不限） | 所有機器加總的上限；建議 ≈ 機器數 × `wip_per_session` |
-| 每 session 完成數 | `limits.yaml` `max_stories_per_session`（4） | 與 v2 相同 |
+| 每 session 完成數 | 無上限（D46，需求方 2026-12-12，XAIOS-153） | session 只受 WIP 限制，Jira 有工作就不停 |
 
 一個 session 實際可再接的數量 = `min(每機剩餘額度, 全域剩餘額度)`，所以**不會讓單機接得比 v2 多**。
 
