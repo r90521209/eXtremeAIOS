@@ -1,0 +1,234 @@
+"""Launch ONE real run of an orchestrator agent (milestone D1 infrastructure).
+
+Arguments and environment come only from ``config/runtime/dispatcher.yaml`` ``launch``
+(docs/specs/dispatcher.md sections 2-3); nothing is invented here. Around the run:
+
+- Cost ledger ``experiments/d1/ledger.jsonl`` (created on first run). Before launching, the
+  run is refused with exit code 3 when the cumulative cost is already >= ``STOP_USD`` or
+  when ``cumulative + per-run max budget > CAP_USD``; the claude executable is not invoked.
+- ``AIOS_DATA_DIR`` is always set in the child environment, so the MCP servers started by
+  claude from ``.mcp.json`` (which inherit the environment) write under the given data root.
+- After the run the evidence spool of the run is ingested with ``final=True`` and a
+  ``record.json`` is written to ``experiments/d1/runs/<UTC timestamp>/``.
+
+The claude executable can be overridden with ``--claude`` or the ``AIOS_CLAUDE_BIN``
+environment variable (tests use a fake). A path ending in ``.py`` is run with the current
+Python interpreter, which is how a fake works on every platform (a Windows ``.cmd`` shim
+would cut the multi-line prompt at the first newline).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+from collections.abc import Mapping, Sequence
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+DISPATCHER_YAML = REPO_ROOT / "config" / "runtime" / "dispatcher.yaml"
+SCHEMA_PATH = REPO_ROOT / "config" / "runtime" / "run-result.schema.json"
+DEFAULT_LEDGER = REPO_ROOT / "experiments" / "d1" / "ledger.jsonl"
+DEFAULT_RUNS_DIR = REPO_ROOT / "experiments" / "d1" / "runs"
+DEFAULT_TENANT = "demo-tw-mfg"
+CLAUDE_BIN_ENV = "AIOS_CLAUDE_BIN"
+STOP_USD = 40.0
+CAP_USD = 50.0
+EXIT_REFUSED = 3
+
+_INGEST = """\
+import json, sys
+from aios.evidence import chain, spool
+run_id, case_id = sys.argv[1], sys.argv[2]
+spool.ingest(run_id, final=True)
+records = chain.read(case_id, kinds=["guard_denial"])
+print(json.dumps({"guard_denials": sum(1 for r in records if r.get("run_id") == run_id)}))
+"""
+
+
+def load_launch_config(path: Path = DISPATCHER_YAML) -> dict[str, Any]:
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    return {"launch": data["launch"], "orchestrators": data["orchestrators"]}
+
+
+def _arg_after(args: Sequence[str], flag: str) -> str:
+    return str(list(args)[list(args).index(flag) + 1])
+
+
+def cumulative_usd(ledger: Path) -> float:
+    if not ledger.is_file():
+        return 0.0
+    total = 0.0
+    for line in ledger.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            total += float(json.loads(line)["total_cost_usd"])
+    return total
+
+
+def _fill(text: str, values: Mapping[str, str]) -> str:
+    for key, value in values.items():
+        text = text.replace("{" + key + "}", value)
+    return text
+
+
+def _utc_now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _claude_command(claude: str | None) -> list[str]:
+    """The claude command prefix; a ``.py`` override is run with this interpreter."""
+    chosen = claude or os.environ.get(CLAUDE_BIN_ENV) or shutil.which("claude")
+    if not chosen:
+        raise FileNotFoundError("claude executable not found (set AIOS_CLAUDE_BIN or --claude)")
+    return [sys.executable, chosen] if chosen.endswith(".py") else [chosen]
+
+
+def launch_run(
+    case_id: str,
+    *,
+    process_id: str = "o2c",
+    wake_reason: str = "new_case",
+    tenant: str = DEFAULT_TENANT,
+    data_dir: Path,
+    ledger: Path = DEFAULT_LEDGER,
+    runs_dir: Path = DEFAULT_RUNS_DIR,
+    claude: str | None = None,
+    adjustments: str = "無",
+    run_id: str | None = None,
+    config_path: Path = DISPATCHER_YAML,
+) -> tuple[int, Path | None]:
+    """Run once; return (exit code, record.json path or None when refused)."""
+    config = load_launch_config(config_path)
+    launch = config["launch"]
+    per_run = float(_arg_after(launch["args"], "--max-budget-usd"))
+    before = cumulative_usd(ledger)
+    if before >= STOP_USD or before + per_run > CAP_USD:
+        print(
+            f"REFUSED: cumulative cost {before:.2f} USD, per-run budget {per_run:.2f} USD "
+            f"(stop at {STOP_USD:.0f}, cap {CAP_USD:.0f}). The lead must open a HUMAN-INPUT "
+            "ticket and wait for the owner; no claude process was started.",
+            file=sys.stderr,
+        )
+        return EXIT_REFUSED, None
+
+    run_id = run_id or "d1-" + _utc_now().strftime("%Y%m%dT%H%M%S%fZ")
+    values = {
+        "tenant_id": tenant,
+        "case_id": case_id,
+        "run_id": run_id,
+        "wake_reason": wake_reason,
+        "orchestrator": config["orchestrators"][process_id],
+        "run_result_schema_json": json.dumps(
+            json.loads(SCHEMA_PATH.read_text(encoding="utf-8")), separators=(",", ":")
+        ),
+    }
+    values["prompt"] = _fill(launch["prompt_template"], values)
+    exe = _claude_command(claude)
+    command = [*exe, *(_fill(str(a), values) for a in launch["args"])]
+    env = dict(os.environ)
+    env.update({k: _fill(str(v), values) for k, v in launch["env"].items()})
+    env["AIOS_DATA_DIR"] = str(Path(data_dir).resolve())
+
+    version = subprocess.run(
+        [*exe, "--version"], capture_output=True, text=True, encoding="utf-8",
+        env=env, cwd=REPO_ROOT, check=False,
+    ).stdout.strip()  # fmt: skip
+    result: dict[str, Any] = {}
+    try:
+        proc = subprocess.run(
+            command, capture_output=True, text=True, encoding="utf-8", env=env, cwd=REPO_ROOT,
+            timeout=float(launch["wall_clock_timeout_minutes"]) * 60, check=False,
+        )  # fmt: skip
+        parsed = json.loads(proc.stdout)
+        if isinstance(parsed, dict):
+            result = parsed
+    except (subprocess.TimeoutExpired, ValueError):
+        result = {}
+    cost = result.get("total_cost_usd")
+    if isinstance(cost, bool) or not isinstance(cost, int | float):
+        cost = 5.0  # cost unavailable: assume the per-run cap
+    structured = result.get("structured_output")
+    outcome = structured.get("outcome") if isinstance(structured, dict) else None
+
+    denials: int | None = None
+    ingest_env = dict(env)
+    ingest_env["PYTHONPATH"] = str(REPO_ROOT / "services")
+    ingest = subprocess.run(
+        [sys.executable, "-c", _INGEST, run_id, case_id], capture_output=True, text=True,
+        encoding="utf-8", env=ingest_env, cwd=REPO_ROOT, check=False,
+    )  # fmt: skip
+    if ingest.returncode == 0:
+        denials = json.loads(ingest.stdout.strip().splitlines()[-1])["guard_denials"]
+    else:
+        print(f"WARNING: evidence ingest failed: {ingest.stderr.strip()}", file=sys.stderr)
+
+    stamp = _utc_now()
+    ledger.parent.mkdir(parents=True, exist_ok=True)
+    line = {
+        "time": stamp.isoformat(),
+        "run_id": run_id,
+        "case_id": case_id,
+        "total_cost_usd": cost,
+        "cumulative_usd": before + cost,
+    }
+    with ledger.open("a", encoding="utf-8", newline="") as fh:
+        fh.write(json.dumps(line, ensure_ascii=False) + "\n")
+
+    record = {
+        "run_id": run_id,
+        "case_id": case_id,
+        "wake_reason": wake_reason,
+        "claude_code_version": version,
+        "model": _arg_after(launch["args"], "--model"),
+        "num_turns": result.get("num_turns"),
+        "total_cost_usd": cost,
+        "is_error": bool(result.get("is_error", True)),
+        "subtype": result.get("subtype"),
+        "outcome": outcome,
+        "guard_denials": denials,
+        "adjustments": adjustments,
+    }
+    target = runs_dir / stamp.strftime("%Y%m%dT%H%M%S%fZ")
+    target.mkdir(parents=True, exist_ok=True)
+    path = target / "record.json"
+    path.write_text(json.dumps(record, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    return 0, path
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m aios.dispatcher.launch")
+    parser.add_argument("case_id")
+    parser.add_argument("--process-id", default="o2c")
+    parser.add_argument("--wake-reason", default="new_case")
+    parser.add_argument("--tenant", default=os.environ.get("AIOS_TENANT") or DEFAULT_TENANT)
+    parser.add_argument("--data-dir", required=True, help="data root for all AIOS services")
+    parser.add_argument("--ledger", default=str(DEFAULT_LEDGER))
+    parser.add_argument("--runs-dir", default=str(DEFAULT_RUNS_DIR))
+    parser.add_argument("--claude", help=f"claude executable (default ${CLAUDE_BIN_ENV}, else PATH)")
+    parser.add_argument("--adjustments", default="無")
+    args = parser.parse_args(argv)
+    code, path = launch_run(
+        args.case_id,
+        process_id=args.process_id,
+        wake_reason=args.wake_reason,
+        tenant=args.tenant,
+        data_dir=Path(args.data_dir),
+        ledger=Path(args.ledger),
+        runs_dir=Path(args.runs_dir),
+        claude=args.claude,
+        adjustments=args.adjustments,
+    )
+    if path is not None:
+        print(path)
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())

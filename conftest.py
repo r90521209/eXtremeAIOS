@@ -10,6 +10,8 @@ tests/unit/test_race_sensitive_marker.py checks that this set cannot shrink sile
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
 RACE_GROUP = "race"
@@ -36,11 +38,14 @@ def is_race_sensitive(nodeid: str) -> bool:
 
 def pytest_configure(config: pytest.Config) -> None:
     config.addinivalue_line("markers", "race_sensitive: file lock / spool / multi-process / atomicity test; runs serially in its own xdist group")
+    config.addinivalue_line("markers", "real_agent: needs a recorded real agent run (AIOS_REAL_RUN_DIR); skipped otherwise")
     config.addinivalue_line("markers", "xdist_group(name): tests of one group run on the same xdist worker (--dist loadgroup)")
 
 
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     for item in items:
+        if item.get_closest_marker("real_agent") and not os.environ.get("AIOS_REAL_RUN_DIR"):
+            item.add_marker(pytest.mark.skip(reason="needs a recorded real run"))
         if is_race_sensitive(item.nodeid):
             item.add_marker(pytest.mark.race_sensitive)
             item.add_marker(pytest.mark.xdist_group(RACE_GROUP))
