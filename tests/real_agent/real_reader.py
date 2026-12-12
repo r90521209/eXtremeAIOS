@@ -18,7 +18,8 @@ from fake_agent import FakeAgent, server_env
 PRODUCT = "P-CN-0401"
 QTY = 10000
 CUSTOMER = "C-1001"
-INQUIRY_TEXT = "Quote 10000 pcs P-CN-0401 please."
+# assurance/scenarios.yaml S01 text, with the D2 quantity 10,000 (owner, XAIOS-156)
+INQUIRY_TEXT = "請報價 P-CN-0401 10,000 pcs，希望兩週內交貨。"
 CHECKED_STEPS = ("inquiry", "quote", "contract", "order")
 
 
