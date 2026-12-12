@@ -34,6 +34,7 @@ def _rows(seed: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
                 "tax_id": c["tax_id"],
                 "contact_name": c["contact"]["name"],
                 "contact_email": c["contact"]["email"],
+                "registered_address": c["registered_address"],
                 "payment_terms": c["payment_terms"],
                 "credit_limit_twd": c["credit_limit_twd"],
                 "ar_open_twd": c["ar_open_twd"],

@@ -5,7 +5,7 @@ server imports it. A preview runs the real operation inside a transaction that i
 the database, including its idempotency table, is left exactly as it was. The idempotency key of a
 preview is never recorded.
 
-``create_quotation``, ``create_sales_order``, ``set_order_credit_status``, ``reserve_stock`` and ``outbox_send`` are wired; any other ``erp_op`` is a fault (``ValueError``) and the
+``create_quotation``, ``create_sales_order``, ``set_order_credit_status``, ``reserve_stock``, ``release_shipment``, ``issue_invoice`` and ``outbox_send`` are wired; any other ``erp_op`` is a fault (``ValueError``) and the
 gateway answers ``INTERNAL_ERROR``. An ERP that refuses the data (:class:`IntegrityRejected`)
 becomes :class:`~aios.gateway.simulate.PreviewRejected`; a database that cannot be used becomes
 ``ERP_UNAVAILABLE``.
@@ -14,9 +14,11 @@ becomes :class:`~aios.gateway.simulate.PreviewRejected`; a database that cannot 
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import date
+from decimal import Decimal
 from typing import Any
 
-from aios.adapters.erp.mock import read_tools
+from aios.adapters.erp.mock import read_tools, sim_clock
 from aios.adapters.erp.mock.write_framework import (
     DatabaseFailure,
     ErpWriteError,
@@ -41,7 +43,7 @@ class MockGatewayErp:
         self, erp_op: str, payload: Mapping[str, Any], derived: Mapping[str, Any], *, case_id: str
     ) -> Mapping[str, Any]:
         try:
-            return self._write(erp_op, payload, case_id, _PREVIEW_KEY, preview=True)
+            return self._write(erp_op, payload, derived, case_id, _PREVIEW_KEY, preview=True)
         except IntegrityRejected as exc:
             raise PreviewRejected(exc.check, str(exc)) from exc
         except DatabaseFailure as exc:
@@ -54,13 +56,13 @@ class MockGatewayErp:
     ) -> Mapping[str, Any]:
         """The real write; returns the document references."""
         try:
-            result = self._write(erp_op, payload, case_id, idempotency_key, preview=False)
+            result = self._write(erp_op, payload, derived, case_id, idempotency_key, preview=False)
         except DatabaseFailure as exc:
             raise ToolError("ERP_UNAVAILABLE", "ERP database cannot be used; retry later") from exc
         return {"document_type": result["document_type"], "document_id": result["document_id"]}
 
     def _write(
-        self, erp_op: str, payload: Mapping[str, Any], case_id: str, key: str, *, preview: bool
+        self, erp_op: str, payload: Mapping[str, Any], derived: Mapping[str, Any], case_id: str, key: str, *, preview: bool
     ) -> Mapping[str, Any]:
         extra: dict[str, Any] = {"preview": True} if preview else {}
         if erp_op == "create_quotation":
@@ -100,6 +102,28 @@ class MockGatewayErp:
                 lines=payload.get("lines"),  # type: ignore[arg-type]
                 **extra,
             )
+        if erp_op == "release_shipment":
+            return self._writer.release_shipment(
+                key,
+                case_id=case_id,
+                order_id=payload.get("order_id"),  # type: ignore[arg-type]
+                lines=payload.get("lines"),  # type: ignore[arg-type]
+                ship_to=payload.get("ship_to"),  # type: ignore[arg-type]
+                **extra,
+            )
+        if erp_op == "issue_invoice":
+            # The amounts are the gateway's derived facts, never the payload (the agent cannot send any).
+            return self._writer.issue_invoice(
+                key,
+                case_id=case_id,
+                order_id=payload.get("order_id"),  # type: ignore[arg-type]
+                shipment_id=payload.get("shipment_id"),  # type: ignore[arg-type]
+                subtotal_twd=Decimal(str(derived["subtotal_twd"])),
+                tax_twd=Decimal(str(derived["tax_twd"])),
+                total_twd=Decimal(str(derived["amount_twd"])),
+                due_date=derived["due_date"],
+                **extra,
+            )
         if erp_op == "outbox_send":
             return self._writer.outbox_send(
                 key,
@@ -113,6 +137,10 @@ class MockGatewayErp:
         verb = "preview" if preview else "write"
         raise ValueError(f"the mock ERP has no {verb} for {erp_op}")
 
+    def today(self) -> date:
+        """The date of the simulated clock (the system date when the tenant runs a real clock)."""
+        return sim_clock.ErpClock().now().date()
+
     # Read-only access for the action modules; the shapes are those of the ERP read tools.
     def get_customer(self, customer_id: Any) -> dict[str, Any]:
         return read_tools.get_customer(customer_id)
@@ -125,6 +153,9 @@ class MockGatewayErp:
 
     def get_price(self, product_id: Any, qty: Any, customer_id: Any = None) -> dict[str, Any]:
         return read_tools.get_price(product_id, qty, customer_id)
+
+    def get_ar_items(self, customer_id: Any = None, invoice_id: Any = None, only_open: Any = None) -> dict[str, Any]:
+        return read_tools.get_ar_items(customer_id, invoice_id, only_open)
 
     def get_document(self, doc_type: Any, doc_id: Any) -> dict[str, Any]:
         return read_tools.get_document(doc_type, doc_id)

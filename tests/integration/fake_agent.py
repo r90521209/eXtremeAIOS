@@ -31,6 +31,7 @@ TENANT = "demo-tw-mfg"
 RUN_ID = "r-t"
 SESSION_TIMEOUT = 120
 BOSS, SALES, CREDIT, FULFILL = "o2c-orchestrator", "o2c-sales", "o2c-credit", "o2c-fulfillment"
+BILLING = "o2c-billing"
 CUSTOMER, PRODUCT, QTY, TERMS = "C-1001", "P-CN-0401", 1000, "eom30"
 SERVERS = ("tracker", "erp", "gateway", "evidence")
 
@@ -378,6 +379,87 @@ class FakeAgent:
 
     async def order_of(self, order_id: str) -> dict[str, Any]:
         return (await self.ok("erp", "get_document", {"doc_type": "sales_order", "doc_id": order_id}))["document"]
+
+    async def release_shipment(self, case_id: str, order_id: str, lines: list[dict[str, Any]], ship_to: str,
+                               reserved_qty: float) -> dict[str, Any]:
+        """Skip fulfillment (no shortage), then the shipment step as o2c-fulfillment through simulate, submit and execute."""
+        await self.patch_facts(case_id, {"availability": {"reserved_qty": reserved_qty, "shortage_qty": 0,
+                                                          "promised_date": "2026-12-20"}})
+        availability = await self.step_of(case_id, "availability")
+        await self.write("tracker", "transition_item", FULFILL, item_id=availability["id"], to_status="done",
+                         expected_version=availability["version"], note="reserved in full, no shortage")
+        fulfillment = await self.open_step(case_id, "fulfillment")
+        await self.write("tracker", "transition_item", BOSS, item_id=fulfillment["id"], to_status="cancelled",
+                         expected_version=fulfillment["version"], outcome="skipped",
+                         note="availability.shortage_qty is 0")
+        step = await self.open_step(case_id, "shipment")
+        step = (await self.write("tracker", "claim_item", FULFILL, item_id=step["id"], lease_minutes=20))["item"]
+        await self.write("evidence", "append_decision", FULFILL, case_id=case_id, step_id="shipment",
+                         summary="The order is released and reserved; releasing the shipment to the registered address.")
+        simulated = await self.write("gateway", "simulate_action", FULFILL, case_id=case_id, step_item_id=step["id"],
+                                     action_type="shipment.release",
+                                     payload={"order_id": order_id, "lines": lines, "partial": False, "ship_to": ship_to})
+        if simulated["state"] != "simulated":
+            return {"simulated": simulated}
+        submitted = await self.write("gateway", "submit_action", FULFILL, action_id=simulated["action_id"],
+                                     rationale="Full order, credit released, customer address.")
+        assert submitted["state"] == "approved", submitted
+        executed = await self.call("gateway", "execute_action",
+                                   {"actor": FULFILL, "run_id": RUN_ID, "action_id": simulated["action_id"]})
+        return {"simulated": simulated, "executed": executed}
+
+    async def shipments_of(self, order_id: str) -> list[dict[str, Any]]:
+        found = await self.ok("erp", "search_documents", {"doc_type": "shipment", "filters": {"order_id": order_id}})
+        return found["documents"]
+
+    def advance_clock(self, days: int) -> None:
+        """Move the simulated ERP clock forward (test setup: the demo driver does this in a demo)."""
+        done = tool(self.env, "demo", "advance", "--days", str(days))
+        assert done.returncode == 0, done.stderr
+
+    async def invoice_simulate(self, case_id: str, order_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """invoice step as o2c-billing up to ``simulate_action`` of invoice.issue; the answer is returned raw."""
+        shipped = (await self.shipments_of(order_id))[0]
+        await self.patch_facts(case_id, {"shipment": {"id": shipped["id"], "released_at": shipped["released_at"],
+                                                      "delivered_at": shipped["released_at"]}})
+        shipment = await self.step_of(case_id, "shipment")
+        await self.write("tracker", "transition_item", FULFILL, item_id=shipment["id"], to_status="done",
+                         expected_version=shipment["version"], note="shipment released and delivered")
+        step = await self.open_step(case_id, "invoice")
+        step = (await self.write("tracker", "claim_item", BILLING, item_id=step["id"], lease_minutes=20))["item"]
+        await self.write("evidence", "append_decision", BILLING, case_id=case_id, step_id="invoice",
+                         summary="The shipment is released; invoicing it at the order price.")
+        simulated = await self.call("gateway", "simulate_action", {
+            "actor": BILLING, "run_id": RUN_ID, "case_id": case_id, "step_item_id": step["id"],
+            "action_type": "invoice.issue", "payload": payload})
+        return {"step": {**step, "case_id": case_id}, "simulated": simulated}
+
+    async def invoice_issue(self, case_id: str, simulation: dict[str, Any], decider: str) -> dict[str, Any]:
+        """submit, approval by ``decider``, resume and execute of a simulated invoice.issue."""
+        action_id = simulation["simulated"]["action_id"]
+        step = simulation["step"]
+        await self.write("gateway", "submit_action", BILLING, action_id=action_id,
+                         rationale="Invoice amounts are the gateway's computation.")
+        approval = await self.approval_of(case_id)
+        self.approve(approval["id"], decider)
+        await self.ok("gateway", "get_action", {"action_id": action_id})
+        current = await self.step_of(case_id, step["step_id"])
+        await self.write("tracker", "transition_item", BILLING, item_id=step["id"], to_status="in_progress",
+                         expected_version=current["version"], note="approval granted, resuming")
+        await self.write("tracker", "claim_item", BILLING, item_id=step["id"], lease_minutes=20)
+        executed = await self.call("gateway", "execute_action", {"actor": BILLING, "run_id": RUN_ID, "action_id": action_id})
+        return {"approval": approval, "executed": executed}
+
+    async def invoices_of(self, order_id: str) -> list[dict[str, Any]]:
+        found = await self.ok("erp", "search_documents", {"doc_type": "invoice", "filters": {"order_id": order_id}})
+        return found["documents"]
+
+    def ar_items_of(self, invoice_id: str) -> list[dict[str, Any]]:
+        """The AR items of an invoice; get_ar_items is not a published ERP tool, so it is read in this process."""
+        from aios.adapters.erp.mock import read_tools
+
+        with self.in_context():
+            return read_tools.get_ar_items(invoice_id=invoice_id)["items"]
 
     # --- the two scripted cases -----------------------------------------------------------------
 

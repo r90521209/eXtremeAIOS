@@ -32,3 +32,6 @@
 {"ts":"2026-12-11T15:08:52Z","event":"session_end","ticket":null,"agent":"m2/orch-20261211-zecg","machine":"m2","session":"orch-20261211-zecg","data":{"stories":4,"merged":11,"lead_miss":2}}
 {"ts":"2026-12-11T15:09:57Z","event":"session_start","ticket":null,"agent":"m2/orch-20261211-0kmi","machine":"m2","session":"orch-20261211-0kmi","data":{"role":"lead+worker"}}
 {"ts":"2026-12-11T17:44:33Z","event":"session_end","ticket":null,"agent":"m2/orch-20261211-0kmi","machine":"m2","session":"orch-20261211-0kmi","data":{"stories":2,"merged":2,"lead_miss":1,"reason":"hooks-changed"}}
+{"ts":"2026-12-11T18:10:05Z","event":"session_start","ticket":null,"agent":"m2/orch-20261212-iq4q","machine":"m2","session":"orch-20261212-iq4q","data":{"role":"lead+worker"}}
+{"ts":"2026-12-11T18:19:33Z","event":"housekeeping_merged","ticket":null,"agent":"m2/orch-20261212-iq4q","machine":"m2","session":"orch-20261212-iq4q","data":{"pr":171,"owner":"m1"}}
+{"ts":"2026-12-11T21:12:35Z","event":"session_end","ticket":null,"agent":"m2/orch-20261212-iq4q","machine":"m2","session":"orch-20261212-iq4q","data":{"reason":"story_cap","stories":4}}
