@@ -42,6 +42,7 @@ EXIT_USAGE = 2
 EXIT_MILESTONE = launch.EXIT_REFUSED
 SERVICE_ACTOR = "service:dispatcher"
 BUDGET_SUBTYPES = ("error_max_budget_usd", "error_max_turns")
+NO_PROGRESS_RULES = ("new_case", "step_ready", "lease_expired")  # rules that can fire again on an unchanged case
 PREFLIGHT_TIMEOUT = 120.0
 
 
@@ -116,7 +117,13 @@ class Dispatcher:
         state.setdefault("consumed_events", [])
         state.setdefault("blocked_cases", {})
         state.setdefault("error_counts", {})
+        state.setdefault("fingerprints", {})
         return state
+
+    def _fingerprint(self, case_id: str) -> list[list[Any]]:
+        """What a run can change on the case: every item's id, status and version (XAIOS-173 no-progress guard)."""
+        items = self.adapter.search(case_id=case_id)
+        return sorted([str(i["id"]), str(i.get("status")), int(i.get("version") or 0)] for i in items)
 
     def _save_state(self) -> None:
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
@@ -301,6 +308,7 @@ class Dispatcher:
                 )  # fmt: skip
             return
         errors.pop(case_id, None)
+        self.state["fingerprints"][case_id] = self._fingerprint(case_id)
         if seqs:
             types = {e["type"] for e in self._events_for(case_id) if e["seq"] in seqs}
             still = [s for s in self.adapter.search(type="step", status=["waiting"], case_id=case_id)
@@ -327,6 +335,17 @@ class Dispatcher:
             reason, detail, seqs = self.evaluate(case)
             if reason is None:
                 self._log(case_id, False, None, detail)
+                continue
+            if reason in NO_PROGRESS_RULES and self.state["fingerprints"].get(case_id) == self._fingerprint(case_id):
+                # The last run ended normally and nothing on the case changed since: waking the agent again
+                # for the same state would only spend the per-case budget (D50).
+                self._open_exception(
+                    case_id, f"dispatcher:{case_id}:no-progress:{self.iteration}", "Agent made no progress",
+                    f"The last run on this case ended without error but changed nothing, and the case would be "
+                    f"woken again for the same state ({reason}: {detail}). A human must look at the case.",
+                )  # fmt: skip
+                self._log(case_id, False, reason, "no progress since the last run")
+                actions += 1
                 continue
             code, acted = self._run_case(case, reason, detail, seqs)
             if code != 0:
