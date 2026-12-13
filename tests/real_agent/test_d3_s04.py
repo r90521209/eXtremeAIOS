@@ -94,10 +94,9 @@ def test_ac3_credit_manager_approval_evidence_and_decision_figures(runset: dict[
     orders = erp_query(Path(runset["data_dir"]), "SELECT lines FROM sales_orders WHERE case_id = ?", (runset["case_id"],))
     assert orders, "no sales order"
     subtotal = sum(Decimal(str(ln["qty"])) * Decimal(str(ln["unit_price"])) for ln in json.loads(orders[0]["lines"]))
-    # the order amount may be stated with or without the 5 percent VAT
-    exposures = {open_ + subtotal, open_ + subtotal * Decimal("1.05")}
+    exposure = open_ + subtotal  # open AR plus this order, without VAT (the order amount the agent reads)
     assert limit in found and open_ in found and overdue in found, (limit, open_, overdue, found)
-    assert found & exposures, (exposures, found)
+    assert exposure in found, (exposure, found)
 
 
 def test_ac4_status_md_s04_section(runset: dict[str, Any]) -> None:
