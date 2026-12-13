@@ -80,6 +80,7 @@ launch:
     AIOS_RUN_ID: "{run_id}"
     CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH: "1"
   prompt_template: |
+    tenant_id: {tenant_id}
     case_id: {case_id}
     run_id: {run_id}
     wake_reason: {wake_reason}
