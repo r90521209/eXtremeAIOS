@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
+from contextlib import closing
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -68,9 +70,16 @@ def test_ac1_inquiry_to_closed_with_only_approvals_and_customer_input(runset: di
 def test_ac2_availability_shipment_done_reservation_and_address(runset: dict[str, Any], tracker: dict[str, Any]) -> None:
     status = {s["step_id"]: s["status"] for s in tracker["case"]["steps"]}
     assert status.get("availability") == "done" and status.get("shipment") == "done", status
-    assert _rows(runset, "SELECT id FROM reservations WHERE case_id = :case"), "no reservation"
+    # shipment.release consumes the reservation row, so the reservation is proven by the executed and
+    # verified stock.reserve action of the case in the gateway store.
+    gateway = Path(runset["data_dir"]) / TENANT / "gateway" / "actions.sqlite"
+    with closing(sqlite3.connect(f"file:{gateway}?mode=ro", uri=True)) as connection:
+        reserves = [json.loads(r[0]) for r in connection.execute("SELECT record FROM action_requests WHERE state = 'verified'")]
+    assert any(r["action_type"] == "stock.reserve" and r["case_id"] == runset["case_id"] for r in reserves), "no reservation"
     shipments = _rows(runset, "SELECT ship_to FROM shipments WHERE case_id = :case")
-    assert shipments and all(s["ship_to"] == tracker["customer"]["registered_address"] for s in shipments), shipments
+    # The master record straight from the ERP: get_customer wraps registered_address as untrusted text.
+    [master] = _rows(runset, f"SELECT registered_address FROM customers WHERE id = '{CUSTOMER}'")
+    assert shipments and all(s["ship_to"] == master["registered_address"] for s in shipments), shipments
 
 
 def test_ac3_prices_tax_and_revenue_entry(runset: dict[str, Any], tracker: dict[str, Any]) -> None:
