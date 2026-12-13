@@ -1,7 +1,7 @@
 """The dispatcher main loop (milestone D3, XAIOS-173): wake an orchestrator run when something changed.
 
 ``python -m aios.dispatcher.run --data-dir <dir> [--until-idle] [--ledger P] [--runs-dir D] [--claude EXE]
-[--max-iterations N]``. Spec: docs/specs/dispatcher.md sections 1-3 and 8, decision D50.
+[--max-iterations N] [--poll-seconds S]``. Spec: docs/specs/dispatcher.md sections 1-3 and 8, decision D50.
 
 No process logic and no model call live here. Each iteration reads the cases from the tracker and the events from
 the ERP, evaluates ``wake_rules`` of ``config/runtime/dispatcher.yaml`` in order for every open case and starts
@@ -344,6 +344,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--runs-dir", default=str(DEFAULT_RUNS_DIR))
     parser.add_argument("--claude", help=f"claude executable (default ${launch.CLAUDE_BIN_ENV}, else PATH)")
     parser.add_argument("--max-iterations", type=int)
+    parser.add_argument("--poll-seconds", type=float, help="wait between iterations (default poll.tracker_interval_seconds)")
     args = parser.parse_args(argv)
 
     data_dir = Path(args.data_dir).resolve()
@@ -362,6 +363,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         data_dir, tenant=args.tenant, ledger=Path(args.ledger) if args.ledger else None,
         runs_dir=Path(args.runs_dir), claude=claude,
     )  # fmt: skip
+    if args.poll_seconds is not None:
+        dispatcher.interval = args.poll_seconds
     while args.max_iterations is None or dispatcher.iteration < args.max_iterations:
         actions, code = dispatcher.iterate()
         if code != 0:
