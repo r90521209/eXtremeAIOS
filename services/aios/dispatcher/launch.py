@@ -203,7 +203,7 @@ def launch_run(
     ).stdout.strip()  # fmt: skip
     result: dict[str, Any] = {}
     out_text, err_text = "", ""
-    stamp = _utc_now()
+    stamp = started = _utc_now()
     cost: float = per_run  # until a result says otherwise, assume the per-run cap was spent
     try:
         try:
@@ -272,6 +272,8 @@ def launch_run(
         "outcome": outcome,
         "guard_denials": denials,
         "adjustments": adjustments,
+        "started_at": started.isoformat(),
+        "duration_seconds": round((stamp - started).total_seconds(), 1),
     }
     target = runs_dir / stamp.strftime("%Y%m%dT%H%M%S%fZ")
     target.mkdir(parents=True, exist_ok=True)

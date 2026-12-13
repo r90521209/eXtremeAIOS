@@ -3,6 +3,7 @@ var/
 
 # D1 real-run records (the ledger is committed by the lead when needed)
 experiments/d1/runs/
+experiments/d3/runs/
 
 # Secrets
 .env
