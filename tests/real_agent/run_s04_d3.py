@@ -30,7 +30,6 @@ from d3_common import (
     DEFAULT_RUNS_ROOT,
     TENANT,
     create_case,
-    dispatch,
     erp_query,
     new_runset,
     records,
@@ -39,9 +38,9 @@ from d3_common import (
 from run_s01_d3 import (
     MAX_ROUNDS,
     _action,
+    add_human_args,
     case_view,
-    clock_step,
-    human_step,
+    drive,
     sim_now,
     tool,
 )
@@ -84,6 +83,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--ledger", default=str(DEFAULT_LEDGER))
     parser.add_argument("--claude", help="claude executable (default: PATH)")
     parser.add_argument("--max-rounds", type=int, default=MAX_ROUNDS)
+    add_human_args(parser)
     args = parser.parse_args(argv)
 
     root = new_runset(Path(args.runs_root), "s04")
@@ -105,28 +105,10 @@ def main(argv: list[str] | None = None) -> int:
             snapshot = take_snapshot(root, case_id, item)
             credit_item = item["id"]
 
-    done: set[str] = set()
-    exit_code, stop, rounds, status = 0, "max_rounds", 0, None
-    for rounds in range(1, args.max_rounds + 1):
-        exit_code = dispatch(root, Path(args.ledger), until_idle=True, claude=args.claude)
-        if exit_code != 0:
-            stop = "dispatcher_exit"
-            break
-        view = case_view(root, case_id)
-        status = view["case"]["status"]
-        if any(s["step_id"] == "shipment" and s["status"] == "done" for s in view["steps"]):
-            stop = "shipment_done"
-            break
-        taken = human_step(root, case_id, view, done, before_approval) or clock_step(root, view)
-        for entry in taken:
-            print(f"round {rounds}: {entry['kind']} {entry['item']} ok={entry['ok']}")
-            if entry["kind"] != "clock":
-                done.add(entry["item"])
-        actions += taken
-        if not taken or not all(e["ok"] for e in taken):
-            stop = "stuck" if not taken else "action_failed"
-            break
-    status = status or case_view(root, case_id)["case"]["status"]
+    def shipment_done(view: dict[str, Any]) -> str | None:
+        return "shipment_done" if any(s["step_id"] == "shipment" and s["status"] == "done" for s in view["steps"]) else None
+
+    exit_code, stop, rounds, status = drive(root, case_id, args, shipment_done, actions, before_approval)
     write_runset(root, case_id, {"human_actions": actions, "rounds": rounds, "final_status": status, "stop": stop,
                                  "dispatcher_exit": exit_code, "customer_id": CUSTOMER_S04,
                                  "credit_approval_item": credit_item, "snapshot_before_credit_approval": snapshot})
