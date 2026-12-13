@@ -402,6 +402,7 @@
 ## D49 公開主線需要的六個 ERP 讀取工具
 
 - **決定**（XAIOS-174，D3 里程碑，Epic XAIOS-172）：`contracts/erp.tools.yaml` 的 `get_stock`、`get_ar_items`、`get_bank_receipts`、`get_gl_entries`、`get_credit_status`、`get_atp` 由 `subset: undeclared` 改為 `declared`，erp MCP 伺服器公開它們。前四個早已在 `read_tools.py` 實作；`get_credit_status`、`get_atp` 新實作，輸入與輸出沿用契約原有的形狀（`get_atp` 不加 `date` 參數）。兩者唯讀，計算方式見 `docs/specs/mock-erp.md` 第 2 節；沒有新增業務規則，所有寫入仍只經閘道。
+- **同票修正**：`message.send` 的關聯文件檢查原本只查報價與訂單，因此 invoice 步驟寄發票時，閘道模擬一律以「文件不存在」拒絕（D3 第一次真實執行實測）。現在也接受出貨單與發票；這兩種文件透過訂單找出所屬客戶，仍然必須屬於收件客戶。這只補上流程表（`docs/02-o2c-process.md`）本來就要求的文件種類，檢查條件沒有放寬。
 - **原因**：D1 實測時代理停在「查庫存與信用」，因為這六個工具在契約中標為 `undeclared`，伺服器不公開，但代理的提示與作業手冊需要它們。
 - **放棄**：讓代理改用 `get_document`、`search_documents` 自行拼湊庫存與信用。這會把計算規則散到提示裡，且無法穩定重現；也放棄在伺服器端另開不受契約管的工具清單，因為契約是唯一的工具清單。
 - **來源**：lead m2/orch-20261212-2isi，XAIOS-174。

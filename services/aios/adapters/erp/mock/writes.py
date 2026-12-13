@@ -719,11 +719,15 @@ class MockErpWriter:
                 raise IntegrityRejected("state", f"customer {to_customer_id!r} has no contact_email")
             if related_document_id is not None:
                 related = None
-                for table in ("quotations", "sales_orders"):
-                    related = connection.execute(
-                        f"SELECT customer_id FROM {table} WHERE id = ?",
-                        (related_document_id,),
-                    ).fetchone()
+                # The O2C steps send messages about quotations, orders, shipments and invoices
+                # (docs/02-o2c-process.md); the last two carry their customer through the order (XAIOS-174).
+                for query in (
+                    "SELECT customer_id FROM quotations WHERE id = ?",
+                    "SELECT customer_id FROM sales_orders WHERE id = ?",
+                    "SELECT o.customer_id FROM shipments s JOIN sales_orders o ON o.id = s.order_id WHERE s.id = ?",
+                    "SELECT o.customer_id FROM invoices i JOIN sales_orders o ON o.id = i.order_id WHERE i.id = ?",
+                ):
+                    related = connection.execute(query, (related_document_id,)).fetchone()
                     if related is not None:
                         break
                 if related is None:
