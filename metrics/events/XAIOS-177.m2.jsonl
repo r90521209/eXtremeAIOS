@@ -3,3 +3,11 @@
 {"ts":"2026-12-13T01:29:13Z","event":"gate_requested","ticket":"XAIOS-177","agent":"m2/orch-20261212-2isi","machine":"m2","session":"orch-20261212-2isi","data":{"gate":"G1"}}
 {"ts":"2026-12-13T01:46:32Z","event":"gate_review","ticket":"XAIOS-177","agent":"m2/orch-20261212-2isi","machine":"m2","session":"orch-20261212-2isi","data":{"gate":"G1","decision":"auto-ok"}}
 {"ts":"2026-12-13T01:46:32Z","event":"stage_transition","ticket":"XAIOS-177","agent":"m2/orch-20261212-2isi","machine":"m2","session":"orch-20261212-2isi","data":{"from":"AwaitingGate","to":"Ready"}}
+{"ts":"2026-12-13T04:26:24Z","event":"stage_transition","ticket":"XAIOS-177","agent":"m2/orch-20261212-2isi","machine":"m2","session":"orch-20261212-2isi","data":{"from":"Ready","to":"InProgress"}}
+{"ts":"2026-12-13T04:58:08Z","event":"stage_transition","ticket":"XAIOS-177","agent":"m2/orch-20261212-2isi","machine":"m2","session":"orch-20261212-2isi","data":{"from":"InProgress","to":"Testing"}}
+{"ts":"2026-12-13T05:03:10Z","event":"stage_transition","ticket":"XAIOS-177","agent":"m2/orch-20261212-2isi","machine":"m2","session":"orch-20261212-2isi","data":{"from":"Testing","to":"InReview"}}
+{"ts":"2026-12-13T05:04:04Z","event":"stage_transition","ticket":"XAIOS-177","agent":"m2/orch-20261212-2isi","machine":"m2","session":"orch-20261212-2isi","data":{"from":"InReview","to":"AwaitingGate"}}
+{"ts":"2026-12-13T05:04:04Z","event":"gate_requested","ticket":"XAIOS-177","agent":"m2/orch-20261212-2isi","machine":"m2","session":"orch-20261212-2isi","data":{"gate":"G2","pr":234}}
+{"ts":"2026-12-13T05:16:15Z","event":"gate_review","ticket":"XAIOS-177","agent":"m2/orch-20261212-2isi","machine":"m2","session":"orch-20261212-2isi","data":{"gate":"G2","decision":"auto-ok"}}
+{"ts":"2026-12-13T05:16:15Z","event":"pr_merged","ticket":"XAIOS-177","agent":"m2/orch-20261212-2isi","machine":"m2","session":"orch-20261212-2isi","data":{"pr":234}}
+{"ts":"2026-12-13T05:16:15Z","event":"stage_transition","ticket":"XAIOS-177","agent":"m2/orch-20261212-2isi","machine":"m2","session":"orch-20261212-2isi","data":{"from":"AwaitingGate","to":"Done"}}
