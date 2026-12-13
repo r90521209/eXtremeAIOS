@@ -36,6 +36,17 @@ def child_env() -> dict[str, str]:
     return env
 
 
+def erp_query(data_dir: Path, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
+    """Rows of a read-only query on the ERP database of a run set (no tool exists for reservations or GL)."""
+    import sqlite3
+    from contextlib import closing
+
+    database = Path(data_dir) / TENANT / "erp.sqlite"
+    with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as con:
+        con.row_factory = sqlite3.Row
+        return [dict(r) for r in con.execute(sql, params).fetchall()]
+
+
 def new_runset(runs_root: Path, name: str) -> Path:
     root = runs_root.resolve() / (datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ") + "-" + name)
     (root / "scratch").mkdir(parents=True)

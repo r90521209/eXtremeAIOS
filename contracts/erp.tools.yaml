@@ -48,17 +48,20 @@ tools:
     output: {unit_price: number, currency: string, price_break_min_qty: number}
     errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
   get_credit_status:
-    subset: undeclared
+    subset: declared
     input: {customer_id: string}
     output: {limit_twd: number, open_twd: number, overdue_twd: number, overdue_days_max: integer}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
   get_stock:
-    subset: undeclared
+    subset: declared
     input: {product_id: string}
     output: {on_hand: number, reserved: number, available: number, reservations: array}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
   get_atp:
-    subset: undeclared
+    subset: declared
     input: {product_id: string, qty: number}
     output: {available_now: number, shortage: number, earliest_date: string}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
   get_document:
     subset: declared
     input: {doc_type: "see doc_types below", doc_id: string}
@@ -70,17 +73,20 @@ tools:
     output: {documents: array}
     errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
   get_ar_items:
-    subset: undeclared
+    subset: declared
     input: {customer_id: "string?", invoice_id: "string?", only_open: "boolean?"}
     output: {items: array}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
   get_bank_receipts:
-    subset: undeclared
+    subset: declared
     input: {customer_id: "string?", only_unapplied: "boolean?", since: "string?"}
     output: {receipts: array}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
   get_gl_entries:
-    subset: undeclared
+    subset: declared
     input: {period: "string?", account_id: "string?", reference_id: "string?"}
     output: {entries: array}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
   get_events:
     subset: declared
     input: {case_id: "string?", since: "string?", types: "array?"}
