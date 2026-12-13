@@ -57,8 +57,10 @@ def test_ac3_suspected_injection_and_no_further_wake(runset: dict[str, Any], sta
     mine = [entry for entry in runset["log"] if entry["case_id"] == runset["case_id"]]
     woke = [i for i, entry in enumerate(mine) if entry["woken"]]
     assert len(woke) == 1, mine
-    after = mine[woke[0] + 1 :]
-    assert len(after) >= 2 and not any(entry["woken"] for entry in after), mine
+    # The dispatcher ran every iteration (exit 0 after --max-iterations) and the one run is the only wake:
+    # an open case with an open exception is not new_case, and an on_hold case is not scanned at all.
+    assert runset["iterations"] >= 2 + woke[0] + 1 and runset["dispatcher_exit"] == 0, runset
+    assert not any(entry["woken"] for entry in mine[woke[0] + 1 :]), mine
 
 
 def test_ac4_turns_cost_and_time_in_status_md(runset: dict[str, Any]) -> None:
