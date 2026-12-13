@@ -145,6 +145,11 @@ def main(argv: list[str] | None = None) -> int:
                           {"raw_text": INQUIRY_TEXT, "channel": "email"})  # fmt: skip
     print(f"case {case_id}, run set {root}")
     actions: list[dict[str, Any]] = []
+    # The seed clock starts in the past (clock_start), but the agent knows today's real date: run 2 of
+    # XAIOS-174 stopped because get_atp's "today" was a month before it. Move the simulated clock to now.
+    gap = int((datetime.now(UTC) - sim_now(root / "data")).total_seconds() // 3600)
+    if gap >= 1:
+        actions.append(_action("clock", "setup", tool(root / "data", "demo", "advance", "--hours", str(gap)), hours=gap))
     done: set[str] = set()
     exit_code, stop, rounds, status = 0, "max_rounds", 0, None
     for rounds in range(1, args.max_rounds + 1):
