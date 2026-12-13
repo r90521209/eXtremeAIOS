@@ -1,0 +1,277 @@
+"""XAIOS-173 (D3-1): the dispatcher wakes an orchestrator run when an approval or a customer answer arrives.
+
+One test per acceptance criterion (D45). A scripted fake ``claude`` (a .py the launcher and the preflight run with Python)
+makes the minimal tracker and gateway moves through the fake_agent helpers (real MCP server subprocesses). Temporary
+data directories, no fixed ports, nothing under the repository's ``var/``.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import subprocess
+import sys
+import time
+from collections.abc import Callable, Iterator
+from contextlib import closing, contextmanager
+from pathlib import Path
+from typing import Any
+
+from fake_agent import FakeAgent, tool
+
+REPO = Path(__file__).resolve().parents[2]
+TENANT = "demo-tw-mfg"
+WAIT = 240.0
+
+FAKE = r"""
+import json, os, sys, time
+from pathlib import Path
+
+argv = sys.argv[1:]
+if "--version" in argv:
+    print("2.1.345")
+    sys.exit(0)
+if "stream-json" in argv:  # preflight probe: system/init, then wait to be killed
+    bad = os.environ.get("FAKE_PREFLIGHT_FAIL") == "1"
+    servers = [{"name": n, "status": "failed" if bad and n == "tracker" else "connected"}
+               for n in ("tracker", "erp", "gateway", "evidence")]
+    print(json.dumps({"type": "system", "subtype": "init", "claude_code_version": "2.1.345",
+                      "mcp_servers": servers}), flush=True)
+    time.sleep(120)
+    sys.exit(0)
+
+prompt = argv[argv.index("-p") + 1]
+fields = dict(line.split(": ", 1) for line in prompt.splitlines() if ": " in line)
+case, reason = fields["case_id"], fields["wake_reason"]
+with open(os.environ["FAKE_LOG"], "a", encoding="utf-8") as fh:
+    fh.write(json.dumps({"case": case, "reason": reason, "budget": argv[argv.index("--max-budget-usd") + 1]}) + "\n")
+if os.environ.get("FAKE_MODE") == "budget":
+    print(json.dumps({"type": "result", "subtype": "error_max_budget_usd", "is_error": True, "num_turns": 3,
+                      "total_cost_usd": 3.0}))
+    sys.exit(0)
+
+sys.path.insert(0, os.environ["FAKE_TESTS"])
+from fake_agent import FULFILL, FakeAgent, server_env
+
+agent = FakeAgent.__new__(FakeAgent)
+agent.tmp_path = Path(os.environ["FAKE_TMP"])
+agent.gateway_command = None
+agent.data_root = Path(os.environ["AIOS_DATA_DIR"])
+agent.env = server_env(agent.data_root)
+agent.sessions = {}
+agent.customer, agent.qty, agent.terms = "C-1001", 1000, "eom30"
+
+
+async def act(a):
+    if reason == "new_case":
+        await a.inquiry(case)
+    elif reason == "approval_decided":
+        step = await a.step_of(case, "quote")
+        executed = await a.resume_and_execute(step, step["action_ids"][0])
+        assert executed.get("state") == "verified", executed
+        await a.finish(step, "waiting", "waiting for the customer's answer", wake_on=["customer.accepted_quote"])
+    elif reason == "event_arrived":
+        waiting = [s for s in (await a.ok("tracker", "get_case", {"case_id": case}))["steps"] if s["status"] == "waiting"]
+        step = await a.step_of(case, waiting[0]["step_id"])
+        if step["step_id"] == "quote":
+            await a.quote_resume(step, case)
+        elif step["step_id"] == "shipment":
+            await a.write("tracker", "transition_item", FULFILL, item_id=step["id"], to_status="in_progress",
+                          expected_version=step["version"], note="woken by delivery.confirmed")
+            await a.write("tracker", "claim_item", FULFILL, item_id=step["id"], lease_minutes=20)
+            await a.to_receivable(case, "AA-12345678")
+        else:
+            await a.receivable_done(step, case)
+
+
+agent.run(act)
+print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "num_turns": 4,
+                  "total_cost_usd": 0.5, "structured_output": {"outcome": "waiting"}}))
+"""
+
+
+def _setup(tmp_path: Path) -> tuple[FakeAgent, Path]:
+    agent = FakeAgent(tmp_path)
+    agent.reset_erp()
+    script = tmp_path / "fake_claude.py"
+    script.write_text(FAKE, encoding="utf-8", newline="")
+    return agent, script
+
+
+def _env(tmp_path: Path, **extra: str) -> dict[str, str]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("AIOS_", "FAKE_"))}
+    env.update(PYTHONPATH=str(REPO / "services"), PYTHONIOENCODING="utf-8", FAKE_LOG=str(tmp_path / "invoked.jsonl"),
+               FAKE_TESTS=str(Path(__file__).parent), FAKE_TMP=str(tmp_path), **extra)
+    return env
+
+
+def _command(tmp_path: Path, script: Path, *extra: str) -> list[str]:
+    return [sys.executable, "-m", "aios.dispatcher.run", "--data-dir", str(tmp_path / "data"), "--claude", str(script),
+            "--ledger", str(tmp_path / "ledger.jsonl"), "--runs-dir", str(tmp_path / "runs"), *extra]
+
+
+def _run_until_idle(tmp_path: Path, script: Path, **extra_env: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(_command(tmp_path, script, "--until-idle"), cwd=REPO, env=_env(tmp_path, **extra_env),
+                          capture_output=True, text=True, encoding="utf-8", timeout=WAIT * 2, check=False)
+
+
+def _records(tmp_path: Path) -> list[dict[str, Any]]:
+    paths = sorted((tmp_path / "runs").glob("*/record.json"))
+    return [json.loads(p.read_text(encoding="utf-8")) for p in paths]
+
+
+def _log(tmp_path: Path) -> list[dict[str, Any]]:
+    path = tmp_path / "data" / TENANT / "dispatcher" / "dispatcher-log.jsonl"
+    return [json.loads(x) for x in path.read_text(encoding="utf-8").splitlines()] if path.exists() else []
+
+
+@contextmanager
+def _running(tmp_path: Path, script: Path) -> Iterator[None]:
+    """The dispatcher as a long-running process (no --until-idle) that polls every half second."""
+    with (tmp_path / "dispatcher.out").open("w", encoding="utf-8") as out:
+        proc = subprocess.Popen(_command(tmp_path, script, "--poll-seconds", "0.5"), cwd=REPO, env=_env(tmp_path),
+                                stdout=out, stderr=subprocess.STDOUT)
+        try:
+            yield
+        finally:
+            proc.terminate()
+            proc.wait(timeout=60)
+
+
+def _wait(what: str, check: Callable[[], bool]) -> None:
+    deadline = time.monotonic() + WAIT
+    while time.monotonic() < deadline:
+        if check():
+            return
+        time.sleep(0.5)
+    raise AssertionError(f"timed out waiting for: {what}")
+
+
+def _wait_runs(tmp_path: Path, count: int) -> None:
+    _wait(f"{count} run records", lambda: len(_records(tmp_path)) >= count)
+
+
+def _exceptions(agent: FakeAgent, case_id: str) -> list[dict[str, Any]]:
+    async def read(a: FakeAgent) -> list[dict[str, Any]]:
+        got = []
+        for item in (await a.ok("tracker", "get_case", {"case_id": case_id}))["open_exceptions"]:
+            got.append((await a.ok("tracker", "get_item", {"item_id": item["id"]}))["item"] | {"summary": item})
+        records, _ = await a.evidence(case_id)
+        return [{"item": g, "records": [r for r in records if r["kind"] == "exception"]} for g in got]
+
+    return agent.run(read)
+
+
+def test_new_case_wakes_one_run(tmp_path: Path) -> None:
+    """AC1: a new O2C case starts one run with wake_reason new_case, and it is recorded."""
+    agent, script = _setup(tmp_path)
+    case_id = agent.create_case("new case")
+    done = _run_until_idle(tmp_path, script)
+    assert done.returncode == 0, done.stderr
+    [record] = _records(tmp_path)
+    assert (record["case_id"], record["wake_reason"], record["is_error"]) == (case_id, "new_case", False)
+    ledger = [json.loads(x) for x in (tmp_path / "ledger.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [(x["case_id"], x["total_cost_usd"]) for x in ledger] == [(case_id, 0.5)]
+    woken = [x for x in _log(tmp_path) if x["woken"]]
+    assert [(x["case_id"], x["reason"]) for x in woken] == [(case_id, "new_case")]
+    assert len((tmp_path / "invoked.jsonl").read_text(encoding="utf-8").splitlines()) == 1  # not woken again
+
+
+def test_approval_decision_wakes_without_restart(tmp_path: Path) -> None:
+    """AC2: after the human approves, the running dispatcher wakes the case with approval_decided."""
+    agent, script = _setup(tmp_path)
+    case_id = agent.create_case("approval")
+    pending = agent.run(lambda a: a.pending_quote(case_id, 10.2))
+    with _running(tmp_path, script):
+        _wait("first iteration", lambda: bool(_log(tmp_path)))
+        assert _records(tmp_path) == []  # awaiting_approval: nothing to wake
+        decided = tool(agent.env, "approve", pending["approval"]["id"], "--as", "human:sales.mgr",
+                       "--decision", "approved", "--note", "ok")
+        assert decided.returncode == 0, decided.stderr
+        _wait_runs(tmp_path, 1)
+    [record] = _records(tmp_path)
+    assert (record["case_id"], record["wake_reason"], record["is_error"]) == (case_id, "approval_decided", False)
+
+
+def test_customer_events_wake_each_once(tmp_path: Path) -> None:
+    """AC3: accept-quote, confirm-receipt and payment each wake one event_arrived run; no event wakes twice."""
+    agent, script = _setup(tmp_path)
+    agent.for_customer("C-1001", 20000, "eom30")
+    quote_case = agent.create_case("quote")
+
+    async def quote_waiting(a: FakeAgent) -> None:
+        await a.inquiry(quote_case)
+        step, simulated, _ = await a.submit_quote(quote_case, 10.0)
+        executed = await a.execute(simulated["action_id"])
+        assert executed.get("state") == "verified", executed
+        await a.quote_after_execute(step, quote_case, executed["erp_refs"]["document_id"], simulated["derived"])
+
+    agent.run(quote_waiting)
+    ship_case = agent.create_case("shipment")
+
+    async def shipment_waiting(a: FakeAgent) -> None:
+        await a.to_invoiced_order(ship_case)
+        step = await a.step_of(ship_case, "shipment")
+        await a.write("tracker", "transition_item", "o2c-fulfillment", item_id=step["id"], to_status="waiting",
+                      expected_version=step["version"], note="waiting for the customer's confirmation",
+                      wake_on=["delivery.confirmed"])
+
+    agent.run(shipment_waiting)
+    with closing(sqlite3.connect(f"{(agent.data_root / TENANT / 'erp.sqlite').as_uri()}?mode=ro", uri=True)) as con:
+        shipment_id = con.execute("SELECT id FROM shipments").fetchone()[0]
+    with _running(tmp_path, script):
+        _wait("first iteration", lambda: bool(_log(tmp_path)))
+        assert _records(tmp_path) == []
+        for count, args in enumerate((
+            ("accept-quote", "--case", quote_case, "--operator", "demo-operator"),
+            ("confirm-receipt", "--shipment", shipment_id, "--operator", "demo-operator"),
+            ("customer-payment", "--customer", "C-1001", "--amount", "220500.0", "--reference", "AA-12345678"),
+        ), start=1):
+            done = tool(agent.env, "demo", "customer-input", *args)
+            assert done.returncode == 0, done.stderr
+            _wait_runs(tmp_path, count)
+        time.sleep(4)  # several more iterations: the consumed events must not wake anything again
+    records = _records(tmp_path)
+    assert [(r["case_id"], r["wake_reason"]) for r in records] == [
+        (quote_case, "event_arrived"), (ship_case, "event_arrived"), (ship_case, "event_arrived")]
+    state = json.loads((tmp_path / "data" / TENANT / "dispatcher" / "state.json").read_text(encoding="utf-8"))
+    assert len(state["consumed_events"]) == 3
+    assert not _exceptions(agent, quote_case) and not _exceptions(agent, ship_case)
+
+
+def test_lock_held_and_failed_preflight_start_nothing(tmp_path: Path) -> None:
+    """AC4: a held case lock means no second run; a failing preflight means no agent and a non-zero exit."""
+    agent, script = _setup(tmp_path)
+    case_id = agent.create_case("locked")
+    lock = tmp_path / "data" / TENANT / "locks" / f"{case_id}.lock"
+    lock.parent.mkdir(parents=True)
+    lock.write_text(json.dumps({"pid": 1, "time": time.strftime("%Y-%m-%dT%H:%M:%S+00:00", time.gmtime())}), encoding="utf-8")
+    done = _run_until_idle(tmp_path, script)
+    assert done.returncode == 0, done.stderr
+    assert _records(tmp_path) == [] and not (tmp_path / "invoked.jsonl").exists()
+    assert [x for x in _log(tmp_path) if x["case_id"] == case_id and "lock held" in x["detail"]]
+    lock.unlink()
+    failed = _run_until_idle(tmp_path, script, FAKE_PREFLIGHT_FAIL="1")
+    assert failed.returncode != 0 and "PREFLIGHT FAILED" in failed.stderr
+    assert not (tmp_path / "invoked.jsonl").exists() and _records(tmp_path) == []
+
+
+def test_budget_caps_open_exceptions_instead_of_retrying(tmp_path: Path) -> None:
+    """AC5: a run that hits the per-run cap is not retried; a case at the per-case cap is not launched."""
+    agent, script = _setup(tmp_path)
+    spent_case = agent.create_case("per-case cap")
+    run_case = agent.create_case("per-run cap")
+    line = {"time": "t", "run_id": "old", "case_id": spent_case, "total_cost_usd": 8.0, "cumulative_usd": 8.0}
+    (tmp_path / "ledger.jsonl").write_text(json.dumps(line) + "\n", encoding="utf-8")
+    done = _run_until_idle(tmp_path, script, FAKE_MODE="budget")
+    assert done.returncode == 0, done.stderr
+    [record] = _records(tmp_path)  # one run only: no retry
+    assert (record["case_id"], record["subtype"], record["is_error"]) == (run_case, "error_max_budget_usd", True)
+    launched = [json.loads(x) for x in (tmp_path / "invoked.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert [(x["case"], x["budget"]) for x in launched] == [(run_case, "3")]
+    for case_id, wording in ((run_case, "Per-run cap reached"), (spent_case, "Per-case cap reached")):
+        [found] = _exceptions(agent, case_id)
+        assert found["item"]["exception_type"] == "other"
+        assert wording in json.dumps(found["item"], ensure_ascii=False)
+        assert found["records"][0]["actor"] == {"type": "service", "id": "dispatcher"}

@@ -63,20 +63,26 @@ def _arg_after(args: Sequence[str], flag: str) -> str:
     return str(list(args)[list(args).index(flag) + 1])
 
 
-def cumulative_usd(ledger: Path) -> float:
-    """Sum of the ledger; an unreadable line counts as the whole cap (fail closed, refuse)."""
+def cumulative_usd(ledger: Path, *, case_id: str | None = None, cap_usd: float = CAP_USD) -> float:
+    """Sum of the ledger (only the lines of ``case_id`` when given).
+
+    An unreadable line counts as the whole cap ``cap_usd`` (fail closed, refuse).
+    """
     if not ledger.is_file():
         return 0.0
     total = 0.0
     for line in ledger.read_text(encoding="utf-8").splitlines():
         if line.strip():
             try:
-                value = float(json.loads(line)["total_cost_usd"])
-            except (ValueError, KeyError, TypeError):
-                return CAP_USD
+                entry = json.loads(line)
+                value = float(entry["total_cost_usd"])
+                line_case = entry.get("case_id")
+            except (ValueError, KeyError, TypeError, AttributeError):
+                return cap_usd
             if not math.isfinite(value) or value < 0:
-                return CAP_USD  # NaN, infinity or a negative cost would disable the stop rule
-            total += value
+                return cap_usd  # NaN, infinity or a negative cost would disable the stop rule
+            if case_id is None or line_case == case_id:
+                total += value
     return total
 
 
@@ -152,16 +158,23 @@ def launch_run(
     adjustments: str = "無",
     run_id: str | None = None,
     config_path: Path = DISPATCHER_YAML,
+    max_budget_usd: float | None = None,
+    stop_usd: float = STOP_USD,
+    cap_usd: float = CAP_USD,
 ) -> tuple[int, Path | None]:
-    """Run once; return (exit code, record.json path or None when refused)."""
+    """Run once; return (exit code, record.json path or None when refused).
+
+    ``max_budget_usd`` overrides the per-run budget of the config; ``stop_usd`` / ``cap_usd`` are the ledger
+    thresholds (D1 values by default; the D3 dispatcher passes the ones of its ``budget`` section).
+    """
     config = load_launch_config(config_path)
     launch = config["launch"]
-    per_run = float(_arg_after(launch["args"], "--max-budget-usd"))
-    before = cumulative_usd(ledger)
-    if before >= STOP_USD or before + per_run > CAP_USD:
+    per_run = float(_arg_after(launch["args"], "--max-budget-usd")) if max_budget_usd is None else max_budget_usd
+    before = cumulative_usd(ledger, cap_usd=cap_usd)
+    if before >= stop_usd or before + per_run > cap_usd:
         print(
             f"REFUSED: cumulative cost {before:.2f} USD, per-run budget {per_run:.2f} USD "
-            f"(stop at {STOP_USD:.0f}, cap {CAP_USD:.0f}). The lead must open a HUMAN-INPUT "
+            f"(stop at {stop_usd:.0f}, cap {cap_usd:.0f}). The lead must open a HUMAN-INPUT "
             "ticket and wait for the owner; no claude process was started.",
             file=sys.stderr,
         )
@@ -179,6 +192,7 @@ def launch_run(
     values["prompt"] = _fill(launch["prompt_template"], values)
     exe = _claude_command(claude)
     command = [*exe, *(_fill(str(a), values) for a in launch["args"])]
+    command[command.index("--max-budget-usd") + 1] = f"{per_run:g}"
     env = dict(os.environ)
     env.update({k: _fill(str(v), values) for k, v in launch["env"].items()})
     env["AIOS_DATA_DIR"] = str(Path(data_dir).resolve())
@@ -189,7 +203,7 @@ def launch_run(
     ).stdout.strip()  # fmt: skip
     result: dict[str, Any] = {}
     out_text, err_text = "", ""
-    stamp = _utc_now()
+    stamp = started = _utc_now()
     cost: float = per_run  # until a result says otherwise, assume the per-run cap was spent
     try:
         try:
@@ -258,6 +272,8 @@ def launch_run(
         "outcome": outcome,
         "guard_denials": denials,
         "adjustments": adjustments,
+        "started_at": started.isoformat(),
+        "duration_seconds": round((stamp - started).total_seconds(), 1),
     }
     target = runs_dir / stamp.strftime("%Y%m%dT%H%M%S%fZ")
     target.mkdir(parents=True, exist_ok=True)

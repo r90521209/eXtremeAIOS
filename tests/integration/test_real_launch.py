@@ -117,7 +117,7 @@ def test_launch_records_run_and_ledger(tmp_path: Path) -> None:
     assert list((tmp_path / "data").rglob("*.ingested")), "spool must be ingested into the data dir"
     assert _var_files() == var_before
     args = json.loads((tmp_path / "invoked.json").read_text(encoding="utf-8"))
-    assert args[args.index("--max-budget-usd") + 1] == "5"
+    assert args[args.index("--max-budget-usd") + 1] == "3"  # D50: per-run cap 5 -> 3 (owner, 2026-12-13)
     assert args[args.index("--agent") + 1] == "o2c-orchestrator"
     expected = yaml.safe_load((REPO / "config/runtime/dispatcher.yaml").read_text("utf-8"))
     expected = expected["launch"]["args"]
