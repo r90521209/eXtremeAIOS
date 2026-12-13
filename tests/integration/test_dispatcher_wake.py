@@ -274,4 +274,4 @@ def test_budget_caps_open_exceptions_instead_of_retrying(tmp_path: Path) -> None
         [found] = _exceptions(agent, case_id)
         assert found["item"]["exception_type"] == "other"
         assert wording in json.dumps(found["item"], ensure_ascii=False)
-        assert found["records"][0]["actor"]["id"] == "service:dispatcher"
+        assert found["records"][0]["actor"] == {"type": "service", "id": "dispatcher"}

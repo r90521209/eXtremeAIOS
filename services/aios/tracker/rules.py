@@ -185,6 +185,8 @@ def _check_wake_fields(to_status: str, wake_on: Any, wake_at: Any) -> None:
 
 
 def _agent(actor: str) -> dict[str, str]:
+    if actor in SERVICE_IDENTITIES:  # D50: evidence names a service as a service, not as an agent
+        return {"type": "service", "id": actor.split(":", 1)[1]}
     return {"type": "agent", "id": actor}
 
 

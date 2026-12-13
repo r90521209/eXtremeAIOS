@@ -249,8 +249,12 @@ class Dispatcher:
         case_id = case["id"]
         spent = launch.cumulative_usd(self.ledger, case_id=case_id, cap_usd=self.milestone)
         if spent >= self.per_case:
+            # A new key each time: after a human resolves the previous one, an idempotent replay would return
+            # the resolved item and the case would spin without any open exception (review of XAIOS-173).
+            hits = self.state.setdefault("cap_hits", {})
+            hits[case_id] = hits.get(case_id, 0) + 1
             self._open_exception(
-                case_id, f"dispatcher:{case_id}:per-case-cap", "Per-case spending cap reached",
+                case_id, f"dispatcher:{case_id}:per-case-cap:{hits[case_id]}", "Per-case spending cap reached",
                 f"Per-case cap reached: the model cost of this case is {spent:.2f} USD, the cap is "
                 f"{self.per_case:.2f} USD. No run was started; a human must decide how to continue.",
             )  # fmt: skip
@@ -300,6 +304,8 @@ class Dispatcher:
         errors = self.state["error_counts"]
         if record.get("is_error"):
             errors[case_id] = errors.get(case_id, 0) + 1
+            if seqs and errors[case_id] == 1:  # the retry must be able to see the same events again
+                self.state["consumed_events"] = sorted(set(self.state["consumed_events"]) - set(seqs))
             self._save_state()
             if errors[case_id] > 1:  # failure_handling.run_error_retries: 1
                 self._open_exception(
