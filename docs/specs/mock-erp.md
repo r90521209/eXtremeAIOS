@@ -113,6 +113,13 @@ R2R 需要一個月的帳才有東西可結。`python -m aios.tools.demo seed-pe
 
 實作 `contracts/erp.tools.yaml` 的每個工具。使用唯讀的資料庫連線。來自外部的文字（客戶名稱、聯絡人、收到的訊息內容）回傳時包裝為不可信內容。
 
+O2C 主線用到的讀取工具全數為 `subset: declared`，由 erp MCP 伺服器公開（D49）：`get_customer`、`find_customers`、`get_product`、`find_products`、`get_price`、`get_document`、`search_documents`、`get_events`，以及 `get_stock`、`get_ar_items`、`get_bank_receipts`、`get_gl_entries`、`get_credit_status`、`get_atp`。P2P、R2R 的讀取工具仍為 `undeclared`。
+
+兩個計算型工具（唯讀，不新增業務規則；「今天」取模擬時鐘的日期，見第 5 節）：
+
+- `get_credit_status(customer_id)`：`limit_twd`、`open_twd`、`overdue_twd` 取自客戶主檔（`credit_limit_twd`、`ar_open_twd`、`ar_overdue_twd`，與 `get_customer` 相同）。`overdue_days_max` ＝ 該客戶未結清應收（`ar_items.open_twd > 0`）所對應發票中，（今天 − `due_date`）天數的最大值；沒有未結清應收、或都尚未到期時為 0。客戶不存在回 `NOT_FOUND`。
+- `get_atp(product_id, qty)`：`available_now` ＝ `max(0, min(qty, on_hand − reserved))`；`shortage` ＝ `qty − available_now`；`earliest_date` ＝ 今天（`shortage` 為 0 時），否則今天 ＋ 產品 `lead_time_days`。產品或庫存紀錄不存在回 `NOT_FOUND`。
+
 ## 3. 寫入
 
 `actions.yaml` 中每個 `erp_op` 與 `compensation` 各一個函式，只由閘道呼叫。每個函式：

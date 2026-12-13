@@ -11,10 +11,10 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import closing
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from aios.adapters.erp.mock import db
+from aios.adapters.erp.mock import db, sim_clock
 from aios.adapters.erp.mock import read_common as common
 from aios.common.errors import ToolError
 
@@ -22,7 +22,9 @@ __all__ = [
     "find_customers",
     "find_products",
     "get_ar_items",
+    "get_atp",
     "get_bank_receipts",
+    "get_credit_status",
     "get_customer",
     "get_document",
     "get_events",
@@ -190,6 +192,58 @@ def get_stock(product_id: Any) -> dict[str, Any]:
     }
 
 
+def _sim_today() -> date:
+    """The ERP simulated date (the system date when the tenant runs a real clock)."""
+    return sim_clock.ErpClock().now().date()
+
+
+@common.tool
+def get_credit_status(customer_id: Any) -> dict[str, Any]:
+    key = common.check_str("customer_id", customer_id)
+    with closing(_connect()) as connection:
+        row = connection.execute(
+            f"SELECT credit_limit_twd, ar_open_twd, ar_overdue_twd FROM {common.q('customers')} WHERE id = ?", (key,)
+        ).fetchone()
+        if row is None:
+            raise ToolError("NOT_FOUND", f"customer {common.shown(key)} not found; use find_customers to look up a valid id")
+        due_dates = [
+            r["due_date"]
+            for r in connection.execute(
+                "SELECT i.due_date FROM main.ar_items a JOIN main.invoices i ON i.id = a.invoice_id "
+                "JOIN main.sales_orders o ON o.id = i.order_id WHERE o.customer_id = ? AND a.open_twd > 0",
+                (key,),
+            )
+        ]
+    today = _sim_today()
+    days = [(today - date.fromisoformat(str(d)[:10])).days for d in due_dates if d]
+    return {
+        "limit_twd": row["credit_limit_twd"],
+        "open_twd": row["ar_open_twd"],
+        "overdue_twd": row["ar_overdue_twd"],
+        "overdue_days_max": max([0, *days]),
+    }
+
+
+@common.tool
+def get_atp(product_id: Any, qty: Any) -> dict[str, Any]:
+    key = common.check_str("product_id", product_id)
+    quantity = common.check_number("qty", qty)
+    with closing(_connect()) as connection:
+        stock = connection.execute(
+            f"SELECT on_hand, reserved FROM {common.q('inventory')} WHERE product_id = ?", (key,)
+        ).fetchone()
+        product = connection.execute(
+            f"SELECT lead_time_days FROM {common.q('products')} WHERE id = ?", (key,)
+        ).fetchone()
+    if product is None or stock is None:
+        raise ToolError("NOT_FOUND", f"product {common.shown(key)} not found; use find_products to look up a valid id")
+    available_now = max(0.0, min(quantity, stock["on_hand"] - stock["reserved"]))
+    shortage = quantity - available_now
+    today = _sim_today()
+    earliest = today if shortage == 0 else today + timedelta(days=int(product["lead_time_days"] or 0))
+    return {"available_now": available_now, "shortage": shortage, "earliest_date": earliest.isoformat()}
+
+
 def _doc_type(value: Any) -> str:
     name = common.check_str("doc_type", value)
     if name not in common.contract_doc_types():
@@ -233,7 +287,7 @@ def search_documents(doc_type: Any, filters: Any = None, limit: Any = None) -> d
 
 @common.tool
 def get_ar_items(customer_id: Any = None, invoice_id: Any = None, only_open: Any = None) -> dict[str, Any]:
-    """AR items (contract marker: undeclared, so no MCP tool publishes it; the gateway reads it through the adapter)."""
+    """AR items (declared in the contract; also read by the gateway through the adapter)."""
     customer = common.check_optional_str("customer_id", customer_id)
     invoice = common.check_optional_str("invoice_id", invoice_id)
     clauses, values = "", []
@@ -256,7 +310,7 @@ def get_ar_items(customer_id: Any = None, invoice_id: Any = None, only_open: Any
 
 @common.tool
 def get_gl_entries(period: Any = None, account_id: Any = None, reference_id: Any = None) -> dict[str, Any]:
-    """GL journal lines (contract marker: undeclared, read by the gateway through the adapter)."""
+    """GL journal lines (declared in the contract; also read by the gateway through the adapter)."""
     checked = {
         "period": common.check_optional_str("period", period),
         "account_id": common.check_optional_str("account_id", account_id),
@@ -277,7 +331,7 @@ def get_gl_entries(period: Any = None, account_id: Any = None, reference_id: Any
 
 @common.tool
 def get_bank_receipts(customer_id: Any = None, only_unapplied: Any = None, since: Any = None) -> dict[str, Any]:
-    """Bank receipts (contract marker: undeclared, read by the gateway through the adapter). ``payer`` is a customer id."""
+    """Bank receipts (declared in the contract; also read by the gateway). ``payer`` is a customer id."""
     customer = common.check_optional_str("customer_id", customer_id)
     after = common.check_optional_str("since", since)
     clauses, values = "", []
