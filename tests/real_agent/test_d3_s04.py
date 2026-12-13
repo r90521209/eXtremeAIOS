@@ -75,10 +75,14 @@ def _numbers(text: str) -> set[Decimal]:
 
 
 def test_ac3_credit_manager_approval_evidence_and_decision_figures(runset: dict[str, Any], state: dict[str, Any]) -> None:
-    approvals = [r for r in state["records"] if r["kind"] == "approval" and r["data"].get("action_type") == "credit.decide"]
+    def data(record: dict[str, Any]) -> dict[str, Any]:  # the evidence server wraps record data as untrusted text
+        raw = record.get("data") or {}
+        return raw.get("untrusted", raw) if isinstance(raw, dict) else {}
+
+    approvals = [data(r) for r in state["records"] if r["kind"] == "approval" and data(r).get("action_type") == "credit.decide"]
     assert approvals, "no approval record for credit.decide"
     assert any(
-        a["data"].get("decision") == "approved" and (a["data"].get("decider_role") or a["data"].get("decided_by_role")) == "credit_manager"
+        a.get("decision") == "approved" and (a.get("decider_role") or a.get("decided_by_role")) == "credit_manager"
         for a in approvals
     ), approvals
     decisions = [r for r in state["records"] if r["kind"] == "decision" and r.get("step_id") == "credit_check"]

@@ -219,6 +219,34 @@ D3 的代理都由派工程式（`python -m aios.dispatcher.run`）啟動，不�
 
 D3 帳本累計 US$7.48（含 S08 的 US$0.14 與 S01 三次執行組）。
 
+### S04 信用核准（XAIOS-175，2026-12-13）
+
+指令：`python tests/real_agent/run_s04_d3.py`；驗收：`pytest tests/real_agent/test_d3_s04.py --real-run-dir <執行組>`。範圍：C-1002（有逾期應收），P-CN-0401 10,000 pcs，跑到出貨步驟 done。
+
+第 3 次執行組（案件 01M9PRS1WV0XZNQB2VPRH3NMDZ）做到出貨放行：
+
+| run_id | 案件 | 喚醒原因 | 回合數 | 費用 USD | 秒數 | 守衛拒絕 | 調整與原因 |
+|---|---|---|---|---|---|---|---|
+| d3-20261213T035740992551Z | 01M9PRS1WV0XZNQB2VPRH3NMDZ | new_case | 9 | 0.34538900000000006 | 64.9 | 1 | 無 |
+| d3-20261213T035856056937Z | 01M9PRS1WV0XZNQB2VPRH3NMDZ | event_arrived | 17 | 0.6989350000000001 | 128.3 | 2 | 無 |
+| d3-20261213T040118713703Z | 01M9PRS1WV0XZNQB2VPRH3NMDZ | approval_decided | 2 | 0.6377598999999999 | 120.6 | 2 | 無 |
+| d3-20261213T040329465155Z | 01M9PRS1WV0XZNQB2VPRH3NMDZ | event_arrived | 8 | 0.33129149999999996 | 55.4 | 0 | 無 |
+
+- 案件合計：4 次執行，36 回合，US$2.01，369 秒（約 6 分鐘）。
+- 信用判斷：額度 500,000、未結 480,000、逾期 120,000，加上本單 105,000，曝險 585,000，超過額度 85,000。代理判斷不能自行放行，送授信主管核准；核准前 `credit_check` 是 `awaiting_approval`，`credit.decide` 停在 `pending_approval`，ERP 沒有出貨單。
+- 人的操作：代客戶接受報價、授信主管（human:credit.mgr）核准、代客戶確認收貨。核准後，派工程式以 `approval_decided` 喚醒代理，代理接著做預留與出貨放行。
+- 守衛拒絕 5 次：4 次 `transition_item` 版本衝突，1 次 `simulate_action` 欄位格式錯誤；代理都修正後重送成功。
+
+調整與原因：
+1. 第 1 次執行組（案件 01M9PRDVWSC1PSJQMVQTX84QVB，US$0.62）停在 contract：代理不知道租戶代號，找不到業務規則檔裡的合約門檻，開例外停下。**提示調整 1**：派工程式的執行提示加上 `tenant_id`。這是 D3 第一次提示調整，上限 3 次。
+2. 第 2 次執行組（案件 01M9PRNKXQWYPWFXB0XYW3EE0A，US$0.24）停在 inquiry：S04 原文沒有交期，代理照作業手冊寄信請客戶補資料，但遇到兩個產品缺口，只好開例外停下。
+   - 詢價時還沒有 ERP 文件可以當 `message.send` 的關聯文件。
+   - 模擬 ERP 沒有「客戶回覆補資料」的輸入。
+
+   S04 要測的是信用核准，所以詢價改為加上 S01 的交期「希望兩週內交貨」；這不是提示調整。這兩個缺口留給 D4 處理。
+
+D3 帳本累計 US$10.35。
+
 ## 垂直切片的順序
 
 需求方 2026-12-05 決定：垂直切片先做 O2C。出處：Jira XAIOS-14；`docs/decisions.md` 的 Q7 已同步改為已決定。
