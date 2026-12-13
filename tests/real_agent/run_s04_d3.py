@@ -47,7 +47,10 @@ from run_s01_d3 import (
 )
 
 CUSTOMER_S04 = "C-1002"
-INQUIRY_S04 = "P-CN-0401 10,000 pcs。"
+# assurance/scenarios.yaml S04 text plus the S01 delivery wish. Without a delivery wish the agent rightly asks the
+# customer (o2c-playbook inquiry), and there is no customer-reply input yet to answer it (run set 2 of XAIOS-175).
+# S04 is about the credit check, so the inquiry is made complete instead.
+INQUIRY_S04 = "P-CN-0401 10,000 pcs，希望兩週內交貨。"
 CREDIT_ACTION = "credit.decide"
 
 
