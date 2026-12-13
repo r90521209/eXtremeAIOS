@@ -38,6 +38,10 @@ MCP 工具 ──> rules.py（規則層，與產品無關） ──> 轉接器�
 
 步驟轉為 `awaiting_approval` 同樣只能由閘道做，經內部函式 `await_approval()`（不對外暴露為 MCP 工具）：步驟必須是 `in_progress`（已是 `awaiting_approval` 時不變）；該動作必須在步驟的 `action_ids` 中，且有一張對應的 `pending` 核准單，否則拒絕。轉移時清除租約（D35）。契約的轉移表仍允許 `in_progress → awaiting_approval`；限制在規則層對「誰能做」的檢查。恢復為 `in_progress` 的方式不變（見規則表的「轉移者」）。
 
+### 服務身分（D50）
+
+規則層另認一種不在名冊的身分：程式常數 `SERVICE_IDENTITIES`，目前只有 `service:dispatcher`。它只能做 `create_item` 且 `type=exception`（流程已宣告的任一例外類型；`owner_role` 照流程宣告），並照常寫 `work_item_change` 與 `exception` 證據，actor 為該身分。其他任何操作都回 `NOT_IN_ROSTER`。tracker MCP 伺服器在呼叫規則層之前，拒絕任何以 `service:` 開頭的 actor（`NOT_IN_ROSTER`），所以代理無法使用；只有程序內的呼叫者（派工程式）可以。原因：開例外單只把工作交給人，不寫 ERP、不核准、不推進案件。
+
 ## 3. 人的決定
 
 人直接在工單系統操作，不經過 MCP 工具。服務在讀取核准單或例外單時：

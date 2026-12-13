@@ -399,6 +399,19 @@
 - **來源**：lead m2/orch-20261212-2isi 在 XAIOS-166 決定，並在 G2 揭露。需求方可在 G2 保留期內 GATE HOLD。
 - **重新考慮的時機**：需求方要求工具移除也要進證據鏈時（例如由 dispatcher 把 init 工具清單寫成 `run_started` 證據）；Claude Code 改變 deny 規則的行為時。
 
+## D50 派工程式：兩條較嚴的喚醒規則、每事件最多一次執行、服務身分與花費上限
+
+- **決定**（XAIOS-173，D3 里程碑，Epic XAIOS-172）：
+  - `new_case` 的條件是「案件開啟、沒有任何步驟項目、**也沒有未解決的例外單**」。
+  - 每個 ERP 事件最多喚醒一次執行：事件編號在執行前寫入 `<資料目錄>/<租戶>/dispatcher/state.json`。執行結束後，若等待該事件的步驟仍在 `waiting`，派工程式在案件上開例外單（類型 `other`），不再喚醒。
+  - 派工程式開的例外單未解決前，不再為該案件喚醒（案件記在 `blocked_cases`）。
+  - 沒有進展就停：一次執行正常結束後，派工程式記下案件所有工作項目的編號、狀態與版本。下一次要因 `new_case`、`step_ready` 或 `lease_expired` 喚醒時，若這些都沒變，就不啟動，改開例外單（類型 `other`，說明代理沒有進展）。原因：測試輪實測，代理把步驟留在 `ready` 時，案件會被每輪喚醒，直到花完每案件 8 美元上限。
+  - 服務身分 `service:dispatcher`：tracker 規則層只接受它做一件事，`create_item` 且 `type=exception`（流程已宣告的任一例外類型），其他操作一律 `NOT_IN_ROSTER`。身分以程式常數 `SERVICE_IDENTITIES` 定義，不進名冊。tracker MCP 伺服器在進入規則層之前拒絕任何以 `service:` 開頭的 actor（`NOT_IN_ROSTER`），所以只有程序內的派工程式能用它。
+  - 花費上限（需求方 2026-12-13）：`dispatcher.yaml` 的 `budget`：每次執行 3 美元、每案件 8 美元、里程碑 60 美元、`stop_fraction` 0.8（累計達 48 美元即拒絕啟動，結束碼 3，由 lead 開 HUMAN-INPUT）、帳本 `experiments/d3/ledger.jsonl`。`--max-budget-usd` 由 5 降為 3，執行前改為 `min(每次上限, 每案件上限 − 該案件已花費)`。案件累計達上限時不啟動並開例外單（類型 `other`，說明已達每案件上限）；執行以 `error_max_budget_usd`（或回合上限）結束時不重試，開例外單（說明已達每次上限）。D1 的 `launch` 預設門檻（40/50）不變。
+- **原因**：沒有第一條，案件在例外單開啟後會因「沒有步驟」被反覆喚醒；沒有第二條，一個沒被處理的事件會讓派工程式重複付費喚醒。開例外單只是把工作交給人，不寫 ERP、不核准、不推進案件狀態；規格 `docs/specs/dispatcher.md` 第 3 節本來就要求以 `service:dispatcher` 開例外單。
+- **放棄**：把 `service:dispatcher` 放進名冊（名冊的身分會被代理使用）；派工程式直接寫轉接器（略過規則層與證據）。
+- **來源**：lead m2/orch-20261212-2isi 在 XAIOS-173 決定。
+
 ---
 
 ## 待需求方決定的事項

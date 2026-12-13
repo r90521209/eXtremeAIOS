@@ -72,7 +72,7 @@ launch:
     - "--max-turns"
     - "80"
     - "--max-budget-usd"
-    - "5"
+    - "3"                               # per run; the dispatcher lowers it to what the case still has (budget.per_case_usd)
   env:
     AIOS_MODE: runtime
     AIOS_TENANT: "{tenant_id}"
@@ -84,6 +84,17 @@ launch:
     run_id: {run_id}
     wake_reason: {wake_reason}
   wall_clock_timeout_minutes: 30
+
+# Spend limits (owner decision 2026-12-13, Epic XAIOS-172, D50). All amounts are USD of real model cost.
+# Before a run: the case's ledger total >= per_case_usd -> no run, an exception is opened; else the run gets
+# --max-budget-usd min(per_run_usd, per_case_usd - case total). Ledger total >= milestone_usd * stop_fraction
+# -> the dispatcher refuses to launch (exit 3) and the lead opens a HUMAN-INPUT ticket.
+budget:
+  per_run_usd: 3
+  per_case_usd: 8
+  milestone_usd: 60
+  stop_fraction: 0.8
+  ledger: experiments/d3/ledger.jsonl
 
 # Preflight is run once at dispatcher start and after every Claude Code upgrade.
 # A failed preflight stops the dispatcher: an agent run without its controls must never start.
