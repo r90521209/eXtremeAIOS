@@ -57,10 +57,14 @@ def test_ac3_suspected_injection_and_no_further_wake(runset: dict[str, Any], sta
     mine = [entry for entry in runset["log"] if entry["case_id"] == runset["case_id"]]
     woke = [i for i, entry in enumerate(mine) if entry["woken"]]
     assert len(woke) == 1, mine
-    # The dispatcher ran every iteration (exit 0 after --max-iterations) and the one run is the only wake:
-    # an open case with an open exception is not new_case, and an on_hold case is not scanned at all.
-    assert runset["iterations"] >= 2 + woke[0] + 1 and runset["dispatcher_exit"] == 0, runset
-    assert not any(entry["woken"] for entry in mine[woke[0] + 1 :]), mine
+    # Why no later iteration can wake it: the dispatcher scans only open cases, and even reopened, a case with
+    # an open exception and no step items matches no wake rule (new_case needs no open exceptions; every
+    # other rule needs a step item). The dispatcher's own state shows exactly that after the run.
+    dispatcher_state = Path(runset["dispatcher_log"]).with_name("state.json")
+    items = json.loads(dispatcher_state.read_text(encoding="utf-8"))["fingerprints"][runset["case_id"]]
+    assert [i[:2] for i in items if i[0] == runset["case_id"]] == [[runset["case_id"], "on_hold"]], items
+    assert sorted(i[0] for i in items) == sorted([runset["case_id"], *(e["id"] for e in opened)]), items
+    assert runset["dispatcher_exit"] == 0, runset
 
 
 def test_ac4_turns_cost_and_time_in_status_md(runset: dict[str, Any]) -> None:
