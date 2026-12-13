@@ -81,7 +81,7 @@ def _pump(stream: Any, out: queue.Queue[str | None]) -> None:
         out.put(None)
 
 
-def _probe(data_dir: Path, mcp_config: Path | None, timeout: float) -> dict[str, Any]:
+def _probe(data_dir: Path, mcp_config: Path | None, timeout: float, claude_bin: str | None = None) -> dict[str, Any]:
     """Run claude until system/init, kill it, and return what init said."""
     result: dict[str, Any] = {
         "claude_code_version": None,
@@ -89,12 +89,12 @@ def _probe(data_dir: Path, mcp_config: Path | None, timeout: float) -> dict[str,
         "model_called": False,
         "failures": [],
     }
-    claude = shutil.which("claude")
+    claude = claude_bin or shutil.which("claude")
     if claude is None:
         result["failures"].append("claude executable not found on PATH")
         return result
     cmd = [
-        claude, "-p", "noop", "--output-format", "stream-json", "--verbose",
+        *([sys.executable, claude] if claude.endswith(".py") else [claude]), "-p", "noop", "--output-format", "stream-json", "--verbose",
         "--settings", SETTINGS, "--permission-mode", "dontAsk", "--max-turns", "1",
     ]  # fmt: skip
     if mcp_config is not None:
@@ -187,7 +187,7 @@ def _probe(data_dir: Path, mcp_config: Path | None, timeout: float) -> dict[str,
 
 
 def check_mcp(
-    data_dir: Path, mcp_config: Path | None, timeout: float
+    data_dir: Path, mcp_config: Path | None, timeout: float, claude_bin: str | None = None
 ) -> dict[str, Any]:
     """Probe until no server is "pending" (fail-closed).
 
@@ -206,7 +206,7 @@ def check_mcp(
     previous: dict[str, Any] | None = None
     while True:
         attempts += 1
-        result = _probe(data_dir, mcp_config, max(deadline - time.monotonic(), 1.0))
+        result = _probe(data_dir, mcp_config, max(deadline - time.monotonic(), 1.0), claude_bin)
         if not result["mcp_servers"] and previous is not None and previous["mcp_servers"]:
             # Truncated before init: keep the last complete probe's real statuses.
             result = {
@@ -284,8 +284,10 @@ def run_preflight(
     mcp_config: Path | None,
     validate_command: str | None,
     timeout: float,
+    claude_bin: str | None = None,
 ) -> dict[str, Any]:
-    mcp = check_mcp(data_dir, mcp_config, timeout)
+    """``claude_bin``: the claude executable to probe (default: ``claude`` on PATH; a ``.py`` is run with Python)."""
+    mcp = check_mcp(data_dir, mcp_config, timeout, claude_bin)
     validate = check_validate(validate_command, timeout)
     failures: list[str] = list(mcp["failures"])
     pinned = _pinned_version()

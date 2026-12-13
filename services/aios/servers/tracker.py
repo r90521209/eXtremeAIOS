@@ -49,7 +49,7 @@ from aios.common.context import ContextError, get_context
 from aios.common.errors import CONTRACTS_DIR, ToolError, error_envelope
 from aios.common.ids import new_ulid
 from aios.gateway.store import read_action_state
-from aios.tracker.rules import TrackerRules
+from aios.tracker.rules import SERVICE_PREFIX, TrackerRules
 
 __all__ = ["CONTRACT_PATH", "ContractError", "build_server", "load_tools", "main"]
 
@@ -202,6 +202,10 @@ def build_server(published: Mapping[str, Any]) -> Server:
     def run(name: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
         if name not in published:
             return error_envelope("SCHEMA_VIOLATION", f"unknown tool {name!r}; call only the tools this server lists")
+        actor = arguments.get("actor")
+        if isinstance(actor, str) and actor.startswith(SERVICE_PREFIX):
+            # CONTROL (D50): service identities are for in-process callers only, never for an MCP client.
+            return error_envelope("NOT_IN_ROSTER", "actor is not a registered agent in the roster; use your own agent id.")
         spec, parameters, function = published[name]
         allowed = frozenset(spec["errors"])
 

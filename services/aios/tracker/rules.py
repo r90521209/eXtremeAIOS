@@ -82,7 +82,7 @@ from aios.common.errors import ToolError
 from aios.common.ids import idempotency_key as content_key
 from aios.evidence import chain
 
-__all__ = ["Denied", "TrackerRules"]
+__all__ = ["SERVICE_IDENTITIES", "SERVICE_PREFIX", "Denied", "TrackerRules"]
 
 _T = TypeVar("_T")
 
@@ -119,6 +119,11 @@ _STEP_VIEW = ("id", "step_id", "status", "role", "version", "wake_on", "wake_at"
 _EXCEPTION_VIEW = ("id", "exception_type", "owner_role", "step_id", "status")
 _APPROVAL_VIEW = ("id", "action_id", "status", "approver_role")
 _TRACKER_ACTOR = {"type": "service", "id": "tracker"}
+# Service identities (D50): in-process callers that are not roster agents. The only one is the dispatcher, and
+# it may do exactly one thing: open an exception item (create_item, type exception). The tracker MCP server
+# refuses every actor that starts with SERVICE_PREFIX, so no agent can use this identity.
+SERVICE_PREFIX = "service:"
+SERVICE_IDENTITIES = ("service:dispatcher",)
 
 
 class Denied(ToolError):
@@ -259,12 +264,15 @@ class TrackerRules:
         target = self._peek(case_id)
         chain_case = target["id"] if target and target["type"] == "case" else PLATFORM_CASE
         try:
-            entry = self._identify(actor)
+            service = isinstance(actor, str) and actor in SERVICE_IDENTITIES and type == "exception"
+            entry = {"kind": "service"} if service else self._identify(actor)
             _text("run_id", run_id)
             allowed = self._check_type(type)
             values = self._check_create_fields(type, fields, allowed)
             _text("idempotency_key", idempotency_key)
             case, process = self._case_and_process(case_id)
+            if service:  # a service identity opens exceptions on any process
+                entry = {**entry, "process_id": case["process_id"]}
             if type == "step":
                 return self._create_step(actor, run_id, entry, case, process, values)
             return self._create_exception(actor, run_id, entry, case, process, values, idempotency_key)

@@ -1,0 +1,377 @@
+"""The dispatcher main loop (milestone D3, XAIOS-173): wake an orchestrator run when something changed.
+
+``python -m aios.dispatcher.run --data-dir <dir> [--until-idle] [--ledger P] [--runs-dir D] [--claude EXE]
+[--max-iterations N]``. Spec: docs/specs/dispatcher.md sections 1-3 and 8, decision D50.
+
+No process logic and no model call live here. Each iteration reads the cases from the tracker and the events from
+the ERP, evaluates ``wake_rules`` of ``config/runtime/dispatcher.yaml`` in order for every open case and starts
+ONE run at a time through :func:`aios.dispatcher.launch.launch_run`. The first iteration is the full scan.
+
+Controls: preflight first (a failure exits 1 and starts no agent); one lock file per case; every ERP event wakes at
+most one run (consumed ids are saved before the run); spend limits of the ``budget`` section (per run, per case,
+milestone); exceptions are opened through the tracker rules layer as ``service:dispatcher``.
+
+State under ``<data-dir>/<tenant>/``: ``dispatcher/state.json`` (consumed events, blocked cases, error counts),
+``dispatcher/dispatcher-log.jsonl`` (one line per decision) and ``locks/<case_id>.lock``.
+Exit codes: 0 done, 1 preflight failed, 3 milestone budget stop (the lead opens a HUMAN-INPUT ticket).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import sys
+import time
+from collections.abc import Sequence
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from aios.dispatcher import launch, preflight
+
+__all__ = ["Dispatcher", "main"]
+
+REPO_ROOT = launch.REPO_ROOT
+DEFAULT_RUNS_DIR = REPO_ROOT / "experiments" / "d3" / "runs"
+EXIT_OK = 0
+EXIT_PREFLIGHT = 1
+EXIT_USAGE = 2
+EXIT_MILESTONE = launch.EXIT_REFUSED
+SERVICE_ACTOR = "service:dispatcher"
+BUDGET_SUBTYPES = ("error_max_budget_usd", "error_max_turns")
+PREFLIGHT_TIMEOUT = 120.0
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _parse(text: Any) -> datetime | None:
+    try:
+        moment = datetime.fromisoformat(str(text))
+    except ValueError:
+        return None
+    return moment if moment.tzinfo is not None else None
+
+
+class Dispatcher:
+    """One data directory, one tenant; :meth:`iterate` is one pass of the main loop."""
+
+    def __init__(
+        self,
+        data_dir: Path,
+        *,
+        tenant: str = launch.DEFAULT_TENANT,
+        ledger: Path | None = None,
+        runs_dir: Path = DEFAULT_RUNS_DIR,
+        claude: str | None = None,
+        config_path: Path = launch.DISPATCHER_YAML,
+    ) -> None:
+        from aios.adapters.tracker.local import LocalTrackerAdapter
+        from aios.common.config import load_for_service
+        from aios.gateway.store import read_action_state
+        from aios.tracker.rules import TrackerRules
+
+        self.data_dir = Path(data_dir).resolve()
+        self.tenant = tenant
+        self.runs_dir = Path(runs_dir)
+        self.claude = claude
+        self.config_path = config_path
+        config = yaml.safe_load(config_path.read_text(encoding="utf-8"))
+        self.wake_rules = [rule["id"] for rule in config["wake_rules"]]
+        self.lock_stale = timedelta(minutes=float(config["concurrency"]["lock_stale_after_minutes"]))
+        budget = config["budget"]
+        self.per_run = float(budget["per_run_usd"])
+        self.per_case = float(budget["per_case_usd"])
+        self.milestone = float(budget["milestone_usd"])
+        self.stop_usd = self.milestone * float(budget["stop_fraction"])
+        self.ledger = Path(ledger) if ledger is not None else REPO_ROOT / budget["ledger"]
+        self.interval = float(config["poll"]["tracker_interval_seconds"])
+        self.base = self.data_dir / tenant
+        self.state_path = self.base / "dispatcher" / "state.json"
+        self.log_path = self.base / "dispatcher" / "dispatcher-log.jsonl"
+        self.lock_dir = self.base / "locks"
+        self.iteration = 0
+        self.adapter = LocalTrackerAdapter()
+        loaded = load_for_service()
+        self.rules = TrackerRules(
+            self.adapter,
+            roster=loaded.roster,
+            processes=loaded.processes,
+            business_rules=loaded.tenant["business_rules"],
+            action_state=read_action_state,
+        )
+        self.state = self._load_state()
+
+    # --- state and log ------------------------------------------------------------------------------
+
+    def _load_state(self) -> dict[str, Any]:
+        try:
+            state = json.loads(self.state_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            state = {}
+        state.setdefault("consumed_events", [])
+        state.setdefault("blocked_cases", {})
+        state.setdefault("error_counts", {})
+        return state
+
+    def _save_state(self) -> None:
+        self.state_path.parent.mkdir(parents=True, exist_ok=True)
+        temp = self.state_path.with_suffix(".tmp")
+        temp.write_text(json.dumps(self.state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        os.replace(temp, self.state_path)
+
+    def _log(self, case_id: str, woken: bool, reason: str | None, detail: str = "") -> None:
+        line = {"time": _now().isoformat(), "iteration": self.iteration, "case_id": case_id,
+                "woken": woken, "reason": reason, "detail": detail}  # fmt: skip
+        self.log_path.parent.mkdir(parents=True, exist_ok=True)
+        with self.log_path.open("a", encoding="utf-8", newline="") as fh:
+            fh.write(json.dumps(line, ensure_ascii=False) + "\n")
+
+    # --- wake evaluation (spec section 2) -----------------------------------------------------------
+
+    def _events_for(self, case_id: str) -> list[dict[str, Any]]:
+        from aios.adapters.erp.mock import read_tools
+
+        return list(read_tools.get_events(case_id=case_id)["events"])
+
+    def evaluate(self, case: dict[str, Any]) -> tuple[str | None, str, list[int]]:
+        """``(wake reason, detail, event seqs to consume)``; the first matching rule of ``wake_rules`` wins."""
+        from aios.common import clock
+
+        case_id = case["id"]
+        if case["status"] != "open":
+            return None, f"case is {case['status']}", []
+        items = self.adapter.search(case_id=case_id)
+        steps = [i for i in items if i["type"] == "step"]
+        exceptions = [i for i in items if i["type"] == "exception"]
+        open_exceptions = [e for e in exceptions if e["status"] == "open"]
+        now = clock.now()
+        for rule in self.wake_rules:
+            if rule == "new_case" and not steps and not open_exceptions:
+                return rule, "case is open with no step items and no open exceptions", []
+            if rule == "step_ready":
+                ready = [s["step_id"] for s in steps if s["status"] == "ready"]
+                if ready:
+                    return rule, f"ready: {', '.join(ready)}", []
+            if rule == "lease_expired":
+                for step in steps:
+                    expiry = _parse((step.get("lease") or {}).get("expires_at"))
+                    if step["status"] == "in_progress" and expiry is not None and expiry <= now:
+                        return rule, f"lease of {step['step_id']} expired", []
+            if rule == "approval_decided":
+                for step in steps:
+                    if step["status"] != "awaiting_approval":
+                        continue
+                    decided = [
+                        a for a in items
+                        if a["type"] == "approval" and a["status"] in ("approved", "rejected")
+                        and a.get("action_id") in (step.get("action_ids") or [])
+                    ]  # fmt: skip
+                    if decided:
+                        return rule, f"approval {decided[0]['id']} is {decided[0]['status']}", []
+            if rule == "event_arrived":
+                waiting = [s for s in steps if s["status"] == "waiting" and s.get("wake_on")]
+                if waiting:
+                    consumed = set(self.state["consumed_events"])
+                    wanted = {t for s in waiting for t in s["wake_on"]}
+                    fresh = [e for e in self._events_for(case_id) if e["seq"] not in consumed and e["type"] in wanted]
+                    if fresh:
+                        return rule, "events " + ", ".join(f"{e['type']}#{e['seq']}" for e in fresh), [e["seq"] for e in fresh]
+            if rule == "timer_due":
+                for step in steps:
+                    due = _parse(step.get("wake_at"))
+                    if step["status"] == "waiting" and due is not None and due <= now:
+                        return rule, f"wake_at of {step['step_id']} is due", []
+            if rule == "exception_resolved":
+                for step in steps:
+                    mine = [e for e in exceptions if e.get("step_id") == step["step_id"]]
+                    if step["status"] == "blocked" and mine and all(e["status"] == "resolved" for e in mine):
+                        return rule, f"exceptions of {step['step_id']} are resolved", []
+        return None, "no wake rule matched", []
+
+    # --- lock (spec section 3 step 1) ---------------------------------------------------------------
+
+    def _acquire(self, case_id: str) -> Path | None:
+        self.lock_dir.mkdir(parents=True, exist_ok=True)
+        path = self.lock_dir / f"{case_id}.lock"
+        for _ in range(2):
+            try:
+                fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            except FileExistsError:
+                try:
+                    held = _parse(json.loads(path.read_text(encoding="utf-8")).get("time"))
+                except (OSError, ValueError, AttributeError):
+                    held = None
+                if held is not None and _now() - held <= self.lock_stale:
+                    return None
+                path.unlink(missing_ok=True)  # stale or unreadable: take over, then try once more
+                continue
+            with os.fdopen(fd, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps({"pid": os.getpid(), "time": _now().isoformat()}))
+            return path
+        return None
+
+    # --- exceptions as service:dispatcher -----------------------------------------------------------
+
+    def _open_exception(self, case_id: str, key: str, title: str, summary: str) -> None:
+        out = self.rules.create_item(
+            SERVICE_ACTOR, f"dispatcher-{self.iteration}", "exception", case_id,
+            {"exception_type": "other", "title": title, "summary_md": summary}, key,
+        )  # fmt: skip
+        self.state["blocked_cases"][case_id] = out["item"]["id"]
+        self._save_state()
+
+    def _is_blocked(self, case_id: str) -> bool:
+        item_id = self.state["blocked_cases"].get(case_id)
+        if item_id is None:
+            return False
+        if self.adapter.get(item_id)["status"] == "open":
+            return True
+        del self.state["blocked_cases"][case_id]  # a human resolved it
+        self._save_state()
+        return False
+
+    # --- one run ------------------------------------------------------------------------------------
+
+    def _run_case(self, case: dict[str, Any], reason: str, detail: str, seqs: list[int]) -> tuple[int, bool]:
+        """``(exit code, acted)``: the code is EXIT_MILESTONE when the milestone budget stops the dispatcher."""
+        case_id = case["id"]
+        spent = launch.cumulative_usd(self.ledger, case_id=case_id, cap_usd=self.milestone)
+        if spent >= self.per_case:
+            self._open_exception(
+                case_id, f"dispatcher:{case_id}:per-case-cap", "Per-case spending cap reached",
+                f"Per-case cap reached: the model cost of this case is {spent:.2f} USD, the cap is "
+                f"{self.per_case:.2f} USD. No run was started; a human must decide how to continue.",
+            )  # fmt: skip
+            self._log(case_id, False, reason, f"per-case cap reached ({spent:.2f} USD)")
+            return 0, True
+        total = launch.cumulative_usd(self.ledger, cap_usd=self.milestone)
+        if total >= self.stop_usd:
+            print(
+                f"REFUSED: milestone cost {total:.2f} USD is at the stop level {self.stop_usd:.2f} USD "
+                f"({self.milestone:.0f} USD milestone). The lead must open a HUMAN-INPUT ticket.",
+                file=sys.stderr,
+            )  # fmt: skip
+            self._log(case_id, False, reason, "milestone budget stop")
+            return EXIT_MILESTONE, False
+        lock = self._acquire(case_id)
+        if lock is None:
+            self._log(case_id, False, reason, "lock held for this case")
+            return 0, False
+        try:
+            self.state["consumed_events"] = sorted({*self.state["consumed_events"], *seqs})
+            self._save_state()  # before the run: an event wakes at most one run
+            budget = min(self.per_run, self.per_case - spent)
+            self._log(case_id, True, reason, f"{detail}; max budget {budget:.2f} USD")
+            code, record_path = launch.launch_run(
+                case_id, process_id=case["process_id"], wake_reason=reason, tenant=self.tenant,
+                data_dir=self.data_dir, ledger=self.ledger, runs_dir=self.runs_dir, claude=self.claude,
+                run_id="d3-" + _now().strftime("%Y%m%dT%H%M%S%fZ"), config_path=self.config_path,
+                max_budget_usd=budget, stop_usd=self.stop_usd, cap_usd=self.milestone,
+            )  # fmt: skip
+            if code != 0 or record_path is None:
+                return code, True
+            self._after_run(case, json.loads(record_path.read_text(encoding="utf-8")), seqs)
+        finally:
+            lock.unlink(missing_ok=True)
+        return 0, True
+
+    def _after_run(self, case: dict[str, Any], record: dict[str, Any], seqs: list[int]) -> None:
+        case_id = case["id"]
+        subtype = record.get("subtype")
+        if record.get("is_error") and subtype in BUDGET_SUBTYPES:
+            self._open_exception(
+                case_id, f"dispatcher:{case_id}:{record['run_id']}:per-run-cap", "Per-run spending cap reached",
+                f"Per-run cap reached: run {record['run_id']} ended with {subtype} after "
+                f"{record.get('total_cost_usd')} USD. It is not retried; a human must decide how to continue.",
+            )  # fmt: skip
+            return
+        errors = self.state["error_counts"]
+        if record.get("is_error"):
+            errors[case_id] = errors.get(case_id, 0) + 1
+            self._save_state()
+            if errors[case_id] > 1:  # failure_handling.run_error_retries: 1
+                self._open_exception(
+                    case_id, f"dispatcher:{case_id}:{record['run_id']}:run-error", "Runs keep failing",
+                    f"Run {record['run_id']} failed ({subtype}); the retry also failed. A human must look at the case.",
+                )  # fmt: skip
+            return
+        errors.pop(case_id, None)
+        if seqs:
+            types = {e["type"] for e in self._events_for(case_id) if e["seq"] in seqs}
+            still = [s for s in self.adapter.search(type="step", status=["waiting"], case_id=case_id)
+                     if types & set(s.get("wake_on") or [])]  # fmt: skip
+            if still:
+                self._open_exception(
+                    case_id, f"dispatcher:{case_id}:{record['run_id']}:event-not-handled", "Event not handled",
+                    f"Step {still[0]['step_id']} is still waiting after run {record['run_id']} woke it for "
+                    f"{', '.join(sorted(types))}. The event is consumed and will not wake another run.",
+                )  # fmt: skip
+        self._save_state()
+
+    # --- the loop -----------------------------------------------------------------------------------
+
+    def iterate(self) -> tuple[int, int]:
+        """One pass: ``(actions, exit code)``; ``actions`` counts runs started and exceptions opened."""
+        self.iteration += 1
+        actions = 0
+        for case in self.adapter.search(type="case", status=["open"]):
+            case_id = case["id"]
+            if self._is_blocked(case_id):
+                self._log(case_id, False, None, "an exception opened by the dispatcher is still open")
+                continue
+            reason, detail, seqs = self.evaluate(case)
+            if reason is None:
+                self._log(case_id, False, None, detail)
+                continue
+            code, acted = self._run_case(case, reason, detail, seqs)
+            if code != 0:
+                return actions, code
+            actions += int(acted)
+        return actions, 0
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(prog="python -m aios.dispatcher.run")
+    parser.add_argument("--data-dir", required=True, help="data root for all AIOS services")
+    parser.add_argument("--tenant", default=os.environ.get("AIOS_TENANT") or launch.DEFAULT_TENANT)
+    parser.add_argument("--until-idle", action="store_true", help="exit 0 when an iteration wakes nothing")
+    parser.add_argument("--ledger", help="cost ledger (default: budget.ledger of the config)")
+    parser.add_argument("--runs-dir", default=str(DEFAULT_RUNS_DIR))
+    parser.add_argument("--claude", help=f"claude executable (default ${launch.CLAUDE_BIN_ENV}, else PATH)")
+    parser.add_argument("--max-iterations", type=int)
+    args = parser.parse_args(argv)
+
+    data_dir = Path(args.data_dir).resolve()
+    claude = args.claude or os.environ.get(launch.CLAUDE_BIN_ENV)
+    result = preflight.run_preflight(data_dir, None, None, PREFLIGHT_TIMEOUT, claude)
+    out = data_dir / args.tenant / "dispatcher" / "preflight.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(json.dumps(result, ensure_ascii=False, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    if not result["ok"]:
+        print("PREFLIGHT FAILED, no agent was started: " + "; ".join(result["failures"]), file=sys.stderr)
+        return EXIT_PREFLIGHT
+
+    os.environ.update(AIOS_DATA_DIR=str(data_dir), AIOS_TENANT=args.tenant, AIOS_MODE="runtime",
+                      AIOS_RUN_ID="dispatcher")  # fmt: skip
+    dispatcher = Dispatcher(
+        data_dir, tenant=args.tenant, ledger=Path(args.ledger) if args.ledger else None,
+        runs_dir=Path(args.runs_dir), claude=claude,
+    )  # fmt: skip
+    while args.max_iterations is None or dispatcher.iteration < args.max_iterations:
+        actions, code = dispatcher.iterate()
+        if code != 0:
+            return code
+        if actions == 0 and args.until_idle:
+            break
+        if actions == 0:
+            time.sleep(dispatcher.interval)
+    return EXIT_OK
+
+
+if __name__ == "__main__":
+    sys.exit(main())
