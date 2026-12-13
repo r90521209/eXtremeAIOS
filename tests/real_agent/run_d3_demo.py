@@ -70,7 +70,8 @@ def runset_of(demo_dir: Path, key: str) -> Path:
         return base
     found = sorted(p for p in base.iterdir() if (p / "runset.json").is_file()) if base.is_dir() else []
     if len(found) != 1:
-        raise SystemExit(f"expected one run set at {base}, found {len(found)}")
+        print(f"RESULT: FAIL expected one run set at {base}, found {len(found)}")  # the verdict line, even here
+        raise SystemExit(1)
     return found[0]
 
 

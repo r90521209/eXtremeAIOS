@@ -170,7 +170,7 @@ def _waiting_for(root: Path, case_id: str, module: str, args: tuple[str, ...]) -
 
 def human_command_lines(data_dir: Path, module: str, *args: str) -> tuple[str, str]:
     """The (PowerShell, bash) command line that does one human step on the run set ``data_dir``."""
-    env = {"PYTHONPATH": "services", "AIOS_TENANT": TENANT, "AIOS_MODE": "build", "AIOS_RUN_ID": "d3-human",
+    env = {"PYTHONPATH": (REPO / "services").as_posix(), "AIOS_TENANT": TENANT, "AIOS_MODE": "build", "AIOS_RUN_ID": "d3-human",
            "AIOS_DATA_DIR": data_dir.resolve().as_posix()}
     call = f"python -m aios.tools.{module} " + " ".join(_quote(a) for a in args)
     ps = "; ".join(f"$env:{k}='{v}'" for k, v in env.items()) + "; " + call
@@ -185,8 +185,12 @@ def manual_runner(root: Path, case_id: str, poll_seconds: float = 5.0) -> Runner
         print(f"\n>>> HUMAN STEP needed ({module} {args[0]}). Run ONE of these at the repository root; "
               "the dispatcher then wakes the agent by itself:", flush=True)
         print(f"  PowerShell: {ps}\n  bash:       {bash}", flush=True)
+        waited = 0.0
         while _waiting_for(root, case_id, module, args):
             time.sleep(poll_seconds)
+            waited += poll_seconds
+            if waited % 60 < poll_seconds:  # a reminder about once a minute, so a silent wait is never mistaken for a hang
+                print(f">>> still waiting for {module} {args[0]} ({int(waited)} s); the command is above", flush=True)
         print(">>> step done, continuing", flush=True)
         return subprocess.CompletedProcess(args, 0, "done by the owner (printed command)", "")
 
