@@ -18,6 +18,7 @@ import argparse
 import math
 import subprocess
 import sys
+from collections.abc import Callable
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -82,13 +83,19 @@ def _action(kind: str, item: str, result: subprocess.CompletedProcess[str], **ex
             "ok": result.returncode == 0, "output": (result.stdout + result.stderr).strip(), **extra}
 
 
-def human_step(root: Path, case_id: str, view: dict[str, Any], done: set[str]) -> list[dict[str, Any]]:
-    """Apply the first kind of human action that has work; return what was done (empty: nothing to do)."""
+def human_step(root: Path, case_id: str, view: dict[str, Any], done: set[str],
+               before_approval: Callable[[dict[str, Any]], None] | None = None) -> list[dict[str, Any]]:
+    """Apply the first kind of human action that has work; return what was done (empty: nothing to do).
+
+    ``before_approval`` (XAIOS-175) is called with each approval item immediately before it is approved.
+    """
     data = root / "data"
     approvals = [a for a in view["open_approvals"] if a["id"] not in done]
     if approvals:
         out = []
         for item in approvals:
+            if before_approval:
+                before_approval(item)
             who = human_for_role(item["approver_role"])
             run = tool(data, "approve", item["id"], "--as", who, "--decision", "approved", "--note", "D3 human approval")
             out.append(_action("approval", item["id"], run, decided_by=who, role=item["approver_role"]))
