@@ -65,6 +65,14 @@ def test_ac1_inquiry_to_closed_with_only_approvals_and_customer_input(runset: di
     human = [a for a in runset["human_actions"] if a["kind"] != "clock"]
     assert human and {a["kind"] for a in human} <= HUMAN_KINDS, human
     assert all(a["ok"] for a in runset["human_actions"]), runset["human_actions"]
+    # Cross-check the runner's own list against the gateway: every action was decided by policy or by a
+    # human through exactly the approval items the runner reports (tester finding: AC1 was self-reported).
+    gateway = Path(runset["data_dir"]) / TENANT / "gateway" / "actions.sqlite"
+    with closing(sqlite3.connect(f"file:{gateway}?mode=ro", uri=True)) as connection:
+        decided = [json.loads(r[0])["approval"] for r in connection.execute("SELECT record FROM action_requests")]
+    assert decided and all(str(d["decided_by"]).startswith(("policy:", "human:")) for d in decided), decided
+    by_human = {d["item_id"] for d in decided if str(d["decided_by"]).startswith("human:")}
+    assert by_human == {a["item"] for a in human if a["kind"] == "approval"}, (by_human, human)
 
 
 def test_ac2_availability_shipment_done_reservation_and_address(runset: dict[str, Any], tracker: dict[str, Any]) -> None:
