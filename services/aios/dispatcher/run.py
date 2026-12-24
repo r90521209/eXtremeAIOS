@@ -166,13 +166,16 @@ class Dispatcher:
 
         return list(read_tools.get_events(case_id=case_id)["events"])
 
-    def evaluate(self, case: dict[str, Any]) -> tuple[str | None, str, list[int]]:
-        """``(wake reason, detail, event seqs to consume)``; the first matching rule of ``wake_rules`` wins."""
+    def evaluate(self, case: dict[str, Any]) -> tuple[str | None, str, list[int], tuple[str, datetime] | None]:
+        """``(wake reason, detail, event seqs to consume, timer)``; the first matching rule of ``wake_rules`` wins.
+
+        ``timer`` is ``(step id, wake_at)`` of the step a ``timer_due`` wake is for, otherwise ``None``.
+        """
         from aios.common import clock
 
         case_id = case["id"]
         if case["status"] != "open":
-            return None, f"case is {case['status']}", []
+            return None, f"case is {case['status']}", [], None
         items = self.adapter.search(case_id=case_id)
         steps = [i for i in items if i["type"] == "step"]
         exceptions = [i for i in items if i["type"] == "exception"]
@@ -180,16 +183,16 @@ class Dispatcher:
         now = clock.now()
         for rule in self.wake_rules:
             if rule == "new_case" and not steps and not open_exceptions:
-                return rule, "case is open with no step items and no open exceptions", []
+                return rule, "case is open with no step items and no open exceptions", [], None
             if rule == "step_ready":
                 ready = [s["step_id"] for s in steps if s["status"] == "ready"]
                 if ready:
-                    return rule, f"ready: {', '.join(ready)}", []
+                    return rule, f"ready: {', '.join(ready)}", [], None
             if rule == "lease_expired":
                 for step in steps:
                     expiry = _parse((step.get("lease") or {}).get("expires_at"))
                     if step["status"] == "in_progress" and expiry is not None and expiry <= now:
-                        return rule, f"lease of {step['step_id']} expired", []
+                        return rule, f"lease of {step['step_id']} expired", [], None
             if rule == "approval_decided":
                 for step in steps:
                     if step["status"] != "awaiting_approval":
@@ -200,7 +203,7 @@ class Dispatcher:
                         and a.get("action_id") in (step.get("action_ids") or [])
                     ]  # fmt: skip
                     if decided:
-                        return rule, f"approval {decided[0]['id']} is {decided[0]['status']}", []
+                        return rule, f"approval {decided[0]['id']} is {decided[0]['status']}", [], None
             if rule == "event_arrived":
                 waiting = [s for s in steps if s["status"] == "waiting" and s.get("wake_on")]
                 if waiting:
@@ -208,19 +211,21 @@ class Dispatcher:
                     wanted = {t for s in waiting for t in s["wake_on"]}
                     fresh = [e for e in self._events_for(case_id) if e["seq"] not in consumed and e["type"] in wanted]
                     if fresh:
-                        return rule, "events " + ", ".join(f"{e['type']}#{e['seq']}" for e in fresh), [e["seq"] for e in fresh]
+                        return rule, "events " + ", ".join(f"{e['type']}#{e['seq']}" for e in fresh), [e["seq"] for e in fresh], None
             if rule == "timer_due":
                 # The earliest one: it is the step the orchestrator delegates for this wake reason.
                 timers = [(due, str(s["step_id"])) for s in steps
                           if s["status"] == "waiting" and (due := _parse(s.get("wake_at"))) is not None]  # fmt: skip
                 if timers and min(timers)[0] <= _wake_time():
-                    return rule, f"wake_at of {min(timers)[1]} is due", []
+                    due, step_id = min(timers)
+                    # The step is passed as a field: _after_run needs it and must not parse the detail text.
+                    return rule, f"wake_at of {step_id} is due", [], (step_id, due)
             if rule == "exception_resolved":
                 for step in steps:
                     mine = [e for e in exceptions if e.get("step_id") == step["step_id"]]
                     if step["status"] == "blocked" and mine and all(e["status"] == "resolved" for e in mine):
-                        return rule, f"exceptions of {step['step_id']} are resolved", []
-        return None, "no wake rule matched", []
+                        return rule, f"exceptions of {step['step_id']} are resolved", [], None
+        return None, "no wake rule matched", [], None
 
     # --- lock (spec section 3 step 1) ---------------------------------------------------------------
 
@@ -271,7 +276,8 @@ class Dispatcher:
         return {str(s["step_id"]): due for s in self.adapter.search(type="step", status=["waiting"], case_id=case_id)
                 if (due := _parse(s.get("wake_at"))) is not None}  # fmt: skip
 
-    def _run_case(self, case: dict[str, Any], reason: str, detail: str, seqs: list[int]) -> tuple[int, bool]:
+    def _run_case(self, case: dict[str, Any], reason: str, detail: str, seqs: list[int],
+                  timer: tuple[str, datetime] | None = None) -> tuple[int, bool]:  # fmt: skip
         """``(exit code, acted)``: the code is EXIT_MILESTONE when the milestone budget stops the dispatcher."""
         case_id = case["id"]
         spent = launch.cumulative_usd(self.ledger, case_id=case_id, cap_usd=self.milestone)
@@ -305,9 +311,6 @@ class Dispatcher:
             self._save_state()  # before the run: an event wakes at most one run
             budget = min(self.per_run, self.per_case - spent)
             self._log(case_id, True, reason, f"{detail}; max budget {budget:.2f} USD")
-            # The timer this run is woken for (XAIOS-195); detail is evaluate()'s "wake_at of <step> is due".
-            timer = next((t for t in self._waiting_timers(case_id).items() if detail == f"wake_at of {t[0]} is due"), None) \
-                if reason == "timer_due" else None
             code, record_path = launch.launch_run(
                 case_id, process_id=case["process_id"], wake_reason=reason, tenant=self.tenant,
                 data_dir=self.data_dir, ledger=self.ledger, runs_dir=self.runs_dir, claude=self.claude,
@@ -384,7 +387,7 @@ class Dispatcher:
                 self._log(case_id, False, None, "an exception opened by the dispatcher is still open")
                 continue
             try:
-                reason, detail, seqs = self.evaluate(case)
+                reason, detail, seqs, timer = self.evaluate(case)
             except _ErpClockUnreadable as exc:
                 # Not woken (the due time is unknown) and not silent: an exception blocks the case for a human.
                 self._open_exception(
@@ -409,7 +412,7 @@ class Dispatcher:
                 self._log(case_id, False, reason, "no progress since the last run")
                 actions += 1
                 continue
-            code, acted = self._run_case(case, reason, detail, seqs)
+            code, acted = self._run_case(case, reason, detail, seqs, timer)
             if code != 0:
                 return actions, code
             actions += int(acted)
