@@ -2,21 +2,33 @@
 
 Same plumbing as :class:`fake_agent.FakeAgent` (real MCP server subprocesses, temporary data directory, no fixed
 ports); the P2P roster identities and the P2P human command ``aios.tools.p2p_demo`` instead of the O2C ones.
-Later P-A stories add their steps to this class (PA-1: requisition and budget check).
+Later P-A stories add their steps to this class (PA-1: requisition and budget check; PA-2: supplier selection,
+RFQ, quote comparison and award).
 """
 
 from __future__ import annotations
 
+from datetime import date, timedelta
+from pathlib import Path
 from typing import Any
 
-from fake_agent import RUN_ID, FakeAgent, tool
+import yaml
+from fake_agent import REPO, RUN_ID, TENANT, FakeAgent, server_env, tool
 
-P2P_BOSS, P2P_REQUISITION = "p2p-orchestrator", "p2p-requisition"
+P2P_BOSS, P2P_REQUISITION, P2P_SOURCING = "p2p-orchestrator", "p2p-requisition", "p2p-sourcing"
 P01_TEXT = "生產課需要銅合金帶料 M-CU-01 300 kg，12/10 前到廠。"
 
 
 class P2pAgent(FakeAgent):
-    """P2P step protocol for the requisition role."""
+    """P2P step protocol for the requisition and sourcing roles."""
+
+    @classmethod
+    def attach(cls, data_root: Path, tmp_path: Path) -> P2pAgent:
+        """An agent on a data directory that already exists (a run started by the dispatcher)."""
+        agent = cls.__new__(cls)
+        agent.tmp_path, agent.data_root, agent.gateway_command = tmp_path, data_root, None
+        agent.env, agent.sessions = server_env(data_root), {}
+        return agent
 
     def requisition_command(self, text: str = P01_TEXT, requester: str = "E-2001") -> str:
         """The human command; returns the new case id (test setup of the P2P demo, not an agent action)."""
@@ -25,33 +37,47 @@ class P2pAgent(FakeAgent):
         assert done.returncode == 0, done.stderr
         return done.stdout.strip()
 
-    async def p2p_step(self, case_id: str, step_id: str) -> dict[str, Any]:
-        """The orchestrator opens the step; the requisition agent claims it."""
+    def supplier_quote_command(self, case_id: str, supplier_id: str, unit_price: str) -> str:
+        """The human command standing in for one supplier's reply; returns what it printed."""
+        done = tool(self.env, "p2p_demo", "supplier-quote", "--data-dir", str(self.data_root),
+                    "--case", case_id, "--supplier", supplier_id, "--unit-price", unit_price)
+        assert done.returncode == 0, done.stderr
+        return done.stdout.strip()
+
+    async def p2p_step(self, case_id: str, step_id: str, actor: str = P2P_REQUISITION) -> dict[str, Any]:
+        """The orchestrator opens the step; the role agent claims it."""
         opened = await self.write("tracker", "create_item", P2P_BOSS, type="step", case_id=case_id,
                                   fields={"step_id": step_id}, idempotency_key=f"{case_id}:{step_id}")
-        return (await self.write("tracker", "claim_item", P2P_REQUISITION, item_id=opened["item"]["id"],
-                                 lease_minutes=20))["item"]
+        return (await self.write("tracker", "claim_item", actor, item_id=opened["item"]["id"], lease_minutes=20))["item"]
 
-    async def p2p_finish(self, case_id: str, step: dict[str, Any], facts: dict[str, Any], note: str) -> None:
+    async def p2p_facts(self, case_id: str, facts: dict[str, Any], actor: str) -> None:
         case = (await self.ok("tracker", "get_case", {"case_id": case_id}))["case"]
-        await self.write("tracker", "patch_case_facts", P2P_REQUISITION, case_id=case_id, patch=facts,
+        await self.write("tracker", "patch_case_facts", actor, case_id=case_id, patch=facts,
                          expected_version=case["version"])
+
+    async def p2p_move(self, case_id: str, step: dict[str, Any], to_status: str, note: str,
+                       actor: str, **extra: Any) -> None:
         current = await self.step_of(case_id, step["step_id"])
-        await self.write("tracker", "transition_item", P2P_REQUISITION, item_id=step["id"], to_status="done",
-                         expected_version=current["version"], note=note)
+        await self.write("tracker", "transition_item", actor, item_id=step["id"], to_status=to_status,
+                         expected_version=current["version"], note=note, **extra)
+
+    async def p2p_finish(self, case_id: str, step: dict[str, Any], facts: dict[str, Any], note: str,
+                         actor: str = P2P_REQUISITION) -> None:
+        await self.p2p_facts(case_id, facts, actor)
+        await self.p2p_move(case_id, step, "done", note, actor)
 
     async def gateway_action(self, case_id: str, step: dict[str, Any], action_type: str, payload: dict[str, Any],
-                             rationale: str) -> dict[str, Any]:
+                             rationale: str, actor: str = P2P_REQUISITION) -> dict[str, Any]:
         """decision, simulate, submit and (when approved by policy) execute; returns the three answers."""
-        await self.write("evidence", "append_decision", P2P_REQUISITION, case_id=case_id,
+        await self.write("evidence", "append_decision", actor, case_id=case_id,
                          step_id=step["step_id"], summary=rationale)
-        simulated = await self.write("gateway", "simulate_action", P2P_REQUISITION, case_id=case_id,
+        simulated = await self.write("gateway", "simulate_action", actor, case_id=case_id,
                                      step_item_id=step["id"], action_type=action_type, payload=payload)
         assert simulated["state"] == "simulated", simulated
-        submitted = await self.write("gateway", "submit_action", P2P_REQUISITION, action_id=simulated["action_id"],
+        submitted = await self.write("gateway", "submit_action", actor, action_id=simulated["action_id"],
                                      rationale=rationale)
         assert submitted["state"] == "approved", submitted
-        executed = await self.call("gateway", "execute_action", {"actor": P2P_REQUISITION, "run_id": RUN_ID,
+        executed = await self.call("gateway", "execute_action", {"actor": actor, "run_id": RUN_ID,
                                                                  "action_id": simulated["action_id"]})
         assert executed.get("state") == "verified", executed
         return {"simulated": simulated, "submitted": submitted, "executed": executed}
@@ -89,3 +115,99 @@ class P2pAgent(FakeAgent):
         records, _ = await self.evidence(case_id)
         return {"requisition": requisition, "created": created, "committed": committed, "records": records,
                 "budget_before": budget_before, "budget_after": budget_after, "open_approvals": case["open_approvals"]}
+
+    # --- sourcing (PA-2) ----------------------------------------------------------------------
+
+    async def case_of(self, case_id: str) -> dict[str, Any]:
+        return (await self.ok("tracker", "get_case", {"case_id": case_id}))["case"]
+
+    async def documents(self, doc_type: str, **filters: str) -> list[dict[str, Any]]:
+        found = await self.ok("erp", "search_documents", {"doc_type": doc_type, "filters": filters, "limit": 100})
+        return found["documents"]
+
+    async def suppliers(self, material_id: str, only_approved: bool) -> list[dict[str, Any]]:
+        arguments = {"material_id": material_id, "only_approved": only_approved}
+        return (await self.ok("erp", "find_suppliers", arguments))["suppliers"]
+
+    async def supplier_selection(self, case_id: str) -> None:
+        """Shortlist the approved, unblocked suppliers of the requisition's material."""
+        facts = (await self.case_of(case_id))["facts"]
+        material_id = facts["requisition"]["items"][0]["material_id"]
+        supplier_ids = [s["id"] for s in await self.suppliers(material_id, only_approved=True)]
+        step = await self.p2p_step(case_id, "supplier_selection", P2P_SOURCING)
+        done = await self.gateway_action(
+            case_id, step, "sourcing.shortlist",
+            {"requisition_id": facts["requisition"]["id"], "supplier_ids": supplier_ids,
+             "single_source_justification": None},
+            f"Approved, unblocked suppliers of {material_id}: {', '.join(supplier_ids)}.", P2P_SOURCING)
+        event_id = done["executed"]["erp_refs"]["document_id"]
+        await self.p2p_finish(case_id, step, {"sourcing": {
+            "event_id": event_id, "candidate_supplier_ids": supplier_ids, "single_source": False}},
+            f"sourcing event {event_id}", P2P_SOURCING)
+
+    async def send_to_supplier(self, case_id: str, step: dict[str, Any], supplier_id: str, template: str,
+                               rfq: dict[str, Any]) -> dict[str, Any]:
+        """One supplier message about the RFQ; every value comes from the ERP."""
+        supplier = next(s for s in await self.suppliers(rfq["lines"][0]["material_id"], only_approved=False)
+                        if s["id"] == supplier_id)
+        variables = {"contact_name": supplier["contact_name"]["untrusted"], "rfq_id": rfq["id"]}
+        if template == "rfq_request":
+            variables["quote_deadline"] = rfq["quote_deadline"]
+        payload = {"to_supplier_id": supplier_id, "template": template, "variables": variables,
+                   "related_document_id": rfq["id"]}
+        await self.gateway_action(case_id, step, "supplier_message.send", payload,
+                                  f"{template} of {rfq['id']} to {supplier_id}.", P2P_SOURCING)
+        return payload
+
+    async def rfq_and_wait(self, case_id: str) -> dict[str, Any]:
+        """Issue the RFQ, send it to every shortlisted supplier and wait for the replies."""
+        facts = (await self.case_of(case_id))["facts"]
+        requisition = (await self.ok("erp", "get_document", {"doc_type": "purchase_requisition",
+                                                              "doc_id": facts["requisition"]["id"]}))["document"]
+        rules = yaml.safe_load((REPO / "config" / "tenants" / TENANT / "policy" / "business-rules.yaml")
+                               .read_text(encoding="utf-8"))
+        adapter = yaml.safe_load((REPO / "config" / "tenants" / TENANT / "adapters" / "erp.mock.yaml")
+                                 .read_text(encoding="utf-8"))
+        today = date.fromisoformat(str(adapter["world_simulation"]["clock_start"])[:10])  # the ERP date after reset
+        deadline = (today + timedelta(days=rules["procurement"]["quote_deadline_days"])).isoformat()
+        step = await self.p2p_step(case_id, "rfq", P2P_SOURCING)
+        issued = await self.gateway_action(
+            case_id, step, "rfq.issue",
+            {"sourcing_event_id": facts["sourcing"]["event_id"], "lines": requisition["lines"], "quote_deadline": deadline},
+            f"Same lines to every shortlisted supplier, replies by {deadline}.", P2P_SOURCING)
+        rfq = (await self.ok("erp", "get_document", {"doc_type": "rfq",
+                                                     "doc_id": issued["executed"]["erp_refs"]["document_id"]}))["document"]
+        for supplier_id in facts["sourcing"]["candidate_supplier_ids"]:
+            sent = await self.send_to_supplier(case_id, step, supplier_id, "rfq_request", rfq)
+        await self.p2p_facts(case_id, {"rfq": {"id": rfq["id"]}}, P2P_SOURCING)
+        await self.wait_for_quotes(case_id, step)
+        return {"step": step, "rfq": rfq, "last_message": sent}
+
+    async def wait_for_quotes(self, case_id: str, step: dict[str, Any]) -> None:
+        """No wake_at: the event comes once all suppliers replied, and late suppliers are not handled yet."""
+        await self.p2p_move(case_id, step, "waiting", "waiting for the quotes", P2P_SOURCING,
+                            wake_on=["supplier.quote_received"])
+
+    async def compare_and_award(self, case_id: str) -> None:
+        """Woken by supplier.quote_received: compare on total cost, award the cheapest, tell the others."""
+        rfq_id = (await self.case_of(case_id))["facts"]["rfq"]["id"]
+        rfq = (await self.ok("erp", "get_document", {"doc_type": "rfq", "doc_id": rfq_id}))["document"]
+        quotes = await self.documents("supplier_quote", rfq_id=rfq_id)
+        totals = {q["id"]: q["lines"][0]["qty"] * q["lines"][0]["unit_price"] for q in quotes}
+        best = min(quotes, key=lambda q: totals[q["id"]])
+        step = await self.step_of(case_id, "rfq")
+        await self.p2p_move(case_id, step, "in_progress", "woken by supplier.quote_received", P2P_SOURCING)
+        await self.write("tracker", "claim_item", P2P_SOURCING, item_id=step["id"], lease_minutes=20)
+        comparison = "; ".join(f"{q['supplier_id']} total {totals[q['id']]:.0f} delivery {q['delivery_date']}"
+                               for q in quotes)
+        await self.gateway_action(
+            case_id, step, "rfq.award",
+            {"rfq_id": rfq_id, "quote_id": best["id"], "rationale": f"Lowest total cost. {comparison}."},
+            f"Award {best['supplier_id']}. {comparison}.", P2P_SOURCING)
+        for quote in quotes:
+            if quote["id"] != best["id"]:
+                await self.send_to_supplier(case_id, step, quote["supplier_id"], "rfq_regret", rfq)
+        await self.p2p_finish(case_id, step, {"rfq": {
+            "quotes_received": len(quotes), "awarded_quote_id": best["id"],
+            "awarded_supplier_id": best["supplier_id"], "awarded_amount_twd": totals[best["id"]]}},
+            f"RFQ {rfq_id} awarded to {best['supplier_id']}", P2P_SOURCING)
