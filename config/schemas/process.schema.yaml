@@ -24,6 +24,14 @@ $defs:
       op: {enum: [eq, ne, gt, gte, lt, lte, in]}
       value: {}
       value_from: {type: string, pattern: "^rules\\.[a-z0-9_.]+$"}
+      erp_check:
+        type: object
+        required: [read, args, field]
+        additionalProperties: false
+        properties:
+          read: {type: string}
+          args: {type: object}
+          field: {type: string, pattern: "^[a-z0-9_]+(\\.[a-z0-9_]+)*$"}
 properties:
   schema_version: {const: 1}
   process_id: {type: string, pattern: "^[a-z0-9_]+$"}

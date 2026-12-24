@@ -80,6 +80,14 @@ _SUPPLIER_UNTRUSTED = ("name", "contact_name", "contact_email")
 _EVENT_COLUMNS = "seq, type, case_id, related_document_id, content, occurred_at, processed, source"
 
 
+def call_read(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    """Run one read tool by name in this process (the tracker's skip check, D51); unknown or unimplemented name: error envelope."""
+    function = globals().get(name) if name in __all__ else None
+    if function is None or not getattr(function, "erp_read_tool", False):
+        return ToolError("NOT_FOUND", f"ERP read {name!r} is not implemented").to_envelope()
+    return function(**arguments)  # type: ignore[no-any-return]
+
+
 def _connect() -> sqlite3.Connection:
     connection = db.connect_readonly()
     connection.row_factory = sqlite3.Row
@@ -426,9 +434,31 @@ def get_document(doc_type: Any, doc_id: Any) -> dict[str, Any]:
     sql = f"SELECT {_DOC_COLUMNS[table]} FROM {common.q(table)} WHERE id = ?"
     with closing(_connect()) as connection:
         row = connection.execute(sql, (key,)).fetchone()
-    if row is None:
-        raise ToolError("NOT_FOUND", f"{kind} {common.shown(key)} not found; use search_documents to list valid ids")
-    return {"document": _document(row)}
+        if row is None:
+            raise ToolError("NOT_FOUND", f"{kind} {common.shown(key)} not found; use search_documents to list valid ids")
+        document = _document(row)
+        if table in ("quotations", "sales_orders"):
+            document["amount_twd"] = _lines_amount(document)
+        if table == "sales_orders":
+            document["shortage_qty"] = _shortage_qty(connection, document)
+    return {"document": document}
+
+
+def _lines_amount(document: dict[str, Any]) -> float:
+    """Sum of qty times unit price over the lines, rounded to 2 places (D51: what skip_when facts are checked against)."""
+    total = sum((Decimal(str(line["qty"])) * Decimal(str(line["unit_price"])) for line in document.get("lines") or []), Decimal(0))
+    return float(round(total, 2))
+
+
+def _shortage_qty(connection: sqlite3.Connection, document: dict[str, Any]) -> float:
+    """Ordered quantity minus the quantity reserved for this order (D51); not live ATP, which changes after a reservation."""
+    ordered = sum((Decimal(str(line["qty"])) for line in document.get("lines") or []), Decimal(0))
+    reserved = sum(
+        (Decimal(str(r[0])) for r in connection.execute(
+            f"SELECT qty FROM {common.q('reservations')} WHERE order_id = ?", (document["id"],)).fetchall()),
+        Decimal(0),
+    )
+    return float(ordered - reserved)
 
 
 @common.tool

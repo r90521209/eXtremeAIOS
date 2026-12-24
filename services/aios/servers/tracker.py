@@ -43,6 +43,7 @@ from mcp import types
 from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 
+from aios.adapters.erp.mock.read_tools import call_read
 from aios.adapters.tracker.local import LocalTrackerAdapter
 from aios.common.config import REPO_ROOT, startup_or_exit
 from aios.common.context import ContextError, get_context
@@ -247,6 +248,7 @@ def main() -> None:
             processes=config.processes,
             business_rules=config.tenant["business_rules"],
             action_state=read_action_state,
+            erp_read=call_read,  # D51: the skip check reads the ERP in this process; other servers pass none (fail closed)
         )
         published = load_tools(CONTRACT_PATH, rules)
     except (ContractError, ToolError, OSError, yaml.YAMLError) as exc:
