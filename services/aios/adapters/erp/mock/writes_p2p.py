@@ -33,6 +33,7 @@ from aios.adapters.erp.mock.write_framework import (
     parse_fault_config,
 )
 from aios.adapters.erp.mock.writes import OPERATIONS, PREVIEW_ID, MockErpWriter, _text
+from aios.common import clock
 from aios.common.ids import canonical_json, new_ulid
 
 __all__ = ["P2P_OPERATIONS", "P2pErpWriter"]
@@ -49,7 +50,31 @@ P2P_OPERATIONS = (
     "register_supplier_invoice",
     "release_invoice_match",
     "post_supplier_invoice",
+    "create_payment_proposal",
+    "authorize_payment_proposal",
+    "send_bank_payment",
+    "close_payment_reconciliation",
 )  # supplier messages use the existing operation name outbox_send
+
+
+def _erp_now(connection: sqlite3.Connection) -> str:
+    """The ERP time inside the write (the clock row; the system time when the tenant runs a real clock)."""
+    row = connection.execute("SELECT sim_time FROM clock WHERE id = 1").fetchone()
+    return str(row[0]) if row is not None else clock.now().isoformat()
+
+
+def _cents(value: Any) -> Decimal:
+    return Decimal(str(value)).quantize(Decimal("0.01"))
+
+
+def _master_account(connection: sqlite3.Connection, supplier_id: str) -> tuple[str, str | None]:
+    """The beneficiary account and its change date, read from the vendor master and nowhere else."""
+    row = connection.execute(
+        "SELECT bank_account, bank_account_changed_at FROM suppliers WHERE id = ?", (supplier_id,)
+    ).fetchone()
+    if row is None or not isinstance(row[0], str) or not row[0].strip():
+        raise IntegrityRejected("state", f"supplier {supplier_id!r} has no bank account in the vendor master")
+    return row[0], row[1]
 
 
 def _row(connection: sqlite3.Connection, table: str, document_id: str) -> dict[str, Any]:
@@ -609,6 +634,168 @@ class P2pErpWriter(MockErpWriter):
 
         return execute("post_supplier_invoice", idempotency_key, request, apply, preview=preview, faults=self._faults)
 
+    # --- payment and bank reconciliation (XAIOS-185) ---------------------------------------------
+
+    def create_payment_proposal(
+        self,
+        idempotency_key: str,
+        *,
+        case_id: str,
+        ap_item_id: str,
+        amount_twd: Any,
+        pay_date: str,
+        preview: bool = False,
+    ) -> dict[str, Any]:
+        """Propose the payment of one open AP item.
+
+        ``amount_twd`` and ``pay_date`` are the gateway's derived facts; the amount must be the open amount. The
+        beneficiary account is read from the vendor master here. One live proposal per AP item.
+        """
+        request = {"case_id": case_id, "ap_item_id": ap_item_id, "amount_twd": str(amount_twd), "pay_date": pay_date}
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            _text("case_id", case_id)
+            _text("pay_date", pay_date)
+            item = _of_case(connection, "ap_items", _text("ap_item_id", ap_item_id), case_id)
+            if _cents(item["open_twd"]) <= 0 or _cents(amount_twd) != _cents(item["open_twd"]):
+                raise IntegrityRejected("state", f"the proposed amount is not the open amount of {ap_item_id!r}")
+            if connection.execute(
+                "SELECT 1 FROM payment_proposals WHERE ap_item_id = ? AND status <> 'cancelled'", (ap_item_id,)
+            ).fetchone() is not None:
+                raise IntegrityRejected("state", f"AP item {ap_item_id!r} is in a payment proposal already")
+            account, changed_at = _master_account(connection, item["supplier_id"])
+            proposal_id = PREVIEW_ID if preview else f"PP-{new_ulid()}"
+            connection.execute(
+                "INSERT INTO payment_proposals (id, case_id, ap_item_id, supplier_id, amount_twd, bank_account, "
+                "bank_account_changed_at, pay_date, status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'proposed')",
+                (proposal_id, case_id, ap_item_id, item["supplier_id"], item["open_twd"], account, changed_at, pay_date),
+            )
+            return {
+                "document_type": "payment_proposal",
+                "document_id": proposal_id,
+                "changes": [{"table": "payment_proposals", "action": "insert",
+                             "row": _row(connection, "payment_proposals", proposal_id)}],
+            }
+
+        return execute("create_payment_proposal", idempotency_key, request, apply, preview=preview, faults=self._faults)
+
+    def authorize_payment_proposal(
+        self,
+        idempotency_key: str,
+        *,
+        case_id: str,
+        proposal_id: str,
+        authorized_by: str | None = None,
+        authorized_role: str | None = None,
+        preview: bool = False,
+    ) -> dict[str, Any]:
+        """Authorize a proposed payment and record the approving human.
+
+        A real write without a human approver is refused (an ``auto_by_policy`` approval is not one). A preview
+        happens before anybody approved, so it records none.
+        """
+        request = {"case_id": case_id, "proposal_id": proposal_id, "authorized_by": authorized_by,
+                   "authorized_role": authorized_role}
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            _text("case_id", case_id)
+            proposal = _of_case(connection, "payment_proposals", _text("proposal_id", proposal_id), case_id)
+            if proposal["status"] != "proposed":
+                raise IntegrityRejected("state", f"payment proposal {proposal_id!r} is not in status proposed")
+            if not preview:
+                _text("authorized_role", authorized_role)
+                if not _text("authorized_by", authorized_by).startswith("human:"):
+                    raise IntegrityRejected("state", "a payment is authorized by a human only")
+            connection.execute(
+                "UPDATE payment_proposals SET status = 'authorized', authorized_by = ?, authorized_role = ?, "
+                "authorized_at = ? WHERE id = ?",
+                (authorized_by, authorized_role, _erp_now(connection), proposal_id),
+            )
+            return {
+                "document_type": "payment_proposal",
+                "document_id": proposal_id,
+                "changes": [{"table": "payment_proposals", "action": "update",
+                             "row": _row(connection, "payment_proposals", proposal_id)}],
+            }
+
+        return execute(
+            "authorize_payment_proposal", idempotency_key, request, apply, preview=preview, faults=self._faults
+        )
+
+    def send_bank_payment(
+        self, idempotency_key: str, *, case_id: str, proposal_id: str, preview: bool = False
+    ) -> dict[str, Any]:
+        """Send the authorized payment once. Amount and account are the proposal's; no journal until confirmed."""
+        request = {"case_id": case_id, "proposal_id": proposal_id}
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            _text("case_id", case_id)
+            proposal = _of_case(connection, "payment_proposals", _text("proposal_id", proposal_id), case_id)
+            if proposal["status"] != "authorized":
+                raise IntegrityRejected("state", f"payment proposal {proposal_id!r} is not authorized")
+            if connection.execute("SELECT 1 FROM bank_payments WHERE proposal_id = ?", (proposal_id,)).fetchone():
+                raise IntegrityRejected("state", f"payment proposal {proposal_id!r} has been executed already")
+            account, _ = _master_account(connection, proposal["supplier_id"])
+            if account != proposal["bank_account"]:
+                raise IntegrityRejected("state", "the vendor master bank account changed since the proposal")
+            item = _row(connection, "ap_items", proposal["ap_item_id"])
+            if _cents(item["open_twd"]) != _cents(proposal["amount_twd"]):
+                raise IntegrityRejected("state", "the AP item is no longer open for the authorized amount")
+            payment_id = PREVIEW_ID if preview else f"BP-{new_ulid()}"
+            connection.execute(
+                "INSERT INTO bank_payments (id, case_id, proposal_id, amount_twd, bank_account, status, sent_at) "
+                "VALUES (?, ?, ?, ?, ?, 'sent', ?)",
+                (payment_id, case_id, proposal_id, proposal["amount_twd"], account, _erp_now(connection)),
+            )
+            connection.execute("UPDATE payment_proposals SET status = 'executed' WHERE id = ?", (proposal_id,))
+            return {
+                "document_type": "bank_payment",
+                "document_id": payment_id,
+                "changes": [
+                    {"table": "bank_payments", "action": "insert", "row": _row(connection, "bank_payments", payment_id)},
+                    {"table": "payment_proposals", "action": "update",
+                     "row": _row(connection, "payment_proposals", proposal_id)},
+                ],
+            }
+
+        return execute("send_bank_payment", idempotency_key, request, apply, preview=preview, faults=self._faults)
+
+    def close_payment_reconciliation(
+        self,
+        idempotency_key: str,
+        *,
+        case_id: str,
+        po_id: str,
+        difference_twd: Any,
+        bank_debit_twd: Any,
+        preview: bool = False,
+    ) -> dict[str, Any]:
+        """Close the payment reconciliation of one order; both figures are the gateway's derived facts."""
+        request = {"case_id": case_id, "po_id": po_id, "difference_twd": str(difference_twd),
+                   "bank_debit_twd": str(bank_debit_twd)}
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            _text("case_id", case_id)
+            _of_case(connection, "purchase_orders", _text("po_id", po_id), case_id)
+            if connection.execute("SELECT 1 FROM payment_reconciliations WHERE po_id = ?", (po_id,)).fetchone():
+                raise IntegrityRejected("state", f"purchase order {po_id!r} is reconciled already")
+            record_id = PREVIEW_ID if preview else f"PRC-{new_ulid()}"
+            connection.execute(
+                "INSERT INTO payment_reconciliations (id, case_id, po_id, status, difference_twd, bank_debit_twd, "
+                "closed_at) VALUES (?, ?, ?, 'closed', ?, ?, ?)",
+                (record_id, case_id, po_id, float(difference_twd), float(bank_debit_twd), _erp_now(connection)),
+            )
+            return {
+                "document_type": "payment_reconciliation",
+                "document_id": record_id,
+                "changes": [{"table": "payment_reconciliations", "action": "insert",
+                             "row": _row(connection, "payment_reconciliations", record_id)}],
+            }
+
+        return execute(
+            "close_payment_reconciliation", idempotency_key, request, apply, preview=preview, faults=self._faults
+        )
+
     def outbox_send_supplier(
         self,
         idempotency_key: str,
@@ -625,7 +812,8 @@ class P2pErpWriter(MockErpWriter):
         ``related_document_id`` is an RFQ of this case that invited the supplier. With template ``rfq_request``
         the RFQ document is generated here, from the RFQ lines and the material master: no price, no budget,
         no other supplier. With template ``purchase_order`` (XAIOS-182) it is a purchase order of this case and
-        the supplier, and the purchase order document is generated here from the order itself.
+        the supplier, and the purchase order document is generated here from the order itself. With template
+        ``remittance_advice`` (XAIOS-185) it is a confirmed bank payment of this case to this supplier.
         """
         request = {
             "case_id": case_id,
@@ -663,6 +851,11 @@ class P2pErpWriter(MockErpWriter):
                     "payment_terms": order["payment_terms"], "delivery_address": order["delivery_address"],
                     "promised_date": order["promised_date"],
                 })
+            elif template == "remittance_advice":
+                payment = _of_case(connection, "bank_payments", _text("related_document_id", related_document_id), case_id)
+                paid_to = _row(connection, "payment_proposals", payment["proposal_id"])["supplier_id"]
+                if payment["status"] != "confirmed" or paid_to != to_supplier_id:
+                    raise IntegrityRejected("reference", "a remittance advice goes to the paid supplier after confirmation")
             elif related_document_id is not None:
                 rfq = _of_case(connection, "rfqs", _text("related_document_id", related_document_id), case_id)
                 event = _row(connection, "sourcing_events", rfq["sourcing_event_id"])

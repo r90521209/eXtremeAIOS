@@ -138,9 +138,9 @@ Goal: the liability is in the books once, with the right due date.
 ## payment_proposal (payables)
 
 Goal: a payment proposal for the open amount, on the due date, to the master-data account.
-- Before the due date: set `waiting` with `wake_on: [timer.due]`, `wake_at` = due date minus
-  tenant lead days.
-- When woken: action `supplier_payment.propose` for the AP item.
+- Before the due date: set `waiting` with `wake_on: [timer.due]`, `wake_at` = the AP due date
+  (with a time zone). The pay date is the due date; a proposal made earlier is refused.
+- When woken: action `supplier_payment.propose` with the `ap_item_id` (`get_ap_items` shows it).
 - A recently changed vendor bank account sends the proposal to a human automatically. That
   is expected; say what you know about the change, do not explain it away.
 - Produces: `payment.proposal_id`, `payment.proposed_twd`, `payment.pay_date`.
@@ -149,7 +149,9 @@ Goal: a payment proposal for the open amount, on the due date, to the master-dat
 
 Goal: a human authorizes the payment with everything needed in front of them.
 - Re-read the documents yourself: order, accepted receipt, invoice, match result, AP item,
-  vendor master. Confirm the independent review of the proposal step passed.
+  payment proposal (`get_document` `payment_proposal`, which carries the beneficiary account).
+  The gateway compares that account with the vendor master. The independent review of the
+  proposal step must have passed; the gateway refuses the simulation without it.
 - Action `supplier_payment.authorize`. It always requires a human. Your rationale is the
   approver's briefing: supplier, what was bought, document ids, amount, beneficiary, due date,
   anything unusual in the case (variances approved earlier, exceptions raised).
@@ -159,10 +161,15 @@ Goal: a human authorizes the payment with everything needed in front of them.
 ## payment_execution (treasury)
 
 Goal: money leaves once, for the authorized amount, to the authorized account.
-- Immediately before simulating: `get_supplier` and compare the bank account with the
-  authorized proposal. `get_ap_items`: still open for the amount.
-- Action `supplier_payment.execute`. Wait for `bank.payment_confirmed` / `bank.payment_failed`.
-- Confirmed: `supplier_message.send` template `remittance_advice`; finish.
+- Immediately before simulating: `get_ap_items`, still open for the amount. The gateway reads
+  the vendor master itself and refuses the payment when the account differs from the authorized
+  one (`bank_account_changed_since_authorization` in the simulation); then stop and open
+  `suspected_fraud`.
+- Action `supplier_payment.execute` with the `proposal_id`. Wait for `bank.payment_confirmed` /
+  `bank.payment_failed`.
+- Confirmed: `supplier_message.send` template `remittance_advice` to the paid supplier,
+  `related_document_id` = the bank payment id, variables `contact_name`, `supplier_invoice_no`,
+  `paid_twd`, `paid_date` (the confirmation date), all as the ERP has them; finish.
 - Failed: open `execution_failed`. Never execute a second time on your own initiative.
 - Produces: `payment.bank_payment_id`, `payment.paid_twd`, `payment.confirmed_at`.
 
@@ -171,7 +178,7 @@ Goal: money leaves once, for the authorized amount, to the authorized account.
 Goal: prove the chain agrees end to end and the liability is cleared.
 - `get_bank_statement_lines` for the payment. Compare order, accepted receipt, invoice, AP
   cleared, bank debit.
-- All agree: action `payment_reconciliation.close`. Add a case summary comment: supplier,
+- All agree: action `payment_reconciliation.close` with the `po_id`. Add a case summary comment: supplier,
   order, received, invoiced, paid, cycle time from requisition to payment, approvals
   requested, exceptions raised.
 - Any difference: do not close; open `amount_mismatch` with the five figures.

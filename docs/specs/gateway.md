@@ -64,7 +64,7 @@ ERP 預覽被拒絕時（第 6 步），請求以 `rejected` 儲存，`invariant
 4. 狀態為 `approved`：
    1. 再跑一次不變條件。失敗則轉為 `expired` 並回傳。
    2. 轉為 `executing`。
-   3. 以 `action_id` 為冪等鍵呼叫 ERP 轉接器的 `erp_op`。可重試的錯誤依政策重試。
+   3. 以 `action_id` 為冪等鍵呼叫 ERP 轉接器的 `erp_op`。可重試的錯誤依政策重試。動作模組若匯出 `approval_facts(record)`（目前只有 `supplier_payment.authorize`），其回傳值併入本次寫入的衍生事實，用來讓 ERP 記錄核准的人；來源只有閘道自己的動作紀錄。
    4. 轉為 `executed`，寫 `execution` 證據（含 ERP 回傳的單據編號）。
    5. 呼叫動作模組的 `verify(payload, derived, erp_refs, erp)`：讀回比對。
    6. 通過 → `verified`，寫 `verification` 證據。

@@ -137,13 +137,17 @@ tools:
     output: {budget_twd: number, committed_twd: number, spent_twd: number, remaining_twd: number, commitments: array}
     errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
   get_ap_items:
-    subset: undeclared
+    subset: declared
     input: {supplier_id: "string?", invoice_id: "string?", only_open: "boolean?"}
     output: {items: array}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
+    notes: AP items with original and open amount and due date (no bank details).
   get_bank_statement_lines:
-    subset: undeclared
+    subset: declared
     input: {since: "string?", payment_id: "string?", direction: "string?"}
     output: {lines: array}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
+    notes: Statement lines; reference is the bank payment id. Account numbers are not returned.
 
   # ---- R2R reads
   get_entities:

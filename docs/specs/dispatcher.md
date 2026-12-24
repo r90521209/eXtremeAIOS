@@ -36,6 +36,8 @@ while not stopping:
 
 ERP 事件的對應：事件帶有 `case_id` 或相關單據編號；以案件事實中的單據編號比對。對應不到案件的事件（例如無法辨識的銀行入帳）記錄到 `_platform` 證據並通知值班，不喚醒任何案件。
 
+`timer_due` 規則比較步驟的 `wake_at` 與 ERP 的時間：租戶 `adapters/erp.mock.yaml` 的 `world_simulation.clock` 為 `simulated` 時取模擬時鐘（到期日都是模擬時間，見 `mock-erp.md` 第 5 節），為 `real` 時取系統時間。只有這個比較如此；租約到期與鎖檔逾時一律用系統時間。ERP 時鐘讀不到時不喚醒，派工程式以 `service:dispatcher` 對該案件開例外單（類型 `other`）。
+
 事件在被某次執行處理後標記為已處理。判定方式：執行結束後，原本等待該事件的步驟已離開 `waiting`。
 
 ### 較嚴的規則與花費上限（D50）

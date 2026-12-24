@@ -4,7 +4,8 @@ Same plumbing as :class:`fake_agent.FakeAgent` (real MCP server subprocesses, te
 ports); the P2P roster identities and the P2P human command ``aios.tools.p2p_demo`` instead of the O2C ones.
 Later P-A stories add their steps to this class (PA-1: requisition and budget check; PA-2: supplier selection,
 RFQ, quote comparison and award; PA-3: purchase order, supplier confirmation and the skipped contract; PA-4: goods
-receipt and inspection; PA-5: supplier invoice intake, three-way match and accounts payable).
+receipt and inspection; PA-5: supplier invoice intake, three-way match and accounts payable; PA-6: payment
+proposal, human authorization, execution, remittance advice and bank reconciliation).
 """
 
 from __future__ import annotations
@@ -17,7 +18,8 @@ import yaml
 from fake_agent import REPO, RUN_ID, TENANT, FakeAgent, server_env, tool
 
 P2P_BOSS, P2P_REQUISITION, P2P_SOURCING = "p2p-orchestrator", "p2p-requisition", "p2p-sourcing"
-P2P_RECEIVING, P2P_PAYABLES = "p2p-receiving", "p2p-payables"
+P2P_RECEIVING, P2P_PAYABLES, P2P_TREASURY = "p2p-receiving", "p2p-payables", "p2p-treasury"
+VERIFIER = "assurance-verifier"
 P01_TEXT = "生產課需要銅合金帶料 M-CU-01 300 kg，12/10 前到廠。"
 
 
@@ -420,4 +422,131 @@ class P2pAgent(FakeAgent):
         await self.p2p_finish(case_id, step, {"ap": {
             "item_id": done["executed"]["erp_refs"]["document_id"], "open_twd": float(derived["amount_twd"]),
             "due_date": derived["due_date"]}}, f"AP item for {invoice_id} posted", P2P_PAYABLES)
+        return done
+
+    # --- payment and bank reconciliation (PA-6) --------------------------------------------------
+
+    def payment_confirmation_command(self, case_id: str, payment_id: str) -> str:
+        """The human command standing in for the bank confirming the payment; returns what it printed."""
+        done = tool(self.env, "p2p_demo", "payment-confirmation", "--data-dir", str(self.data_root),
+                    "--case", case_id, "--payment", payment_id)
+        assert done.returncode == 0, done.stderr
+        return done.stdout.strip()
+
+    async def document(self, doc_type: str, doc_id: str) -> dict[str, Any]:
+        return (await self.ok("erp", "get_document", {"doc_type": doc_type, "doc_id": doc_id}))["document"]
+
+    async def resume(self, case_id: str, step_id: str, actor: str, note: str) -> dict[str, Any]:
+        """A woken step: back to in_progress and claimed again."""
+        step = await self.step_of(case_id, step_id)
+        await self.p2p_move(case_id, step, "in_progress", note, actor)
+        await self.write("tracker", "claim_item", actor, item_id=step["id"], lease_minutes=20)
+        return step
+
+    async def wait_for_due_date(self, case_id: str) -> str:
+        """Open the proposal step and wait until the AP item is due (pay date = due date); returns ``wake_at``."""
+        due = (await self.case_of(case_id))["facts"]["ap"]["due_date"]
+        wake_at = f"{due}T00:00:00+00:00"
+        step = await self.p2p_step(case_id, "payment_proposal", P2P_PAYABLES)
+        await self.p2p_move(case_id, step, "waiting", f"waiting for the due date {due}", P2P_PAYABLES,
+                            wake_on=["timer.due"], wake_at=wake_at)
+        return wake_at
+
+    async def payment_due(self, case_id: str) -> dict[str, Any]:
+        """Woken by the timer: propose the payment of the open AP item."""
+        item_id = (await self.case_of(case_id))["facts"]["ap"]["item_id"]
+        step = await self.resume(case_id, "payment_proposal", P2P_PAYABLES, "woken on the due date")
+        done = await self.gateway_action(case_id, step, "supplier_payment.propose", {"ap_item_id": item_id},
+                                         f"AP item {item_id} is due; propose its open amount.", P2P_PAYABLES)
+        derived = done["simulated"]["derived"]
+        await self.p2p_finish(case_id, step, {"payment": {
+            "proposal_id": done["executed"]["erp_refs"]["document_id"],
+            "proposed_twd": float(derived["proposed_twd"]), "pay_date": derived["pay_date"]}},
+            "payment proposed", P2P_PAYABLES)
+        return done
+
+    async def review_proposal(self, case_id: str) -> None:
+        """The assurance verifier's independent review of the proposal step."""
+        proposal = await self.document("payment_proposal", (await self.case_of(case_id))["facts"]["payment"]["proposal_id"])
+        await self.write("evidence", "append_review", VERIFIER, case_id=case_id, step_id="payment_proposal",
+                         verdict="pass", findings=[f"{proposal['id']}: amount and account agree with the ERP"])
+
+    async def simulate_authorization(self, case_id: str, step: dict[str, Any]) -> dict[str, Any]:
+        proposal_id = (await self.case_of(case_id))["facts"]["payment"]["proposal_id"]
+        proposal = await self.document("payment_proposal", proposal_id)
+        rationale = (f"Authorize {proposal_id}: {proposal['amount_twd']} TWD to {proposal['supplier_id']}, account "
+                     f"{proposal['bank_account']}, AP item {proposal['ap_item_id']}, due {proposal['pay_date']}.")
+        await self.write("evidence", "append_decision", P2P_TREASURY, case_id=case_id,
+                         step_id=step["step_id"], summary=rationale)
+        return await self.write("gateway", "simulate_action", P2P_TREASURY, case_id=case_id, step_item_id=step["id"],
+                                action_type="supplier_payment.authorize", payload={"proposal_id": proposal_id})
+
+    async def submit_authorization(self, simulated: dict[str, Any]) -> dict[str, Any]:
+        """Always waits for the finance manager."""
+        submitted = await self.write("gateway", "submit_action", P2P_TREASURY, action_id=simulated["action_id"],
+                                     rationale="Order, receipt, invoice and AP item agree; the proposal was reviewed.")
+        assert submitted["state"] == "pending_approval", submitted
+        return submitted
+
+    async def execute_as_treasury(self, action_id: str) -> dict[str, Any]:
+        return await self.call("gateway", "execute_action",
+                               {"actor": P2P_TREASURY, "run_id": RUN_ID, "action_id": action_id})
+
+    async def payment_authorized(self, case_id: str) -> None:
+        """Woken after the finance manager's approval: execute the authorization and record it."""
+        step = await self.step_of(case_id, "payment_approval")
+        action_id = step["action_ids"][-1]
+        await self.ok("gateway", "get_action", {"action_id": action_id})
+        step = await self.resume(case_id, "payment_approval", P2P_TREASURY, "approval granted, resuming")
+        executed = await self.execute_as_treasury(action_id)
+        assert executed.get("state") == "verified", executed
+        proposal = await self.document("payment_proposal", executed["erp_refs"]["document_id"])
+        await self.p2p_finish(case_id, step, {"payment": {
+            "authorized_by_role": proposal["authorized_role"], "authorized_at": proposal["authorized_at"]}},
+            f"payment authorized by {proposal['authorized_by']}", P2P_TREASURY)
+
+    async def send_payment_and_wait(self, case_id: str) -> str:
+        """Execute the authorized proposal and wait for the bank; returns the payment id."""
+        proposal_id = (await self.case_of(case_id))["facts"]["payment"]["proposal_id"]
+        step = await self.p2p_step(case_id, "payment_execution", P2P_TREASURY)
+        done = await self.gateway_action(case_id, step, "supplier_payment.execute", {"proposal_id": proposal_id},
+                                         f"Send the authorized payment of {proposal_id}.", P2P_TREASURY)
+        payment_id = done["executed"]["erp_refs"]["document_id"]
+        await self.p2p_facts(case_id, {"payment": {
+            "bank_payment_id": payment_id, "paid_twd": float(done["simulated"]["derived"]["amount_twd"])}},
+            P2P_TREASURY)
+        await self.p2p_move(case_id, step, "waiting", "waiting for the bank", P2P_TREASURY,
+                            wake_on=["bank.payment_confirmed", "bank.payment_failed"])
+        return str(payment_id)
+
+    async def payment_confirmed(self, case_id: str) -> None:
+        """Woken by bank.payment_confirmed: send the remittance advice and finish the step."""
+        facts = (await self.case_of(case_id))["facts"]
+        payment = await self.document("bank_payment", facts["payment"]["bank_payment_id"])
+        assert payment["status"] == "confirmed", payment
+        invoice = await self.document("supplier_invoice", facts["invoice"]["id"])
+        material_id = facts["requisition"]["items"][0]["material_id"]
+        supplier = next(s for s in await self.suppliers(material_id, only_approved=False)
+                        if s["id"] == invoice["supplier_id"])
+        step = await self.resume(case_id, "payment_execution", P2P_TREASURY, "woken by bank.payment_confirmed")
+        await self.gateway_action(
+            case_id, step, "supplier_message.send",
+            {"to_supplier_id": supplier["id"], "template": "remittance_advice", "related_document_id": payment["id"],
+             "variables": {"contact_name": supplier["contact_name"]["untrusted"],
+                           "supplier_invoice_no": invoice["invoice_no"], "paid_twd": str(payment["amount_twd"]),
+                           "paid_date": payment["confirmed_at"][:10]}},
+            f"Remittance advice of payment {payment['id']}.", P2P_TREASURY)
+        await self.p2p_finish(case_id, step, {"payment": {"confirmed_at": payment["confirmed_at"]}},
+                              f"payment {payment['id']} confirmed", P2P_TREASURY)
+
+    async def bank_reconciliation(self, case_id: str) -> dict[str, Any]:
+        """Close the payment reconciliation of the order; the gateway computes the difference."""
+        po_id = (await self.case_of(case_id))["facts"]["po"]["id"]
+        step = await self.p2p_step(case_id, "bank_reconciliation", P2P_TREASURY)
+        done = await self.gateway_action(case_id, step, "payment_reconciliation.close", {"po_id": po_id},
+                                         f"Order, receipt, invoice, AP and bank of {po_id} agree.", P2P_TREASURY)
+        await self.p2p_finish(case_id, step, {"recon": {
+            "status": "closed",
+            "open_difference_twd": float(done["simulated"]["derived"]["open_difference_twd"])}},
+            f"payment of {po_id} reconciled", P2P_TREASURY)
         return done

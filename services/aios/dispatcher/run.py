@@ -46,8 +46,29 @@ NO_PROGRESS_RULES = ("new_case", "step_ready", "lease_expired")  # rules that ca
 PREFLIGHT_TIMEOUT = 120.0
 
 
+class _ErpClockUnreadable(Exception):
+    """The ERP time cannot be read, so whether a ``wake_at`` has passed is unknown."""
+
+
 def _now() -> datetime:
     return datetime.now(UTC)
+
+
+def _wake_time() -> datetime:
+    """The time a step's ``wake_at`` is compared with: the ERP's (docs/specs/dispatcher.md section 2).
+
+    With ``world_simulation.clock: simulated`` due dates are simulated time; with ``real`` it is the system time,
+    as before. Lease expiry and lock staleness never use it.
+    """
+    from aios.adapters.erp.mock import sim_clock
+    from aios.common import clock
+
+    try:
+        if sim_clock.clock_mode() == "simulated":
+            return sim_clock.ErpClock().now()
+    except Exception as exc:
+        raise _ErpClockUnreadable(f"{type(exc).__name__}: {exc}") from exc
+    return clock.now()
 
 
 def _parse(text: Any) -> datetime | None:
@@ -191,7 +212,7 @@ class Dispatcher:
             if rule == "timer_due":
                 for step in steps:
                     due = _parse(step.get("wake_at"))
-                    if step["status"] == "waiting" and due is not None and due <= now:
+                    if step["status"] == "waiting" and due is not None and due <= _wake_time():
                         return rule, f"wake_at of {step['step_id']} is due", []
             if rule == "exception_resolved":
                 for step in steps:
@@ -338,7 +359,18 @@ class Dispatcher:
             if self._is_blocked(case_id):
                 self._log(case_id, False, None, "an exception opened by the dispatcher is still open")
                 continue
-            reason, detail, seqs = self.evaluate(case)
+            try:
+                reason, detail, seqs = self.evaluate(case)
+            except _ErpClockUnreadable as exc:
+                # Not woken (the due time is unknown) and not silent: an exception blocks the case for a human.
+                self._open_exception(
+                    case_id, f"dispatcher:{case_id}:erp-clock:{_now().isoformat()}", "ERP clock cannot be read",
+                    f"A step of this case waits for a time and the ERP clock cannot be read ({exc}). No run was "
+                    f"started; a human must look at the ERP.",
+                )  # fmt: skip
+                self._log(case_id, False, "timer_due", f"ERP clock cannot be read: {exc}")
+                actions += 1
+                continue
             if reason is None:
                 self._log(case_id, False, None, detail)
                 continue
