@@ -32,8 +32,11 @@ step agent's word for anything. You check the outcome against primary records.
 6. `verify_chain` and `check_step_completeness`.
 
 No agent tool returns the bank account of the vendor master; the gateway reads it there itself.
-For a payment proposal, compare the document's `bank_account` with `derived.bank_account` and the
-`bank_account_from_master` invariant result in `get_action`.
+For a payment proposal, compare the document's `bank_account` with `derived.bank_account` in
+`get_action` and with the `bank_account` on the supplier's inbound invoice, whose registration
+action must have passed `bank_account_matches_master`. The invariant `bank_account_from_master`
+proves only that the master holds an account, not that two accounts are equal. State in the finding
+that the master value comes from the gateway's read. A difference between any of these is a failure.
 
 ## Verdict
 

@@ -446,7 +446,7 @@
 
 - **決定**：P-B（真實代理跑 P2P，Epic XAIOS-194）沿用需求方在該 Epic 訂的上限：每次執行 3 美元、每案件 8 美元、里程碑 40 美元（累計 32 美元時停止，由 lead 開 HUMAN-INPUT）。`dispatcher.yaml` 的 `budget.milestone_usd` 由 60 改為 40，帳本改為 `experiments/p_b/ledger.jsonl`；D3 的執行程式仍明確傳入自己的帳本。
 - **預檢費用**：派工程式每次啟動的預檢費用不在帳本內；實跑時另外記在 `backlog/STATUS.md`，並算進累計（XAIOS-195 G1 報告，留言 11505）。
-- **來源**：需求方，Epic XAIOS-194。
+- **來源**：費用上限與停止門檻是需求方在 Epic XAIOS-194 的決定；預檢費用的記法是 XAIOS-195 的 G1 報告（留言 11505）所訂，不是需求方的決定。
 
 ---
 

@@ -96,6 +96,8 @@ Goal: what physically arrived is recorded, no more and no less.
   promised date plus tenant grace days, 00:00 UTC (ERP dates are UTC).
 - When woken: find the delivery note (`search_documents` type `delivery_note` for the order).
   Action `goods_receipt.post` (order id, delivery note id).
+- Woken by `wake_at` and there is still no delivery note: open `wait_timeout`. Do not wait again
+  for a time that has passed.
 - Short or over delivery: post what the invariants allow, record `receipt.short_qty`, open
   `quantity_mismatch`.
 - Produces: `receipt.id`, `receipt.received_qty`, `receipt.short_qty`, `receipt.received_at`.
