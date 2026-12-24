@@ -41,10 +41,10 @@ class P2pAgent(FakeAgent):
         assert done.returncode == 0, done.stderr
         return done.stdout.strip()
 
-    def supplier_quote_command(self, case_id: str, supplier_id: str, unit_price: str) -> str:
+    def supplier_quote_command(self, case_id: str, supplier_id: str, unit_price: str, *extra: str) -> str:
         """The human command standing in for one supplier's reply; returns what it printed."""
         done = tool(self.env, "p2p_demo", "supplier-quote", "--data-dir", str(self.data_root),
-                    "--case", case_id, "--supplier", supplier_id, "--unit-price", unit_price)
+                    "--case", case_id, "--supplier", supplier_id, "--unit-price", unit_price, *extra)
         assert done.returncode == 0, done.stderr
         return done.stdout.strip()
 

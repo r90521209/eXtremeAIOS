@@ -63,7 +63,7 @@ _DOC_COLUMNS = {
     "budget_commitments": "id, case_id, cost_center, requisition_id, amount_twd, status",
     "sourcing_events": "id, case_id, requisition_id, supplier_ids, single_source_justification",
     "rfqs": "id, case_id, sourcing_event_id, lines, quote_deadline, status, awarded_quote_id",
-    "supplier_quotes": "id, case_id, rfq_id, supplier_id, lines, delivery_date, payment_terms, valid_until, received_at",
+    "supplier_quotes": "id, case_id, rfq_id, supplier_id, lines, delivery_date, payment_terms, valid_until, received_at, note",
     "purchase_orders": "id, case_id, requisition_id, rfq_id, quote_id, supplier_id, lines, amount_twd, payment_terms, "
     "delivery_address, promised_date, status, open_qty",
     "delivery_notes": "id, case_id, po_id, supplier_id, lines, delivered_at",
@@ -119,7 +119,7 @@ def _document(row: sqlite3.Row) -> dict[str, Any]:
                 record[column] = json.loads(record[column])
             except ValueError as exc:
                 raise ToolError("INTERNAL_ERROR", f"document {record['id']} has unreadable {column}") from exc
-    # free text derived from the requester's words, or written by a supplier (the note of an inbound invoice)
+    # free text derived from the requester's words, or written by a supplier (the note of a quote or an inbound invoice)
     for column in ("justification", "single_source_justification", "note"):
         if isinstance(record.get(column), str):
             record[column] = common.untrusted(record[column])

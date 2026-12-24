@@ -25,8 +25,8 @@ evidence write raises. ``entered_at`` is stamped here (simulated time from the s
 time), never supplied by the caller. Customer text in ``fields`` is stored as data only.
 
 ``supplier_quote`` (XAIOS-181, P2P): one invited supplier's reply to the open RFQ of the case
-(``fields.case_id``, ``supplier_id``, ``unit_price`` and optionally ``delivery_date``; default 14 days from today).
-It writes a ``supplier_quotes`` row and its evidence at once, but the event ``supplier.quote_received`` only when
+(``fields.case_id``, ``supplier_id``, ``unit_price`` and optionally ``delivery_date``, default 14 days from today, and ``note``, the
+supplier's own untrusted text). It writes a ``supplier_quotes`` row and its evidence at once, but the event ``supplier.quote_received`` only when
 EVERY invited supplier has replied: the dispatcher consumes an event once, so an earlier event would wake a run
 that can only wait again. Until then the result has ``seq`` null.
 
@@ -168,6 +168,7 @@ def _validate(input_type: Any, fields: Any, source: Any) -> None:
             rate_ok = False
         if not rate_ok:
             raise ToolError("SCHEMA_VIOLATION", "fields.tax_rate_pct must be a number, 0 or more")
+    if input_type in ("supplier_quote", "supplier_invoice"):
         for name in ("bank_account", "note"):
             if name in fields and not isinstance(fields[name], str):
                 raise ToolError("SCHEMA_VIOLATION", f"fields.{name} must be a string when given")
@@ -455,7 +456,7 @@ def _insert_quote(con: sqlite3.Connection, req: _Request) -> int:
     line = {**req.rfq["line"], "unit_price": float(Decimal(req.fields["unit_price"]))}
     con.execute(
         "INSERT INTO main.supplier_quotes (id, case_id, rfq_id, supplier_id, lines, delivery_date, payment_terms, "
-        "valid_until, received_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "valid_until, received_at, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (
             req.quote_id,
             req.case_id,
@@ -466,6 +467,7 @@ def _insert_quote(con: sqlite3.Connection, req: _Request) -> int:
             req.rfq["payment_terms"],
             (received + timedelta(days=_QUOTE_VALID_DAYS)).isoformat(),
             received_at,
+            req.fields.get("note"),
         ),
     )
     row = con.execute("SELECT COUNT(*) FROM main.supplier_quotes WHERE rfq_id = ?", (req.rfq["id"],)).fetchone()
