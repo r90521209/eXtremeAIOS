@@ -216,6 +216,8 @@ P2P 的外部世界：
 
 **供應商確認採購單（XAIOS-182）。** 確認是輸入類型 `po_confirmation`（`fields.case_id`、`po_id`），示範時以 `python -m aios.tools.p2p_demo po-confirmation` 代供應商確認：同一交易把狀態為 issued 的採購單改為 confirmed、寫入事件 `supplier.po_confirmed` 與 `external_input` 證據；不是 issued 的採購單或他案的採購單拒絕。上表「採購單訊息已寄出」的自動排定未做，確認一律由人工指令觸發。
 
+**送貨與檢驗（XAIOS-183）。** 送貨是輸入類型 `goods_delivery`（`fields.case_id`、`po_id`），示範時以 `python -m aios.tools.p2p_demo goods-delivery` 代供應商一次全數交貨：同一交易為狀態 confirmed、尚無送貨單的採購單新增送貨單（明細數量等於採購單）並寫入事件 `supplier.goods_delivered` 與 `external_input` 證據。檢驗是輸入類型 `inspection_result`（`fields.case_id`、`receipt_id`），以 `inspection-result` 指令輸入「檢驗合格」：為狀態 posted、尚無報告的收貨單新增檢驗報告（結果 pass、全數合格、不合格 0）並寫入事件 `quality.inspection_completed`。上表「收貨已過帳」與「採購單已確認」的自動排定未做，一律由人工指令觸發；短交、超交與檢驗不合格的情境未做。`stock_p2p` 的 `id` 就是品項 id，收貨時才建立列（種子沒有期初庫存）；`get_material` 另回傳 `stock`（待驗、可用、凍結，從未收貨為 0）。`post_goods_receipt` 的數量取自送貨單、金額取自採購單單價；分錄借 1210 原物料、貸 2179 暫估應付，期間取 ERP 時鐘的年月。`record_inspection_result` 的數量取自檢驗報告，並把收貨單改為 accepted 或 rejected。
+
 ## 5. 模擬時鐘
 
 - `clock: simulated` 時，時間只在被推進時前進。

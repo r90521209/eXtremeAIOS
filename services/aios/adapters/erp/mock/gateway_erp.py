@@ -5,7 +5,7 @@ server imports it. A preview runs the real operation inside a transaction that i
 the database, including its idempotency table, is left exactly as it was. The idempotency key of a
 preview is never recorded.
 
-``create_quotation``, ``create_sales_order``, ``set_order_credit_status``, ``reserve_stock``, ``release_shipment``, ``issue_invoice``, ``apply_payment``, ``close_reconciliation``, ``post_revenue_journal``, ``publish_revenue_report`` and ``outbox_send`` are wired, and the P2P writes ``create_purchase_requisition``, ``create_budget_commitment``, ``create_sourcing_event``, ``issue_rfq``, ``award_quote`` and ``outbox_send`` to a supplier; any other ``erp_op`` is a fault (``ValueError``) and the
+``create_quotation``, ``create_sales_order``, ``set_order_credit_status``, ``reserve_stock``, ``release_shipment``, ``issue_invoice``, ``apply_payment``, ``close_reconciliation``, ``post_revenue_journal``, ``publish_revenue_report`` and ``outbox_send`` are wired, and the P2P writes ``create_purchase_requisition``, ``create_budget_commitment``, ``create_sourcing_event``, ``issue_rfq``, ``award_quote``, ``issue_purchase_order``, ``post_goods_receipt``, ``record_inspection_result`` and ``outbox_send`` to a supplier; any other ``erp_op`` is a fault (``ValueError``) and the
 gateway answers ``INTERNAL_ERROR``. An ERP that refuses the data (:class:`IntegrityRejected`)
 becomes :class:`~aios.gateway.simulate.PreviewRejected`; a database that cannot be used becomes
 ``ERP_UNAVAILABLE``.
@@ -216,6 +216,25 @@ class MockGatewayErp:
                 rfq_id=payload.get("rfq_id"),  # type: ignore[arg-type]
                 quote_id=payload.get("quote_id"),  # type: ignore[arg-type]
                 delivery_site_id=payload.get("delivery_address"),  # type: ignore[arg-type]
+                **extra,
+            )
+        if erp_op == "post_goods_receipt":
+            # The received quantities are the delivery note's, taken inside the write, never the payload.
+            return self._writer.post_goods_receipt(
+                key,
+                case_id=case_id,
+                po_id=payload.get("po_id"),  # type: ignore[arg-type]
+                delivery_note_id=payload.get("delivery_note_id"),  # type: ignore[arg-type]
+                **extra,
+            )
+        if erp_op == "record_inspection_result":
+            # The quantities are the inspection report's, taken inside the write, never the payload.
+            return self._writer.record_inspection_result(
+                key,
+                case_id=case_id,
+                receipt_id=payload.get("receipt_id"),  # type: ignore[arg-type]
+                inspection_report_id=payload.get("inspection_report_id"),  # type: ignore[arg-type]
+                decision=payload.get("decision"),  # type: ignore[arg-type]
                 **extra,
             )
         if erp_op == "outbox_send" and "to_supplier_id" in payload:  # supplier_message.send

@@ -297,6 +297,11 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
 | `services/aios/adapters/erp/mock/schema.sql`（XAIOS-182） | 新增 `purchase_orders` 表（含交貨日 `promised_date`，來自得標報價） | 採購單與供應商確認的資料 |
 | `services/aios/adapters/erp/mock/read_common.py`、`read_tools.py`、`gateway_erp.py`、`contracts/erp.tools.yaml`（XAIOS-182） | 文件類型 `purchase_order` 可讀可查；新增僅閘道用的 `get_company_site`（契約標為 `undeclared`）；`issue_purchase_order` 的分派 | 閘道驗證交貨地址是登記的廠址、對採購單做預覽與執行 |
 | `services/aios/gateway/actions/supplier_message_send.py`、`services/aios/adapters/erp/mock/writes_p2p.py`（XAIOS-182） | 開放範本 `purchase_order`：每個變數對照 ERP 採購單，且只寄給該採購單自己的供應商；系統依採購單產生附件 | PA-2 預設拒絕此範本，直到擁有該文件的步驟能檢查其值 |
+| `services/aios/adapters/erp/mock/customer_input.py`（XAIOS-183） | 新增輸入類型 `goods_delivery`（送貨單、事件 `supplier.goods_delivered`）與 `inspection_result`（檢驗報告、事件 `quality.inspection_completed`），各附 `external_input` 證據 | 供應商送貨與檢驗結果是外部輸入，必須經 D31 的單一函式 |
+| `services/aios/adapters/erp/mock/schema.sql`（XAIOS-183） | 新增 `delivery_notes`、`goods_receipts`、`stock_p2p`、`inspection_reports` 表 | 收貨、待驗與可用庫存、檢驗報告的資料 |
+| `services/aios/adapters/erp/mock/read_common.py`、`read_tools.py`、`gateway_erp.py`、`writes_p2p.py`（XAIOS-183） | 文件類型 `delivery_note`、`goods_receipt`、`inspection_report` 可讀可查；`get_material` 另回傳 `stock`（待驗、可用、凍結）；`post_goods_receipt`、`record_inspection_result` 的寫入與分派 | 閘道驗證送貨單與檢驗報告、對收貨與檢驗做預覽與執行；步驟讀庫存驗證效果 |
+| `services/aios/tools/p2p_demo.py`（XAIOS-183） | 新增指令 `goods-delivery`、`inspection-result` | 以人工指令代供應商送貨、輸入檢驗合格 |
+| `docs/specs/mock-erp.md`（XAIOS-183） | 第 4 節補述送貨與檢驗的輸入類型、庫存與分錄 | 規格與實作一致 |
 
 ## 垂直切片的順序
 

@@ -16,6 +16,7 @@ import yaml
 from fake_agent import REPO, RUN_ID, TENANT, FakeAgent, server_env, tool
 
 P2P_BOSS, P2P_REQUISITION, P2P_SOURCING = "p2p-orchestrator", "p2p-requisition", "p2p-sourcing"
+P2P_RECEIVING = "p2p-receiving"
 P01_TEXT = "生產課需要銅合金帶料 M-CU-01 300 kg，12/10 前到廠。"
 
 
@@ -48,6 +49,20 @@ class P2pAgent(FakeAgent):
         """The human command standing in for the supplier confirming the order; returns what it printed."""
         done = tool(self.env, "p2p_demo", "po-confirmation", "--data-dir", str(self.data_root),
                     "--case", case_id, "--po", po_id)
+        assert done.returncode == 0, done.stderr
+        return done.stdout.strip()
+
+    def goods_delivery_command(self, case_id: str, po_id: str) -> str:
+        """The human command standing in for the supplier delivering the order in full; returns what it printed."""
+        done = tool(self.env, "p2p_demo", "goods-delivery", "--data-dir", str(self.data_root),
+                    "--case", case_id, "--po", po_id)
+        assert done.returncode == 0, done.stderr
+        return done.stdout.strip()
+
+    def inspection_result_command(self, case_id: str, receipt_id: str) -> str:
+        """The human command entering "inspection passed"; returns what it printed."""
+        done = tool(self.env, "p2p_demo", "inspection-result", "--data-dir", str(self.data_root),
+                    "--case", case_id, "--receipt", receipt_id)
         assert done.returncode == 0, done.stderr
         return done.stdout.strip()
 
@@ -268,3 +283,52 @@ class P2pAgent(FakeAgent):
                                    to_status="cancelled", expected_version=opened["item"]["version"],
                                    outcome="skipped", note="the order amount is within the contract skip threshold")
         return skipped["item"]
+
+    # --- goods receipt and inspection (PA-4) ----------------------------------------------------
+
+    async def wait_for_delivery(self, case_id: str) -> None:
+        """Open the receiving step and wait for the supplier's delivery."""
+        step = await self.p2p_step(case_id, "goods_receipt", P2P_RECEIVING)
+        await self.p2p_move(case_id, step, "waiting", "waiting for the delivery", P2P_RECEIVING,
+                            wake_on=["supplier.goods_delivered"])
+
+    async def goods_received(self, case_id: str) -> dict[str, Any]:
+        """Woken by supplier.goods_delivered: post the receipt of the delivery note; the quantities are the note's."""
+        po_id = (await self.case_of(case_id))["facts"]["po"]["id"]
+        [note] = await self.documents("delivery_note", case_id=case_id, po_id=po_id)
+        step = await self.step_of(case_id, "goods_receipt")
+        await self.p2p_move(case_id, step, "in_progress", "woken by supplier.goods_delivered", P2P_RECEIVING)
+        await self.write("tracker", "claim_item", P2P_RECEIVING, item_id=step["id"], lease_minutes=20)
+        posted = await self.gateway_action(
+            case_id, step, "goods_receipt.post", {"po_id": po_id, "delivery_note_id": note["id"]},
+            f"Receive delivery note {note['id']} against {po_id}.", P2P_RECEIVING)
+        derived = posted["simulated"]["derived"]
+        receipt_id = posted["executed"]["erp_refs"]["document_id"]
+        await self.p2p_finish(case_id, step, {"receipt": {
+            "id": receipt_id, "received_qty": float(derived["received_qty"]), "short_qty": float(derived["short_qty"]),
+            "received_at": note["delivered_at"]}}, f"goods receipt {receipt_id} posted", P2P_RECEIVING)
+        return {"note": note, "posted": posted, "receipt_id": receipt_id}
+
+    async def wait_for_inspection(self, case_id: str) -> None:
+        """Open the inspection step and wait for the inspection report."""
+        step = await self.p2p_step(case_id, "quality_inspection", P2P_RECEIVING)
+        await self.p2p_move(case_id, step, "waiting", "waiting for the inspection", P2P_RECEIVING,
+                            wake_on=["quality.inspection_completed"])
+
+    async def inspection_recorded(self, case_id: str) -> dict[str, Any]:
+        """Woken by quality.inspection_completed: record the decision the report supports."""
+        receipt_id = (await self.case_of(case_id))["facts"]["receipt"]["id"]
+        [report] = await self.documents("inspection_report", case_id=case_id, receipt_id=receipt_id)
+        assert report["result"] == "pass", report
+        step = await self.step_of(case_id, "quality_inspection")
+        await self.p2p_move(case_id, step, "in_progress", "woken by quality.inspection_completed", P2P_RECEIVING)
+        await self.write("tracker", "claim_item", P2P_RECEIVING, item_id=step["id"], lease_minutes=20)
+        recorded = await self.gateway_action(
+            case_id, step, "quality.record_result",
+            {"receipt_id": receipt_id, "inspection_report_id": report["id"], "decision": "accept"},
+            f"Inspection report {report['id']} passed; accept receipt {receipt_id}.", P2P_RECEIVING)
+        derived = recorded["simulated"]["derived"]
+        await self.p2p_finish(case_id, step, {"quality": {
+            "result": "accept", "accepted_qty": float(derived["accepted_qty"]),
+            "rejected_qty": float(derived["rejected_qty"])}}, f"inspection {report['id']} accepted", P2P_RECEIVING)
+        return {"report": report, "recorded": recorded}
