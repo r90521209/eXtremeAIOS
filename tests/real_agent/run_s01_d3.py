@@ -177,8 +177,18 @@ def human_command_lines(data_dir: Path, module: str, *args: str) -> tuple[str, s
     return ps, " ".join(f"{k}='{v}'" for k, v in env.items()) + " " + call
 
 
-def manual_runner(root: Path, case_id: str, poll_seconds: float = 5.0) -> Runner:
-    """A runner that prints the command of each human step and waits until the owner has done it (XAIOS-177)."""
+class HumanStop(Exception):
+    """A step function found something no human action of the runner may answer; the message is the stop reason."""
+
+
+Waiting = Callable[[Path, str, str, "tuple[str, ...]"], bool]
+
+
+def manual_runner(root: Path, case_id: str, poll_seconds: float = 5.0, waiting: Waiting = _waiting_for) -> Runner:
+    """A runner that prints the command of each human step and waits until the owner has done it (XAIOS-177).
+
+    ``waiting(root, case_id, module, args)`` tells whether the step is still undone (default: the O2C steps).
+    """
 
     def run(data: Path, module: str, *args: str) -> subprocess.CompletedProcess[str]:
         ps, bash = human_command_lines(data, module, *args)
@@ -186,7 +196,7 @@ def manual_runner(root: Path, case_id: str, poll_seconds: float = 5.0) -> Runner
               "the dispatcher then wakes the agent by itself:", flush=True)
         print(f"  PowerShell: {ps}\n  bash:       {bash}", flush=True)
         waited = 0.0
-        while _waiting_for(root, case_id, module, args):
+        while waiting(root, case_id, module, args):
             time.sleep(poll_seconds)
             waited += poll_seconds
             if waited % 60 < poll_seconds:  # a reminder about once a minute, so a silent wait is never mistaken for a hang
@@ -204,18 +214,26 @@ def add_human_args(parser: argparse.ArgumentParser) -> None:
 
 
 def drive(root: Path, case_id: str, args: argparse.Namespace, finished: Callable[[dict[str, Any]], str | None],
-          actions: list[dict[str, Any]], before_approval: Callable[[dict[str, Any]], None] | None = None) -> tuple[int, str, int, str]:
-    """The shared round loop of the S01 and S04 runners; returns (dispatcher exit, stop, rounds, case status).
+          actions: list[dict[str, Any]], before_approval: Callable[[dict[str, Any]], None] | None = None,
+          next_actions: Callable[..., list[dict[str, Any]]] | None = None, waiting: Waiting = _waiting_for,
+          after_dispatch: Callable[[int], None] | None = None) -> tuple[int, str, int, str]:
+    """The shared round loop of the D3 and P-B runners; returns (dispatcher exit, stop, rounds, case status).
 
     ``finished(view)`` names the stop reason once the case has reached the runner's goal, else None.
+    ``next_actions(root, case_id, view, done, runner, operator)`` (XAIOS-195) replaces the O2C human and clock
+    steps and may raise :class:`HumanStop`; ``waiting`` goes with it in manual mode. ``after_dispatch(round)``
+    is called after every dispatcher start.
     """
     act_as = getattr(args, "act_as", None)
-    runner: Runner = manual_runner(root, case_id) if getattr(args, "wait_for_human", False) and not act_as else tool
+    manual = getattr(args, "wait_for_human", False) and not act_as
+    runner: Runner = manual_runner(root, case_id, waiting=waiting) if manual else tool
     operator = act_as or OPERATOR
     done: set[str] = set()
     exit_code, stop, rounds, status = 0, "max_rounds", 0, None
     for rounds in range(1, args.max_rounds + 1):
         exit_code = dispatch(root, Path(args.ledger), until_idle=True, claude=args.claude)
+        if after_dispatch:
+            after_dispatch(rounds)
         if exit_code != 0:
             stop = "dispatcher_exit"
             break
@@ -225,7 +243,14 @@ def drive(root: Path, case_id: str, args: argparse.Namespace, finished: Callable
         if reached:
             stop = reached
             break
-        taken = human_step(root, case_id, view, done, before_approval, runner, operator) or clock_step(root, view)
+        try:
+            if next_actions:
+                taken = next_actions(root, case_id, view, done, runner, operator)
+            else:
+                taken = human_step(root, case_id, view, done, before_approval, runner, operator) or clock_step(root, view)
+        except HumanStop as exc:
+            stop = str(exc)
+            break
         for entry in taken:
             if act_as and entry["kind"] != "clock":
                 entry["act_as"] = act_as  # the operator who delegated; approvals keep their human:<role holder> identity

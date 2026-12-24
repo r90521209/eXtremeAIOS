@@ -210,10 +210,11 @@ class Dispatcher:
                     if fresh:
                         return rule, "events " + ", ".join(f"{e['type']}#{e['seq']}" for e in fresh), [e["seq"] for e in fresh]
             if rule == "timer_due":
-                for step in steps:
-                    due = _parse(step.get("wake_at"))
-                    if step["status"] == "waiting" and due is not None and due <= _wake_time():
-                        return rule, f"wake_at of {step['step_id']} is due", []
+                # The earliest one: it is the step the orchestrator delegates for this wake reason.
+                timers = [(due, str(s["step_id"])) for s in steps
+                          if s["status"] == "waiting" and (due := _parse(s.get("wake_at"))) is not None]  # fmt: skip
+                if timers and min(timers)[0] <= _wake_time():
+                    return rule, f"wake_at of {min(timers)[1]} is due", []
             if rule == "exception_resolved":
                 for step in steps:
                     mine = [e for e in exceptions if e.get("step_id") == step["step_id"]]
@@ -265,6 +266,11 @@ class Dispatcher:
 
     # --- one run ------------------------------------------------------------------------------------
 
+    def _waiting_timers(self, case_id: str) -> dict[str, datetime]:
+        """The parsed ``wake_at`` of each waiting step that has one, by step id."""
+        return {str(s["step_id"]): due for s in self.adapter.search(type="step", status=["waiting"], case_id=case_id)
+                if (due := _parse(s.get("wake_at"))) is not None}  # fmt: skip
+
     def _run_case(self, case: dict[str, Any], reason: str, detail: str, seqs: list[int]) -> tuple[int, bool]:
         """``(exit code, acted)``: the code is EXIT_MILESTONE when the milestone budget stops the dispatcher."""
         case_id = case["id"]
@@ -299,6 +305,9 @@ class Dispatcher:
             self._save_state()  # before the run: an event wakes at most one run
             budget = min(self.per_run, self.per_case - spent)
             self._log(case_id, True, reason, f"{detail}; max budget {budget:.2f} USD")
+            # The timer this run is woken for (XAIOS-195); detail is evaluate()'s "wake_at of <step> is due".
+            timer = next((t for t in self._waiting_timers(case_id).items() if detail == f"wake_at of {t[0]} is due"), None) \
+                if reason == "timer_due" else None
             code, record_path = launch.launch_run(
                 case_id, process_id=case["process_id"], wake_reason=reason, tenant=self.tenant,
                 data_dir=self.data_dir, ledger=self.ledger, runs_dir=self.runs_dir, claude=self.claude,
@@ -307,12 +316,13 @@ class Dispatcher:
             )  # fmt: skip
             if code != 0 or record_path is None:
                 return code, True
-            self._after_run(case, json.loads(record_path.read_text(encoding="utf-8")), seqs)
+            self._after_run(case, json.loads(record_path.read_text(encoding="utf-8")), seqs, timer)
         finally:
             lock.unlink(missing_ok=True)
         return 0, True
 
-    def _after_run(self, case: dict[str, Any], record: dict[str, Any], seqs: list[int]) -> None:
+    def _after_run(self, case: dict[str, Any], record: dict[str, Any], seqs: list[int],
+                   timer: tuple[str, datetime] | None = None) -> None:  # fmt: skip
         case_id = case["id"]
         subtype = record.get("subtype")
         if record.get("is_error") and subtype in BUDGET_SUBTYPES:
@@ -336,6 +346,20 @@ class Dispatcher:
             return
         errors.pop(case_id, None)
         self.state["fingerprints"][case_id] = self._fingerprint(case_id)
+        again = self._waiting_timers(case_id).get(timer[0]) if timer is not None else None
+        if timer is not None and again is not None:
+            # No progress for a timer (XAIOS-195). The NO_PROGRESS_RULES comparison cannot serve here: time passing
+            # changes no item, so every first timer wake would match it. Waiting again for a future time is fine.
+            try:
+                now = _wake_time()
+            except _ErpClockUnreadable:
+                now = timer[1]  # at least the same time again; the next evaluate() reports the clock
+            if again <= now:
+                self._open_exception(
+                    case_id, f"dispatcher:{case_id}:{record['run_id']}:timer-not-handled", "Timer not handled",
+                    f"Step {timer[0]} still waits for a time that has passed ({again.isoformat()}) after run "
+                    f"{record['run_id']} was woken for it. It would be woken again at once.",
+                )  # fmt: skip
         if seqs:
             types = {e["type"] for e in self._events_for(case_id) if e["seq"] in seqs}
             still = [s for s in self.adapter.search(type="step", status=["waiting"], case_id=case_id)
