@@ -1,0 +1,2 @@
+{"ts":"2026-12-24T03:19:16Z","event":"claim_acquired","ticket":"XAIOS-181","agent":"m1/orch-20261212-ce4z","machine":"m1","session":"orch-20261212-ce4z","data":{"stage":"Refining"}}
+{"ts":"2026-12-24T03:22:30Z","event":"ready_for_gate","ticket":"XAIOS-181","agent":"m1/orch-20261212-ce4z","machine":"m1","session":"orch-20261212-ce4z","data":{"gate":"G1"}}
