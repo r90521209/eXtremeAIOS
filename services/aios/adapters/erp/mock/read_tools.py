@@ -27,6 +27,7 @@ __all__ = [
     "get_ar_items",
     "get_atp",
     "get_bank_receipts",
+    "get_bank_statement_lines",
     "get_budget",
     "get_company_site",
     "get_credit_status",
@@ -72,6 +73,10 @@ _DOC_COLUMNS = {
     "bank_account, tax_id, note, registered",
     "supplier_invoices": "id, case_id, source_document_id, po_id, supplier_id, invoice_no, lines, net_twd, tax_twd, "
     "total_twd, invoice_date, payment_block, match_result, status",
+    "payment_proposals": "id, case_id, ap_item_id, supplier_id, amount_twd, bank_account, bank_account_changed_at, "
+    "pay_date, status, authorized_by, authorized_role, authorized_at",
+    "bank_payments": "id, case_id, proposal_id, amount_twd, bank_account, status, sent_at, confirmed_at",
+    "payment_reconciliations": "id, case_id, po_id, status, difference_twd, bank_debit_twd, closed_at",
 }
 _SUPPLIER_COLUMNS = "id, name, contact_name, contact_email, payment_terms, approved_for, status, purchasing_block"
 # get_supplier is read only by the gateway (contract: undeclared) and adds the vendor master's payment data.
@@ -505,7 +510,7 @@ def get_ar_items(customer_id: Any = None, invoice_id: Any = None, only_open: Any
 
 @common.tool
 def get_ap_items(supplier_id: Any = None, invoice_id: Any = None, only_open: Any = None) -> dict[str, Any]:
-    """AP items (P2P, XAIOS-184; contract marker: undeclared, read by the gateway through the adapter)."""
+    """AP items (P2P, XAIOS-184; published since XAIOS-185; also read by the gateway). No bank data."""
     supplier = common.check_optional_str("supplier_id", supplier_id)
     invoice = common.check_optional_str("invoice_id", invoice_id)
     clauses, values = "", []
@@ -523,6 +528,25 @@ def get_ap_items(supplier_id: Any = None, invoice_id: Any = None, only_open: Any
     )
     with closing(_connect()) as connection:
         return {"items": [dict(r) for r in connection.execute(sql, values).fetchall()]}
+
+
+@common.tool
+def get_bank_statement_lines(since: Any = None, payment_id: Any = None, direction: Any = None) -> dict[str, Any]:
+    """Bank statement lines (P2P, XAIOS-185). ``reference`` is the payment id; no account number is returned."""
+    after = common.check_optional_str("since", since)
+    payment = common.check_optional_str("payment_id", payment_id)
+    side = common.check_optional_str("direction", direction)
+    clauses, values = "", []
+    for condition, value in (("date >= ?", after), ("reference = ?", payment), ("direction = ?", side)):
+        if value is not None:
+            clauses += f" AND {condition}"
+            values.append(value)
+    sql = (
+        "SELECT id, case_id, direction, amount_twd, reference, date "
+        f"FROM main.bank_statement_lines WHERE 1 = 1{clauses} ORDER BY date, id"
+    )
+    with closing(_connect()) as connection:
+        return {"lines": [dict(r) for r in connection.execute(sql, values).fetchall()]}
 
 
 @common.tool
