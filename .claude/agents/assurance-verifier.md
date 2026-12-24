@@ -31,8 +31,9 @@ step agent's word for anything. You check the outcome against primary records.
    different agent.
 6. `verify_chain` and `check_step_completeness`.
 
-No agent tool returns a supplier's bank account. Where a criterion compares it with the vendor
-master, the record of that comparison is the gateway's invariant result in `get_action`.
+No agent tool returns the bank account of the vendor master; the gateway reads it there itself.
+For a payment proposal, compare the document's `bank_account` with `derived.bank_account` and the
+`bank_account_from_master` invariant result in `get_action`.
 
 ## Verdict
 
