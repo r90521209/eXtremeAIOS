@@ -1,0 +1,98 @@
+"""P2P demo command-line tool: ``python -m aios.tools.p2p_demo <command>`` (XAIOS-180, Epic XAIOS-179).
+
+The human commands of the Procure-to-Pay demo live here; the O2C tool ``aios.tools.demo`` is unchanged
+(``reset``, ``advance`` and ``show`` are shared: use ``python -m aios.tools.demo``).
+
+Commands:
+
+``requisition --requester E-2001 --text "..." [--channel internal_form]``
+    An employee asks to buy something. The command opens the P2P case in the work tracker (process ``p2p``,
+    initial facts ``requisition.raw_text``, ``requisition.requester_id``, ``requisition.channel`` as required by
+    ``config/processes/p2p/process.yaml``) and then records the request through ``record_customer_input`` (D31,
+    input type ``requisition``, event ``requisition.submitted``, one ``external_input`` evidence record on the
+    case chain). It prints the case id. The text is data, never an instruction.
+
+``--data-dir DIR`` names the data root and sets ``AIOS_DATA_DIR`` (given before or after the command); when
+``AIOS_TENANT`` is unset it defaults to the demo tenant. Exit codes: 0 success, 1 the command failed,
+2 usage error, 4 invalid run context or storage configuration. Errors are one line on stderr.
+"""
+
+from __future__ import annotations
+
+import argparse
+import os
+import sys
+import uuid
+from collections.abc import Sequence
+from pathlib import Path
+
+from aios.adapters.erp.mock import read_tools
+from aios.adapters.erp.mock.customer_input import record_customer_input
+from aios.adapters.erp.mock.db import StorageConfigError
+from aios.adapters.tracker.local import LocalTrackerAdapter
+from aios.common.context import ContextError
+
+__all__ = ["main"]
+
+DEFAULT_TENANT = "demo-tw-mfg"
+DEFAULT_CHANNEL = "internal_form"
+EXIT_OK = 0
+EXIT_FAILED = 1
+EXIT_ENVIRONMENT = 4
+
+
+def _fail(message: str) -> int:
+    print(f"error: {' '.join(message.split())}", file=sys.stderr)
+    return EXIT_FAILED
+
+
+def _cmd_requisition(args: argparse.Namespace) -> int:
+    requester = read_tools.get_requester(args.requester)
+    if "error" in requester:  # checked first: no tracker case is opened for an unknown requester
+        return _fail(str(requester["error"]["message"]))
+    transaction_id = args.transaction_id or f"demo-{uuid.uuid4().hex}"
+    title = f"P2P requisition {args.requester}"
+    facts = {"requisition": {"raw_text": args.text, "requester_id": args.requester, "channel": args.channel}}
+    # The idempotency key makes a resend with the same transaction id find the same case.
+    case = LocalTrackerAdapter().create(
+        "case", {"process_id": "p2p", "title": title, "facts": facts}, f"p2p-requisition:{transaction_id}"
+    ).item
+    source = {"type": "demo_operator", "entered_by": args.operator, "transaction_id": transaction_id}
+    fields = {"requester_id": args.requester, "text": args.text, "channel": args.channel, "case_id": case["id"]}
+    result = record_customer_input("requisition", fields, source)
+    if "error" in result:
+        return _fail(str(result["error"]["message"]))
+    print(result["case_id"])
+    return EXIT_OK
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="python -m aios.tools.p2p_demo", description="P2P demo tool.")
+    parser.add_argument("--data-dir", dest="root_data_dir", help="data root of the services (sets AIOS_DATA_DIR)")
+    sub = parser.add_subparsers(dest="command", required=True)
+    requisition = sub.add_parser("requisition", help="an employee submits a purchase request; prints the new case id")
+    requisition.add_argument("--data-dir", dest="data_dir", help="data root of the services (sets AIOS_DATA_DIR)")
+    requisition.add_argument("--requester", required=True)
+    requisition.add_argument("--text", required=True)
+    requisition.add_argument("--channel", default=DEFAULT_CHANNEL)
+    requisition.add_argument("--operator", default="demo-operator")
+    requisition.add_argument("--transaction-id")
+    requisition.set_defaults(run=_cmd_requisition)
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = _parser().parse_args(argv)  # exits 2 on a usage error
+    data_dir = getattr(args, "data_dir", None) or args.root_data_dir
+    if data_dir:
+        os.environ["AIOS_DATA_DIR"] = str(Path(data_dir).resolve())
+        os.environ.setdefault("AIOS_TENANT", DEFAULT_TENANT)
+    try:
+        return int(args.run(args))
+    except (ContextError, StorageConfigError) as exc:
+        print(f"environment error: {exc}", file=sys.stderr)
+        return EXIT_ENVIRONMENT
+
+
+if __name__ == "__main__":
+    sys.exit(main())

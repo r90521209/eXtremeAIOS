@@ -199,3 +199,78 @@ CREATE TABLE scheduled_events (
     source              TEXT,  -- JSON, copied to events.source
     fired               INTEGER NOT NULL DEFAULT 0 CHECK (fired IN (0, 1))
 ) STRICT;
+
+-- ---------------------------------------------------------------------------------------------
+-- P2P tables (XAIOS-180, docs/specs/mock-erp.md section 1, "P2P tables"). Additions only.
+-- `suppliers` has no write function anywhere (the vendor master is maintained outside this system).
+-- ---------------------------------------------------------------------------------------------
+CREATE TABLE company_sites (
+    id      TEXT PRIMARY KEY NOT NULL,
+    name    TEXT NOT NULL,
+    address TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE requesters (
+    id                  TEXT PRIMARY KEY NOT NULL,
+    name                TEXT NOT NULL,
+    cost_centers        TEXT NOT NULL,  -- JSON array of cost center ids
+    authority_limit_twd REAL NOT NULL CHECK (authority_limit_twd >= 0),
+    status              TEXT NOT NULL
+) STRICT;
+
+-- remaining budget = budget_twd - committed_twd - spent_twd (computed, never stored)
+CREATE TABLE cost_centers (
+    id            TEXT PRIMARY KEY NOT NULL,
+    name          TEXT NOT NULL,
+    period        TEXT NOT NULL,
+    budget_twd    REAL NOT NULL CHECK (budget_twd >= 0),
+    committed_twd REAL NOT NULL CHECK (committed_twd >= 0),
+    spent_twd     REAL NOT NULL CHECK (spent_twd >= 0)
+) STRICT;
+
+CREATE TABLE materials (
+    id                      TEXT PRIMARY KEY NOT NULL,
+    name                    TEXT NOT NULL,
+    uom                     TEXT NOT NULL,
+    std_cost_twd            REAL NOT NULL,
+    last_purchase_price_twd REAL
+) STRICT;
+
+CREATE TABLE suppliers (
+    id                      TEXT PRIMARY KEY NOT NULL,
+    name                    TEXT NOT NULL,
+    tax_id                  TEXT,
+    contact_name            TEXT,
+    contact_email           TEXT,
+    payment_terms           TEXT,
+    bank_code               TEXT,
+    bank_account            TEXT,
+    bank_account_changed_at TEXT,
+    approved_for            TEXT NOT NULL,  -- JSON array of material ids
+    status                  TEXT NOT NULL,
+    purchasing_block        INTEGER NOT NULL CHECK (purchasing_block IN (0, 1)),
+    payment_block           INTEGER NOT NULL CHECK (payment_block IN (0, 1))
+) STRICT;
+
+-- purchase_requisition.create (XAIOS-180): the estimate is the gateway's derived fact.
+CREATE TABLE purchase_requisitions (
+    id                   TEXT PRIMARY KEY NOT NULL,
+    case_id              TEXT,
+    requester_id         TEXT NOT NULL REFERENCES requesters (id),
+    cost_center          TEXT NOT NULL REFERENCES cost_centers (id),
+    lines                TEXT NOT NULL,  -- JSON
+    needed_by            TEXT,
+    justification        TEXT,
+    estimated_amount_twd REAL NOT NULL CHECK (estimated_amount_twd > 0),
+    status               TEXT NOT NULL CHECK (status IN ('open', 'cancelled'))
+) STRICT;
+
+-- budget.commit (XAIOS-180): one commitment per requisition; it raises cost_centers.committed_twd.
+CREATE TABLE budget_commitments (
+    id             TEXT PRIMARY KEY NOT NULL,
+    case_id        TEXT,
+    cost_center    TEXT NOT NULL REFERENCES cost_centers (id),
+    requisition_id TEXT NOT NULL UNIQUE REFERENCES purchase_requisitions (id),
+    amount_twd     REAL NOT NULL CHECK (amount_twd > 0),
+    status         TEXT NOT NULL CHECK (status IN ('committed', 'released'))
+) STRICT;
