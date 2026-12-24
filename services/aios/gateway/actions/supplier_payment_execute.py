@@ -14,7 +14,7 @@ from typing import Any
 
 from aios.gateway.actions import InvariantResult, VerificationResult
 from aios.gateway.actions._common import money, number, read
-from aios.gateway.actions.supplier_payment_propose import ap_item
+from aios.gateway.actions.supplier_payment_propose import ap_item, block_state
 
 __all__ = ["PAYLOAD_SCHEMA", "check_invariants", "derive", "verify"]
 
@@ -34,7 +34,7 @@ def _proposal(payload: Mapping[str, Any], erp: Any) -> Any:
 def derive(payload: Mapping[str, Any], erp: Any, rules: Mapping[str, Any]) -> dict[str, Any]:
     derived: dict[str, Any] = {
         "amount_twd": None, "bank_account": None, "bank_account_changed_since_authorization": None,
-        "exceeds_dual_approval_threshold": None,
+        "exceeds_dual_approval_threshold": None, "supplier_payment_block": None,
     }
     proposal = _proposal(payload, erp)
     if proposal is None:
@@ -45,6 +45,7 @@ def derive(payload: Mapping[str, Any], erp: Any, rules: Mapping[str, Any]) -> di
         derived["exceeds_dual_approval_threshold"] = amount > number(rules["supplier_payment"]["dual_approval_threshold_twd"])
     except (InvalidOperation, KeyError, TypeError, ValueError):
         pass
+    derived["supplier_payment_block"] = block_state(proposal["ap_item_id"], proposal["supplier_id"], erp)
     supplier = read(erp.get_supplier(proposal["supplier_id"]), "supplier")
     if supplier is not None and supplier.get("bank_account"):
         derived["bank_account"] = supplier["bank_account"]
@@ -72,7 +73,12 @@ def check_invariants(
     )
     item = None if proposal is None else ap_item(proposal["ap_item_id"], erp)
     still_open = item is not None and amount is not None and money(number(item["open_twd"])) == number(amount)
+    unblocked = derived.get("supplier_payment_block") is False
     return [
+        InvariantResult(
+            "no_payment_block", unblocked,
+            "" if unblocked else "the supplier or the invoice has a payment block, or it cannot be read",
+        ),
         InvariantResult(
             "proposal_authorized", authorized,
             "" if authorized else "the proposal is not authorized by a human, or has been executed already",
