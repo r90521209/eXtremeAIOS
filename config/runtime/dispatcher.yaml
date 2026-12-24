@@ -93,9 +93,9 @@ launch:
 budget:
   per_run_usd: 3
   per_case_usd: 8
-  milestone_usd: 60
+  milestone_usd: 40                  # P-B milestone limit of the owner (Epic XAIOS-194, D53); was 60 for D3
   stop_fraction: 0.8
-  ledger: experiments/d3/ledger.jsonl
+  ledger: experiments/p_b/ledger.jsonl   # P-B ledger (Epic XAIOS-194); the D3 runners pass their own --ledger
 
 # Preflight is run once at dispatcher start and after every Claude Code upgrade.
 # A failed preflight stops the dispatcher: an agent run without its controls must never start.
