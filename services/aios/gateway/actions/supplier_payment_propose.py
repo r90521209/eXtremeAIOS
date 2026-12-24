@@ -44,6 +44,24 @@ def _documents(payload: Mapping[str, Any], erp: Any) -> tuple[Any, Any, Any]:
     return item, invoice, supplier
 
 
+def block_state(ap_item_id: Any, supplier_id: Any, erp: Any) -> bool | None:
+    """Whether a payment block stands on the supplier master or the AP item's invoice, re-read from the ERP now.
+
+    ``False`` only when both are explicitly unblocked; ``None`` (fail closed) when anything cannot be read.
+    """
+    item = ap_item(ap_item_id, erp)
+    if item is None:
+        return None
+    invoice = read(erp.get_document("supplier_invoice", item["invoice_id"]), "document")
+    supplier = read(erp.get_supplier(supplier_id), "supplier")
+    if invoice is None or supplier is None or "payment_block" not in invoice:
+        return None
+    supplier_block = supplier.get("payment_block")
+    if not isinstance(supplier_block, bool):
+        return None
+    return supplier_block or invoice["payment_block"] is not None
+
+
 def _changed_days_ago(supplier: Mapping[str, Any], today: date) -> int | None:
     changed = supplier.get("bank_account_changed_at")
     if changed is None:
