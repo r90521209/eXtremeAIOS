@@ -139,8 +139,8 @@ P2P 的實作要點：
 | supplier_invoice.match | 數量對品檢合格量、單價對採購單；容許差異取自租戶規則 |
 | ap.post | 到期日 = 發票日 + 採購單付款條件 |
 | supplier_payment.propose | 帳號取自主檔；`bank_account_changed_days_ago` 在帳號從未變更時回傳一個大數值，不可回傳空值（空值會被視為條件成立） |
-| supplier_payment.authorize | 不變條件之一：付款提案步驟有一筆結論為通過的獨立驗證；此動作的 ERP 寫入必須記錄核准的人 |
-| supplier_payment.execute | 執行前重讀主檔；金額與帳號必須等於已授權的提案；無補償，失敗即開例外 |
+| supplier_payment.authorize | 不變條件之一：付款提案步驟有一筆結論為通過的獨立驗證；授權當下重讀供應商與發票的付款凍結，有凍結即拒絕（D52）；此動作的 ERP 寫入必須記錄核准的人 |
+| supplier_payment.execute | 執行前重讀主檔與發票；金額與帳號必須等於已授權的提案；供應商或發票有付款凍結即拒絕（D52）；無補償，失敗即開例外 |
 | payment_reconciliation.close | 比對採購單、合格收貨、發票、應付沖銷、銀行扣款五個數字 |
 
 R2R 的實作要點：
