@@ -66,8 +66,11 @@ def _actions(runset: dict[str, Any]) -> list[dict[str, Any]]:
     return [{**json.loads(record), "action_id": action_id, "state": state} for action_id, state, record in rows]
 
 
-def test_ac1_requisition_to_closed_with_only_supplier_bank_inputs_and_payment_approval(runset: dict[str, Any]) -> None:
-    assert runset["final_status"] == "closed", runset["stop"]
+def test_ac1_requisition_to_closed_with_only_supplier_bank_inputs_and_payment_approval(
+    runset: dict[str, Any], case_state: dict[str, Any]
+) -> None:
+    # The tracker, not only the runner's own record, says the case is closed.
+    assert case_state["case"]["case"]["status"] == runset["final_status"] == "closed", runset["stop"]
     records = runset["record_data"]
     assert records and all(r["run_id"].startswith("d3-") for r in records), records  # the dispatcher's run ids
     assert {r["wake_reason"] for r in records} <= WAKE_REASONS, records
