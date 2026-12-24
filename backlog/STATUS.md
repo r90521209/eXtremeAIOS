@@ -319,6 +319,20 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
 | `contracts/erp.tools.yaml`、`tests/contract/test_erp_server.py`（XAIOS-185） | `get_ap_items`、`get_bank_statement_lines` 由 `undeclared` 改為 `declared` | 付款與對帳步驟需要的讀取；`get_supplier`（含銀行資料）仍只供閘道 |
 | `.claude/skills/p2p-playbook/SKILL.md`、`docs/specs/mock-erp.md`（XAIOS-185） | 付款步驟的指引改為到期日付款（不用 `lead_days_before_due`，XAIOS-180 決定）、由閘道比對主檔帳號 | 規格與實作一致 |
 | `tests/integration/test_p2p_invoice_match_ap.py`、`tests/integration/p2p_agent.py`（XAIOS-186） | 測試輔助函式 `_sql`、`_through_inspection` 搬到新檔 `p2p_flows.py`（原模組改為匯入，行為不變）；`p2p_agent.py` 新增 `close_p2p_case` | PA-7 的 P01、P12 全流程與 PA-5、PA-6 共用同一段前置流程 |
+| `.claude/skills/p2p-playbook/SKILL.md`、`docs/specs/mock-erp.md`（XAIOS-181） | 尋源與詢價步驟的指引；第 4 節補述尋源、詢價、報價的資料與輸入類型 | 規格與實作一致（XAIOS-187 清查時補列） |
+| `docs/specs/mock-erp.md`（XAIOS-182） | 第 4 節補述採購單與供應商確認的輸入類型 | 規格與實作一致（XAIOS-187 清查時補列） |
+| `tests/unit/test_config_skip_erp_check.py`、`tests/unit/test_tracker_transitions.py`、`tests/integration/test_p2p_purchase_order.py`（XAIOS-189） | 略過條件的 `erp_check` 測試；既有轉換測試與採購單測試配合 D51 調整 | 共用測試隨 D51 的行為變更（XAIOS-187 清查時補列） |
+
+## P-A 驗收示範（XAIOS-187）
+
+指令：`python tests/integration/run_p2p_demo.py`（可加 `--keep DIR` 保留資料於 `DIR/p01`、`DIR/p12`；與 D2 示範同樣用暫存資料目錄、不碰 `var/`、不呼叫模型，Windows 與 Linux 皆可）。
+
+它依序跑兩個案件（`tests/integration/p2p_flows.py` 的 `run_p01`、`run_p12`），並用唯讀工具（`aios.tools.demo show`、`aios.tools.evidence show/verify`）印出每個案件的 ERP 文件與事件、逐步證據摘要與證據鏈驗證：
+
+- P01：請購單到案件 `closed`（預算、三家詢價、採購單、略過合約、收貨、檢驗、發票、三向比對、應付、付款提案、財務經理核准、付款、銀行對帳）；銀行付款 129,150 等於發票總額，應付未結 0。
+- P12：發票的銀行帳號與供應商主檔不符，閘道拒絕登錄，代理開 `suspected_fraud` 例外；沒有任何銀行付款，S-3001 主檔銀行帳號不變。
+
+兩個案件都符合預期且證據鏈驗證通過時，結尾印 `RESULT: OK` 並以結束碼 0 離開，否則印 `RESULT: FAILED`、結束碼 1。
 
 ## 垂直切片的順序
 
