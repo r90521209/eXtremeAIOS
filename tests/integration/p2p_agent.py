@@ -539,6 +539,13 @@ class P2pAgent(FakeAgent):
         await self.p2p_finish(case_id, step, {"payment": {"confirmed_at": payment["confirmed_at"]}},
                               f"payment {payment['id']} confirmed", P2P_TREASURY)
 
+    async def close_p2p_case(self, case_id: str) -> dict[str, Any]:
+        """The orchestrator closes the case; the tracker refuses while a step, approval or exception is open."""
+        case = await self.case_of(case_id)
+        out = await self.write("tracker", "set_case_status", P2P_BOSS, case_id=case_id, to_status="closed",
+                               expected_version=case["version"], note="every step is done or skipped")
+        return out["case"]
+
     async def bank_reconciliation(self, case_id: str) -> dict[str, Any]:
         """Close the payment reconciliation of the order; the gateway computes the difference."""
         po_id = (await self.case_of(case_id))["facts"]["po"]["id"]

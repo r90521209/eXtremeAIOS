@@ -318,6 +318,7 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
 | `services/aios/adapters/erp/mock/customer_input.py`、`services/aios/tools/p2p_demo.py`（XAIOS-185） | 新增輸入類型 `bank_confirmation`（事件 `bank.payment_confirmed`、對帳單明細、清應付、分錄、證據）與指令 `payment-confirmation` | 銀行確認是外部輸入，必須經 D31 的單一函式 |
 | `contracts/erp.tools.yaml`、`tests/contract/test_erp_server.py`（XAIOS-185） | `get_ap_items`、`get_bank_statement_lines` 由 `undeclared` 改為 `declared` | 付款與對帳步驟需要的讀取；`get_supplier`（含銀行資料）仍只供閘道 |
 | `.claude/skills/p2p-playbook/SKILL.md`、`docs/specs/mock-erp.md`（XAIOS-185） | 付款步驟的指引改為到期日付款（不用 `lead_days_before_due`，XAIOS-180 決定）、由閘道比對主檔帳號 | 規格與實作一致 |
+| `tests/integration/test_p2p_invoice_match_ap.py`、`tests/integration/p2p_agent.py`（XAIOS-186） | 測試輔助函式 `_sql`、`_through_inspection` 搬到新檔 `p2p_flows.py`（原模組改為匯入，行為不變）；`p2p_agent.py` 新增 `close_p2p_case` | PA-7 的 P01、P12 全流程與 PA-5、PA-6 共用同一段前置流程 |
 
 ## 垂直切片的順序
 
