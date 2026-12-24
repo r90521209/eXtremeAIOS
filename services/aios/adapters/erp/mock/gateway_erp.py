@@ -5,7 +5,7 @@ server imports it. A preview runs the real operation inside a transaction that i
 the database, including its idempotency table, is left exactly as it was. The idempotency key of a
 preview is never recorded.
 
-``create_quotation``, ``create_sales_order``, ``set_order_credit_status``, ``reserve_stock``, ``release_shipment``, ``issue_invoice``, ``apply_payment``, ``close_reconciliation``, ``post_revenue_journal``, ``publish_revenue_report`` and ``outbox_send`` are wired, and the P2P writes ``create_purchase_requisition``, ``create_budget_commitment``, ``create_sourcing_event``, ``issue_rfq``, ``award_quote``, ``issue_purchase_order``, ``post_goods_receipt``, ``record_inspection_result``, ``register_supplier_invoice``, ``release_invoice_match``, ``post_supplier_invoice`` and ``outbox_send`` to a supplier; any other ``erp_op`` is a fault (``ValueError``) and the
+``create_quotation``, ``create_sales_order``, ``set_order_credit_status``, ``reserve_stock``, ``release_shipment``, ``issue_invoice``, ``apply_payment``, ``close_reconciliation``, ``post_revenue_journal``, ``publish_revenue_report`` and ``outbox_send`` are wired, and the P2P writes ``create_purchase_requisition``, ``create_budget_commitment``, ``create_sourcing_event``, ``issue_rfq``, ``award_quote``, ``issue_purchase_order``, ``post_goods_receipt``, ``record_inspection_result``, ``register_supplier_invoice``, ``release_invoice_match``, ``post_supplier_invoice``, ``create_payment_proposal``, ``authorize_payment_proposal``, ``send_bank_payment``, ``close_payment_reconciliation`` and ``outbox_send`` to a supplier; any other ``erp_op`` is a fault (``ValueError``) and the
 gateway answers ``INTERNAL_ERROR``. An ERP that refuses the data (:class:`IntegrityRejected`)
 becomes :class:`~aios.gateway.simulate.PreviewRejected`; a database that cannot be used becomes
 ``ERP_UNAVAILABLE``.
@@ -272,6 +272,42 @@ class MockGatewayErp:
                 due_date=derived["due_date"],
                 **extra,
             )
+        if erp_op == "create_payment_proposal":
+            # Amount and pay date are derived facts; the account is read from the vendor master inside the write.
+            return self._writer.create_payment_proposal(
+                key,
+                case_id=case_id,
+                ap_item_id=payload.get("ap_item_id"),  # type: ignore[arg-type]
+                amount_twd=derived["proposed_twd"],
+                pay_date=derived["pay_date"],
+                **extra,
+            )
+        if erp_op == "authorize_payment_proposal":
+            # The approver is added by the gateway from its own action record (execute only), never by the caller.
+            return self._writer.authorize_payment_proposal(
+                key,
+                case_id=case_id,
+                proposal_id=payload.get("proposal_id"),  # type: ignore[arg-type]
+                authorized_by=derived.get("authorized_by"),
+                authorized_role=derived.get("authorized_role"),
+                **extra,
+            )
+        if erp_op == "send_bank_payment":
+            return self._writer.send_bank_payment(
+                key,
+                case_id=case_id,
+                proposal_id=payload.get("proposal_id"),  # type: ignore[arg-type]
+                **extra,
+            )
+        if erp_op == "close_payment_reconciliation":
+            return self._writer.close_payment_reconciliation(
+                key,
+                case_id=case_id,
+                po_id=payload.get("po_id"),  # type: ignore[arg-type]
+                difference_twd=derived["open_difference_twd"],
+                bank_debit_twd=derived["bank_debit_twd"],
+                **extra,
+            )
         if erp_op == "outbox_send" and "to_supplier_id" in payload:  # supplier_message.send
             return self._writer.outbox_send_supplier(
                 key,
@@ -317,6 +353,9 @@ class MockGatewayErp:
 
     def get_ap_items(self, supplier_id: Any = None, invoice_id: Any = None, only_open: Any = None) -> dict[str, Any]:
         return read_tools.get_ap_items(supplier_id, invoice_id, only_open)
+
+    def get_bank_statement_lines(self, since: Any = None, payment_id: Any = None, direction: Any = None) -> dict[str, Any]:
+        return read_tools.get_bank_statement_lines(since, payment_id, direction)
 
     def get_gl_entries(self, period: Any = None, account_id: Any = None, reference_id: Any = None) -> dict[str, Any]:
         return read_tools.get_gl_entries(period, account_id, reference_id)

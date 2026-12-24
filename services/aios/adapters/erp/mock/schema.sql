@@ -421,3 +421,56 @@ CREATE TABLE ap_items (
     open_twd    REAL NOT NULL CHECK (open_twd >= 0),
     due_date    TEXT NOT NULL
 ) STRICT;
+
+-- Payment and bank reconciliation (XAIOS-185). The beneficiary account is copied from the vendor master inside
+-- create_payment_proposal; no caller passes it.
+CREATE TABLE payment_proposals (
+    id                      TEXT PRIMARY KEY NOT NULL,
+    case_id                 TEXT,
+    ap_item_id              TEXT NOT NULL REFERENCES ap_items (id),
+    supplier_id             TEXT NOT NULL REFERENCES suppliers (id),
+    amount_twd              REAL NOT NULL CHECK (amount_twd > 0),
+    bank_account            TEXT NOT NULL,
+    bank_account_changed_at TEXT,
+    pay_date                TEXT NOT NULL,
+    status                  TEXT NOT NULL CHECK (status IN ('proposed', 'authorized', 'executed', 'cancelled')),
+    authorized_by           TEXT,  -- the human who approved supplier_payment.authorize
+    authorized_role         TEXT,
+    authorized_at           TEXT
+) STRICT;
+
+-- One live proposal per AP item: the same liability cannot be paid through two proposals.
+CREATE UNIQUE INDEX one_proposal_per_ap_item ON payment_proposals (ap_item_id) WHERE status <> 'cancelled';
+
+-- send_bank_payment: one payment per proposal. It becomes 'confirmed' only through record_customer_input
+-- (input type bank_confirmation).
+CREATE TABLE bank_payments (
+    id           TEXT PRIMARY KEY NOT NULL,
+    case_id      TEXT,
+    proposal_id  TEXT NOT NULL UNIQUE REFERENCES payment_proposals (id),
+    amount_twd   REAL NOT NULL CHECK (amount_twd > 0),
+    bank_account TEXT NOT NULL,
+    status       TEXT NOT NULL CHECK (status IN ('sent', 'confirmed', 'failed')),
+    sent_at      TEXT NOT NULL,
+    confirmed_at TEXT
+) STRICT;
+
+CREATE TABLE bank_statement_lines (
+    id                   TEXT PRIMARY KEY NOT NULL,
+    case_id              TEXT,
+    direction            TEXT NOT NULL CHECK (direction IN ('debit', 'credit')),
+    amount_twd           REAL NOT NULL CHECK (amount_twd > 0),
+    counterparty_account TEXT NOT NULL,
+    reference            TEXT NOT NULL,  -- the bank payment id
+    date                 TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE payment_reconciliations (
+    id             TEXT PRIMARY KEY NOT NULL,
+    case_id        TEXT,
+    po_id          TEXT NOT NULL UNIQUE REFERENCES purchase_orders (id),
+    status         TEXT NOT NULL CHECK (status IN ('closed')),
+    difference_twd REAL NOT NULL,
+    bank_debit_twd REAL NOT NULL,
+    closed_at      TEXT NOT NULL
+) STRICT;

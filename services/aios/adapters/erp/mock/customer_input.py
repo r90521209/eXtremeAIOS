@@ -44,6 +44,11 @@ invoice document refs the order; its lines are the accepted receipt's quantities
 ``tax_rate_pct`` of the net amount, the invoice date is the ERP clock date, the tax id and (by default) the remittance
 bank account are the vendor master's. ``bank_account`` and ``note`` are what the sender wrote; the note is untrusted
 text. The event is ``supplier.invoice_received``.
+
+``bank_confirmation`` (XAIOS-185, P2P): the bank confirms a payment that was sent (``fields.case_id``, ``payment_id``,
+``amount_twd``, which must be exactly the amount sent). In one transaction: the payment becomes ``confirmed``, one debit
+line appears on the bank statement, the AP item is cleared, the journal debits accounts payable (2171) and credits
+the bank (1101), and the event is ``bank.payment_confirmed``. A payment is confirmed once.
 """
 
 from __future__ import annotations
@@ -79,6 +84,7 @@ INPUT_EVENT_TYPES: dict[str, str] = {
     "goods_delivery": "supplier.goods_delivered",  # P2P (XAIOS-183): the supplier delivers a confirmed order in full
     "inspection_result": "quality.inspection_completed",  # P2P (XAIOS-183): the inspection of a receipt passed
     "supplier_invoice": "supplier.invoice_received",  # P2P (XAIOS-184): the supplier invoices an accepted receipt
+    "bank_confirmation": "bank.payment_confirmed",  # P2P (XAIOS-185): the bank confirms a sent payment
 }
 # Mock-world defaults of a supplier's reply (not tenant policy).
 _QUOTE_LEAD_DAYS = 14
@@ -90,6 +96,7 @@ _REQUIRED: dict[str, tuple[str, ...]] = {
     "goods_delivery": ("case_id", "po_id"),
     "inspection_result": ("case_id", "receipt_id"),
     "supplier_invoice": ("case_id", "po_id", "tax_rate_pct"),
+    "bank_confirmation": ("case_id", "payment_id", "amount_twd"),
     "accept_quote": ("quotation_id",),
     "inquiry": ("customer_id", "text"),
     "confirm_receipt": ("shipment_id",),
@@ -144,7 +151,9 @@ def _validate(input_type: Any, fields: Any, source: Any) -> None:
         not _text(given) or not _is_case_name(given)
     ):
         raise ToolError("SCHEMA_VIOLATION", "fields.case_id must be a valid case id when given")
-    amount_field = {"customer_payment": "amount_twd", "supplier_quote": "unit_price"}.get(input_type)
+    amount_field = {
+        "customer_payment": "amount_twd", "supplier_quote": "unit_price", "bank_confirmation": "amount_twd",
+    }.get(input_type)
     if amount_field is not None:
         try:
             positive = Decimal(fields[amount_field]).is_finite() and Decimal(fields[amount_field]) > 0
@@ -162,7 +171,9 @@ def _validate(input_type: Any, fields: Any, source: Any) -> None:
         for name in ("bank_account", "note"):
             if name in fields and not isinstance(fields[name], str):
                 raise ToolError("SCHEMA_VIOLATION", f"fields.{name} must be a string when given")
-    if input_type in ("supplier_quote", "po_confirmation", "goods_delivery", "inspection_result", "supplier_invoice"):
+    if input_type in (
+        "supplier_quote", "po_confirmation", "goods_delivery", "inspection_result", "supplier_invoice", "bank_confirmation",
+    ):
         if not _is_case_name(fields["case_id"]):
             raise ToolError("SCHEMA_VIOLATION", "fields.case_id must be a valid case id")
         if "delivery_date" in fields:
@@ -216,6 +227,8 @@ class _Request:
         self.delivery_note_id = "DN-" + self.receipt_id[3:]  # ... a delivery note
         self.report_id = "IR-" + self.receipt_id[3:]  # ... an inspection report
         self.inbound_id = "II-" + self.receipt_id[3:]  # ... an inbound invoice
+        self.statement_line_id = "BSL-" + self.receipt_id[3:]  # ... a bank statement line
+        self.payment: dict[str, Any] = {}  # the sent payment a bank confirmation is about
         self.invoice: dict[str, Any] = {}  # the inbound invoice's values, computed while loading
         self.lines: list[dict[str, Any]] = []  # the delivery or inspection lines read from the ERP
         self.rfq: dict[str, Any] = {}
@@ -291,6 +304,8 @@ def _document_id(req: _Request) -> str | None:
         return req.report_id
     if req.type == "supplier_invoice":
         return req.inbound_id
+    if req.type == "bank_confirmation":
+        return req.statement_line_id
     return str(req.fields["shipment_id" if req.type == "confirm_receipt" else "quotation_id"])
 
 
@@ -407,6 +422,28 @@ def _load_invoiced_order(con: sqlite3.Connection, req: _Request) -> None:
         "tax_id": supplier[0],
         "note": req.fields.get("note"),
     }
+
+
+def _load_sent_payment(con: sqlite3.Connection, req: _Request) -> None:
+    """The case's payment must be sent and not confirmed yet, the amount exact and the AP item still open for it."""
+    case_id, payment_id = req.fields["case_id"], req.fields["payment_id"]
+    row = con.execute(
+        "SELECT b.case_id, b.status, b.amount_twd, b.bank_account, a.id, a.open_twd FROM main.bank_payments b "
+        "JOIN main.payment_proposals p ON p.id = b.proposal_id JOIN main.ap_items a ON a.id = p.ap_item_id "
+        "WHERE b.id = ?",
+        (payment_id,),
+    ).fetchone()
+    if row is None or row[0] != case_id:
+        raise ToolError("NOT_FOUND", f"case {case_id!r} has no bank payment {payment_id!r}")
+    if row[1] != "sent":
+        raise ToolError("INVALID_STATUS", f"bank payment {payment_id!r} is {row[1]!r}, not sent")
+    amount = Decimal(str(row[2]))
+    if Decimal(req.fields["amount_twd"]) != amount:
+        raise ToolError("INVALID_STATUS", f"bank payment {payment_id!r} was sent for {amount}, not {req.fields['amount_twd']}")
+    if Decimal(str(row[5])) != amount:
+        raise ToolError("INVALID_STATUS", f"AP item {row[4]!r} is not open for the amount of the payment")
+    req.case_id = case_id
+    req.payment = {"id": payment_id, "amount": row[2], "account": row[3], "ap_item_id": row[4]}
 
 
 def _insert_quote(con: sqlite3.Connection, req: _Request) -> int:
@@ -604,6 +641,28 @@ def _insert_event(con: sqlite3.Connection, req: _Request) -> None:
              (clock_row[0] if clock_row is not None else req.entered_at["simulated"])[:10],
              invoice["bank_account"], invoice["tax_id"], invoice["note"]),
         )
+    if req.type == "bank_confirmation":
+        clock_row = con.execute("SELECT sim_time FROM main.clock WHERE id = 1").fetchone()
+        confirmed_at = clock_row[0] if clock_row is not None else req.entered_at["simulated"]
+        payment = req.payment
+        con.execute(
+            "UPDATE main.bank_payments SET status = 'confirmed', confirmed_at = ? WHERE id = ?",
+            (confirmed_at, payment["id"]),
+        )
+        con.execute(
+            "INSERT INTO main.bank_statement_lines (id, case_id, direction, amount_twd, counterparty_account, "
+            "reference, date) VALUES (?, ?, 'debit', ?, ?, ?, ?)",
+            (quotation_id, req.case_id, payment["amount"], payment["account"], payment["id"], confirmed_at[:10]),
+        )
+        con.execute(  # the loaded check made the open amount equal to the payment: it is cleared
+            "UPDATE main.ap_items SET open_twd = 0 WHERE id = ?", (payment["ap_item_id"],)
+        )
+        for account_id, debit, credit in (("2171", payment["amount"], 0.0), ("1101", 0.0, payment["amount"])):
+            con.execute(
+                "INSERT INTO main.gl_entries (entry_no, case_id, period, account_id, debit, credit, reference_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                ("JE-" + quotation_id, req.case_id, confirmed_at[:7], account_id, debit, credit, payment["id"]),
+            )
     if req.type == "inspection_result":
         accepted = sum(Decimal(str(line["accepted_qty"])) for line in req.lines)
         con.execute(
@@ -666,6 +725,8 @@ def _apply(con: sqlite3.Connection, req: _Request) -> dict[str, Any]:
         _load_posted_receipt(con, req)
     elif req.type == "supplier_invoice":
         _load_invoiced_order(con, req)
+    elif req.type == "bank_confirmation":
+        _load_sent_payment(con, req)
     elif req.type == "confirm_receipt":
         _load_shipment(con, req)
     elif req.type == "customer_payment":

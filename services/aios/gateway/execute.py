@@ -336,10 +336,15 @@ def _write(gateway: Gateway, executing: dict[str, Any], module: Any, derived: Ma
     action_id = executing["action_id"]
     execution = executing["execution"]
     try:
+        facts = copy.deepcopy(dict(derived))
+        # An action that must record its approver (XAIOS-185) takes it from the stored action record only.
+        approval_facts = getattr(module, "approval_facts", None)
+        if approval_facts is not None:
+            facts.update(approval_facts(copy.deepcopy(executing)))
         refs = gateway.erp.execute(
             execution["erp_op"],
             copy.deepcopy(executing["payload"]),
-            copy.deepcopy(derived),
+            facts,
             case_id=executing["case_id"],
             idempotency_key=action_id,
         )

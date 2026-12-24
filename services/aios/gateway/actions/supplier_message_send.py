@@ -5,20 +5,24 @@ The variables must be exactly those the tenant's supplier template declares. For
 supplier through them. A request needs an open RFQ; a regret needs an awarded one and a losing supplier.
 ``purchase_order`` (XAIOS-182) is checked the same way against the purchase order: it must be an issued order of
 this very supplier, and the contact name and promised date are those of the vendor master and the order.
-``free_text`` goes to a person (tenant approval policy). The other supplier templates are refused
-until the step that owns their documents can check their values (default deny).
+``remittance_advice`` (XAIOS-185) goes only to the supplier of a bank payment the bank has confirmed
+(``related_document_id``); the contact name, the supplier's invoice number, the paid amount and the confirmation
+date are compared with the ERP. No variable carries a bank account.
+``free_text`` goes to a person (tenant approval policy). Any other supplier template is refused (default deny).
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
+from decimal import InvalidOperation
 from typing import Any
 
 import yaml
 
 from aios.common.context import REPO_ROOT, get_context
 from aios.gateway.actions import InvariantResult, VerificationResult
-from aios.gateway.actions._common import read, unwrap
+from aios.gateway.actions._common import number, read, unwrap
+from aios.gateway.actions.supplier_payment_propose import ap_item
 
 __all__ = ["PAYLOAD_SCHEMA", "check_invariants", "derive", "verify"]
 
@@ -72,6 +76,35 @@ def _purchase_order_problem(payload: Mapping[str, Any], erp: Any) -> str:
     return ""
 
 
+def _remittance_problem(payload: Mapping[str, Any], erp: Any) -> str:
+    """The values of a ``remittance_advice`` are those of a confirmed payment to this supplier."""
+    variables, related = payload["variables"], payload["related_document_id"]
+    payment = None if related is None else read(erp.get_document("bank_payment", related), "document")
+    if payment is None:
+        return "related_document_id must be the id of the bank payment"
+    if payment["status"] != "confirmed":
+        return "remittance_advice is sent only after the bank confirmed the payment"
+    proposal = read(erp.get_document("payment_proposal", payment["proposal_id"]), "document")
+    if proposal is None or proposal["supplier_id"] != payload["to_supplier_id"]:
+        return "a remittance advice goes only to the paid supplier"
+    item = ap_item(proposal["ap_item_id"], erp)
+    invoice = None if item is None else read(erp.get_document("supplier_invoice", item["invoice_id"]), "document")
+    supplier = _supplier(payload, erp)
+    if supplier is None or variables["contact_name"] != unwrap(supplier["contact_name"]):
+        return "contact_name must be the contact name of the vendor master"
+    if invoice is None or variables["supplier_invoice_no"] != invoice["invoice_no"]:
+        return "supplier_invoice_no must be the invoice number of the paid invoice"
+    try:
+        paid = number(variables["paid_twd"]) == number(payment["amount_twd"])
+    except InvalidOperation:
+        paid = False
+    if not paid:
+        return "paid_twd must be the amount of the bank payment"
+    if variables["paid_date"] != str(payment["confirmed_at"])[:10]:
+        return "paid_date must be the date the bank confirmed the payment"
+    return ""
+
+
 def _template_problem(payload: Mapping[str, Any], erp: Any) -> str:
     """Why the template and its variables are not acceptable; empty when they are."""
     name, variables = payload["template"], payload["variables"]
@@ -85,6 +118,8 @@ def _template_problem(payload: Mapping[str, Any], erp: Any) -> str:
         return ""
     if name == "purchase_order":
         return _purchase_order_problem(payload, erp)
+    if name == "remittance_advice":
+        return _remittance_problem(payload, erp)
     if name not in _RFQ_TEMPLATES:
         return f"{name} cannot be sent yet: its values cannot be checked against the ERP"
     related = payload["related_document_id"]
