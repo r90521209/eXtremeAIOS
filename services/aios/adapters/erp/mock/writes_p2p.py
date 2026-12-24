@@ -46,13 +46,16 @@ P2P_OPERATIONS = (
     "issue_purchase_order",
     "post_goods_receipt",
     "record_inspection_result",
+    "register_supplier_invoice",
+    "release_invoice_match",
+    "post_supplier_invoice",
 )  # supplier messages use the existing operation name outbox_send
 
 
 def _row(connection: sqlite3.Connection, table: str, document_id: str) -> dict[str, Any]:
     cursor = connection.execute(f"SELECT * FROM {table} WHERE id = ?", (document_id,))
     record = dict(zip((column[0] for column in cursor.description), cursor.fetchone(), strict=True))
-    for column in ("lines", "supplier_ids", "attachment"):
+    for column in ("lines", "supplier_ids", "attachment", "match_result"):
         if record.get(column) is not None:
             record[column] = json.loads(record[column])
     return record
@@ -472,6 +475,139 @@ class P2pErpWriter(MockErpWriter):
             return {"document_type": "inspection_report", "document_id": inspection_report_id, "changes": changes}
 
         return execute("record_inspection_result", idempotency_key, request, apply, preview=preview, faults=self._faults)
+
+    def register_supplier_invoice(
+        self, idempotency_key: str, *, case_id: str, inbound_document_id: str, po_id: str, preview: bool = False
+    ) -> dict[str, Any]:
+        """Register an inbound invoice (XAIOS-184): the amounts are copied from the inbound document, never the caller's.
+
+        The new supplier invoice is blocked for payment (``match_pending``) until :meth:`release_invoice_match`. Policy
+        (supplier, tax id, bank account, duplicate, VAT) belongs to the gateway; here only integrity is checked.
+        """
+        request = {"case_id": case_id, "inbound_document_id": inbound_document_id, "po_id": po_id}
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            _text("case_id", case_id)
+            inbound = _of_case(connection, "inbound_invoices", _text("inbound_document_id", inbound_document_id), case_id)
+            if inbound["po_id"] != _text("po_id", po_id):
+                raise IntegrityRejected("reference", f"{inbound_document_id!r} does not reference purchase order {po_id!r}")
+            if inbound["registered"]:
+                raise IntegrityRejected("state", f"inbound invoice {inbound_document_id!r} is registered already")
+            invoice_id = PREVIEW_ID if preview else f"SI-{new_ulid()}"
+            connection.execute(
+                "INSERT INTO supplier_invoices (id, case_id, source_document_id, po_id, supplier_id, invoice_no, lines, "
+                "net_twd, tax_twd, total_twd, invoice_date, payment_block, match_result, status) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'match_pending', NULL, 'registered')",
+                (invoice_id, case_id, inbound_document_id, po_id, inbound["supplier_id"], inbound["invoice_no"],
+                 canonical_json(inbound["lines"]), inbound["net_twd"], inbound["tax_twd"], inbound["gross_twd"],
+                 inbound["invoice_date"]),
+            )
+            connection.execute("UPDATE inbound_invoices SET registered = 1 WHERE id = ?", (inbound_document_id,))
+            return {
+                "document_type": "supplier_invoice",
+                "document_id": invoice_id,
+                "changes": [
+                    {"table": "supplier_invoices", "action": "insert", "row": _row(connection, "supplier_invoices", invoice_id)},
+                    {"table": "inbound_invoices", "action": "update", "row": _row(connection, "inbound_invoices", inbound_document_id)},
+                ],
+            }
+
+        return execute("register_supplier_invoice", idempotency_key, request, apply, preview=preview, faults=self._faults)
+
+    def release_invoice_match(
+        self, idempotency_key: str, *, case_id: str, invoice_id: str, match_result: Mapping[str, Any], preview: bool = False
+    ) -> dict[str, Any]:
+        """Release the match block of a registered invoice and store the match result (XAIOS-184).
+
+        ``match_result`` is the gateway's derived outcome (variances, tolerance, accepted quantity); this write does not
+        recompute it. The invoice must be registered and still blocked with ``match_pending``.
+        """
+        request = {"case_id": case_id, "invoice_id": invoice_id, "match_result": dict(match_result)}
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            _text("case_id", case_id)
+            invoice = _of_case(connection, "supplier_invoices", _text("invoice_id", invoice_id), case_id)
+            if invoice["status"] != "registered" or invoice["payment_block"] != "match_pending":
+                raise IntegrityRejected("state", f"invoice {invoice_id!r} is not blocked with match_pending")
+            if not isinstance(match_result, Mapping) or not match_result:
+                raise IntegrityRejected("input", "match_result must be a non-empty object")
+            connection.execute(
+                "UPDATE supplier_invoices SET payment_block = NULL, match_result = ?, status = 'matched' WHERE id = ?",
+                (canonical_json(dict(match_result)), invoice_id),
+            )
+            return {
+                "document_type": "supplier_invoice",
+                "document_id": invoice_id,
+                "changes": [{"table": "supplier_invoices", "action": "update",
+                             "row": _row(connection, "supplier_invoices", invoice_id)}],
+            }
+
+        return execute("release_invoice_match", idempotency_key, request, apply, preview=preview, faults=self._faults)
+
+    def post_supplier_invoice(
+        self, idempotency_key: str, *, case_id: str, invoice_id: str, due_date: str, preview: bool = False
+    ) -> dict[str, Any]:
+        """Post a matched invoice to accounts payable (XAIOS-184).
+
+        The AP open item is the invoice total; ``due_date`` is the gateway's derived fact. One balanced journal: debit
+        2179 accrued payables (the net amount) and 1268 input VAT, credit 2171 accounts payable (the total). The budget
+        commitment of the order's requisition is released and its cost center's spent amount rises by the net amount.
+        """
+        request = {"case_id": case_id, "invoice_id": invoice_id, "due_date": due_date}
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            _text("case_id", case_id)
+            _text("due_date", due_date)
+            invoice = _of_case(connection, "supplier_invoices", _text("invoice_id", invoice_id), case_id)
+            if invoice["status"] != "matched" or invoice["payment_block"] is not None:
+                raise IntegrityRejected("state", f"invoice {invoice_id!r} is not matched and released")
+            if connection.execute("SELECT 1 FROM ap_items WHERE invoice_id = ?", (invoice_id,)).fetchone() is not None:
+                raise IntegrityRejected("state", f"invoice {invoice_id!r} has an AP item already")
+            order = _row(connection, "purchase_orders", invoice["po_id"])
+            commitment = connection.execute(
+                "SELECT id, cost_center, amount_twd FROM budget_commitments WHERE requisition_id = ? AND status = 'committed'",
+                (order["requisition_id"],),
+            ).fetchone()
+            if commitment is None:
+                raise IntegrityRejected("state", f"purchase order {order['id']!r} has no budget commitment to release")
+            commitment_id, cost_center, committed = commitment
+            item_id = PREVIEW_ID if preview else f"AP-{new_ulid()}"
+            connection.execute(
+                "INSERT INTO ap_items (id, case_id, invoice_id, supplier_id, original_twd, open_twd, due_date) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (item_id, case_id, invoice_id, invoice["supplier_id"], invoice["total_twd"], invoice["total_twd"], due_date),
+            )
+            connection.execute("UPDATE supplier_invoices SET status = 'posted' WHERE id = ?", (invoice_id,))
+            connection.execute("UPDATE budget_commitments SET status = 'released' WHERE id = ?", (commitment_id,))
+            connection.execute(
+                "UPDATE cost_centers SET committed_twd = committed_twd - ?, spent_twd = spent_twd + ? WHERE id = ?",
+                (committed, invoice["net_twd"], cost_center),
+            )
+            entry_no = PREVIEW_ID if preview else f"JE-{new_ulid()}"
+            for account_id, debit, credit in (
+                ("2179", invoice["net_twd"], 0.0), ("1268", invoice["tax_twd"], 0.0), ("2171", 0.0, invoice["total_twd"]),
+            ):
+                connection.execute(
+                    "INSERT INTO gl_entries (entry_no, case_id, period, account_id, debit, credit, reference_id) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (entry_no, case_id, invoice["invoice_date"][:7], account_id, debit, credit, invoice_id),
+                )
+            cursor = connection.execute(
+                "SELECT entry_no, case_id, period, account_id, debit, credit, reference_id FROM gl_entries "
+                "WHERE entry_no = ? ORDER BY rowid", (entry_no,)
+            )
+            columns = [column[0] for column in cursor.description]
+            changes = [
+                {"table": "ap_items", "action": "insert", "row": _row(connection, "ap_items", item_id)},
+                {"table": "supplier_invoices", "action": "update", "row": _row(connection, "supplier_invoices", invoice_id)},
+                {"table": "budget_commitments", "action": "update", "row": _row(connection, "budget_commitments", commitment_id)},
+                {"table": "cost_centers", "action": "update", "row": _row(connection, "cost_centers", cost_center)},
+            ]
+            changes += [{"table": "gl_entries", "action": "insert", "row": dict(zip(columns, row, strict=True))}
+                        for row in cursor.fetchall()]
+            return {"document_type": "ap_item", "document_id": item_id, "changes": changes}
+
+        return execute("post_supplier_invoice", idempotency_key, request, apply, preview=preview, faults=self._faults)
 
     def outbox_send_supplier(
         self,

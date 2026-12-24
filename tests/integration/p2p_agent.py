@@ -3,7 +3,8 @@
 Same plumbing as :class:`fake_agent.FakeAgent` (real MCP server subprocesses, temporary data directory, no fixed
 ports); the P2P roster identities and the P2P human command ``aios.tools.p2p_demo`` instead of the O2C ones.
 Later P-A stories add their steps to this class (PA-1: requisition and budget check; PA-2: supplier selection,
-RFQ, quote comparison and award; PA-3: purchase order, supplier confirmation and the skipped contract).
+RFQ, quote comparison and award; PA-3: purchase order, supplier confirmation and the skipped contract; PA-4: goods
+receipt and inspection; PA-5: supplier invoice intake, three-way match and accounts payable).
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ import yaml
 from fake_agent import REPO, RUN_ID, TENANT, FakeAgent, server_env, tool
 
 P2P_BOSS, P2P_REQUISITION, P2P_SOURCING = "p2p-orchestrator", "p2p-requisition", "p2p-sourcing"
-P2P_RECEIVING = "p2p-receiving"
+P2P_RECEIVING, P2P_PAYABLES = "p2p-receiving", "p2p-payables"
 P01_TEXT = "生產課需要銅合金帶料 M-CU-01 300 kg，12/10 前到廠。"
 
 
@@ -63,6 +64,15 @@ class P2pAgent(FakeAgent):
         """The human command entering "inspection passed"; returns what it printed."""
         done = tool(self.env, "p2p_demo", "inspection-result", "--data-dir", str(self.data_root),
                     "--case", case_id, "--receipt", receipt_id)
+        assert done.returncode == 0, done.stderr
+        return done.stdout.strip()
+
+    def supplier_invoice_command(self, case_id: str, po_id: str, bank_account: str | None = None,
+                                 note: str | None = None) -> str:
+        """The human command standing in for the supplier's invoice; returns what it printed."""
+        extra = (["--bank-account", bank_account] if bank_account else []) + (["--note", note] if note else [])
+        done = tool(self.env, "p2p_demo", "supplier-invoice", "--data-dir", str(self.data_root),
+                    "--case", case_id, "--po", po_id, *extra)
         assert done.returncode == 0, done.stderr
         return done.stdout.strip()
 
@@ -332,3 +342,82 @@ class P2pAgent(FakeAgent):
             "result": "accept", "accepted_qty": float(derived["accepted_qty"]),
             "rejected_qty": float(derived["rejected_qty"])}}, f"inspection {report['id']} accepted", P2P_RECEIVING)
         return {"report": report, "recorded": recorded}
+
+    # --- supplier invoice, three-way match and accounts payable (PA-5) --------------------------
+
+    async def wait_for_invoice(self, case_id: str) -> None:
+        """Open the invoice intake step and wait for the supplier's invoice."""
+        step = await self.p2p_step(case_id, "invoice_matching", P2P_PAYABLES)
+        await self.p2p_move(case_id, step, "waiting", "waiting for the supplier invoice", P2P_PAYABLES,
+                            wake_on=["supplier.invoice_received"])
+
+    async def invoice_received(self, case_id: str) -> dict[str, Any]:
+        """Woken by supplier.invoice_received: register the invoice, or stop and open an exception if it is refused."""
+        po_id = (await self.case_of(case_id))["facts"]["po"]["id"]
+        [inbound] = await self.documents("inbound_invoice", case_id=case_id, po_id=po_id)
+        step = await self.step_of(case_id, "invoice_matching")
+        await self.p2p_move(case_id, step, "in_progress", "woken by supplier.invoice_received", P2P_PAYABLES)
+        await self.write("tracker", "claim_item", P2P_PAYABLES, item_id=step["id"], lease_minutes=20)
+        rationale = f"Register inbound invoice {inbound['id']} of {inbound['supplier_id']} against {po_id}."
+        await self.write("evidence", "append_decision", P2P_PAYABLES, case_id=case_id,
+                         step_id=step["step_id"], summary=rationale)
+        simulated = await self.write(
+            "gateway", "simulate_action", P2P_PAYABLES, case_id=case_id, step_item_id=step["id"],
+            action_type="supplier_invoice.register", payload={"inbound_document_id": inbound["id"], "po_id": po_id})
+        if simulated["state"] == "rejected":
+            failed = {r["id"] for r in simulated["invariant_results"] if not r["passed"]}
+            if failed & {"bank_account_matches_master", "tax_id_matches_master"}:
+                kind = "suspected_fraud"
+            else:
+                kind = "duplicate_invoice" if "not_duplicate" in failed else "invoice_mismatch"
+            opened = await self.write("tracker", "create_item", P2P_PAYABLES, type="exception", case_id=case_id,
+                                      fields={"exception_type": kind, "step_id": "invoice_matching"},
+                                      idempotency_key=f"{case_id}:{kind}")
+            await self.p2p_move(case_id, step, "blocked", f"registration refused ({', '.join(sorted(failed))}); "
+                                f"{kind} opened", P2P_PAYABLES)
+            return {"simulated": simulated, "exception": opened["item"]}
+        submitted = await self.write("gateway", "submit_action", P2P_PAYABLES, action_id=simulated["action_id"],
+                                     rationale=rationale)
+        assert submitted["state"] == "approved", submitted
+        executed = await self.call("gateway", "execute_action", {"actor": P2P_PAYABLES, "run_id": RUN_ID,
+                                                                 "action_id": simulated["action_id"]})
+        assert executed.get("state") == "verified", executed
+        invoice_id = executed["erp_refs"]["document_id"]
+        await self.p2p_finish(case_id, step, {"invoice": {
+            "id": invoice_id, "supplier_invoice_no": inbound["invoice_no"],
+            "amount_twd": float(simulated["derived"]["amount_twd"]), "tax_twd": float(inbound["tax_twd"]),
+            "bank_account_matches_master": bool(simulated["derived"]["bank_account_matches_master"])}},
+            f"supplier invoice {invoice_id} registered, blocked for payment", P2P_PAYABLES)
+        return {"simulated": simulated, "executed": executed, "invoice_id": invoice_id}
+
+    async def three_way_match(self, case_id: str) -> dict[str, Any]:
+        """Compare order, accepted receipt and invoice; the gateway computes the variances."""
+        facts = (await self.case_of(case_id))["facts"]
+        order = (await self.ok("erp", "get_document", {"doc_type": "purchase_order", "doc_id": facts["po"]["id"]}))["document"]
+        invoice = (await self.ok("erp", "get_document", {"doc_type": "supplier_invoice",
+                                                         "doc_id": facts["invoice"]["id"]}))["document"]
+        figures = (f"order {order['lines'][0]['qty']} x {order['lines'][0]['unit_price']}, accepted "
+                   f"{facts['quality']['accepted_qty']}, invoice {invoice['lines'][0]['qty']} x "
+                   f"{invoice['lines'][0]['unit_price']}")
+        step = await self.p2p_step(case_id, "three_way_match", P2P_PAYABLES)
+        done = await self.gateway_action(case_id, step, "supplier_invoice.match", {"invoice_id": invoice["id"]},
+                                         f"Three-way match of {invoice['id']}: {figures}.", P2P_PAYABLES)
+        derived = done["simulated"]["derived"]
+        await self.p2p_finish(case_id, step, {"match": {
+            "status": "matched" if derived["within_tolerance"] else "matched_with_approved_variance",
+            "qty_variance": float(derived["qty_variance"]), "price_variance_pct": float(derived["price_variance_pct"]),
+            "amount_variance_twd": float(derived["amount_variance_twd"])}}, f"invoice {invoice['id']} matched",
+            P2P_PAYABLES)
+        return done
+
+    async def accounts_payable(self, case_id: str) -> dict[str, Any]:
+        """Post the matched invoice to AP; the gateway derives the due date from the order's payment terms."""
+        invoice_id = (await self.case_of(case_id))["facts"]["invoice"]["id"]
+        step = await self.p2p_step(case_id, "accounts_payable", P2P_PAYABLES)
+        done = await self.gateway_action(case_id, step, "ap.post", {"invoice_id": invoice_id},
+                                         f"Post matched invoice {invoice_id} to accounts payable.", P2P_PAYABLES)
+        derived = done["simulated"]["derived"]
+        await self.p2p_finish(case_id, step, {"ap": {
+            "item_id": done["executed"]["erp_refs"]["document_id"], "open_twd": float(derived["amount_twd"]),
+            "due_date": derived["due_date"]}}, f"AP item for {invoice_id} posted", P2P_PAYABLES)
+        return done

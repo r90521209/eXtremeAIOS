@@ -81,6 +81,8 @@ DOC_TABLES: dict[str, str] = {
     "delivery_note": "delivery_notes",  # P2P (XAIOS-183)
     "goods_receipt": "goods_receipts",
     "inspection_report": "inspection_reports",
+    "inbound_invoice": "inbound_invoices",  # P2P (XAIOS-184)
+    "supplier_invoice": "supplier_invoices",
 }
 
 # Fixed filter whitelist per doc_type. Column names are written here, never taken from callers.
@@ -101,6 +103,8 @@ FILTER_KEYS: dict[str, tuple[str, ...]] = {
     "delivery_note": ("case_id", "po_id", "supplier_id"),
     "goods_receipt": ("case_id", "po_id", "delivery_note_id", "status"),
     "inspection_report": ("case_id", "receipt_id", "result"),
+    "inbound_invoice": ("case_id", "po_id", "supplier_id", "invoice_no"),
+    "supplier_invoice": ("case_id", "po_id", "supplier_id", "invoice_no", "source_document_id", "status"),
 }
 
 

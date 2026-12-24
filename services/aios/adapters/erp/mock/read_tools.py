@@ -23,6 +23,7 @@ __all__ = [
     "find_customers",
     "find_products",
     "find_suppliers",
+    "get_ap_items",
     "get_ar_items",
     "get_atp",
     "get_bank_receipts",
@@ -67,8 +68,14 @@ _DOC_COLUMNS = {
     "delivery_notes": "id, case_id, po_id, supplier_id, lines, delivered_at",
     "goods_receipts": "id, case_id, po_id, delivery_note_id, lines, status, received_at",
     "inspection_reports": "id, case_id, receipt_id, result, lines, accepted_qty, rejected_qty, recommendation, decision",
+    "inbound_invoices": "id, case_id, supplier_id, invoice_no, po_id, lines, net_twd, tax_twd, gross_twd, invoice_date, "
+    "bank_account, tax_id, note, registered",
+    "supplier_invoices": "id, case_id, source_document_id, po_id, supplier_id, invoice_no, lines, net_twd, tax_twd, "
+    "total_twd, invoice_date, payment_block, match_result, status",
 }
 _SUPPLIER_COLUMNS = "id, name, contact_name, contact_email, payment_terms, approved_for, status, purchasing_block"
+# get_supplier is read only by the gateway (contract: undeclared) and adds the vendor master's payment data.
+_SUPPLIER_MASTER_COLUMNS = _SUPPLIER_COLUMNS + ", tax_id, bank_account, bank_account_changed_at, payment_block"
 _SUPPLIER_UNTRUSTED = ("name", "contact_name", "contact_email")
 _EVENT_COLUMNS = "seq, type, case_id, related_document_id, content, occurred_at, processed, source"
 
@@ -101,16 +108,18 @@ def _document(row: sqlite3.Row) -> dict[str, Any]:
             del record[column]
     if "recipient" in record and record["customer_id"] is None:
         del record["customer_id"]
-    for column in ("lines", "supplier_ids", "attachment"):
+    for column in ("lines", "supplier_ids", "attachment", "match_result"):
         if record.get(column) is not None:
             try:
                 record[column] = json.loads(record[column])
             except ValueError as exc:
                 raise ToolError("INTERNAL_ERROR", f"document {record['id']} has unreadable {column}") from exc
-    # free text derived from the requester's words
-    for column in ("justification", "single_source_justification"):
+    # free text derived from the requester's words, or written by a supplier (the note of an inbound invoice)
+    for column in ("justification", "single_source_justification", "note"):
         if isinstance(record.get(column), str):
             record[column] = common.untrusted(record[column])
+    if "registered" in record:
+        record["registered"] = bool(record["registered"])
     return record
 
 
@@ -351,6 +360,8 @@ def _supplier(row: sqlite3.Row) -> dict[str, Any]:
     record = dict(row)
     record["approved_for"] = json.loads(record["approved_for"])
     record["purchasing_block"] = bool(record["purchasing_block"])
+    if "payment_block" in record:
+        record["payment_block"] = bool(record["payment_block"])
     for key in _SUPPLIER_UNTRUSTED:
         record[key] = common.untrusted(record[key])
     return record
@@ -362,7 +373,7 @@ def get_supplier(supplier_id: Any) -> dict[str, Any]:
     key = common.check_str("supplier_id", supplier_id)
     with closing(_connect()) as connection:
         row = connection.execute(
-            f"SELECT {_SUPPLIER_COLUMNS} FROM {common.q('suppliers')} WHERE id = ?", (key,)
+            f"SELECT {_SUPPLIER_MASTER_COLUMNS} FROM {common.q('suppliers')} WHERE id = ?", (key,)
         ).fetchone()
     if row is None:
         raise ToolError("NOT_FOUND", f"supplier {common.shown(key)} not found; use find_suppliers to look up a valid id")
@@ -487,6 +498,28 @@ def get_ar_items(customer_id: Any = None, invoice_id: Any = None, only_open: Any
         "SELECT a.id, a.invoice_id, o.customer_id, a.original_twd, a.open_twd FROM main.ar_items a "
         "JOIN main.invoices i ON i.id = a.invoice_id JOIN main.sales_orders o ON o.id = i.order_id "
         f"WHERE 1 = 1{clauses} ORDER BY a.id"
+    )
+    with closing(_connect()) as connection:
+        return {"items": [dict(r) for r in connection.execute(sql, values).fetchall()]}
+
+
+@common.tool
+def get_ap_items(supplier_id: Any = None, invoice_id: Any = None, only_open: Any = None) -> dict[str, Any]:
+    """AP items (P2P, XAIOS-184; contract marker: undeclared, read by the gateway through the adapter)."""
+    supplier = common.check_optional_str("supplier_id", supplier_id)
+    invoice = common.check_optional_str("invoice_id", invoice_id)
+    clauses, values = "", []
+    if supplier is not None:
+        clauses += " AND supplier_id = ?"
+        values.append(supplier)
+    if invoice is not None:
+        clauses += " AND invoice_id = ?"
+        values.append(invoice)
+    if only_open is True:
+        clauses += " AND open_twd > 0"
+    sql = (
+        "SELECT id, case_id, invoice_id, supplier_id, original_twd, open_twd, due_date "
+        f"FROM main.ap_items WHERE 1 = 1{clauses} ORDER BY id"
     )
     with closing(_connect()) as connection:
         return {"items": [dict(r) for r in connection.execute(sql, values).fetchall()]}
