@@ -302,6 +302,11 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
 | `services/aios/adapters/erp/mock/read_common.py`、`read_tools.py`、`gateway_erp.py`、`writes_p2p.py`（XAIOS-183） | 文件類型 `delivery_note`、`goods_receipt`、`inspection_report` 可讀可查；`get_material` 另回傳 `stock`（待驗、可用、凍結）；`post_goods_receipt`、`record_inspection_result` 的寫入與分派 | 閘道驗證送貨單與檢驗報告、對收貨與檢驗做預覽與執行；步驟讀庫存驗證效果 |
 | `services/aios/tools/p2p_demo.py`（XAIOS-183） | 新增指令 `goods-delivery`、`inspection-result` | 以人工指令代供應商送貨、輸入檢驗合格 |
 | `docs/specs/mock-erp.md`（XAIOS-183） | 第 4 節補述送貨與檢驗的輸入類型、庫存與分錄 | 規格與實作一致 |
+| `services/aios/adapters/erp/mock/customer_input.py`（XAIOS-184） | 新增輸入類型 `supplier_invoice`：新增 `inbound_invoices` 一列（金額由已驗收收貨與採購單算出，帳號與備註可由寄件者指定）、事件 `supplier.invoice_received` 與證據 | 供應商發票是外部輸入，必須經 D31 的單一函式 |
+| `services/aios/adapters/erp/mock/schema.sql`（XAIOS-184） | 新增 `inbound_invoices`、`supplier_invoices`、`ap_items` 三表 | `docs/specs/mock-erp.md` 的 P2P 發票與應付資料表 |
+| `services/aios/adapters/erp/mock/read_common.py`、`read_tools.py`、`gateway_erp.py`、`writes_p2p.py`（XAIOS-184） | 文件類型 `inbound_invoice`、`supplier_invoice` 可讀可查（`note` 以不可信文字包裝、`match_result` 解析為物件）；新增僅閘道用的 `get_ap_items`（契約已標 `undeclared`）；`get_supplier`（僅閘道用）另回傳統編、銀行帳號、帳號變更日、付款凍結，`find_suppliers` 不變；`register_supplier_invoice`、`release_invoice_match`、`post_supplier_invoice` 的寫入與分派；沒有任何 `suppliers` 寫入 | 閘道比對發票與供應商主檔、對登錄、比對、過帳做預覽與執行 |
+| `services/aios/tools/p2p_demo.py`（XAIOS-184） | 新增指令 `supplier-invoice`（可帶 `--bank-account`、`--note`） | 以人工指令代供應商開票，含付款帳號變更的 P12 情境 |
+| `docs/specs/mock-erp.md`（XAIOS-184） | 第 4 節補述供應商發票的輸入類型、登錄、比對與過帳的連帶效果 | 規格與實作一致 |
 
 ## 垂直切片的順序
 

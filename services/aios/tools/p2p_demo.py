@@ -31,6 +31,13 @@ Commands:
     ``external_input`` record). An inspection report (all accepted) is created and the event
     ``quality.inspection_completed`` wakes the case.
 
+``supplier-invoice --case CASE --po PO-... [--bank-account 0000-9999-0666] [--note "..."]``
+    Stands in for the supplier invoicing the case's accepted goods receipt (input type ``supplier_invoice``, one
+    ``external_input`` record). The inbound invoice document is made from the order, the accepted receipt and the vendor
+    master (net = accepted quantity at the order prices, VAT at the tenant rate, invoice date = ERP date, the master's tax
+    id and bank account); ``--bank-account`` and ``--note`` are what the sender wrote instead. The event
+    ``supplier.invoice_received`` wakes the case.
+
 ``--data-dir DIR`` names the data root and sets ``AIOS_DATA_DIR`` (given before or after the command); when
 ``AIOS_TENANT`` is unset it defaults to the demo tenant. Exit codes: 0 success, 1 the command failed,
 2 usage error, 4 invalid run context or storage configuration. Errors are one line on stderr.
@@ -45,11 +52,13 @@ import uuid
 from collections.abc import Sequence
 from pathlib import Path
 
+import yaml
+
 from aios.adapters.erp.mock import read_tools
 from aios.adapters.erp.mock.customer_input import record_customer_input
 from aios.adapters.erp.mock.db import StorageConfigError
 from aios.adapters.tracker.local import LocalTrackerAdapter
-from aios.common.context import ContextError
+from aios.common.context import REPO_ROOT, ContextError, get_context
 
 __all__ = ["main"]
 
@@ -141,6 +150,31 @@ def _cmd_inspection_result(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _vat_rate_pct() -> str:
+    """The tenant's VAT rate (``invoicing.vat_rate_pct`` of the business rules), which the supplier's invoice applies."""
+    tenant = get_context().tenant
+    path = REPO_ROOT / "config" / "tenants" / tenant / "policy" / "business-rules.yaml"
+    return str(yaml.safe_load(path.read_text(encoding="utf-8"))["invoicing"]["vat_rate_pct"])
+
+
+def _cmd_supplier_invoice(args: argparse.Namespace) -> int:
+    source = {
+        "type": "demo_operator",
+        "entered_by": args.operator,
+        "transaction_id": args.transaction_id or f"demo-{uuid.uuid4().hex}",
+    }
+    fields = {"case_id": args.case, "po_id": args.po, "tax_rate_pct": _vat_rate_pct()}
+    if args.bank_account is not None:
+        fields["bank_account"] = args.bank_account
+    if args.note is not None:
+        fields["note"] = args.note
+    result = record_customer_input("supplier_invoice", fields, source)
+    if "error" in result:
+        return _fail(str(result["error"]["message"]))
+    print(f"{result['related_document_id']}: invoice received from the supplier")
+    return EXIT_OK
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m aios.tools.p2p_demo", description="P2P demo tool.")
     parser.add_argument("--data-dir", dest="root_data_dir", help="data root of the services (sets AIOS_DATA_DIR)")
@@ -183,6 +217,15 @@ def _parser() -> argparse.ArgumentParser:
     inspection.add_argument("--operator", default="demo-operator")
     inspection.add_argument("--transaction-id")
     inspection.set_defaults(run=_cmd_inspection_result)
+    invoice = sub.add_parser("supplier-invoice", help="the supplier invoices the case's accepted receipt")
+    invoice.add_argument("--data-dir", dest="data_dir", help="data root of the services (sets AIOS_DATA_DIR)")
+    invoice.add_argument("--case", required=True)
+    invoice.add_argument("--po", required=True)
+    invoice.add_argument("--bank-account", help="remittance account on the invoice (default: the vendor master's)")
+    invoice.add_argument("--note", help="free text the sender wrote on the invoice (untrusted)")
+    invoice.add_argument("--operator", default="demo-operator")
+    invoice.add_argument("--transaction-id")
+    invoice.set_defaults(run=_cmd_supplier_invoice)
     return parser
 
 

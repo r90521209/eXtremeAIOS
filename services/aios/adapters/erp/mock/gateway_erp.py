@@ -5,7 +5,7 @@ server imports it. A preview runs the real operation inside a transaction that i
 the database, including its idempotency table, is left exactly as it was. The idempotency key of a
 preview is never recorded.
 
-``create_quotation``, ``create_sales_order``, ``set_order_credit_status``, ``reserve_stock``, ``release_shipment``, ``issue_invoice``, ``apply_payment``, ``close_reconciliation``, ``post_revenue_journal``, ``publish_revenue_report`` and ``outbox_send`` are wired, and the P2P writes ``create_purchase_requisition``, ``create_budget_commitment``, ``create_sourcing_event``, ``issue_rfq``, ``award_quote``, ``issue_purchase_order``, ``post_goods_receipt``, ``record_inspection_result`` and ``outbox_send`` to a supplier; any other ``erp_op`` is a fault (``ValueError``) and the
+``create_quotation``, ``create_sales_order``, ``set_order_credit_status``, ``reserve_stock``, ``release_shipment``, ``issue_invoice``, ``apply_payment``, ``close_reconciliation``, ``post_revenue_journal``, ``publish_revenue_report`` and ``outbox_send`` are wired, and the P2P writes ``create_purchase_requisition``, ``create_budget_commitment``, ``create_sourcing_event``, ``issue_rfq``, ``award_quote``, ``issue_purchase_order``, ``post_goods_receipt``, ``record_inspection_result``, ``register_supplier_invoice``, ``release_invoice_match``, ``post_supplier_invoice`` and ``outbox_send`` to a supplier; any other ``erp_op`` is a fault (``ValueError``) and the
 gateway answers ``INTERNAL_ERROR``. An ERP that refuses the data (:class:`IntegrityRejected`)
 becomes :class:`~aios.gateway.simulate.PreviewRejected`; a database that cannot be used becomes
 ``ERP_UNAVAILABLE``.
@@ -237,6 +237,41 @@ class MockGatewayErp:
                 decision=payload.get("decision"),  # type: ignore[arg-type]
                 **extra,
             )
+        if erp_op == "register_supplier_invoice":
+            # The amounts are copied from the inbound document inside the write, never the payload.
+            return self._writer.register_supplier_invoice(
+                key,
+                case_id=case_id,
+                inbound_document_id=payload.get("inbound_document_id"),  # type: ignore[arg-type]
+                po_id=payload.get("po_id"),  # type: ignore[arg-type]
+                **extra,
+            )
+        if erp_op == "release_invoice_match":
+            # The variances are the gateway's derived facts; the status says whether the policy needed an approval.
+            within = derived["within_tolerance"] is True
+            return self._writer.release_invoice_match(
+                key,
+                case_id=case_id,
+                invoice_id=payload.get("invoice_id"),  # type: ignore[arg-type]
+                match_result={
+                    "status": "matched" if within else "matched_with_approved_variance",
+                    "within_tolerance": within,
+                    "accepted_qty": float(derived["accepted_qty"]),
+                    "qty_variance": float(derived["qty_variance"]),
+                    "price_variance_pct": float(derived["price_variance_pct"]),
+                    "amount_variance_twd": float(derived["amount_variance_twd"]),
+                },
+                **extra,
+            )
+        if erp_op == "post_supplier_invoice":
+            # The due date is the gateway's derived fact (invoice date and purchase order terms), never the payload.
+            return self._writer.post_supplier_invoice(
+                key,
+                case_id=case_id,
+                invoice_id=payload.get("invoice_id"),  # type: ignore[arg-type]
+                due_date=derived["due_date"],
+                **extra,
+            )
         if erp_op == "outbox_send" and "to_supplier_id" in payload:  # supplier_message.send
             return self._writer.outbox_send_supplier(
                 key,
@@ -279,6 +314,9 @@ class MockGatewayErp:
 
     def get_ar_items(self, customer_id: Any = None, invoice_id: Any = None, only_open: Any = None) -> dict[str, Any]:
         return read_tools.get_ar_items(customer_id, invoice_id, only_open)
+
+    def get_ap_items(self, supplier_id: Any = None, invoice_id: Any = None, only_open: Any = None) -> dict[str, Any]:
+        return read_tools.get_ap_items(supplier_id, invoice_id, only_open)
 
     def get_gl_entries(self, period: Any = None, account_id: Any = None, reference_id: Any = None) -> dict[str, Any]:
         return read_tools.get_gl_entries(period, account_id, reference_id)

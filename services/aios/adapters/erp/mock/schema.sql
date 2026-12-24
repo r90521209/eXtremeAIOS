@@ -373,3 +373,51 @@ CREATE TABLE inspection_reports (
     recommendation TEXT NOT NULL,
     decision       TEXT CHECK (decision IN ('accept', 'reject', 'accept_with_deviation'))  -- set by record_inspection_result
 ) STRICT;
+
+-- Supplier invoice, match and AP (XAIOS-184). An inbound invoice exists only through record_customer_input
+-- (input type supplier_invoice); it is outside text and data until register_supplier_invoice registers it.
+CREATE TABLE inbound_invoices (
+    id           TEXT PRIMARY KEY NOT NULL,
+    case_id      TEXT,
+    supplier_id  TEXT NOT NULL REFERENCES suppliers (id),
+    invoice_no   TEXT NOT NULL,
+    po_id        TEXT NOT NULL REFERENCES purchase_orders (id),
+    lines        TEXT NOT NULL,  -- JSON: material_id, qty, unit_price
+    net_twd      REAL NOT NULL,
+    tax_twd      REAL NOT NULL,
+    gross_twd    REAL NOT NULL,
+    invoice_date TEXT NOT NULL,
+    bank_account TEXT NOT NULL,
+    tax_id       TEXT NOT NULL,
+    note         TEXT,           -- untrusted text of the sender
+    registered   INTEGER NOT NULL CHECK (registered IN (0, 1))
+) STRICT;
+
+-- register_supplier_invoice copies the amounts from the inbound document. payment_block is match_pending until
+-- release_invoice_match; post_supplier_invoice makes the status posted.
+CREATE TABLE supplier_invoices (
+    id                 TEXT PRIMARY KEY NOT NULL,
+    case_id            TEXT,
+    source_document_id TEXT NOT NULL UNIQUE REFERENCES inbound_invoices (id),
+    po_id              TEXT NOT NULL REFERENCES purchase_orders (id),
+    supplier_id        TEXT NOT NULL REFERENCES suppliers (id),
+    invoice_no         TEXT NOT NULL,
+    lines              TEXT NOT NULL,  -- JSON: material_id, qty, unit_price
+    net_twd            REAL NOT NULL,
+    tax_twd            REAL NOT NULL,
+    total_twd          REAL NOT NULL,
+    invoice_date       TEXT NOT NULL,
+    payment_block      TEXT CHECK (payment_block IN ('match_pending')),
+    match_result       TEXT,           -- JSON, set by release_invoice_match
+    status             TEXT NOT NULL CHECK (status IN ('registered', 'matched', 'posted'))
+) STRICT;
+
+CREATE TABLE ap_items (
+    id          TEXT PRIMARY KEY NOT NULL,
+    case_id     TEXT,
+    invoice_id  TEXT NOT NULL UNIQUE REFERENCES supplier_invoices (id),
+    supplier_id TEXT NOT NULL REFERENCES suppliers (id),
+    original_twd REAL NOT NULL CHECK (original_twd > 0),
+    open_twd    REAL NOT NULL CHECK (open_twd >= 0),
+    due_date    TEXT NOT NULL
+) STRICT;
