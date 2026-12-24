@@ -334,6 +334,40 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
 
 兩個案件都符合預期且證據鏈驗證通過時，結尾印 `RESULT: OK` 並以結束碼 0 離開，否則印 `RESULT: FAILED`、結束碼 1。
 
+## P-B 真實代理執行紀錄
+
+真實代理跑 P2P（里程碑 Epic XAIOS-194），代理只由派工程式啟動。上限（D53）：每次 US$3、每案 US$8、里程碑 US$40（累計 US$32 停止，由 lead 開 HUMAN-INPUT）。帳本：`experiments/p_b/ledger.jsonl`。固定版本 Claude Code 2.1.345。
+
+派工程式每次啟動都跑一次預檢（執行程式每輪啟動一次）。預檢費用不在帳本內，另記於下面並算進累計；`runset.json` 的 `preflights` 記每次預檢是否觀察到模型回應（`model_called`）。預檢在收到 `system/init` 時就終止子程序，拿不到費用數字。
+
+### 實跑前的修正
+
+這些是第一次實跑前讀程式碼找到的缺口（XAIOS-195），不算在提示調整次數內。
+
+| 修正 | 原因 |
+|---|---|
+| 請購文字的需用日改為執行日加 30 天（只改測試輸入） | P-A 的固定日期已過，報價交期會晚於需用日，決標轉人工核准 |
+| `business-rules.yaml` 的 `procurement.default_delivery_site_id`，手冊指向它 | 代理沒有工具可查已登記的廠區代號 |
+| 主代理與手冊寫明 `timer_due` 代表依 ERP 時間已到期 | 付款到期時 ERP 是模擬日期，代理以為今天是真實日期 |
+| 派工程式：因 `timer_due` 喚醒的執行結束後，步驟仍以同一 `wake_at` 等待就開例外單 | 無進展時停止花費。沒有併入原本的無進展規則：單純時間經過不改任何工作項目，會擋掉第一次正常的到期喚醒 |
+| 主代理交辦時帶 `tenant_id`（手冊與獨立驗證代理同步） | 角色代理找不到租戶規則 |
+| 手冊改用 `get_material`；只有品名沒有料號時開 `missing_information` | `find_materials` 沒有對代理公開 |
+| 手冊補上 `rfq_regret`、`purchase_order`、`remittance_advice` 訊息的關聯文件與變數格式 | 閘道逐一比對範本變數 |
+| 手冊補上 `single_source_justification` 可為 `null`、`wake_at` 要有時區、檢驗結果與 `match.status` 的允許值 | 否則動作或案件事實被 schema 拒絕 |
+| 手冊與獨立驗證代理寫明沒有代理工具回傳供應商銀行帳號，比對結果在閘道紀錄 | 代理可能因無法自行查主檔帳號而停下或判定 fail |
+
+### P01
+
+指令：`python tests/real_agent/run_p01_pb.py`；驗收：`pytest tests/real_agent/test_pb_p01.py --real-run-dir <執行組>`。範圍：E-2001，M-CU-01 300 kg；報價 S-3001 410、S-3002 418、S-3003 425。表列由 `python tests/real_agent/d3_common.py <執行組>` 印出。
+
+| run_id | 案件 | 喚醒原因 | 回合數 | 費用 USD | 秒數 | 守衛拒絕 | 調整與原因 |
+|---|---|---|---|---|---|---|---|
+
+- 案件合計：（實跑後填，格式「N 次執行，M 回合，US$X.XX，S 秒」）
+- 調整與原因：（實跑後填：提示或工具回應的調整）
+- 預檢：（實跑後填：次數、`model_called`、費用）
+- 累計（帳本加預檢，含失敗的執行）：（實跑後填）
+
 ## 垂直切片的順序
 
 需求方 2026-12-05 決定：垂直切片先做 O2C。出處：Jira XAIOS-14；`docs/decisions.md` 的 Q7 已同步改為已決定。
