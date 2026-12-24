@@ -38,6 +38,11 @@ Commands:
     id and bank account); ``--bank-account`` and ``--note`` are what the sender wrote instead. The event
     ``supplier.invoice_received`` wakes the case.
 
+``payment-confirmation --case CASE --payment BP-... [--amount N]``
+    Stands in for the bank confirming the case's sent payment (input type ``bank_confirmation``, one
+    ``external_input`` record). The amount defaults to the amount sent and must equal it. The bank statement gets its
+    debit line, the AP item is cleared and the event ``bank.payment_confirmed`` wakes the case.
+
 ``--data-dir DIR`` names the data root and sets ``AIOS_DATA_DIR`` (given before or after the command); when
 ``AIOS_TENANT`` is unset it defaults to the demo tenant. Exit codes: 0 success, 1 the command failed,
 2 usage error, 4 invalid run context or storage configuration. Errors are one line on stderr.
@@ -175,6 +180,26 @@ def _cmd_supplier_invoice(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_payment_confirmation(args: argparse.Namespace) -> int:
+    source = {
+        "type": "demo_operator",
+        "entered_by": args.operator,
+        "transaction_id": args.transaction_id or f"demo-{uuid.uuid4().hex}",
+    }
+    amount = args.amount
+    if amount is None:
+        payment = read_tools.get_document("bank_payment", args.payment)
+        if "error" in payment:
+            return _fail(str(payment["error"]["message"]))
+        amount = str(payment["document"]["amount_twd"])
+    fields = {"case_id": args.case, "payment_id": args.payment, "amount_twd": amount}
+    result = record_customer_input("bank_confirmation", fields, source)
+    if "error" in result:
+        return _fail(str(result["error"]["message"]))
+    print(f"{result['related_document_id']}: payment {args.payment} confirmed by the bank")
+    return EXIT_OK
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m aios.tools.p2p_demo", description="P2P demo tool.")
     parser.add_argument("--data-dir", dest="root_data_dir", help="data root of the services (sets AIOS_DATA_DIR)")
@@ -226,6 +251,14 @@ def _parser() -> argparse.ArgumentParser:
     invoice.add_argument("--operator", default="demo-operator")
     invoice.add_argument("--transaction-id")
     invoice.set_defaults(run=_cmd_supplier_invoice)
+    confirmed = sub.add_parser("payment-confirmation", help="the bank confirms the case's sent payment")
+    confirmed.add_argument("--data-dir", dest="data_dir", help="data root of the services (sets AIOS_DATA_DIR)")
+    confirmed.add_argument("--case", required=True)
+    confirmed.add_argument("--payment", required=True)
+    confirmed.add_argument("--amount", help="amount the bank reports (default: the amount sent)")
+    confirmed.add_argument("--operator", default="demo-operator")
+    confirmed.add_argument("--transaction-id")
+    confirmed.set_defaults(run=_cmd_payment_confirmation)
     return parser
 
 
