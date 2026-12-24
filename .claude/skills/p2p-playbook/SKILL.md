@@ -93,7 +93,7 @@ Goal: a signed contract whose terms equal the purchase order.
 
 Goal: what physically arrived is recorded, no more and no less.
 - First invocation: set `waiting` with `wake_on: [supplier.goods_delivered]` and `wake_at` =
-  promised date plus tenant grace days (with a time zone).
+  promised date plus tenant grace days, 00:00 UTC (ERP dates are UTC).
 - When woken: find the delivery note (`search_documents` type `delivery_note` for the order).
   Action `goods_receipt.post` (order id, delivery note id).
 - Short or over delivery: post what the invariants allow, record `receipt.short_qty`, open
@@ -144,7 +144,8 @@ Goal: the liability is in the books once, with the right due date.
 
 Goal: a payment proposal for the open amount, on the due date, to the master-data account.
 - Before the due date: set `waiting` with `wake_on: [timer.due]`, `wake_at` = the AP due date
-  (with a time zone). The pay date is the due date; a proposal made earlier is refused.
+  at 00:00 UTC (ERP dates are UTC): `<due_date>T00:00:00+00:00`. The pay date is the due date;
+  a proposal made earlier is refused.
 - When woken: action `supplier_payment.propose` with the `ap_item_id` (`get_ap_items` shows it).
   `wake_reason: timer_due` means the `wake_at` has passed by the ERP clock, which can be far
   ahead of the date you assume; the gateway refuses a proposal that is really early.
