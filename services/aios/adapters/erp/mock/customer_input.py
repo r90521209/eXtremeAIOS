@@ -19,7 +19,7 @@ source type is one more member and changes nothing downstream.
 
 Implemented types: ``customer_payment`` (XAIOS-147: a bank receipt of a customer; event ``bank.receipt``, one ``bank_receipts`` row whose id is derived from the transaction id), ``confirm_receipt`` (XAIOS-152: a released shipment becomes delivered), ``accept_quote`` (XAIOS-80 Q2 A) and ``inquiry`` (XAIOS-101, decision D38): the initial
 inquiry opens a new case. Its case id ``CASE-NNNN`` is assigned inside the same transaction as the event
-(highest existing sequence in ``events`` and in the evidence chain files, plus one); the customer must exist. Any other ``type`` is rejected. The function
+(highest existing sequence in ``events`` and in the evidence chain files, plus one); the customer must exist. ``requisition`` (XAIOS-180, P2P): an employee's purchase request; event ``requisition.submitted``; the requester must exist; the case is ``fields.case_id`` when given (the tracker case that was opened for it) or else the next ``CASE-NNNN``. Any other ``type`` is rejected. The function
 returns the result object, or ``{"error": {...}}`` for a rejected call (like the read tools); a failing
 evidence write raises. ``entered_at`` is stamped here (simulated time from the shared clock and real
 time), never supplied by the caller. Customer text in ``fields`` is stored as data only.
@@ -52,8 +52,10 @@ INPUT_EVENT_TYPES: dict[str, str] = {
     "inquiry": "customer.inquiry_received",
     "confirm_receipt": "delivery.confirmed",
     "customer_payment": "bank.receipt",
+    "requisition": "requisition.submitted",  # P2P (XAIOS-180): an employee's purchase request opens a P2P case
 }
 _REQUIRED: dict[str, tuple[str, ...]] = {
+    "requisition": ("requester_id", "text", "channel"),
     "accept_quote": ("quotation_id",),
     "inquiry": ("customer_id", "text"),
     "confirm_receipt": ("shipment_id",),
@@ -102,6 +104,12 @@ def _validate(input_type: Any, fields: Any, source: Any) -> None:
     for name in required:
         if not isinstance(fields, dict) or not _text(fields.get(name)):
             raise ToolError("SCHEMA_VIOLATION", f"missing required field: fields.{name}")
+    # fields.case_id is optional: the tracker case the requisition opened. Without it the next CASE-NNNN is assigned.
+    given = fields.get("case_id") if input_type == "requisition" and isinstance(fields, dict) else None
+    if input_type == "requisition" and isinstance(fields, dict) and "case_id" in fields and (
+        not _text(given) or not _is_case_name(given)
+    ):
+        raise ToolError("SCHEMA_VIOLATION", "fields.case_id must be a valid case id when given")
     if input_type == "customer_payment":
         try:
             positive = Decimal(fields["amount_twd"]).is_finite() and Decimal(fields["amount_twd"]) > 0
@@ -206,8 +214,8 @@ def _load_payment_case(con: sqlite3.Connection, req: _Request) -> None:
 
 
 def _document_id(req: _Request) -> str | None:
-    """The ERP document the input is about (None for an inquiry, which has no document yet)."""
-    if req.type == "inquiry":
+    """The ERP document the input is about (None for an inquiry or a requisition, which have no document yet)."""
+    if req.type in ("inquiry", "requisition"):
         return None
     if req.type == "customer_payment":
         return req.receipt_id
@@ -219,6 +227,18 @@ def _assign_case(con: sqlite3.Connection, req: _Request) -> None:
     customer_id = req.fields["customer_id"]
     if con.execute("SELECT 1 FROM main.customers WHERE id = ?", (customer_id,)).fetchone() is None:
         raise ToolError("NOT_FOUND", f"customer {customer_id!r} does not exist")
+    req.case_id = _next_case_id(con)
+
+
+def _open_requisition_case(con: sqlite3.Connection, req: _Request) -> None:
+    """The requester must exist; the case is the one given in ``fields.case_id`` or else the next CASE-NNNN."""
+    requester_id = req.fields["requester_id"]
+    if con.execute("SELECT 1 FROM main.requesters WHERE id = ?", (requester_id,)).fetchone() is None:
+        raise ToolError("NOT_FOUND", f"requester {requester_id!r} does not exist")
+    req.case_id = req.fields["case_id"] if "case_id" in req.fields else _next_case_id(con)
+
+
+def _next_case_id(con: sqlite3.Connection) -> str:
     # Highest sequence over events AND evidence chain files: an orphan chain (evidence written, event failed)
     # must not have its case id handed to another customer. A resend finds its own chain in _ensure_evidence.
     names = [case_id for (case_id,) in con.execute("SELECT DISTINCT case_id FROM main.events WHERE case_id IS NOT NULL")]
@@ -230,7 +250,7 @@ def _assign_case(con: sqlite3.Connection, req: _Request) -> None:
         match = _CASE_SEQ.fullmatch(name)
         if match is not None:
             highest = max(highest, int(match.group(1)))
-    req.case_id = f"CASE-{highest + 1:04d}"
+    return f"CASE-{highest + 1:04d}"
 
 
 def _record_data(record: dict[str, Any]) -> dict[str, Any]:
@@ -307,7 +327,7 @@ def _ensure_evidence(con: sqlite3.Connection, req: _Request) -> None:
             raise ToolError("CONFLICT", f"transaction_id {req.transaction_id!r} is already on the chain with other content")
         req.entered_at = data["entered_at"]
         req.evidence_ref = data["evidence_ref"]
-        if req.type == "inquiry":
+        if req.type in ("inquiry", "requisition"):
             req.case_id = existing["case_id"]  # the chain that already holds this transaction
         return
     req.entered_at = {"simulated": _stamp(clock.now()), "real": _stamp(clock.SystemClock().now())}
@@ -329,7 +349,7 @@ def _ensure_evidence(con: sqlite3.Connection, req: _Request) -> None:
             "fingerprint": req.fingerprint,
         },
         # An inquiry has no document yet; its customer id stays in data (caller text is never in refs).
-        refs=[] if req.type == "inquiry" else [{"type": "erp_document", "id": _document_id(req)}],
+        refs=[] if req.type in ("inquiry", "requisition") else [{"type": "erp_document", "id": _document_id(req)}],
     )
 
 
@@ -398,6 +418,8 @@ def _apply(con: sqlite3.Connection, req: _Request) -> dict[str, Any]:
         return prior
     if req.type == "inquiry":
         _assign_case(con, req)
+    elif req.type == "requisition":
+        _open_requisition_case(con, req)
     elif req.type == "confirm_receipt":
         _load_shipment(con, req)
     elif req.type == "customer_payment":

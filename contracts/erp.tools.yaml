@@ -96,14 +96,16 @@ tools:
 
   # ---- P2P reads
   get_requester:
-    subset: undeclared
+    subset: declared
     input: {requester_id: string}
     output: {requester: object}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
     notes: Employee who may raise requisitions, with cost centers and authority limit.
   get_material:
-    subset: undeclared
+    subset: declared
     input: {material_id: string}
     output: {material: object}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
   find_materials:
     subset: undeclared
     input: {query: string, limit: "integer?"}
@@ -123,9 +125,10 @@ tools:
     output: {purchases: array}
     notes: Past purchase prices, quantities, on-time delivery and quality results.
   get_budget:
-    subset: undeclared
+    subset: declared
     input: {cost_center: string, period: "string?"}
     output: {budget_twd: number, committed_twd: number, spent_twd: number, remaining_twd: number, commitments: array}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
   get_ap_items:
     subset: undeclared
     input: {supplier_id: "string?", invoice_id: "string?", only_open: "boolean?"}
