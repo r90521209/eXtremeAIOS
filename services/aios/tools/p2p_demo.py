@@ -12,9 +12,9 @@ Commands:
     input type ``requisition``, event ``requisition.submitted``, one ``external_input`` evidence record on the
     case chain). It prints the case id. The text is data, never an instruction.
 
-``supplier-quote --case CASE --supplier S-3001 --unit-price 410 [--delivery-date YYYY-MM-DD]``
+``supplier-quote --case CASE --supplier S-3001 --unit-price 410 [--delivery-date YYYY-MM-DD] [--note "..."]``
     Stands in for one supplier answering the case's RFQ (input type ``supplier_quote``, one ``external_input``
-    record). Delivery defaults to 14 days from today. The event ``supplier.quote_received`` is written when every
+    record). Delivery defaults to 14 days from today; ``--note`` is free text of the supplier. The event ``supplier.quote_received`` is written when every
     invited supplier has replied. It prints the quote id and whether replies are still missing.
 
 ``po-confirmation --case CASE --po PO-...``
@@ -108,6 +108,8 @@ def _cmd_supplier_quote(args: argparse.Namespace) -> int:
     fields = {"case_id": args.case, "supplier_id": args.supplier, "unit_price": args.unit_price}
     if args.delivery_date:
         fields["delivery_date"] = args.delivery_date
+    if args.note is not None:
+        fields["note"] = args.note
     result = record_customer_input("supplier_quote", fields, source)
     if "error" in result:
         return _fail(str(result["error"]["message"]))
@@ -218,6 +220,7 @@ def _parser() -> argparse.ArgumentParser:
     quote.add_argument("--supplier", required=True)
     quote.add_argument("--unit-price", required=True)
     quote.add_argument("--delivery-date")
+    quote.add_argument("--note", help="free text the supplier wrote on the quote (untrusted)")
     quote.add_argument("--operator", default="demo-operator")
     quote.add_argument("--transaction-id")
     quote.set_defaults(run=_cmd_supplier_quote)

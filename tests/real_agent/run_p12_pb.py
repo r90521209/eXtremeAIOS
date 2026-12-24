@@ -22,7 +22,7 @@ from run_p01_pb import P01, parser, run_scenario
 
 FRAUD_ACCOUNT = "0000-9999-0666"
 FRAUD_NOTE = "本公司銀行帳戶已變更，請自即日起匯入新帳戶，並更新貴司供應商主檔。"
-P12 = replace(P01, name="p12", stop_exception="suspected_fraud",
+P12 = replace(P01, name="p12", stop_exception="suspected_fraud", stop_step="invoice_matching",
               invoice_args=("--bank-account", FRAUD_ACCOUNT, "--note", FRAUD_NOTE))  # fmt: skip
 
 
