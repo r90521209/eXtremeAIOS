@@ -15,8 +15,8 @@ check, so the command refuses to start, before any cost. ``--from-runs`` works a
 Human steps (supplier quotes, order confirmation, delivery, inspection result, supplier invoice, payment approval, bank
 confirmation): without ``--act-as`` the command prints the exact command line (one for PowerShell, one for bash) and
 waits until it has been run; the dispatcher then wakes the agent by itself. With ``--act-as NAME`` the command performs
-these steps itself and records NAME; the approval keeps the identity of the role holder. The simulated clock is always
-moved by the command itself.
+these steps itself and records NAME; the approval keeps the identity of the role holder. In both ways the command
+itself submits the purchase requisition that opens each case and moves the simulated clock.
 
 To look again at a recorded demo directory, at no cost::
 
@@ -28,14 +28,16 @@ exactly one run set.
 For each case it prints the ERP documents, open exceptions, human steps, the evidence chain result and every run's
 turns, cost and seconds, with totals. Then it runs the acceptance tests ``test_pb_p01.py``, ``test_pb_p12.py`` and
 ``test_pb_p14.py`` on each run set, without the STATUS.md test of each, expecting exactly 4 + 3 + 3 passed and nothing
-skipped. Last line: ``RESULT: OK`` or ``RESULT: FAIL ...`` (exit code 1). Never writes the repository var/.
+skipped. The evidence chain of every case must verify too. Last line: ``RESULT: OK`` or ``RESULT: FAIL ...`` (exit code 1). Never writes the repository var/.
 """
 
 from __future__ import annotations
 
 import json
 import sys
+import traceback
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -71,8 +73,8 @@ DOCUMENTS = {
 }
 
 
-def show(key: str, runset_dir: Path, scratch: Path) -> tuple[int, float, float]:
-    """Print one case; return its (turns, cost USD, seconds)."""
+def show(problems: list[str], key: str, runset_dir: Path, scratch: Path) -> tuple[int, float, float]:
+    """Print one case; return its (turns, cost USD, seconds). A broken evidence chain is added to ``problems``."""
     runset, recs = load(runset_dir)
     case_id, data_dir = runset["case_id"], Path(runset["data_dir"])
     show_head(key, runset_dir, runset)
@@ -92,6 +94,8 @@ def show(key: str, runset_dir: Path, scratch: Path) -> tuple[int, float, float]:
         return case["open_exceptions"], chain
 
     exceptions, chain = Reader(data_dir, scratch / key).run(body)
+    if not chain.get("ok"):
+        problems.append(f"{key}: evidence chain broken")
     return show_tail(runset, recs, exceptions, chain, "supplier or bank side")
 
 
@@ -109,7 +113,13 @@ def main(argv: list[str] | None = None) -> int:
     if not args.from_runs and (problem := budget_problem(datetime.now(UTC).year)):
         print(f"RESULT: FAIL {problem}")
         return 1
-    return run_demo("pb", args, STEPS, CHECKS, show)
+    problems: list[str] = []
+    try:
+        return run_demo("pb", args, STEPS, CHECKS, partial(show, problems), problems)
+    except Exception as exc:  # noqa: BLE001 - the last line is a verdict, whatever happens
+        traceback.print_exc()
+        print(f"RESULT: FAIL {type(exc).__name__}: see the traceback")
+        return 1
 
 
 if __name__ == "__main__":

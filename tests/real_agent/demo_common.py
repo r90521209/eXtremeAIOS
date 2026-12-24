@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -21,6 +22,7 @@ from typing import Any
 
 from d3_common import REPO
 
+UTF8_ENV = {**os.environ, "PYTHONIOENCODING": "utf-8"}  # on Windows a child writes a pipe in the locale code page
 Show = Callable[[str, Path, Path], tuple[int, float, float]]
 
 
@@ -105,7 +107,7 @@ def run_check(key: str, check: Check, runset_dir: Path) -> list[str]:
     done = subprocess.run(
         [sys.executable, "-m", "pytest", str(check.tests), "-q", "-rf", "-p", "no:cacheprovider",
          "--confcutdir", str(REPO), "--real-run-dir", str(runset_dir), "-k", check.select],
-        cwd=REPO, capture_output=True, text=True, encoding="utf-8", check=False,
+        cwd=REPO, capture_output=True, text=True, encoding="utf-8", check=False, env=UTF8_ENV,
     )  # fmt: skip
     if done.returncode == 0:
         summary = done.stdout.strip().splitlines()[-1] if done.stdout.strip() else ""
@@ -143,8 +145,11 @@ def real_runs(name: str, args: argparse.Namespace,
     return root
 
 
-def verdict(name: str, demo: Path, checks: Mapping[str, Check], show: Show) -> int:
-    """Print every case and the totals, run the acceptance tests, print the verdict line; returns the exit code."""
+def verdict(name: str, demo: Path, checks: Mapping[str, Check], show: Show, problems: Sequence[str] = ()) -> int:
+    """Print every case and the totals, run the acceptance tests, print the verdict line; returns the exit code.
+
+    ``problems`` is what ``show`` found wrong by itself (it may add to it while the cases are printed).
+    """
     scratch = Path(tempfile.mkdtemp(prefix=f"{name}-demo-"))
     sets = {}
     for key in checks:
@@ -156,7 +161,7 @@ def verdict(name: str, demo: Path, checks: Mapping[str, Check], show: Show) -> i
         for i, value in enumerate(show(key, sets[key], scratch)):
             totals[i] += value
     print(f"\ndemo total: {totals[0]} turns, US${totals[1]:.4f}, {totals[2]:.0f} s")
-    failed: list[str] = []
+    failed = list(problems)
     for key, check in checks.items():
         result = run_check(key, check, sets[key])
         print(f"{key.upper()} acceptance: {'passed' if not result else 'FAILED ' + '; '.join(result)}")
@@ -170,11 +175,11 @@ def verdict(name: str, demo: Path, checks: Mapping[str, Check], show: Show) -> i
 
 
 def run_demo(name: str, args: argparse.Namespace, steps: Sequence[tuple[str, Callable[[list[str]], int], bool]],
-             checks: Mapping[str, Check], show: Show) -> int:
+             checks: Mapping[str, Check], show: Show, problems: Sequence[str] = ()) -> int:
     if args.from_runs:
-        return verdict(name, Path(args.from_runs).resolve(), checks, show)
+        return verdict(name, Path(args.from_runs).resolve(), checks, show, problems)
     got = real_runs(name, args, steps)
     if isinstance(got, int):
         print("RESULT: FAIL (a runner stopped; see above)")
         return 1
-    return verdict(name, got, checks, show)
+    return verdict(name, got, checks, show, problems)
