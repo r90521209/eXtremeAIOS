@@ -143,7 +143,10 @@ steps:
     actions: [intercompany.certify]
     skip_when:
       all:
-        - {fact: case.close.is_group, op: eq, value: false}
+        - fact: case.close.is_group
+          op: eq
+          value: false
+          erp_check: {read: get_entities, args: {}, field: is_group}  # R2R reads are not implemented yet: the skip is refused until they are
     waits_for: {events: [intercompany.confirmation_received, timer.due], timeout_days: 3, on_timeout: exception}
     verification: gateway
     produces_facts: [intercompany.pairs_total, intercompany.pairs_matched, intercompany.mismatch_twd]
@@ -159,7 +162,10 @@ steps:
     actions: [consolidation.run]
     skip_when:
       all:
-        - {fact: case.close.is_group, op: eq, value: false}
+        - fact: case.close.is_group
+          op: eq
+          value: false
+          erp_check: {read: get_entities, args: {}, field: is_group}  # R2R reads are not implemented yet: the skip is refused until they are
     verification: gateway
     produces_facts: [consolidation.run_id, consolidation.elimination_total_twd, consolidation.balanced]
     exit_criteria:

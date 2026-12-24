@@ -35,6 +35,7 @@ SLICE_A = {
     "get_requester",  # P2P reads published by XAIOS-180
     "get_material",
     "get_budget",
+    "find_suppliers",  # P2P read published by XAIOS-181
 }
 
 

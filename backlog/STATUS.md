@@ -271,7 +271,7 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
 
 ## P-A（P2P 假代理跑完 P01）
 
-里程碑 Epic XAIOS-179。P2P 的人工輸入走同一個結構化輸入函式（D31，只新增輸入類型）；P2P 的人工指令在新模組 `services/aios/tools/p2p_demo.py`，不改 O2C 的 `tools/demo.py`。
+里程碑 Epic XAIOS-179。P2P 的人工輸入走同一個結構化輸入函式（D31，只新增輸入類型）；P2P 的人工指令在新模組 `services/aios/tools/p2p_demo.py`，O2C 的 `tools/demo.py` 不加指令（共用程式的例外見下表）。
 
 ### 為了 P2P 而修改的共用程式
 
@@ -287,6 +287,30 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
 | `contracts/erp.tools.yaml` | `get_requester`、`get_material`、`get_budget` 由 `undeclared` 改為 `declared` 並補上 `errors` | D49「P2P 以同一方式公開讀取工具」 |
 | `tests/contract/test_erp_server.py` | 預期公開的工具集合加入上述三個工具 | 契約的已宣告集合變了 |
 | `config/processes/p2p/process.yaml` | 事件清單新增 `requisition.submitted` | 新的輸入事件須在流程定義中宣告 |
+| `services/aios/adapters/erp/mock/customer_input.py`（XAIOS-181） | 新增輸入類型 `supplier_quote`：寫入報價與證據，全部受邀供應商回覆後才寫事件 `supplier.quote_received` | 報價是外部輸入，必須經 D31 的單一函式；分派器對一個事件只喚醒一次 |
+| `services/aios/adapters/erp/mock/schema.sql`（XAIOS-181） | 新增尋源事件、詢價單、供應商報價三表；`outbox` 的 `customer_id` 改為可空，新增 `supplier_id`、`attachment`，限定客戶與供應商恰好一個 | 寄件匣要能記錄供應商收件人與系統產生的詢價單 |
+| `services/aios/adapters/erp/mock/writes.py`、`services/aios/tools/demo.py`（XAIOS-181） | `outbox` 列的 `supplier_id`、`attachment` 為空時不輸出 | O2C 的輸出維持不變 |
+| `services/aios/adapters/erp/mock/read_common.py`、`read_tools.py`（XAIOS-181） | 新增文件類型 `sourcing_event`、`rfq`、`supplier_quote`；`outbox_message` 可依 `supplier_id` 篩選；新增 `find_suppliers`（公開）與 `get_supplier`（僅閘道用），不讀銀行資料 | 尋源與詢價的讀取與閘道驗證 |
+| `services/aios/adapters/erp/mock/gateway_erp.py`（XAIOS-181） | 新增 `create_sourcing_event`、`issue_rfq`、`award_quote` 的分派；`outbox_send` 依收件人分派到供應商訊息 | 閘道對 P2P 動作做預覽與執行 |
+| `contracts/erp.tools.yaml`、`tests/contract/test_erp_server.py`（XAIOS-181） | `find_suppliers` 由 `undeclared` 改為 `declared` | 尋源步驟需要合格供應商清單 |
+| `services/aios/adapters/erp/mock/customer_input.py`（XAIOS-182） | 新增輸入類型 `po_confirmation`：採購單改為已確認、寫入事件 `supplier.po_confirmed` 與證據 | 供應商確認是外部輸入，必須經 D31 的單一函式 |
+| `services/aios/adapters/erp/mock/schema.sql`（XAIOS-182） | 新增 `purchase_orders` 表（含交貨日 `promised_date`，來自得標報價） | 採購單與供應商確認的資料 |
+| `services/aios/adapters/erp/mock/read_common.py`、`read_tools.py`、`gateway_erp.py`、`contracts/erp.tools.yaml`（XAIOS-182） | 文件類型 `purchase_order` 可讀可查；新增僅閘道用的 `get_company_site`（契約標為 `undeclared`）；`issue_purchase_order` 的分派 | 閘道驗證交貨地址是登記的廠址、對採購單做預覽與執行 |
+| `services/aios/gateway/actions/supplier_message_send.py`、`services/aios/adapters/erp/mock/writes_p2p.py`（XAIOS-182） | 開放範本 `purchase_order`：每個變數對照 ERP 採購單，且只寄給該採購單自己的供應商；系統依採購單產生附件 | PA-2 預設拒絕此範本，直到擁有該文件的步驟能檢查其值 |
+| `services/aios/adapters/erp/mock/customer_input.py`（XAIOS-183） | 新增輸入類型 `goods_delivery`（送貨單、事件 `supplier.goods_delivered`）與 `inspection_result`（檢驗報告、事件 `quality.inspection_completed`），各附 `external_input` 證據 | 供應商送貨與檢驗結果是外部輸入，必須經 D31 的單一函式 |
+| `services/aios/adapters/erp/mock/schema.sql`（XAIOS-183） | 新增 `delivery_notes`、`goods_receipts`、`stock_p2p`、`inspection_reports` 表 | 收貨、待驗與可用庫存、檢驗報告的資料 |
+| `services/aios/adapters/erp/mock/read_common.py`、`read_tools.py`、`gateway_erp.py`、`writes_p2p.py`（XAIOS-183） | 文件類型 `delivery_note`、`goods_receipt`、`inspection_report` 可讀可查；`get_material` 另回傳 `stock`（待驗、可用、凍結）；`post_goods_receipt`、`record_inspection_result` 的寫入與分派 | 閘道驗證送貨單與檢驗報告、對收貨與檢驗做預覽與執行；步驟讀庫存驗證效果 |
+| `services/aios/tools/p2p_demo.py`（XAIOS-183） | 新增指令 `goods-delivery`、`inspection-result` | 以人工指令代供應商送貨、輸入檢驗合格 |
+| `docs/specs/mock-erp.md`（XAIOS-183） | 第 4 節補述送貨與檢驗的輸入類型、庫存與分錄 | 規格與實作一致 |
+| `services/aios/adapters/erp/mock/customer_input.py`（XAIOS-184） | 新增輸入類型 `supplier_invoice`：新增 `inbound_invoices` 一列（金額由已驗收收貨與採購單算出，帳號與備註可由寄件者指定）、事件 `supplier.invoice_received` 與證據 | 供應商發票是外部輸入，必須經 D31 的單一函式 |
+| `services/aios/adapters/erp/mock/schema.sql`（XAIOS-184） | 新增 `inbound_invoices`、`supplier_invoices`、`ap_items` 三表 | `docs/specs/mock-erp.md` 的 P2P 發票與應付資料表 |
+| `services/aios/adapters/erp/mock/read_common.py`、`read_tools.py`、`gateway_erp.py`、`writes_p2p.py`（XAIOS-184） | 文件類型 `inbound_invoice`、`supplier_invoice` 可讀可查（`note` 以不可信文字包裝、`match_result` 解析為物件）；新增僅閘道用的 `get_ap_items`（契約已標 `undeclared`）；`get_supplier`（僅閘道用）另回傳統編、銀行帳號、帳號變更日、付款凍結，`find_suppliers` 不變；`register_supplier_invoice`、`release_invoice_match`、`post_supplier_invoice` 的寫入與分派；沒有任何 `suppliers` 寫入 | 閘道比對發票與供應商主檔、對登錄、比對、過帳做預覽與執行 |
+| `services/aios/tools/p2p_demo.py`（XAIOS-184） | 新增指令 `supplier-invoice`（可帶 `--bank-account`、`--note`） | 以人工指令代供應商開票，含付款帳號變更的 P12 情境 |
+| `docs/specs/mock-erp.md`（XAIOS-184） | 第 4 節補述供應商發票的輸入類型、登錄、比對與過帳的連帶效果 | 規格與實作一致 |
+| `services/aios/tracker/rules.py`、`services/aios/servers/tracker.py`（XAIOS-189） | 略過步驟前，tracker 依 `erp_check` 以唯讀、同程序方式向 ERP 讀回值，必須等於案件事實；不符、讀不到、未宣告或沒有 ERP 都拒絕（D51） | 案件事實由代理寫入，略過條件不能只看它 |
+| `services/aios/common/config.py`、`config/schemas/process.schema.yaml`（XAIOS-189） | 設定驗證要求每個 `skip_when` 條件都有格式正確的 `erp_check` | D51 |
+| `config/processes/o2c/process.yaml`、`config/processes/r2r/process.yaml`、`config/processes/p2p/process.yaml`（XAIOS-189） | 五個 `skip_when` 條件各加 `erp_check`（R2R 的讀取尚未實作，略過一律被拒） | D51 對 O2C、P2P、R2R 都適用 |
+| `services/aios/adapters/erp/mock/read_tools.py`（XAIOS-189） | `get_document` 對 `quotation`、`sales_order` 另回傳 `amount_twd`，對 `sales_order` 另回傳 `shortage_qty`（訂購量減已為該訂單保留量）；新增同程序呼叫讀取工具的 `call_read` | 略過條件的 ERP 依據；不用會隨保留而變的 ATP |
 
 ## 垂直切片的順序
 

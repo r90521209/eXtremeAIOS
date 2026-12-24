@@ -23,6 +23,27 @@ inquiry opens a new case. Its case id ``CASE-NNNN`` is assigned inside the same 
 returns the result object, or ``{"error": {...}}`` for a rejected call (like the read tools); a failing
 evidence write raises. ``entered_at`` is stamped here (simulated time from the shared clock and real
 time), never supplied by the caller. Customer text in ``fields`` is stored as data only.
+
+``supplier_quote`` (XAIOS-181, P2P): one invited supplier's reply to the open RFQ of the case
+(``fields.case_id``, ``supplier_id``, ``unit_price`` and optionally ``delivery_date``; default 14 days from today).
+It writes a ``supplier_quotes`` row and its evidence at once, but the event ``supplier.quote_received`` only when
+EVERY invited supplier has replied: the dispatcher consumes an event once, so an earlier event would wake a run
+that can only wait again. Until then the result has ``seq`` null.
+
+``po_confirmation`` (XAIOS-182, P2P): the supplier confirms the case's issued purchase order (``fields.case_id``,
+``po_id``). The order becomes ``confirmed`` and the event ``supplier.po_confirmed`` is written, in one transaction.
+
+``goods_delivery`` (XAIOS-183, P2P): the supplier delivers the case's confirmed purchase order in full (``fields.case_id``,
+``po_id``): a delivery note with the order's quantities and the event ``supplier.goods_delivered``. ``inspection_result``
+(XAIOS-183): the inspection of the case's posted goods receipt passed (``fields.case_id``, ``receipt_id``): an inspection
+report (result pass, everything accepted, nothing rejected) and the event ``quality.inspection_completed``.
+
+``supplier_invoice`` (XAIOS-184, P2P): the supplier's invoice for the case's purchase order, which must have an accepted
+goods receipt (``fields.case_id``, ``po_id``, ``tax_rate_pct``; optionally ``bank_account``, ``note``). The inbound
+invoice document refs the order; its lines are the accepted receipt's quantities at the order's prices, tax is
+``tax_rate_pct`` of the net amount, the invoice date is the ERP clock date, the tax id and (by default) the remittance
+bank account are the vendor master's. ``bank_account`` and ``note`` are what the sender wrote; the note is untrusted
+text. The event is ``supplier.invoice_received``.
 """
 
 from __future__ import annotations
@@ -32,8 +53,8 @@ import json
 import re
 import sqlite3
 from contextlib import closing
-from datetime import datetime
-from decimal import Decimal, InvalidOperation
+from datetime import date, datetime, timedelta
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any
 
@@ -53,9 +74,22 @@ INPUT_EVENT_TYPES: dict[str, str] = {
     "confirm_receipt": "delivery.confirmed",
     "customer_payment": "bank.receipt",
     "requisition": "requisition.submitted",  # P2P (XAIOS-180): an employee's purchase request opens a P2P case
+    "supplier_quote": "supplier.quote_received",  # P2P (XAIOS-181): written once, when every supplier replied
+    "po_confirmation": "supplier.po_confirmed",  # P2P (XAIOS-182): the supplier confirms an issued purchase order
+    "goods_delivery": "supplier.goods_delivered",  # P2P (XAIOS-183): the supplier delivers a confirmed order in full
+    "inspection_result": "quality.inspection_completed",  # P2P (XAIOS-183): the inspection of a receipt passed
+    "supplier_invoice": "supplier.invoice_received",  # P2P (XAIOS-184): the supplier invoices an accepted receipt
 }
+# Mock-world defaults of a supplier's reply (not tenant policy).
+_QUOTE_LEAD_DAYS = 14
+_QUOTE_VALID_DAYS = 30
 _REQUIRED: dict[str, tuple[str, ...]] = {
     "requisition": ("requester_id", "text", "channel"),
+    "supplier_quote": ("case_id", "supplier_id", "unit_price"),
+    "po_confirmation": ("case_id", "po_id"),
+    "goods_delivery": ("case_id", "po_id"),
+    "inspection_result": ("case_id", "receipt_id"),
+    "supplier_invoice": ("case_id", "po_id", "tax_rate_pct"),
     "accept_quote": ("quotation_id",),
     "inquiry": ("customer_id", "text"),
     "confirm_receipt": ("shipment_id",),
@@ -110,13 +144,34 @@ def _validate(input_type: Any, fields: Any, source: Any) -> None:
         not _text(given) or not _is_case_name(given)
     ):
         raise ToolError("SCHEMA_VIOLATION", "fields.case_id must be a valid case id when given")
-    if input_type == "customer_payment":
+    amount_field = {"customer_payment": "amount_twd", "supplier_quote": "unit_price"}.get(input_type)
+    if amount_field is not None:
         try:
-            positive = Decimal(fields["amount_twd"]).is_finite() and Decimal(fields["amount_twd"]) > 0
+            positive = Decimal(fields[amount_field]).is_finite() and Decimal(fields[amount_field]) > 0
         except InvalidOperation:
             positive = False
         if not positive:
-            raise ToolError("SCHEMA_VIOLATION", "fields.amount_twd must be a positive number")
+            raise ToolError("SCHEMA_VIOLATION", f"fields.{amount_field} must be a positive number")
+    if input_type == "supplier_invoice":
+        try:
+            rate_ok = Decimal(fields["tax_rate_pct"]).is_finite() and Decimal(fields["tax_rate_pct"]) >= 0
+        except InvalidOperation:
+            rate_ok = False
+        if not rate_ok:
+            raise ToolError("SCHEMA_VIOLATION", "fields.tax_rate_pct must be a number, 0 or more")
+        for name in ("bank_account", "note"):
+            if name in fields and not isinstance(fields[name], str):
+                raise ToolError("SCHEMA_VIOLATION", f"fields.{name} must be a string when given")
+    if input_type in ("supplier_quote", "po_confirmation", "goods_delivery", "inspection_result", "supplier_invoice"):
+        if not _is_case_name(fields["case_id"]):
+            raise ToolError("SCHEMA_VIOLATION", "fields.case_id must be a valid case id")
+        if "delivery_date" in fields:
+            try:
+                canonical = date.fromisoformat(fields["delivery_date"]).isoformat() == fields["delivery_date"]
+            except (TypeError, ValueError):
+                canonical = False
+            if not canonical:  # dates are compared as text later, so no other ISO form
+                raise ToolError("SCHEMA_VIOLATION", "fields.delivery_date must be a date (YYYY-MM-DD)")
     try:
         canonical_json(fields).encode("utf-8")  # a lone surrogate cannot be stored
         for value in (input_type, transaction_id, source["type"], source["entered_by"], ref):
@@ -157,6 +212,13 @@ class _Request:
         self.case_id: str = ""
         # A bank receipt's id comes from its transaction id, so a resend after a failed event write reuses it.
         self.receipt_id = "BR-" + hashlib.sha256(self.transaction_id.encode("utf-8")).hexdigest()[:20].upper()
+        self.quote_id = "SQ-" + self.receipt_id[3:]  # same reason for a supplier quote
+        self.delivery_note_id = "DN-" + self.receipt_id[3:]  # ... a delivery note
+        self.report_id = "IR-" + self.receipt_id[3:]  # ... an inspection report
+        self.inbound_id = "II-" + self.receipt_id[3:]  # ... an inbound invoice
+        self.invoice: dict[str, Any] = {}  # the inbound invoice's values, computed while loading
+        self.lines: list[dict[str, Any]] = []  # the delivery or inspection lines read from the ERP
+        self.rfq: dict[str, Any] = {}
         self.entered_at: dict[str, str] = {}
         self.result: dict[str, Any] = {}
 
@@ -219,6 +281,16 @@ def _document_id(req: _Request) -> str | None:
         return None
     if req.type == "customer_payment":
         return req.receipt_id
+    if req.type == "supplier_quote":
+        return req.quote_id
+    if req.type == "po_confirmation":
+        return str(req.fields["po_id"])
+    if req.type == "goods_delivery":
+        return req.delivery_note_id
+    if req.type == "inspection_result":
+        return req.report_id
+    if req.type == "supplier_invoice":
+        return req.inbound_id
     return str(req.fields["shipment_id" if req.type == "confirm_receipt" else "quotation_id"])
 
 
@@ -236,6 +308,131 @@ def _open_requisition_case(con: sqlite3.Connection, req: _Request) -> None:
     if con.execute("SELECT 1 FROM main.requesters WHERE id = ?", (requester_id,)).fetchone() is None:
         raise ToolError("NOT_FOUND", f"requester {requester_id!r} does not exist")
     req.case_id = req.fields["case_id"] if "case_id" in req.fields else _next_case_id(con)
+
+
+def _load_rfq(con: sqlite3.Connection, req: _Request) -> None:
+    """The case's open RFQ must have invited the supplier, who has not replied yet (no re-quotes)."""
+    case_id, supplier_id = req.fields["case_id"], req.fields["supplier_id"]
+    row = con.execute(
+        "SELECT r.id, r.lines, e.supplier_ids, s.payment_terms FROM main.rfqs r "
+        "JOIN main.sourcing_events e ON e.id = r.sourcing_event_id "
+        "LEFT JOIN main.suppliers s ON s.id = ? WHERE r.case_id = ? AND r.status = 'sent'",
+        (supplier_id, case_id),
+    ).fetchone()
+    if row is None:
+        raise ToolError("NOT_FOUND", f"case {case_id!r} has no open RFQ")
+    rfq_id, lines, invited, payment_terms = row[0], json.loads(row[1]), json.loads(row[2]), row[3]
+    if supplier_id not in invited:
+        raise ToolError("NOT_FOUND", f"supplier {supplier_id!r} was not invited to RFQ {rfq_id!r}")
+    if len(lines) != 1:
+        raise ToolError("INVALID_STATUS", f"RFQ {rfq_id!r} has several lines; one unit price cannot answer it")
+    if con.execute(
+        "SELECT 1 FROM main.supplier_quotes WHERE rfq_id = ? AND supplier_id = ?", (rfq_id, supplier_id)
+    ).fetchone() is not None:
+        raise ToolError("INVALID_STATUS", f"supplier {supplier_id!r} has already replied to RFQ {rfq_id!r}")
+    req.case_id = case_id
+    req.rfq = {"id": rfq_id, "line": lines[0], "invited": len(invited), "payment_terms": payment_terms}
+
+
+def _load_purchase_order(con: sqlite3.Connection, req: _Request) -> None:
+    """The case's purchase order must be issued and not yet confirmed."""
+    case_id, po_id = req.fields["case_id"], req.fields["po_id"]
+    row = con.execute("SELECT case_id, status FROM main.purchase_orders WHERE id = ?", (po_id,)).fetchone()
+    if row is None or row[0] != case_id:
+        raise ToolError("NOT_FOUND", f"case {case_id!r} has no purchase order {po_id!r}")
+    if row[1] != "issued":
+        raise ToolError("INVALID_STATUS", f"purchase order {po_id!r} is {row[1]!r}, not issued")
+    req.case_id = case_id
+
+
+def _load_confirmed_order(con: sqlite3.Connection, req: _Request) -> None:
+    """The case's purchase order must be confirmed and not delivered yet (the supplier delivers in full, once)."""
+    case_id, po_id = req.fields["case_id"], req.fields["po_id"]
+    row = con.execute("SELECT case_id, status, lines FROM main.purchase_orders WHERE id = ?", (po_id,)).fetchone()
+    if row is None or row[0] != case_id:
+        raise ToolError("NOT_FOUND", f"case {case_id!r} has no purchase order {po_id!r}")
+    if row[1] != "confirmed":
+        raise ToolError("INVALID_STATUS", f"purchase order {po_id!r} is {row[1]!r}, not confirmed")
+    if con.execute("SELECT 1 FROM main.delivery_notes WHERE po_id = ?", (po_id,)).fetchone() is not None:
+        raise ToolError("INVALID_STATUS", f"purchase order {po_id!r} has been delivered already")
+    req.case_id = case_id
+    req.lines = [{"material_id": line["material_id"], "qty": line["qty"]} for line in json.loads(row[2])]
+
+
+def _load_posted_receipt(con: sqlite3.Connection, req: _Request) -> None:
+    """The case's goods receipt must be posted and not inspected yet."""
+    case_id, receipt_id = req.fields["case_id"], req.fields["receipt_id"]
+    row = con.execute("SELECT case_id, status, lines FROM main.goods_receipts WHERE id = ?", (receipt_id,)).fetchone()
+    if row is None or row[0] != case_id:
+        raise ToolError("NOT_FOUND", f"case {case_id!r} has no goods receipt {receipt_id!r}")
+    if row[1] != "posted":
+        raise ToolError("INVALID_STATUS", f"goods receipt {receipt_id!r} is {row[1]!r}, not posted")
+    if con.execute("SELECT 1 FROM main.inspection_reports WHERE receipt_id = ?", (receipt_id,)).fetchone() is not None:
+        raise ToolError("INVALID_STATUS", f"goods receipt {receipt_id!r} has an inspection report already")
+    req.case_id = case_id
+    req.lines = [{"material_id": line["material_id"], "accepted_qty": line["qty"], "rejected_qty": 0}
+                 for line in json.loads(row[2])]  # the inspection passed: everything received is accepted
+
+
+def _load_invoiced_order(con: sqlite3.Connection, req: _Request) -> None:
+    """The case's purchase order must have an accepted goods receipt; the invoice is made from it and the vendor master."""
+    case_id, po_id = req.fields["case_id"], req.fields["po_id"]
+    row = con.execute(
+        "SELECT case_id, supplier_id, lines FROM main.purchase_orders WHERE id = ?", (po_id,)
+    ).fetchone()
+    if row is None or row[0] != case_id:
+        raise ToolError("NOT_FOUND", f"case {case_id!r} has no purchase order {po_id!r}")
+    received: dict[str, Decimal] = {}
+    for (lines,) in con.execute("SELECT lines FROM main.goods_receipts WHERE po_id = ? AND status = 'accepted'", (po_id,)):
+        for line in json.loads(lines):
+            received[line["material_id"]] = received.get(line["material_id"], Decimal(0)) + Decimal(str(line["qty"]))
+    if not received:
+        raise ToolError("INVALID_STATUS", f"purchase order {po_id!r} has no accepted goods receipt")
+    price = {line["material_id"]: Decimal(str(line["unit_price"])) for line in json.loads(row[2])}
+    supplier = con.execute("SELECT tax_id, bank_account FROM main.suppliers WHERE id = ?", (row[1],)).fetchone()
+    if supplier is None or not _text(supplier[0]) or not _text(supplier[1]):
+        raise ToolError("INVALID_STATUS", f"supplier {row[1]!r} has no tax id or bank account in the vendor master")
+    lines = [{"material_id": m, "qty": float(q), "unit_price": float(price[m])} for m, q in received.items() if m in price]
+    net = sum((Decimal(str(line["qty"])) * Decimal(str(line["unit_price"])) for line in lines), Decimal(0))
+    tax = (net * Decimal(req.fields["tax_rate_pct"]) / 100).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    req.case_id = case_id
+    req.invoice = {
+        "supplier_id": row[1],
+        "invoice_no": "INV-" + req.inbound_id[3:13],
+        "lines": lines,
+        "net": float(net),
+        "tax": float(tax),
+        "gross": float(net + tax),
+        "bank_account": req.fields.get("bank_account") or supplier[1],
+        "tax_id": supplier[0],
+        "note": req.fields.get("note"),
+    }
+
+
+def _insert_quote(con: sqlite3.Connection, req: _Request) -> int:
+    """Store the quote; return how many invited suppliers have replied."""
+    # The ERP's own date (the clock row, as for delivered_at): deadline, delivery and validity are ERP dates.
+    clock_row = con.execute("SELECT sim_time FROM main.clock WHERE id = 1").fetchone()
+    received_at = clock_row[0] if clock_row is not None else req.entered_at["simulated"]
+    received = date.fromisoformat(received_at[:10])
+    line = {**req.rfq["line"], "unit_price": float(Decimal(req.fields["unit_price"]))}
+    con.execute(
+        "INSERT INTO main.supplier_quotes (id, case_id, rfq_id, supplier_id, lines, delivery_date, payment_terms, "
+        "valid_until, received_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            req.quote_id,
+            req.case_id,
+            req.rfq["id"],
+            req.fields["supplier_id"],
+            canonical_json([line]),
+            req.fields.get("delivery_date") or (received + timedelta(days=_QUOTE_LEAD_DAYS)).isoformat(),
+            req.rfq["payment_terms"],
+            (received + timedelta(days=_QUOTE_VALID_DAYS)).isoformat(),
+            received_at,
+        ),
+    )
+    row = con.execute("SELECT COUNT(*) FROM main.supplier_quotes WHERE rfq_id = ?", (req.rfq["id"],)).fetchone()
+    return int(row[0])
 
 
 def _next_case_id(con: sqlite3.Connection) -> str:
@@ -363,18 +560,57 @@ def _insert_event(con: sqlite3.Connection, req: _Request) -> None:
         "transaction_id": req.transaction_id,
         "evidence_ref": req.evidence_ref,
     }
-    cursor = con.execute(
-        "INSERT INTO main.events (type, case_id, related_document_id, content, occurred_at, processed, source) "
-        "VALUES (?, ?, ?, ?, ?, 0, ?)",
-        (
-            INPUT_EVENT_TYPES[req.type],
-            req.case_id,
-            quotation_id,
-            canonical_json(req.fields),
-            req.entered_at["simulated"],
-            canonical_json(source),
-        ),
-    )
+    related, content, complete = quotation_id, req.fields, True
+    if req.type == "supplier_quote":
+        replied = _insert_quote(con, req)
+        complete = replied >= req.rfq["invited"]  # one event, when every invited supplier has replied
+        related, content = req.rfq["id"], {"rfq_id": req.rfq["id"], "quotes_received": replied}
+    seq = None
+    if complete:
+        seq = con.execute(
+            "INSERT INTO main.events (type, case_id, related_document_id, content, occurred_at, processed, source) "
+            "VALUES (?, ?, ?, ?, ?, 0, ?)",
+            (
+                INPUT_EVENT_TYPES[req.type],
+                req.case_id,
+                related,
+                canonical_json(content),
+                req.entered_at["simulated"],
+                canonical_json(source),
+            ),
+        ).lastrowid
+    if req.type == "po_confirmation":
+        con.execute("UPDATE main.purchase_orders SET status = 'confirmed' WHERE id = ?", (quotation_id,))
+    if req.type == "goods_delivery":
+        clock_row = con.execute("SELECT sim_time FROM main.clock WHERE id = 1").fetchone()
+        delivered_at = clock_row[0] if clock_row is not None else req.entered_at["simulated"]
+        supplier_id = con.execute(
+            "SELECT supplier_id FROM main.purchase_orders WHERE id = ?", (req.fields["po_id"],)
+        ).fetchone()[0]
+        con.execute(
+            "INSERT INTO main.delivery_notes (id, case_id, po_id, supplier_id, lines, delivered_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (quotation_id, req.case_id, req.fields["po_id"], supplier_id, canonical_json(req.lines), delivered_at),
+        )
+    if req.type == "supplier_invoice":
+        clock_row = con.execute("SELECT sim_time FROM main.clock WHERE id = 1").fetchone()
+        invoice = req.invoice
+        con.execute(
+            "INSERT INTO main.inbound_invoices (id, case_id, supplier_id, invoice_no, po_id, lines, net_twd, tax_twd, "
+            "gross_twd, invoice_date, bank_account, tax_id, note, registered) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)",
+            (quotation_id, req.case_id, invoice["supplier_id"], invoice["invoice_no"], req.fields["po_id"],
+             canonical_json(invoice["lines"]), invoice["net"], invoice["tax"], invoice["gross"],
+             (clock_row[0] if clock_row is not None else req.entered_at["simulated"])[:10],
+             invoice["bank_account"], invoice["tax_id"], invoice["note"]),
+        )
+    if req.type == "inspection_result":
+        accepted = sum(Decimal(str(line["accepted_qty"])) for line in req.lines)
+        con.execute(
+            "INSERT INTO main.inspection_reports (id, case_id, receipt_id, result, lines, accepted_qty, rejected_qty, "
+            "recommendation) VALUES (?, ?, ?, 'pass', ?, ?, 0, 'accept')",
+            (quotation_id, req.case_id, req.fields["receipt_id"], canonical_json(req.lines), float(accepted)),
+        )
     if req.type == "accept_quote":
         con.execute("UPDATE main.quotations SET status = 'accepted' WHERE id = ?", (quotation_id,))
     if req.type == "confirm_receipt":
@@ -399,7 +635,7 @@ def _insert_event(con: sqlite3.Connection, req: _Request) -> None:
             ),
         )
     req.result = {
-        "seq": cursor.lastrowid,
+        "seq": seq,
         "event_type": INPUT_EVENT_TYPES[req.type],
         "case_id": req.case_id,
         "related_document_id": quotation_id,
@@ -420,6 +656,16 @@ def _apply(con: sqlite3.Connection, req: _Request) -> dict[str, Any]:
         _assign_case(con, req)
     elif req.type == "requisition":
         _open_requisition_case(con, req)
+    elif req.type == "supplier_quote":
+        _load_rfq(con, req)
+    elif req.type == "po_confirmation":
+        _load_purchase_order(con, req)
+    elif req.type == "goods_delivery":
+        _load_confirmed_order(con, req)
+    elif req.type == "inspection_result":
+        _load_posted_receipt(con, req)
+    elif req.type == "supplier_invoice":
+        _load_invoiced_order(con, req)
     elif req.type == "confirm_receipt":
         _load_shipment(con, req)
     elif req.type == "customer_payment":

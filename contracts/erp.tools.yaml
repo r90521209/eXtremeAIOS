@@ -115,10 +115,17 @@ tools:
     input: {supplier_id: string}
     output: {supplier: object}
     notes: Vendor master incl. status, blocks, tax id, payment terms, bank account and the date it last changed.
-  find_suppliers:
+  get_company_site:
     subset: undeclared
+    input: {site_id: string}
+    output: {site: object}
+    notes: A registered company site (id, name, address); read by the gateway to check a delivery address.
+  find_suppliers:
+    subset: declared
     input: {material_id: "string?", query: "string?", only_approved: "boolean?", limit: "integer?"}
     output: {suppliers: array}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
+    notes: Suppliers with contact, payment terms, approved materials, status and purchasing block (no bank details). only_approved keeps active unblocked ones.
   get_purchase_history:
     subset: undeclared
     input: {material_id: string, supplier_id: "string?", limit: "integer?"}

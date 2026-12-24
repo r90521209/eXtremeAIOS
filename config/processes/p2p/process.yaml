@@ -112,7 +112,10 @@ steps:
     actions: [purchase_contract.finalize, supplier_message.send]
     skip_when:
       all:
-        - {fact: case.po.amount_twd, op: lte, value_from: rules.procurement.contract_skip_when_amount_twd_lte}
+        - fact: case.po.amount_twd
+          op: lte
+          value_from: rules.procurement.contract_skip_when_amount_twd_lte
+          erp_check: {read: get_document, args: {doc_type: purchase_order, doc_id: {fact: case.po.id}}, field: document.amount_twd}
     waits_for: {events: [supplier.contract_signed], timeout_days: 14, on_timeout: exception}
     verification: gateway
     produces_facts: [contract.id, contract.signed_at]
