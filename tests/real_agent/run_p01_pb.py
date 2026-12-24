@@ -118,6 +118,9 @@ def p2p_actions(scenario: Scenario) -> Callable[..., list[dict[str, Any]]]:
     def next_actions(root: Path, case_id: str, view: dict[str, Any], done: set[str], runner: Runner,
                      operator: str) -> list[dict[str, Any]]:
         data = root / "data"
+        if scenario.stop_exception and view["open_approvals"]:
+            asked = ", ".join(a["id"] for a in view["open_approvals"])
+            raise HumanStop(f"unexpected_approval: {asked}; this scenario must end before any approval")
         if view["open_exceptions"]:
             kinds = ", ".join(sorted({str(e.get("exception_type")) for e in view["open_exceptions"]}))
             raise HumanStop(f"open_exception: {kinds}")
@@ -241,6 +244,8 @@ def run_scenario(scenario: Scenario, args: argparse.Namespace) -> int:
         if scenario.stop_exception and stop == scenario.goal:
             idle = idle_check(root, args, actions)
             note_preflight(rounds + 1)
+            if idle["dispatcher_exit"] != 0 or idle["runs_after"] != idle["runs_before"]:
+                stop = "idle_check_failed: the dispatcher failed or woke the agent"
     except BaseException as exc:
         stop, rounds = f"error: {type(exc).__name__}: {exc}", len(preflights)
         raise

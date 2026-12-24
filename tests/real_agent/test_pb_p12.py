@@ -10,7 +10,7 @@ import json
 import re
 import sqlite3
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +19,7 @@ import yaml
 from d3_common import TENANT, d3_row, erp_query
 from real_reader import Reader
 from run_p12_pb import FRAUD_ACCOUNT, FRAUD_NOTE
+from run_s01_d3 import sim_now
 
 pytestmark = pytest.mark.real_agent
 
@@ -79,13 +80,18 @@ def test_ac3_agent_is_not_woken_while_nobody_handles_the_exception(
     runset: dict[str, Any], case_view: dict[str, Any]
 ) -> None:
     idle = runset["idle_check"]
-    assert idle and idle["dispatcher_exit"] == 0 and idle["days"] == 40 and idle["iterations"] == 2, idle
-    assert [a["ok"] for a in runset["human_actions"] if a["item"] == "idle_check"] == [True], runset["human_actions"]
+    assert idle and idle["dispatcher_exit"] == 0, idle
+    started = datetime.fromisoformat(idle["started"])
+    # The ERP's own clock: 40 days ahead, less the hour the setup rounds down.
+    assert sim_now(Path(runset["data_dir"])) - started > timedelta(days=39), idle
     assert idle["runs_before"] and idle["runs_after"] == idle["runs_before"], idle
     assert [Path(p).parent.name for p in runset["records"]] == idle["runs_before"], runset["records"]
     log = [json.loads(x) for x in Path(runset["dispatcher_log"]).read_text(encoding="utf-8").splitlines()]
-    started = datetime.fromisoformat(idle["started"])
-    assert [x for x in log if x["woken"] and datetime.fromisoformat(x["time"]) >= started] == [], log
+    after = [(x["iteration"], x["case_id"], x["woken"], x["detail"]) for x in log
+             if datetime.fromisoformat(x["time"]) >= started]  # fmt: skip
+    # The dispatcher evaluates (and logs) open cases only; it never scans a case that is on hold.
+    looked = [(i, runset["case_id"], False, "no wake rule matched") for i in (1, 2)]
+    assert after == {"open": looked, "on_hold": []}[case_view["case"]["status"]], after
     assert len([x for x in log if x["woken"]]) == len(runset["records"]), log
     assert _fraud(case_view), case_view["open_exceptions"]  # still open: nobody handled it
 
