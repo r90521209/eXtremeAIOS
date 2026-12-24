@@ -664,7 +664,7 @@ def _insert_event(con: sqlite3.Connection, req: _Request) -> None:
                 ("JE-" + quotation_id, req.case_id, confirmed_at[:7], account_id, debit, credit, payment["id"]),
             )
     if req.type == "inspection_result":
-        accepted =sum(Decimal(str(line["accepted_qty"])) for line in req.lines)
+        accepted = sum(Decimal(str(line["accepted_qty"])) for line in req.lines)
         con.execute(
             "INSERT INTO main.inspection_reports (id, case_id, receipt_id, result, lines, accepted_qty, rejected_qty, "
             "recommendation) VALUES (?, ?, ?, 'pass', ?, ?, 0, 'accept')",

@@ -857,7 +857,7 @@ class P2pErpWriter(MockErpWriter):
                 if payment["status"] != "confirmed" or paid_to != to_supplier_id:
                     raise IntegrityRejected("reference", "a remittance advice goes to the paid supplier after confirmation")
             elif related_document_id is not None:
-                rfq =_of_case(connection, "rfqs", _text("related_document_id", related_document_id), case_id)
+                rfq = _of_case(connection, "rfqs", _text("related_document_id", related_document_id), case_id)
                 event = _row(connection, "sourcing_events", rfq["sourcing_event_id"])
                 if to_supplier_id not in event["supplier_ids"]:
                     raise IntegrityRejected("reference", f"supplier {to_supplier_id!r} is not invited to {rfq['id']!r}")
