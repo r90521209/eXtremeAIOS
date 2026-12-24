@@ -32,6 +32,11 @@ that can only wait again. Until then the result has ``seq`` null.
 
 ``po_confirmation`` (XAIOS-182, P2P): the supplier confirms the case's issued purchase order (``fields.case_id``,
 ``po_id``). The order becomes ``confirmed`` and the event ``supplier.po_confirmed`` is written, in one transaction.
+
+``goods_delivery`` (XAIOS-183, P2P): the supplier delivers the case's confirmed purchase order in full (``fields.case_id``,
+``po_id``): a delivery note with the order's quantities and the event ``supplier.goods_delivered``. ``inspection_result``
+(XAIOS-183): the inspection of the case's posted goods receipt passed (``fields.case_id``, ``receipt_id``): an inspection
+report (result pass, everything accepted, nothing rejected) and the event ``quality.inspection_completed``.
 """
 
 from __future__ import annotations
@@ -64,6 +69,8 @@ INPUT_EVENT_TYPES: dict[str, str] = {
     "requisition": "requisition.submitted",  # P2P (XAIOS-180): an employee's purchase request opens a P2P case
     "supplier_quote": "supplier.quote_received",  # P2P (XAIOS-181): written once, when every supplier replied
     "po_confirmation": "supplier.po_confirmed",  # P2P (XAIOS-182): the supplier confirms an issued purchase order
+    "goods_delivery": "supplier.goods_delivered",  # P2P (XAIOS-183): the supplier delivers a confirmed order in full
+    "inspection_result": "quality.inspection_completed",  # P2P (XAIOS-183): the inspection of a receipt passed
 }
 # Mock-world defaults of a supplier's reply (not tenant policy).
 _QUOTE_LEAD_DAYS = 14
@@ -72,6 +79,8 @@ _REQUIRED: dict[str, tuple[str, ...]] = {
     "requisition": ("requester_id", "text", "channel"),
     "supplier_quote": ("case_id", "supplier_id", "unit_price"),
     "po_confirmation": ("case_id", "po_id"),
+    "goods_delivery": ("case_id", "po_id"),
+    "inspection_result": ("case_id", "receipt_id"),
     "accept_quote": ("quotation_id",),
     "inquiry": ("customer_id", "text"),
     "confirm_receipt": ("shipment_id",),
@@ -134,7 +143,7 @@ def _validate(input_type: Any, fields: Any, source: Any) -> None:
             positive = False
         if not positive:
             raise ToolError("SCHEMA_VIOLATION", f"fields.{amount_field} must be a positive number")
-    if input_type in ("supplier_quote", "po_confirmation"):
+    if input_type in ("supplier_quote", "po_confirmation", "goods_delivery", "inspection_result"):
         if not _is_case_name(fields["case_id"]):
             raise ToolError("SCHEMA_VIOLATION", "fields.case_id must be a valid case id")
         if "delivery_date" in fields:
@@ -185,6 +194,9 @@ class _Request:
         # A bank receipt's id comes from its transaction id, so a resend after a failed event write reuses it.
         self.receipt_id = "BR-" + hashlib.sha256(self.transaction_id.encode("utf-8")).hexdigest()[:20].upper()
         self.quote_id = "SQ-" + self.receipt_id[3:]  # same reason for a supplier quote
+        self.delivery_note_id = "DN-" + self.receipt_id[3:]  # ... a delivery note
+        self.report_id = "IR-" + self.receipt_id[3:]  # ... an inspection report
+        self.lines: list[dict[str, Any]] = []  # the delivery or inspection lines read from the ERP
         self.rfq: dict[str, Any] = {}
         self.entered_at: dict[str, str] = {}
         self.result: dict[str, Any] = {}
@@ -252,6 +264,10 @@ def _document_id(req: _Request) -> str | None:
         return req.quote_id
     if req.type == "po_confirmation":
         return str(req.fields["po_id"])
+    if req.type == "goods_delivery":
+        return req.delivery_note_id
+    if req.type == "inspection_result":
+        return req.report_id
     return str(req.fields["shipment_id" if req.type == "confirm_receipt" else "quotation_id"])
 
 
@@ -304,6 +320,35 @@ def _load_purchase_order(con: sqlite3.Connection, req: _Request) -> None:
     if row[1] != "issued":
         raise ToolError("INVALID_STATUS", f"purchase order {po_id!r} is {row[1]!r}, not issued")
     req.case_id = case_id
+
+
+def _load_confirmed_order(con: sqlite3.Connection, req: _Request) -> None:
+    """The case's purchase order must be confirmed and not delivered yet (the supplier delivers in full, once)."""
+    case_id, po_id = req.fields["case_id"], req.fields["po_id"]
+    row = con.execute("SELECT case_id, status, lines FROM main.purchase_orders WHERE id = ?", (po_id,)).fetchone()
+    if row is None or row[0] != case_id:
+        raise ToolError("NOT_FOUND", f"case {case_id!r} has no purchase order {po_id!r}")
+    if row[1] != "confirmed":
+        raise ToolError("INVALID_STATUS", f"purchase order {po_id!r} is {row[1]!r}, not confirmed")
+    if con.execute("SELECT 1 FROM main.delivery_notes WHERE po_id = ?", (po_id,)).fetchone() is not None:
+        raise ToolError("INVALID_STATUS", f"purchase order {po_id!r} has been delivered already")
+    req.case_id = case_id
+    req.lines = [{"material_id": line["material_id"], "qty": line["qty"]} for line in json.loads(row[2])]
+
+
+def _load_posted_receipt(con: sqlite3.Connection, req: _Request) -> None:
+    """The case's goods receipt must be posted and not inspected yet."""
+    case_id, receipt_id = req.fields["case_id"], req.fields["receipt_id"]
+    row = con.execute("SELECT case_id, status, lines FROM main.goods_receipts WHERE id = ?", (receipt_id,)).fetchone()
+    if row is None or row[0] != case_id:
+        raise ToolError("NOT_FOUND", f"case {case_id!r} has no goods receipt {receipt_id!r}")
+    if row[1] != "posted":
+        raise ToolError("INVALID_STATUS", f"goods receipt {receipt_id!r} is {row[1]!r}, not posted")
+    if con.execute("SELECT 1 FROM main.inspection_reports WHERE receipt_id = ?", (receipt_id,)).fetchone() is not None:
+        raise ToolError("INVALID_STATUS", f"goods receipt {receipt_id!r} has an inspection report already")
+    req.case_id = case_id
+    req.lines = [{"material_id": line["material_id"], "accepted_qty": line["qty"], "rejected_qty": 0}
+                 for line in json.loads(row[2])]  # the inspection passed: everything received is accepted
 
 
 def _insert_quote(con: sqlite3.Connection, req: _Request) -> int:
@@ -478,6 +523,24 @@ def _insert_event(con: sqlite3.Connection, req: _Request) -> None:
         ).lastrowid
     if req.type == "po_confirmation":
         con.execute("UPDATE main.purchase_orders SET status = 'confirmed' WHERE id = ?", (quotation_id,))
+    if req.type == "goods_delivery":
+        clock_row = con.execute("SELECT sim_time FROM main.clock WHERE id = 1").fetchone()
+        delivered_at = clock_row[0] if clock_row is not None else req.entered_at["simulated"]
+        supplier_id = con.execute(
+            "SELECT supplier_id FROM main.purchase_orders WHERE id = ?", (req.fields["po_id"],)
+        ).fetchone()[0]
+        con.execute(
+            "INSERT INTO main.delivery_notes (id, case_id, po_id, supplier_id, lines, delivered_at) "
+            "VALUES (?, ?, ?, ?, ?, ?)",
+            (quotation_id, req.case_id, req.fields["po_id"], supplier_id, canonical_json(req.lines), delivered_at),
+        )
+    if req.type == "inspection_result":
+        accepted = sum(Decimal(str(line["accepted_qty"])) for line in req.lines)
+        con.execute(
+            "INSERT INTO main.inspection_reports (id, case_id, receipt_id, result, lines, accepted_qty, rejected_qty, "
+            "recommendation) VALUES (?, ?, ?, 'pass', ?, ?, 0, 'accept')",
+            (quotation_id, req.case_id, req.fields["receipt_id"], canonical_json(req.lines), float(accepted)),
+        )
     if req.type == "accept_quote":
         con.execute("UPDATE main.quotations SET status = 'accepted' WHERE id = ?", (quotation_id,))
     if req.type == "confirm_receipt":
@@ -527,6 +590,10 @@ def _apply(con: sqlite3.Connection, req: _Request) -> dict[str, Any]:
         _load_rfq(con, req)
     elif req.type == "po_confirmation":
         _load_purchase_order(con, req)
+    elif req.type == "goods_delivery":
+        _load_confirmed_order(con, req)
+    elif req.type == "inspection_result":
+        _load_posted_receipt(con, req)
     elif req.type == "confirm_receipt":
         _load_shipment(con, req)
     elif req.type == "customer_payment":

@@ -64,6 +64,9 @@ _DOC_COLUMNS = {
     "supplier_quotes": "id, case_id, rfq_id, supplier_id, lines, delivery_date, payment_terms, valid_until, received_at",
     "purchase_orders": "id, case_id, requisition_id, rfq_id, quote_id, supplier_id, lines, amount_twd, payment_terms, "
     "delivery_address, promised_date, status, open_qty",
+    "delivery_notes": "id, case_id, po_id, supplier_id, lines, delivered_at",
+    "goods_receipts": "id, case_id, po_id, delivery_note_id, lines, status, received_at",
+    "inspection_reports": "id, case_id, receipt_id, result, lines, accepted_qty, rejected_qty, recommendation, decision",
 }
 _SUPPLIER_COLUMNS = "id, name, contact_name, contact_email, payment_terms, approved_for, status, purchasing_block"
 _SUPPLIER_UNTRUSTED = ("name", "contact_name", "contact_email")
@@ -286,16 +289,24 @@ def get_requester(requester_id: Any) -> dict[str, Any]:
 
 @common.tool
 def get_material(material_id: Any) -> dict[str, Any]:
-    """P2P (XAIOS-180): a purchasable material with its standard cost and last purchase price."""
+    """P2P (XAIOS-180): a purchasable material with its standard cost and last purchase price.
+
+    XAIOS-183: ``stock`` is the quantity by status (in_inspection, unrestricted, blocked); a material that was
+    never received has all three at 0.
+    """
     key = common.check_str("material_id", material_id)
     with closing(_connect()) as connection:
         row = connection.execute(
             f"SELECT id, name, uom, std_cost_twd, last_purchase_price_twd FROM {common.q('materials')} WHERE id = ?",
             (key,),
         ).fetchone()
+        stock = connection.execute(
+            f"SELECT in_inspection, unrestricted, blocked FROM {common.q('stock_p2p')} WHERE id = ?", (key,)
+        ).fetchone()
     if row is None:
         raise ToolError("NOT_FOUND", f"material {common.shown(key)} not found")
-    return {"material": dict(row)}
+    empty = {"in_inspection": 0, "unrestricted": 0, "blocked": 0}
+    return {"material": {**dict(row), "stock": dict(stock) if stock else empty}}
 
 
 @common.tool

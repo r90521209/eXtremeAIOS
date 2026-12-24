@@ -44,6 +44,8 @@ P2P_OPERATIONS = (
     "issue_rfq",
     "award_quote",
     "issue_purchase_order",
+    "post_goods_receipt",
+    "record_inspection_result",
 )  # supplier messages use the existing operation name outbox_send
 
 
@@ -349,6 +351,127 @@ class P2pErpWriter(MockErpWriter):
             }
 
         return execute("issue_purchase_order", idempotency_key, request, apply, preview=preview, faults=self._faults)
+
+    def post_goods_receipt(
+        self, idempotency_key: str, *, case_id: str, po_id: str, delivery_note_id: str, preview: bool = False
+    ) -> dict[str, Any]:
+        """Post the receipt of a delivery note (XAIOS-183).
+
+        The received quantities are those of the delivery note, never the caller's. Effects: the stock in quality
+        inspection of each material rises, the open quantity of the order falls, and one balanced journal is posted
+        (debit 1210 raw materials, credit 2179 accrued payables for goods received, both at the order's prices).
+        One receipt per delivery note.
+        """
+        request = {"case_id": case_id, "po_id": po_id, "delivery_note_id": delivery_note_id}
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            _text("case_id", case_id)
+            order = _of_case(connection, "purchase_orders", _text("po_id", po_id), case_id)
+            if connection.execute(
+                "SELECT 1 FROM delivery_notes WHERE id = ? AND po_id = ?", (_text("delivery_note_id", delivery_note_id), po_id)
+            ).fetchone() is None:
+                raise IntegrityRejected("reference", f"{delivery_note_id!r} is not a delivery note of {po_id!r}")
+            note = _row(connection, "delivery_notes", delivery_note_id)
+            if connection.execute(
+                "SELECT 1 FROM goods_receipts WHERE delivery_note_id = ?", (delivery_note_id,)
+            ).fetchone() is not None:
+                raise IntegrityRejected("state", f"delivery note {delivery_note_id!r} has a goods receipt already")
+            price = {line["material_id"]: Decimal(str(line["unit_price"])) for line in order["lines"]}
+            value, received = Decimal(0), Decimal(0)
+            for line in note["lines"]:
+                if line["material_id"] not in price:
+                    raise IntegrityRejected("reference", f"{line['material_id']!r} is not on purchase order {po_id!r}")
+                value += Decimal(str(line["qty"])) * price[line["material_id"]]
+                received += Decimal(str(line["qty"]))
+            clock_row = connection.execute("SELECT sim_time FROM clock WHERE id = 1").fetchone()
+            received_at = clock_row[0] if clock_row is not None else note["delivered_at"]
+            receipt_id = PREVIEW_ID if preview else f"GR-{new_ulid()}"
+            connection.execute(
+                "INSERT INTO goods_receipts (id, case_id, po_id, delivery_note_id, lines, status, received_at) "
+                "VALUES (?, ?, ?, ?, ?, 'posted', ?)",
+                (receipt_id, case_id, po_id, delivery_note_id, canonical_json(note["lines"]), received_at),
+            )
+            for line in note["lines"]:
+                connection.execute(
+                    "INSERT INTO stock_p2p (id, in_inspection, unrestricted, blocked) VALUES (?, ?, 0, 0) "
+                    "ON CONFLICT (id) DO UPDATE SET in_inspection = in_inspection + excluded.in_inspection",
+                    (line["material_id"], float(line["qty"])),
+                )
+            connection.execute(
+                "UPDATE purchase_orders SET open_qty = MAX(open_qty - ?, 0) WHERE id = ?", (float(received), po_id)
+            )
+            entry_no = PREVIEW_ID if preview else f"JE-{new_ulid()}"
+            for account_id, debit, credit in (("1210", float(value), 0.0), ("2179", 0.0, float(value))):
+                connection.execute(
+                    "INSERT INTO gl_entries (entry_no, case_id, period, account_id, debit, credit, reference_id) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (entry_no, case_id, received_at[:7], account_id, debit, credit, receipt_id),
+                )
+            changes = [{"table": "goods_receipts", "action": "insert", "row": _row(connection, "goods_receipts", receipt_id)}]
+            for line in note["lines"]:
+                cursor = connection.execute("SELECT * FROM stock_p2p WHERE id = ?", (line["material_id"],))
+                changes.append({"table": "stock_p2p", "action": "update",
+                                "row": dict(zip((c[0] for c in cursor.description), cursor.fetchone(), strict=True))})
+            cursor = connection.execute(
+                "SELECT entry_no, case_id, period, account_id, debit, credit, reference_id FROM gl_entries "
+                "WHERE entry_no = ? ORDER BY rowid", (entry_no,)
+            )
+            columns = [column[0] for column in cursor.description]
+            changes += [{"table": "gl_entries", "action": "insert", "row": dict(zip(columns, row, strict=True))}
+                        for row in cursor.fetchall()]
+            return {"document_type": "goods_receipt", "document_id": receipt_id, "changes": changes}
+
+        return execute("post_goods_receipt", idempotency_key, request, apply, preview=preview, faults=self._faults)
+
+    def record_inspection_result(
+        self, idempotency_key: str, *, case_id: str, receipt_id: str, inspection_report_id: str, decision: str,
+        preview: bool = False,
+    ) -> dict[str, Any]:
+        """Record the decision on an inspection report (XAIOS-183).
+
+        The quantities are those of the report, never the caller's: the accepted quantity moves from stock in
+        quality inspection to unrestricted stock, the rejected quantity to blocked stock. The receipt becomes
+        ``accepted`` (decision accept or accept_with_deviation) or ``rejected``. One decision per report.
+        """
+        request = {"case_id": case_id, "receipt_id": receipt_id, "inspection_report_id": inspection_report_id,
+                   "decision": decision}
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            _text("case_id", case_id)
+            if decision not in ("accept", "reject", "accept_with_deviation"):
+                raise IntegrityRejected("input", f"decision must be accept, reject or accept_with_deviation, got {decision!r}")
+            receipt = _of_case(connection, "goods_receipts", _text("receipt_id", receipt_id), case_id)
+            if connection.execute(
+                "SELECT 1 FROM inspection_reports WHERE id = ? AND receipt_id = ?",
+                (_text("inspection_report_id", inspection_report_id), receipt_id),
+            ).fetchone() is None:
+                raise IntegrityRejected("reference", f"{inspection_report_id!r} is not an inspection report of {receipt_id!r}")
+            report = _row(connection, "inspection_reports", inspection_report_id)
+            if report["decision"] is not None or receipt["status"] != "posted":
+                raise IntegrityRejected("state", f"inspection report {inspection_report_id!r} has a decision already")
+            for line in report["lines"]:
+                accepted, rejected = float(line["accepted_qty"]), float(line["rejected_qty"])
+                connection.execute(
+                    "UPDATE stock_p2p SET in_inspection = in_inspection - ?, unrestricted = unrestricted + ?, "
+                    "blocked = blocked + ? WHERE id = ?",
+                    (accepted + rejected, accepted, rejected, line["material_id"]),
+                )
+            connection.execute("UPDATE inspection_reports SET decision = ? WHERE id = ?", (decision, inspection_report_id))
+            connection.execute(
+                "UPDATE goods_receipts SET status = ? WHERE id = ?",
+                ("rejected" if decision == "reject" else "accepted", receipt_id),
+            )
+            changes = [
+                {"table": "inspection_reports", "action": "update", "row": _row(connection, "inspection_reports", inspection_report_id)},
+                {"table": "goods_receipts", "action": "update", "row": _row(connection, "goods_receipts", receipt_id)},
+            ]
+            for line in report["lines"]:
+                cursor = connection.execute("SELECT * FROM stock_p2p WHERE id = ?", (line["material_id"],))
+                changes.append({"table": "stock_p2p", "action": "update",
+                                "row": dict(zip((c[0] for c in cursor.description), cursor.fetchone(), strict=True))})
+            return {"document_type": "inspection_report", "document_id": inspection_report_id, "changes": changes}
+
+        return execute("record_inspection_result", idempotency_key, request, apply, preview=preview, faults=self._faults)
 
     def outbox_send_supplier(
         self,

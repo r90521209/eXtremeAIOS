@@ -331,3 +331,45 @@ CREATE TABLE purchase_orders (
     status           TEXT NOT NULL CHECK (status IN ('issued', 'confirmed', 'cancelled')),
     open_qty         REAL NOT NULL
 ) STRICT;
+
+-- Goods receipt and inspection (XAIOS-183). A delivery note exists only through record_customer_input
+-- (input type goods_delivery), an inspection report only through input type inspection_result.
+CREATE TABLE delivery_notes (
+    id           TEXT PRIMARY KEY NOT NULL,
+    case_id      TEXT,
+    po_id        TEXT NOT NULL REFERENCES purchase_orders (id),
+    supplier_id  TEXT NOT NULL REFERENCES suppliers (id),
+    lines        TEXT NOT NULL,  -- JSON: material_id, qty
+    delivered_at TEXT NOT NULL
+) STRICT;
+
+-- post_goods_receipt: the quantities are copied from the delivery note inside the write.
+CREATE TABLE goods_receipts (
+    id               TEXT PRIMARY KEY NOT NULL,
+    case_id          TEXT,
+    po_id            TEXT NOT NULL REFERENCES purchase_orders (id),
+    delivery_note_id TEXT NOT NULL UNIQUE REFERENCES delivery_notes (id),
+    lines            TEXT NOT NULL,  -- JSON: material_id, qty
+    status           TEXT NOT NULL CHECK (status IN ('posted', 'accepted', 'rejected')),
+    received_at      TEXT NOT NULL
+) STRICT;
+
+-- id is the material id; a row exists once the material has been received.
+CREATE TABLE stock_p2p (
+    id            TEXT PRIMARY KEY NOT NULL REFERENCES materials (id),
+    in_inspection REAL NOT NULL CHECK (in_inspection >= 0),
+    unrestricted  REAL NOT NULL CHECK (unrestricted >= 0),
+    blocked       REAL NOT NULL CHECK (blocked >= 0)
+) STRICT;
+
+CREATE TABLE inspection_reports (
+    id             TEXT PRIMARY KEY NOT NULL,
+    case_id        TEXT,
+    receipt_id     TEXT NOT NULL UNIQUE REFERENCES goods_receipts (id),
+    result         TEXT NOT NULL CHECK (result IN ('pass', 'fail', 'partial')),
+    lines          TEXT NOT NULL,  -- JSON: material_id, accepted_qty, rejected_qty
+    accepted_qty   REAL NOT NULL,
+    rejected_qty   REAL NOT NULL,
+    recommendation TEXT NOT NULL,
+    decision       TEXT CHECK (decision IN ('accept', 'reject', 'accept_with_deviation'))  -- set by record_inspection_result
+) STRICT;

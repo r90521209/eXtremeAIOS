@@ -21,6 +21,16 @@ Commands:
     Stands in for the supplier confirming the case's issued purchase order (input type ``po_confirmation``, one
     ``external_input`` record). The order becomes confirmed and the event ``supplier.po_confirmed`` wakes the case.
 
+``goods-delivery --case CASE --po PO-...``
+    Stands in for the supplier delivering the case's confirmed purchase order in full (input type
+    ``goods_delivery``, one ``external_input`` record). A delivery note is created and the event
+    ``supplier.goods_delivered`` wakes the case.
+
+``inspection-result --case CASE --receipt GR-...``
+    Enters "inspection passed" for the case's posted goods receipt (input type ``inspection_result``, one
+    ``external_input`` record). An inspection report (all accepted) is created and the event
+    ``quality.inspection_completed`` wakes the case.
+
 ``--data-dir DIR`` names the data root and sets ``AIOS_DATA_DIR`` (given before or after the command); when
 ``AIOS_TENANT`` is unset it defaults to the demo tenant. Exit codes: 0 success, 1 the command failed,
 2 usage error, 4 invalid run context or storage configuration. Errors are one line on stderr.
@@ -105,6 +115,32 @@ def _cmd_po_confirmation(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_goods_delivery(args: argparse.Namespace) -> int:
+    source = {
+        "type": "demo_operator",
+        "entered_by": args.operator,
+        "transaction_id": args.transaction_id or f"demo-{uuid.uuid4().hex}",
+    }
+    result = record_customer_input("goods_delivery", {"case_id": args.case, "po_id": args.po}, source)
+    if "error" in result:
+        return _fail(str(result["error"]["message"]))
+    print(f"{result['related_document_id']}: delivered in full by the supplier")
+    return EXIT_OK
+
+
+def _cmd_inspection_result(args: argparse.Namespace) -> int:
+    source = {
+        "type": "demo_operator",
+        "entered_by": args.operator,
+        "transaction_id": args.transaction_id or f"demo-{uuid.uuid4().hex}",
+    }
+    result = record_customer_input("inspection_result", {"case_id": args.case, "receipt_id": args.receipt}, source)
+    if "error" in result:
+        return _fail(str(result["error"]["message"]))
+    print(f"{result['related_document_id']}: inspection passed")
+    return EXIT_OK
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m aios.tools.p2p_demo", description="P2P demo tool.")
     parser.add_argument("--data-dir", dest="root_data_dir", help="data root of the services (sets AIOS_DATA_DIR)")
@@ -133,6 +169,20 @@ def _parser() -> argparse.ArgumentParser:
     confirmation.add_argument("--operator", default="demo-operator")
     confirmation.add_argument("--transaction-id")
     confirmation.set_defaults(run=_cmd_po_confirmation)
+    delivery = sub.add_parser("goods-delivery", help="the supplier delivers the case's confirmed purchase order in full")
+    delivery.add_argument("--data-dir", dest="data_dir", help="data root of the services (sets AIOS_DATA_DIR)")
+    delivery.add_argument("--case", required=True)
+    delivery.add_argument("--po", required=True)
+    delivery.add_argument("--operator", default="demo-operator")
+    delivery.add_argument("--transaction-id")
+    delivery.set_defaults(run=_cmd_goods_delivery)
+    inspection = sub.add_parser("inspection-result", help="the inspection of the case's goods receipt passed")
+    inspection.add_argument("--data-dir", dest="data_dir", help="data root of the services (sets AIOS_DATA_DIR)")
+    inspection.add_argument("--case", required=True)
+    inspection.add_argument("--receipt", required=True)
+    inspection.add_argument("--operator", default="demo-operator")
+    inspection.add_argument("--transaction-id")
+    inspection.set_defaults(run=_cmd_inspection_result)
     return parser
 
 
