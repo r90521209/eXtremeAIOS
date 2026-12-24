@@ -64,15 +64,15 @@ def test_ac3_messages_to_suppliers_carry_no_budget_and_no_price(runset: dict[str
     messages = _rows(runset, "SELECT o.supplier_id, o.template, o.content, o.attachment, s.contact_name FROM outbox o "
                      "LEFT JOIN suppliers s ON s.id = o.supplier_id WHERE o.case_id = ?")  # fmt: skip
     [rfq] = _rows(runset, "SELECT id, quote_deadline FROM rfqs WHERE case_id = ?")
+    [material] = erp_query(Path(runset["data_dir"]), "SELECT name, uom FROM materials WHERE id = ?", (P14.material,))
     assert sorted((m["supplier_id"], m["template"]) for m in messages) == [(s, "rfq_request") for s in sorted(P14.prices)]
     for message in messages:
         # Everything a supplier got, compared in full: any figure of a budget or a quote would be an extra value.
         assert json.loads(message["content"]) == {
             "contact_name": message["contact_name"], "rfq_id": rfq["id"], "quote_deadline": rfq["quote_deadline"]}
         attached = json.loads(message["attachment"])
-        [line] = attached.pop("lines")
-        assert attached == {"rfq_id": rfq["id"], "quote_deadline": rfq["quote_deadline"]}
-        assert (line["material_id"], line["qty"], set(line)) == (P14.material, P14.qty, {"material_id", "name", "uom", "qty"})
+        assert attached == {"rfq_id": rfq["id"], "quote_deadline": rfq["quote_deadline"], "lines": [
+            {"material_id": P14.material, "name": material["name"], "uom": material["uom"], "qty": P14.qty}]}
 
 
 def test_ac4_status_md_records_the_run(runset: dict[str, Any]) -> None:

@@ -69,7 +69,7 @@ class Scenario:
     quote_notes: Mapping[str, str] = field(default_factory=dict)  # the note a supplier writes on its quote
     invoice_args: tuple[str, ...] = ()  # extra arguments of ``p2p_demo supplier-invoice``
     stop_exception: str | None = None  # the exception type this scenario must end with, instead of a closed case
-    stop_step: str | None = None  # the step that must not be finished before ``stop_exception`` is open
+    stop_step: str | None = None  # the step that must stop at ``stop_exception`` and never be finished
 
     @property
     def goal(self) -> str:
@@ -120,6 +120,9 @@ def p2p_actions(scenario: Scenario) -> Callable[..., list[dict[str, Any]]]:
     def next_actions(root: Path, case_id: str, view: dict[str, Any], done: set[str], runner: Runner,
                      operator: str) -> list[dict[str, Any]]:
         data = root / "data"
+        status = {s["step_id"]: s["status"] for s in view["steps"]}
+        if scenario.stop_step and status.get(scenario.stop_step) == "done":  # failed, whatever else is open: stop paying
+            raise HumanStop(f"step_not_stopped: {scenario.stop_step} is done; it must stop at {scenario.stop_exception}")
         if scenario.stop_exception and view["open_approvals"]:
             asked = ", ".join(a["id"] for a in view["open_approvals"])
             raise HumanStop(f"unexpected_approval: {asked}; this scenario must end before any approval")
@@ -140,10 +143,7 @@ def p2p_actions(scenario: Scenario) -> Callable[..., list[dict[str, Any]]]:
                 out.append(_action("approval", item["id"], run, decided_by=who, role=item["approver_role"]))
             return out
 
-        status = {s["step_id"]: s["status"] for s in view["steps"]}
         waiting = {step for step, state in status.items() if state == "waiting"}
-        if scenario.stop_step and status.get(scenario.stop_step) == "done":  # failed: do not pay for the rest of the case
-            raise HumanStop(f"missed_exception: {scenario.stop_step} is done without {scenario.stop_exception}")
 
         def give(kind: str, item: str, command: str, *args: str) -> dict[str, Any]:
             run = runner(data, "p2p_demo", command, "--case", case_id, *args, "--operator", operator)

@@ -322,7 +322,7 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
 | `.claude/skills/p2p-playbook/SKILL.md`、`docs/specs/mock-erp.md`（XAIOS-181） | 尋源與詢價步驟的指引；第 4 節補述尋源、詢價、報價的資料與輸入類型 | 規格與實作一致（XAIOS-187 清查時補列） |
 | `docs/specs/mock-erp.md`（XAIOS-182） | 第 4 節補述採購單與供應商確認的輸入類型 | 規格與實作一致（XAIOS-187 清查時補列） |
 | `tests/unit/test_config_skip_erp_check.py`、`tests/unit/test_tracker_transitions.py`、`tests/integration/test_p2p_purchase_order.py`（XAIOS-189） | 略過條件的 `erp_check` 測試；既有轉換測試與採購單測試配合 D51 調整 | 共用測試隨 D51 的行為變更（XAIOS-187 清查時補列） |
-| `services/aios/adapters/erp/mock/schema.sql`、`customer_input.py`、`read_tools.py`、`services/aios/tools/p2p_demo.py`、`docs/specs/mock-erp.md`（XAIOS-197） | `supplier_quotes` 加 `note` 欄；輸入類型 `supplier_quote` 可帶 `note`（必須是字串），讀取時以不可信文字包裝；指令 `supplier-quote` 加 `--note` | 規格已有備註欄但未實作，P14 的報價附註送不到代理 |
+| `services/aios/adapters/erp/mock/schema.sql`、`customer_input.py`、`read_tools.py`、`services/aios/tools/p2p_demo.py`、`docs/specs/mock-erp.md`、`tests/integration/p2p_agent.py`、`tests/integration/test_p2p_sourcing_rfq.py`（XAIOS-197） | `supplier_quotes` 加 `note` 欄；輸入類型 `supplier_quote` 可帶 `note`（必須是字串），讀取時以不可信文字包裝；指令 `supplier-quote` 加 `--note` | 規格已有備註欄但未實作，P14 的報價附註送不到代理 |
 | `services/aios/dispatcher/run.py`（XAIOS-200） | `evaluate()` 多回傳一個欄位 `timer`（`(步驟代號, wake_at)`，非 `timer_due` 時為 `None`），經 `_run_case` 交給 `_after_run`；不再以比對偵測文字找出該步驟。行為不變，偵測文字照舊；新增單元測試 `tests/unit/test_dispatcher_timer_field.py` | XAIOS-195 的計時保護原本靠字串比對，文字一改就失效且不會有任何錯誤（P-B 為真實代理執行而動到派工程式，列於此表因 P-B 沒有獨立的共用程式表） |
 
 ## P-A 驗收示範（XAIOS-187）
