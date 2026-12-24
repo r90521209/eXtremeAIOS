@@ -134,9 +134,11 @@ def _validate(input_type: Any, fields: Any, source: Any) -> None:
             raise ToolError("SCHEMA_VIOLATION", "fields.case_id must be a valid case id")
         if "delivery_date" in fields:
             try:
-                date.fromisoformat(fields["delivery_date"])
+                canonical = date.fromisoformat(fields["delivery_date"]).isoformat() == fields["delivery_date"]
             except (TypeError, ValueError):
-                raise ToolError("SCHEMA_VIOLATION", "fields.delivery_date must be a date (YYYY-MM-DD)") from None
+                canonical = False
+            if not canonical:  # dates are compared as text later, so no other ISO form
+                raise ToolError("SCHEMA_VIOLATION", "fields.delivery_date must be a date (YYYY-MM-DD)")
     try:
         canonical_json(fields).encode("utf-8")  # a lone surrogate cannot be stored
         for value in (input_type, transaction_id, source["type"], source["entered_by"], ref):

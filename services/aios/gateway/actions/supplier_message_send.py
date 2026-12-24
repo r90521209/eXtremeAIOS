@@ -2,8 +2,9 @@
 
 The variables must be exactly those the tenant's supplier template declares. For ``rfq_request`` and
 ``rfq_regret`` each value is compared with the ERP (contact name, RFQ id, deadline), so no free text reaches a
-supplier through them. ``free_text`` goes to a person (tenant approval policy). The other supplier templates
-are refused until the step that owns their documents can check their values (default deny).
+supplier through them. A request needs an open RFQ; a regret needs an awarded one and a losing supplier.
+``free_text`` goes to a person (tenant approval policy). The other supplier templates are refused
+until the step that owns their documents can check their values (default deny).
 """
 
 from __future__ import annotations
@@ -73,6 +74,14 @@ def _template_problem(payload: Mapping[str, Any], erp: Any) -> str:
         return "contact_name must be the contact name of the vendor master"
     if "quote_deadline" in declared and variables["quote_deadline"] != rfq["quote_deadline"]:
         return "quote_deadline must be the deadline of the RFQ"
+    if name == "rfq_request" and rfq["status"] != "sent":
+        return "rfq_request needs an RFQ that is still open"
+    if name == "rfq_regret":
+        if rfq["status"] != "awarded":
+            return "rfq_regret needs an awarded RFQ"
+        awarded = read(erp.get_document("supplier_quote", rfq["awarded_quote_id"]), "document")
+        if awarded is None or awarded["supplier_id"] == payload["to_supplier_id"]:
+            return "rfq_regret goes only to a supplier that lost an awarded RFQ"
     return ""
 
 
