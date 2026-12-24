@@ -29,6 +29,9 @@ time), never supplied by the caller. Customer text in ``fields`` is stored as da
 It writes a ``supplier_quotes`` row and its evidence at once, but the event ``supplier.quote_received`` only when
 EVERY invited supplier has replied: the dispatcher consumes an event once, so an earlier event would wake a run
 that can only wait again. Until then the result has ``seq`` null.
+
+``po_confirmation`` (XAIOS-182, P2P): the supplier confirms the case's issued purchase order (``fields.case_id``,
+``po_id``). The order becomes ``confirmed`` and the event ``supplier.po_confirmed`` is written, in one transaction.
 """
 
 from __future__ import annotations
@@ -60,6 +63,7 @@ INPUT_EVENT_TYPES: dict[str, str] = {
     "customer_payment": "bank.receipt",
     "requisition": "requisition.submitted",  # P2P (XAIOS-180): an employee's purchase request opens a P2P case
     "supplier_quote": "supplier.quote_received",  # P2P (XAIOS-181): written once, when every supplier replied
+    "po_confirmation": "supplier.po_confirmed",  # P2P (XAIOS-182): the supplier confirms an issued purchase order
 }
 # Mock-world defaults of a supplier's reply (not tenant policy).
 _QUOTE_LEAD_DAYS = 14
@@ -67,6 +71,7 @@ _QUOTE_VALID_DAYS = 30
 _REQUIRED: dict[str, tuple[str, ...]] = {
     "requisition": ("requester_id", "text", "channel"),
     "supplier_quote": ("case_id", "supplier_id", "unit_price"),
+    "po_confirmation": ("case_id", "po_id"),
     "accept_quote": ("quotation_id",),
     "inquiry": ("customer_id", "text"),
     "confirm_receipt": ("shipment_id",),
@@ -129,7 +134,7 @@ def _validate(input_type: Any, fields: Any, source: Any) -> None:
             positive = False
         if not positive:
             raise ToolError("SCHEMA_VIOLATION", f"fields.{amount_field} must be a positive number")
-    if input_type == "supplier_quote":
+    if input_type in ("supplier_quote", "po_confirmation"):
         if not _is_case_name(fields["case_id"]):
             raise ToolError("SCHEMA_VIOLATION", "fields.case_id must be a valid case id")
         if "delivery_date" in fields:
@@ -245,6 +250,8 @@ def _document_id(req: _Request) -> str | None:
         return req.receipt_id
     if req.type == "supplier_quote":
         return req.quote_id
+    if req.type == "po_confirmation":
+        return str(req.fields["po_id"])
     return str(req.fields["shipment_id" if req.type == "confirm_receipt" else "quotation_id"])
 
 
@@ -286,6 +293,17 @@ def _load_rfq(con: sqlite3.Connection, req: _Request) -> None:
         raise ToolError("INVALID_STATUS", f"supplier {supplier_id!r} has already replied to RFQ {rfq_id!r}")
     req.case_id = case_id
     req.rfq = {"id": rfq_id, "line": lines[0], "invited": len(invited), "payment_terms": payment_terms}
+
+
+def _load_purchase_order(con: sqlite3.Connection, req: _Request) -> None:
+    """The case's purchase order must be issued and not yet confirmed."""
+    case_id, po_id = req.fields["case_id"], req.fields["po_id"]
+    row = con.execute("SELECT case_id, status FROM main.purchase_orders WHERE id = ?", (po_id,)).fetchone()
+    if row is None or row[0] != case_id:
+        raise ToolError("NOT_FOUND", f"case {case_id!r} has no purchase order {po_id!r}")
+    if row[1] != "issued":
+        raise ToolError("INVALID_STATUS", f"purchase order {po_id!r} is {row[1]!r}, not issued")
+    req.case_id = case_id
 
 
 def _insert_quote(con: sqlite3.Connection, req: _Request) -> int:
@@ -458,6 +476,8 @@ def _insert_event(con: sqlite3.Connection, req: _Request) -> None:
                 canonical_json(source),
             ),
         ).lastrowid
+    if req.type == "po_confirmation":
+        con.execute("UPDATE main.purchase_orders SET status = 'confirmed' WHERE id = ?", (quotation_id,))
     if req.type == "accept_quote":
         con.execute("UPDATE main.quotations SET status = 'accepted' WHERE id = ?", (quotation_id,))
     if req.type == "confirm_receipt":
@@ -505,6 +525,8 @@ def _apply(con: sqlite3.Connection, req: _Request) -> dict[str, Any]:
         _open_requisition_case(con, req)
     elif req.type == "supplier_quote":
         _load_rfq(con, req)
+    elif req.type == "po_confirmation":
+        _load_purchase_order(con, req)
     elif req.type == "confirm_receipt":
         _load_shipment(con, req)
     elif req.type == "customer_payment":

@@ -53,7 +53,7 @@ ERP 沒有遷移機制：後續切片新增資料表時，以 `demo reset` 重�
 | `sourcing_events` | id、請購單、候選供應商、單一來源理由 |
 | `rfqs` | id、詢價事件、明細（自請購單複製）、截止日、狀態（sent、awarded、cancelled）、得標報價 |
 | `supplier_quotes` | id、詢價單、供應商、明細單價、交期、付款條件、有效期限、收到時間、備註（不可信文字） |
-| `purchase_orders` | id、請購單、報價、供應商、明細、金額、付款條件、交貨地址、狀態（issued、confirmed、cancelled）、未交數量 |
+| `purchase_orders` | id、請購單、詢價單、報價、供應商、明細、金額、付款條件、交貨地址（登記廠址的地址）、交貨日（得標報價的交期）、狀態（issued、confirmed、cancelled）、未交數量 |
 | `purchase_contracts` | id、採購單、狀態、簽署時間 |
 | `delivery_notes` | id、採購單、供應商、明細數量、到貨時間 |
 | `goods_receipts` | id、採購單、送貨單、數量、狀態 |
@@ -213,6 +213,8 @@ P2P 的外部世界：
 事件在模擬時間到達排定時間時才寫入 `events` 表。情境可以覆寫行為（例如短付、客戶拒絕報價、重複事件）。
 
 **供應商報價（XAIOS-181）。** 報價是同一個函式的輸入類型 `supplier_quote`（`fields.case_id`、`supplier_id`、`unit_price`，可選 `delivery_date`，預設 ERP 日期加 14 天；有效期 30 天；付款條件取自主檔），示範時以 `python -m aios.tools.p2p_demo supplier-quote` 一次代一家回覆。每家回覆到達時立即寫入報價與 `external_input` 證據；`events` 的 `supplier.quote_received` 只在受邀供應商全部回覆後寫入一次，因為分派器對一個事件只喚醒一次，步驟若仍須等待會被記成「事件未處理」的例外。這是本節「同一交易寫入 `events` 一列」的唯一例外。未受邀、重複回覆或沒有待回覆詢價單時拒絕。已知限制：供應商遲遲不回覆的催詢與逾期評選未做；單一單價只能回覆單一明細的詢價單。
+
+**供應商確認採購單（XAIOS-182）。** 確認是輸入類型 `po_confirmation`（`fields.case_id`、`po_id`），示範時以 `python -m aios.tools.p2p_demo po-confirmation` 代供應商確認：同一交易把狀態為 issued 的採購單改為 confirmed、寫入事件 `supplier.po_confirmed` 與 `external_input` 證據；不是 issued 的採購單或他案的採購單拒絕。上表「採購單訊息已寄出」的自動排定未做，確認一律由人工指令觸發。
 
 ## 5. 模擬時鐘
 

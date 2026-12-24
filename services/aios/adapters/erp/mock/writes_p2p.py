@@ -43,6 +43,7 @@ P2P_OPERATIONS = (
     "create_sourcing_event",
     "issue_rfq",
     "award_quote",
+    "issue_purchase_order",
 )  # supplier messages use the existing operation name outbox_send
 
 
@@ -287,6 +288,68 @@ class P2pErpWriter(MockErpWriter):
 
         return execute("award_quote", idempotency_key, request, apply, preview=preview, faults=self._faults)
 
+    def issue_purchase_order(
+        self,
+        idempotency_key: str,
+        *,
+        case_id: str,
+        rfq_id: str,
+        quote_id: str,
+        delivery_site_id: str,
+        preview: bool = False,
+    ) -> dict[str, Any]:
+        """Issue the purchase order of the awarded quote.
+
+        The supplier, the lines (RFQ quantity at the quoted unit price), the payment terms and the promised date
+        are taken from the awarded quote here; the amount is computed here. The delivery address is the address
+        of the registered company site ``delivery_site_id``. One open purchase order per requisition.
+        """
+        request = {"case_id": case_id, "rfq_id": rfq_id, "quote_id": quote_id, "delivery_site_id": delivery_site_id}
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            _text("case_id", case_id)
+            rfq = _of_case(connection, "rfqs", _text("rfq_id", rfq_id), case_id)
+            if rfq["status"] != "awarded" or rfq["awarded_quote_id"] != _text("quote_id", quote_id):
+                raise IntegrityRejected("state", f"quote {quote_id!r} is not the awarded quote of RFQ {rfq_id!r}")
+            quote = _row(connection, "supplier_quotes", quote_id)
+            site = connection.execute(
+                "SELECT address FROM company_sites WHERE id = ?", (_text("delivery_site_id", delivery_site_id),)
+            ).fetchone()
+            if site is None:
+                raise IntegrityRejected("reference", f"company site {delivery_site_id!r} does not exist")
+            event = _row(connection, "sourcing_events", rfq["sourcing_event_id"])
+            if connection.execute(
+                "SELECT 1 FROM purchase_orders WHERE requisition_id = ? AND status <> 'cancelled'",
+                (event["requisition_id"],),
+            ).fetchone() is not None:
+                raise IntegrityRejected("state", f"requisition {event['requisition_id']!r} has a purchase order already")
+            price = {line["material_id"]: Decimal(str(line["unit_price"])) for line in quote["lines"]}
+            lines, amount, open_qty = [], Decimal(0), Decimal(0)
+            for line in rfq["lines"]:
+                if line["material_id"] not in price:
+                    raise IntegrityRejected("reference", f"the quote has no price for {line['material_id']!r}")
+                lines.append({"material_id": line["material_id"], "qty": line["qty"],
+                              "unit_price": float(price[line["material_id"]])})
+                amount += Decimal(str(line["qty"])) * price[line["material_id"]]
+                open_qty += Decimal(str(line["qty"]))
+            order_id = PREVIEW_ID if preview else f"PO-{new_ulid()}"
+            connection.execute(
+                "INSERT INTO purchase_orders (id, case_id, requisition_id, rfq_id, quote_id, supplier_id, lines, "
+                "amount_twd, payment_terms, delivery_address, promised_date, status, open_qty) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'issued', ?)",
+                (order_id, case_id, event["requisition_id"], rfq_id, quote_id, quote["supplier_id"],
+                 canonical_json(lines), float(amount), quote["payment_terms"], site[0], quote["delivery_date"],
+                 float(open_qty)),
+            )
+            return {
+                "document_type": "purchase_order",
+                "document_id": order_id,
+                "changes": [{"table": "purchase_orders", "action": "insert",
+                             "row": _row(connection, "purchase_orders", order_id)}],
+            }
+
+        return execute("issue_purchase_order", idempotency_key, request, apply, preview=preview, faults=self._faults)
+
     def outbox_send_supplier(
         self,
         idempotency_key: str,
@@ -302,7 +365,8 @@ class P2pErpWriter(MockErpWriter):
 
         ``related_document_id`` is an RFQ of this case that invited the supplier. With template ``rfq_request``
         the RFQ document is generated here, from the RFQ lines and the material master: no price, no budget,
-        no other supplier.
+        no other supplier. With template ``purchase_order`` (XAIOS-182) it is a purchase order of this case and
+        the supplier, and the purchase order document is generated here from the order itself.
         """
         request = {
             "case_id": case_id,
@@ -323,12 +387,28 @@ class P2pErpWriter(MockErpWriter):
             if not isinstance(row[0], str) or not row[0].strip():
                 raise IntegrityRejected("state", f"supplier {to_supplier_id!r} has no contact_email")
             rfq = None
-            if related_document_id is not None:
+            attachment = None
+            if template == "purchase_order":
+                order = _of_case(connection, "purchase_orders", _text("related_document_id", related_document_id), case_id)
+                if order["supplier_id"] != to_supplier_id:
+                    raise IntegrityRejected("reference", f"{order['id']!r} is not a purchase order of {to_supplier_id!r}")
+                lines = []
+                for line in order["lines"]:
+                    name, uom = connection.execute(
+                        "SELECT name, uom FROM materials WHERE id = ?", (line["material_id"],)
+                    ).fetchone()
+                    lines.append({"material_id": line["material_id"], "name": name, "uom": uom,
+                                  "qty": line["qty"], "unit_price": line["unit_price"]})
+                attachment = canonical_json({
+                    "po_id": order["id"], "lines": lines, "amount_twd": order["amount_twd"],
+                    "payment_terms": order["payment_terms"], "delivery_address": order["delivery_address"],
+                    "promised_date": order["promised_date"],
+                })
+            elif related_document_id is not None:
                 rfq = _of_case(connection, "rfqs", _text("related_document_id", related_document_id), case_id)
                 event = _row(connection, "sourcing_events", rfq["sourcing_event_id"])
                 if to_supplier_id not in event["supplier_ids"]:
                     raise IntegrityRejected("reference", f"supplier {to_supplier_id!r} is not invited to {rfq['id']!r}")
-            attachment = None
             if template == "rfq_request":
                 if rfq is None:
                     raise IntegrityRejected("input", "rfq_request needs the RFQ as related_document_id")

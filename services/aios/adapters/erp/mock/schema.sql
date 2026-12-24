@@ -313,3 +313,21 @@ CREATE TABLE supplier_quotes (
     received_at   TEXT NOT NULL,
     UNIQUE (rfq_id, supplier_id)
 ) STRICT;
+
+-- purchase_order.issue (XAIOS-182): the lines, prices and payment terms are copied from the awarded quote.
+-- status becomes 'confirmed' only through record_customer_input (input type po_confirmation).
+CREATE TABLE purchase_orders (
+    id               TEXT PRIMARY KEY NOT NULL,
+    case_id          TEXT,
+    requisition_id   TEXT NOT NULL REFERENCES purchase_requisitions (id),
+    rfq_id           TEXT NOT NULL REFERENCES rfqs (id),
+    quote_id         TEXT NOT NULL REFERENCES supplier_quotes (id),
+    supplier_id      TEXT NOT NULL REFERENCES suppliers (id),
+    lines            TEXT NOT NULL,  -- JSON: material_id, qty, unit_price
+    amount_twd       REAL NOT NULL CHECK (amount_twd > 0),
+    payment_terms    TEXT,
+    delivery_address TEXT NOT NULL,  -- the address of a registered company site
+    promised_date    TEXT NOT NULL,  -- the delivery date of the quote
+    status           TEXT NOT NULL CHECK (status IN ('issued', 'confirmed', 'cancelled')),
+    open_qty         REAL NOT NULL
+) STRICT;

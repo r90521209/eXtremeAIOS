@@ -27,6 +27,7 @@ __all__ = [
     "get_atp",
     "get_bank_receipts",
     "get_budget",
+    "get_company_site",
     "get_credit_status",
     "get_customer",
     "get_document",
@@ -61,6 +62,8 @@ _DOC_COLUMNS = {
     "sourcing_events": "id, case_id, requisition_id, supplier_ids, single_source_justification",
     "rfqs": "id, case_id, sourcing_event_id, lines, quote_deadline, status, awarded_quote_id",
     "supplier_quotes": "id, case_id, rfq_id, supplier_id, lines, delivery_date, payment_terms, valid_until, received_at",
+    "purchase_orders": "id, case_id, requisition_id, rfq_id, quote_id, supplier_id, lines, amount_twd, payment_terms, "
+    "delivery_address, promised_date, status, open_qty",
 }
 _SUPPLIER_COLUMNS = "id, name, contact_name, contact_email, payment_terms, approved_for, status, purchasing_block"
 _SUPPLIER_UNTRUSTED = ("name", "contact_name", "contact_email")
@@ -345,6 +348,19 @@ def get_supplier(supplier_id: Any) -> dict[str, Any]:
     if row is None:
         raise ToolError("NOT_FOUND", f"supplier {common.shown(key)} not found; use find_suppliers to look up a valid id")
     return {"supplier": _supplier(row)}
+
+
+@common.tool
+def get_company_site(site_id: Any) -> dict[str, Any]:
+    """One registered company site (contract marker: undeclared, read by the gateway through the adapter)."""
+    key = common.check_str("site_id", site_id)
+    with closing(_connect()) as connection:
+        row = connection.execute(
+            f"SELECT id, name, address FROM {common.q('company_sites')} WHERE id = ?", (key,)
+        ).fetchone()
+    if row is None:
+        raise ToolError("NOT_FOUND", f"company site {common.shown(key)} not found")
+    return {"site": dict(row)}
 
 
 @common.tool

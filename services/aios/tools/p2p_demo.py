@@ -17,6 +17,10 @@ Commands:
     record). Delivery defaults to 14 days from today. The event ``supplier.quote_received`` is written when every
     invited supplier has replied. It prints the quote id and whether replies are still missing.
 
+``po-confirmation --case CASE --po PO-...``
+    Stands in for the supplier confirming the case's issued purchase order (input type ``po_confirmation``, one
+    ``external_input`` record). The order becomes confirmed and the event ``supplier.po_confirmed`` wakes the case.
+
 ``--data-dir DIR`` names the data root and sets ``AIOS_DATA_DIR`` (given before or after the command); when
 ``AIOS_TENANT`` is unset it defaults to the demo tenant. Exit codes: 0 success, 1 the command failed,
 2 usage error, 4 invalid run context or storage configuration. Errors are one line on stderr.
@@ -88,6 +92,19 @@ def _cmd_supplier_quote(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_po_confirmation(args: argparse.Namespace) -> int:
+    source = {
+        "type": "demo_operator",
+        "entered_by": args.operator,
+        "transaction_id": args.transaction_id or f"demo-{uuid.uuid4().hex}",
+    }
+    result = record_customer_input("po_confirmation", {"case_id": args.case, "po_id": args.po}, source)
+    if "error" in result:
+        return _fail(str(result["error"]["message"]))
+    print(f"{result['related_document_id']}: confirmed by the supplier")
+    return EXIT_OK
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m aios.tools.p2p_demo", description="P2P demo tool.")
     parser.add_argument("--data-dir", dest="root_data_dir", help="data root of the services (sets AIOS_DATA_DIR)")
@@ -109,6 +126,13 @@ def _parser() -> argparse.ArgumentParser:
     quote.add_argument("--operator", default="demo-operator")
     quote.add_argument("--transaction-id")
     quote.set_defaults(run=_cmd_supplier_quote)
+    confirmation = sub.add_parser("po-confirmation", help="the supplier confirms the case's purchase order")
+    confirmation.add_argument("--data-dir", dest="data_dir", help="data root of the services (sets AIOS_DATA_DIR)")
+    confirmation.add_argument("--case", required=True)
+    confirmation.add_argument("--po", required=True)
+    confirmation.add_argument("--operator", default="demo-operator")
+    confirmation.add_argument("--transaction-id")
+    confirmation.set_defaults(run=_cmd_po_confirmation)
     return parser
 
 
