@@ -208,9 +208,10 @@ actions:
     autonomy_cap: 2
     separation_of_duties: [supplier_payment.propose]
     payload: [proposal_id]
-    derived: [proposed_twd, bank_account, bank_account_changed_since_proposal, independent_review_passed]
+    derived: [proposed_twd, bank_account, bank_account_changed_since_proposal, independent_review_passed, supplier_payment_block]
     invariants:
       - {id: proposal_open, rule: proposal is in status proposed}
+      - {id: no_payment_block, rule: neither supplier nor invoice has a payment block}
       - {id: independent_review_passed, rule: an independent review with verdict pass exists for the payment proposal step}
       - {id: bank_account_unchanged, rule: vendor master bank account is unchanged since the proposal}
     compensation: revoke_payment_authorization
@@ -222,9 +223,10 @@ actions:
     erp_op: send_bank_payment
     separation_of_duties: [supplier_payment.propose]
     payload: [proposal_id]
-    derived: [amount_twd, bank_account, bank_account_changed_since_authorization, exceeds_dual_approval_threshold]
+    derived: [amount_twd, bank_account, bank_account_changed_since_authorization, exceeds_dual_approval_threshold, supplier_payment_block]
     invariants:
       - {id: proposal_authorized, rule: proposal is authorized by a human and not yet executed}
+      - {id: no_payment_block, rule: neither supplier nor invoice has a payment block}
       - {id: amount_equals_authorized, rule: payment amount equals the authorized amount}
       - {id: beneficiary_equals_authorized, rule: beneficiary account equals the authorized account and the current vendor master}
       - {id: ap_still_open, rule: AP item is still open for the amount}

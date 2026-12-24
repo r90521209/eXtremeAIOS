@@ -18,6 +18,7 @@ from typing import Any
 from aios.evidence import chain
 from aios.gateway.actions import InvariantResult, VerificationResult
 from aios.gateway.actions._common import money, number, read
+from aios.gateway.actions.supplier_payment_propose import block_state
 
 __all__ = ["PAYLOAD_SCHEMA", "approval_facts", "check_invariants", "derive", "verify"]
 
@@ -54,7 +55,7 @@ def _reviewed(proposal: Mapping[str, Any]) -> bool:
 def derive(payload: Mapping[str, Any], erp: Any, rules: Mapping[str, Any]) -> dict[str, Any]:
     derived: dict[str, Any] = {
         "proposed_twd": None, "bank_account": None, "bank_account_changed_since_proposal": None,
-        "independent_review_passed": False,
+        "independent_review_passed": False, "supplier_payment_block": None,
     }
     proposal = _proposal(payload, erp)
     if proposal is None:
@@ -70,6 +71,7 @@ def derive(payload: Mapping[str, Any], erp: Any, rules: Mapping[str, Any]) -> di
             supplier["bank_account"] != proposal["bank_account"]
             or supplier.get("bank_account_changed_at") != proposal["bank_account_changed_at"]
         )
+    derived["supplier_payment_block"] = block_state(proposal["ap_item_id"], proposal["supplier_id"], erp)
     derived["independent_review_passed"] = _reviewed(proposal)
     return derived
 
@@ -81,8 +83,13 @@ def check_invariants(
     is_open = proposal is not None and proposal["status"] == "proposed" and derived.get("proposed_twd") is not None
     reviewed = derived.get("independent_review_passed") is True
     unchanged = derived.get("bank_account_changed_since_proposal") is False
+    unblocked = derived.get("supplier_payment_block") is False
     return [
         InvariantResult("proposal_open", is_open, "" if is_open else "the payment proposal is not in status proposed"),
+        InvariantResult(
+            "no_payment_block", unblocked,
+            "" if unblocked else "the supplier or the invoice has a payment block, or it cannot be read",
+        ),
         InvariantResult(
             "independent_review_passed", reviewed,
             "" if reviewed else "no independent review with verdict pass exists for the payment proposal step",
