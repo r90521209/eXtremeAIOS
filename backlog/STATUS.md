@@ -311,6 +311,13 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
 | `services/aios/common/config.py`、`config/schemas/process.schema.yaml`（XAIOS-189） | 設定驗證要求每個 `skip_when` 條件都有格式正確的 `erp_check` | D51 |
 | `config/processes/o2c/process.yaml`、`config/processes/r2r/process.yaml`、`config/processes/p2p/process.yaml`（XAIOS-189） | 五個 `skip_when` 條件各加 `erp_check`（R2R 的讀取尚未實作，略過一律被拒） | D51 對 O2C、P2P、R2R 都適用 |
 | `services/aios/adapters/erp/mock/read_tools.py`（XAIOS-189） | `get_document` 對 `quotation`、`sales_order` 另回傳 `amount_twd`，對 `sales_order` 另回傳 `shortage_qty`（訂購量減已為該訂單保留量）；新增同程序呼叫讀取工具的 `call_read` | 略過條件的 ERP 依據；不用會隨保留而變的 ATP |
+| `services/aios/dispatcher/run.py`、`docs/specs/dispatcher.md`（XAIOS-185） | `timer_due` 規則在模擬時鐘租戶改比對 ERP 時間（`real` 不變；租約與鎖仍用系統時間）；ERP 時鐘讀不到時不喚醒並開例外 | 到期日是模擬時間，原本拿系統時間比較；O2C 催收同樣受惠（行為修正） |
+| `services/aios/gateway/execute.py`、`docs/specs/gateway.md`（XAIOS-185） | 動作模組可匯出 `approval_facts`，執行時把核准的人併入寫入 ERP 的事實 | `supplier_payment.authorize` 的 ERP 寫入必須記錄核准的人 |
+| `services/aios/gateway/actions/supplier_message_send.py`（XAIOS-185） | 開放範本 `remittance_advice`：僅限銀行已確認的付款、僅寄給該供應商，變數逐一對照 ERP | 付款執行步驟的匯款通知 |
+| `services/aios/adapters/erp/mock/schema.sql`、`writes_p2p.py`、`gateway_erp.py`、`read_common.py`、`read_tools.py`（XAIOS-185） | 新增付款提案、銀行付款、對帳單明細、付款對帳四表與對應寫入、文件類型；新增讀取工具 `get_bank_statement_lines`（不回傳帳號）；匯款通知的寫入檢查 | 付款授權、執行與銀行對帳 |
+| `services/aios/adapters/erp/mock/customer_input.py`、`services/aios/tools/p2p_demo.py`（XAIOS-185） | 新增輸入類型 `bank_confirmation`（事件 `bank.payment_confirmed`、對帳單明細、清應付、分錄、證據）與指令 `payment-confirmation` | 銀行確認是外部輸入，必須經 D31 的單一函式 |
+| `contracts/erp.tools.yaml`、`tests/contract/test_erp_server.py`（XAIOS-185） | `get_ap_items`、`get_bank_statement_lines` 由 `undeclared` 改為 `declared` | 付款與對帳步驟需要的讀取；`get_supplier`（含銀行資料）仍只供閘道 |
+| `.claude/skills/p2p-playbook/SKILL.md`、`docs/specs/mock-erp.md`（XAIOS-185） | 付款步驟的指引改為到期日付款（不用 `lead_days_before_due`，XAIOS-180 決定）、由閘道比對主檔帳號 | 規格與實作一致 |
 
 ## 垂直切片的順序
 
