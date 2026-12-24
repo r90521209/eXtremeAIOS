@@ -265,6 +265,11 @@ class Dispatcher:
 
     # --- one run ------------------------------------------------------------------------------------
 
+    def _waiting_timers(self, case_id: str) -> list[tuple[str, str]]:
+        """``(step_id, wake_at)`` of the waiting steps that have a ``wake_at``, in the order ``evaluate`` reads them."""
+        return [(str(s["step_id"]), str(s["wake_at"]))
+                for s in self.adapter.search(type="step", status=["waiting"], case_id=case_id) if s.get("wake_at")]  # fmt: skip
+
     def _run_case(self, case: dict[str, Any], reason: str, detail: str, seqs: list[int]) -> tuple[int, bool]:
         """``(exit code, acted)``: the code is EXIT_MILESTONE when the milestone budget stops the dispatcher."""
         case_id = case["id"]
@@ -299,6 +304,9 @@ class Dispatcher:
             self._save_state()  # before the run: an event wakes at most one run
             budget = min(self.per_run, self.per_case - spent)
             self._log(case_id, True, reason, f"{detail}; max budget {budget:.2f} USD")
+            # The timer this run is woken for (XAIOS-195); detail is evaluate()'s "wake_at of <step> is due".
+            timer = next((t for t in self._waiting_timers(case_id) if detail == f"wake_at of {t[0]} is due"), None) \
+                if reason == "timer_due" else None
             code, record_path = launch.launch_run(
                 case_id, process_id=case["process_id"], wake_reason=reason, tenant=self.tenant,
                 data_dir=self.data_dir, ledger=self.ledger, runs_dir=self.runs_dir, claude=self.claude,
@@ -307,12 +315,13 @@ class Dispatcher:
             )  # fmt: skip
             if code != 0 or record_path is None:
                 return code, True
-            self._after_run(case, json.loads(record_path.read_text(encoding="utf-8")), seqs)
+            self._after_run(case, json.loads(record_path.read_text(encoding="utf-8")), seqs, timer)
         finally:
             lock.unlink(missing_ok=True)
         return 0, True
 
-    def _after_run(self, case: dict[str, Any], record: dict[str, Any], seqs: list[int]) -> None:
+    def _after_run(self, case: dict[str, Any], record: dict[str, Any], seqs: list[int],
+                   timer: tuple[str, str] | None = None) -> None:  # fmt: skip
         case_id = case["id"]
         subtype = record.get("subtype")
         if record.get("is_error") and subtype in BUDGET_SUBTYPES:
@@ -336,6 +345,14 @@ class Dispatcher:
             return
         errors.pop(case_id, None)
         self.state["fingerprints"][case_id] = self._fingerprint(case_id)
+        if timer is not None and timer in self._waiting_timers(case_id):
+            # No progress for a timer (XAIOS-195). The NO_PROGRESS_RULES comparison cannot serve here: time passing
+            # changes no item, so every first timer wake would match it. A step waiting with a new wake_at is fine.
+            self._open_exception(
+                case_id, f"dispatcher:{case_id}:{record['run_id']}:timer-not-handled", "Timer not handled",
+                f"Step {timer[0]} is still waiting with the same wake_at {timer[1]} after run {record['run_id']} "
+                f"was woken for it. It would be woken again for the same time.",
+            )  # fmt: skip
         if seqs:
             types = {e["type"] for e in self._events_for(case_id) if e["seq"] in seqs}
             still = [s for s in self.adapter.search(type="step", status=["waiting"], case_id=case_id)
