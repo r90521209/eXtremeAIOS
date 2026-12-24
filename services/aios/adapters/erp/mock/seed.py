@@ -7,6 +7,7 @@ touches the ERP database file, never policy or evidence.
 
 from __future__ import annotations
 
+import json
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -59,6 +60,44 @@ def _rows(seed: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
         ],
         "inventory": [
             {key: i[key] for key in ("product_id", "on_hand", "reserved")} for i in seed["inventory"]
+        ],
+        # P2P master data (XAIOS-180). Only the tables that exist so far; purchase_history comes with the story that reads it.
+        "company_sites": [{key: s[key] for key in ("id", "name", "address")} for s in seed["company_sites"]],
+        "requesters": [
+            {
+                "id": r["id"],
+                "name": r["name"],
+                "cost_centers": json.dumps(r["cost_centers"]),
+                "authority_limit_twd": r["authority_limit_twd"],
+                "status": r["status"],
+            }
+            for r in seed["requesters"]
+        ],
+        "cost_centers": [
+            {key: c[key] for key in ("id", "name", "period", "budget_twd", "committed_twd", "spent_twd")}
+            for c in seed["cost_centers"]
+        ],
+        "materials": [
+            {key: m[key] for key in ("id", "name", "uom", "std_cost_twd", "last_purchase_price_twd")}
+            for m in seed["materials"]
+        ],
+        "suppliers": [
+            {
+                "id": s["id"],
+                "name": s["name"],
+                "tax_id": s["tax_id"],
+                "contact_name": s["contact"]["name"],
+                "contact_email": s["contact"]["email"],
+                "payment_terms": s["payment_terms"],
+                "bank_code": s["bank_account"]["bank"],
+                "bank_account": s["bank_account"]["account"],
+                "bank_account_changed_at": s["bank_account"]["changed_at"],
+                "approved_for": json.dumps(s["approved_for"]),
+                "status": s["status"],
+                "purchasing_block": int(bool(s["purchasing_block"])),
+                "payment_block": int(bool(s["payment_block"])),
+            }
+            for s in seed["suppliers"]
         ],
     }
 

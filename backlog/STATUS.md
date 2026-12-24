@@ -269,6 +269,25 @@ lead 以 `--act-as "m2 lead rehearsal"` 用真實代理完整跑一次，最後�
 
 D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
 
+## P-A（P2P 假代理跑完 P01）
+
+里程碑 Epic XAIOS-179。P2P 的人工輸入走同一個結構化輸入函式（D31，只新增輸入類型）；P2P 的人工指令在新模組 `services/aios/tools/p2p_demo.py`，不改 O2C 的 `tools/demo.py`。
+
+### 為了 P2P 而修改的共用程式
+
+每一列是 P-A 為了 P2P 而動到的 O2C 或共用檔案；各故事新增時在此補列。
+
+| 檔案 | 變更 | 原因 |
+|---|---|---|
+| `services/aios/adapters/erp/mock/customer_input.py` | 新增輸入類型 `requisition`（事件 `requisition.submitted`）；`_assign_case` 的案號編號抽成 `_next_case_id` 以便共用；既有 O2C 輸入類型的行為不變 | 請購單開出 P2P 案件，必須經 D31 的單一結構化輸入函式 |
+| `services/aios/adapters/erp/mock/schema.sql` | 只新增 P2P 資料表（廠區、請購人、成本中心、物料、供應商、請購單、預算保留） | `docs/specs/mock-erp.md` 的 P2P 資料表；ERP 沒有遷移機制，以 `demo reset` 重建 |
+| `services/aios/adapters/erp/mock/seed.py` | 只新增讀取種子資料 P2P 區段的列 | 載入上述資料表；`reset` 的列數摘要多了 P2P 資料表 |
+| `services/aios/adapters/erp/mock/read_common.py`、`read_tools.py` | 新增文件類型 `purchase_requisition`、`budget_commitment` 的資料表與篩選鍵；新增讀取工具 `get_requester`、`get_material`、`get_budget`；請購單的 `justification` 以不可信文字包裝 | P2P 動作的驗證讀回（`get_document`）與契約的讀取工具 |
+| `services/aios/adapters/erp/mock/gateway_erp.py` | 預設寫入器改為 `P2pErpWriter`（含 O2C 全部寫入）；新增兩個 P2P 寫入的分派與三個讀取轉接 | 閘道對 P2P 動作做預覽與執行 |
+| `contracts/erp.tools.yaml` | `get_requester`、`get_material`、`get_budget` 由 `undeclared` 改為 `declared` 並補上 `errors` | D49「P2P 以同一方式公開讀取工具」 |
+| `tests/contract/test_erp_server.py` | 預期公開的工具集合加入上述三個工具 | 契約的已宣告集合變了 |
+| `config/processes/p2p/process.yaml` | 事件清單新增 `requisition.submitted` | 新的輸入事件須在流程定義中宣告 |
+
 ## 垂直切片的順序
 
 需求方 2026-12-05 決定：垂直切片先做 O2C。出處：Jira XAIOS-14；`docs/decisions.md` 的 Q7 已同步改為已決定。

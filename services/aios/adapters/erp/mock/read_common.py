@@ -72,6 +72,8 @@ DOC_TABLES: dict[str, str] = {
     "invoice": "invoices",
     "reconciliation": "reconciliations",
     "revenue_report": "revenue_reports",
+    "purchase_requisition": "purchase_requisitions",  # P2P (XAIOS-180)
+    "budget_commitment": "budget_commitments",
 }
 
 # Fixed filter whitelist per doc_type. Column names are written here, never taken from callers.
@@ -83,6 +85,8 @@ FILTER_KEYS: dict[str, tuple[str, ...]] = {
     "invoice": ("case_id", "order_id", "shipment_id", "status"),
     "reconciliation": ("case_id", "order_id", "status"),
     "revenue_report": ("case_id", "period", "status"),
+    "purchase_requisition": ("case_id", "requester_id", "cost_center", "status"),
+    "budget_commitment": ("case_id", "cost_center", "requisition_id", "status"),
 }
 
 
