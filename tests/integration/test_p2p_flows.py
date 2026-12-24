@@ -45,9 +45,11 @@ def test_p01_runs_to_closed_with_one_human_approval_and_the_contract_skipped(p01
     assert set(human) - {"approve:supplier_payment.authorize"} == {
         "requisition", "supplier_quote:S-3001", "supplier_quote:S-3002", "supplier_quote:S-3003", "po_confirmation",
         "goods_delivery", "inspection_result", "supplier_invoice", "payment_confirmation"}
-    assert p01["order"]["supplier_id"] == "S-3001"  # the lowest total cost quote
-    assert [(i["open_twd"], p01["payment"]["amount_twd"], p01["payment"]["status"]) for i in p01["ap_items"]] == [
-        (0, 129150, "confirmed")]
+    lowest = min(p01["quotes"], key=lambda q: q["lines"][0]["qty"] * q["lines"][0]["unit_price"])
+    assert len(p01["quotes"]) == 3 and p01["order"]["supplier_id"] == lowest["supplier_id"] == "S-3001"
+    [invoice] = p01["invoices"]
+    assert p01["payment"]["amount_twd"] == invoice["total_twd"] == 129150 and p01["payment"]["status"] == "confirmed"
+    assert [i["open_twd"] for i in p01["ap_items"]] == [0]
     assert sum(e["debit"] for e in p01["gl"]) == sum(e["credit"] for e in p01["gl"]) == 129150
 
 

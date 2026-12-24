@@ -135,7 +135,8 @@ def run_p01(work: Path) -> dict[str, Any]:
         case = await a.ok("tracker", "get_case", {"case_id": case_id})
         complete = {sid: await a.ok("evidence", "check_step_completeness", {"case_id": case_id, "step_id": sid})
                     for sid in P2P_STEPS}
-        return {"closed": closed, "steps": {s["step_id"]: s for s in case["steps"]}, "complete": complete,
+        quotes = await a.documents("supplier_quote", rfq_id=case["case"]["facts"]["rfq"]["id"])
+        return {"closed": closed, "quotes": quotes,"steps": {s["step_id"]: s for s in case["steps"]}, "complete": complete,
                 "records": records, "chain": chain, "approvals": approvals,
                 "payment": await a.document("bank_payment", payment_id),
                 "order": await a.document("purchase_order", po_id), "ap_items": (await a.ok("erp", "get_ap_items", {}))["items"],
