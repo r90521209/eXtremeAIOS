@@ -302,6 +302,10 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
 | `services/aios/adapters/erp/mock/read_common.py`、`read_tools.py`、`gateway_erp.py`、`writes_p2p.py`（XAIOS-183） | 文件類型 `delivery_note`、`goods_receipt`、`inspection_report` 可讀可查；`get_material` 另回傳 `stock`（待驗、可用、凍結）；`post_goods_receipt`、`record_inspection_result` 的寫入與分派 | 閘道驗證送貨單與檢驗報告、對收貨與檢驗做預覽與執行；步驟讀庫存驗證效果 |
 | `services/aios/tools/p2p_demo.py`（XAIOS-183） | 新增指令 `goods-delivery`、`inspection-result` | 以人工指令代供應商送貨、輸入檢驗合格 |
 | `docs/specs/mock-erp.md`（XAIOS-183） | 第 4 節補述送貨與檢驗的輸入類型、庫存與分錄 | 規格與實作一致 |
+| `services/aios/tracker/rules.py`、`services/aios/servers/tracker.py`（XAIOS-189） | 略過步驟前，tracker 依 `erp_check` 以唯讀、同程序方式向 ERP 讀回值，必須等於案件事實；不符、讀不到、未宣告或沒有 ERP 都拒絕（D51） | 案件事實由代理寫入，略過條件不能只看它 |
+| `services/aios/common/config.py`、`config/schemas/process.schema.yaml`（XAIOS-189） | 設定驗證要求每個 `skip_when` 條件都有格式正確的 `erp_check` | D51 |
+| `config/processes/o2c/process.yaml`、`config/processes/r2r/process.yaml`、`config/processes/p2p/process.yaml`（XAIOS-189） | 五個 `skip_when` 條件各加 `erp_check`（R2R 的讀取尚未實作，略過一律被拒） | D51 對 O2C、P2P、R2R 都適用 |
+| `services/aios/adapters/erp/mock/read_tools.py`（XAIOS-189） | `get_document` 對 `quotation`、`sales_order` 另回傳 `amount_twd`，對 `sales_order` 另回傳 `shortage_qty`（訂購量減已為該訂單保留量）；新增同程序呼叫讀取工具的 `call_read` | 略過條件的 ERP 依據；不用會隨保留而變的 ATP |
 
 ## 垂直切片的順序
 

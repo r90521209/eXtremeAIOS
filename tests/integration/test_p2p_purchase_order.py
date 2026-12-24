@@ -18,7 +18,8 @@ from typing import Any
 
 import pytest
 from aios.adapters.tracker.local import LocalTrackerAdapter
-from p2p_agent import P2pAgent
+from fake_agent import RUN_ID
+from p2p_agent import P2P_BOSS, P2P_SOURCING, P2pAgent
 
 REPO = Path(__file__).resolve().parents[2]
 PRICES = {"S-3001": "410", "S-3002": "418", "S-3003": "425"}
@@ -113,9 +114,19 @@ def p01(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
     runs = _dispatch_once(tmp_path, script)
 
     async def finished(a: P2pAgent) -> dict[str, Any]:
+        # D51 (XAIOS-189): a case fact the ERP does not confirm blocks the skip; the fact is put back afterwards.
+        await a.p2p_facts(case_id, {"po": {"amount_twd": 100000}}, P2P_SOURCING)
+        opened = await a.write("tracker", "create_item", P2P_BOSS, type="step", case_id=case_id,
+                               fields={"step_id": "contract"}, idempotency_key=f"{case_id}:contract")
+        refused = await a.call("tracker", "transition_item", {
+            "actor": P2P_BOSS, "run_id": RUN_ID, "item_id": opened["item"]["id"], "to_status": "cancelled",
+            "expected_version": opened["item"]["version"], "outcome": "skipped", "note": "the fact says 100000"})
+        refused_state = (await a.step_of(case_id, "contract"))["status"]
+        await a.p2p_facts(case_id, {"po": {"amount_twd": 123000}}, P2P_SOURCING)
         skipped = await a.skip_contract(case_id)
         complete = await a.ok("evidence", "check_step_completeness", {"case_id": case_id, "step_id": "contract"})
-        return {**await _state(a, case_id), "skipped": skipped, "complete": complete}
+        return {**await _state(a, case_id), "skipped": skipped, "complete": complete,
+                "refused": refused, "refused_state": refused_state}
 
     return {"case_id": case_id, "issued": issued, "runs": runs, "final": agent.run(finished)}
 
@@ -158,6 +169,15 @@ def test_small_order_skips_the_contract_by_rule_and_is_approved_by_policy(p01: d
     assert final["approval_items"] == []
     assert {r["data"]["untrusted"]["decision"] for r in final["records"] if r["kind"] == "approval"} == {
         "auto_by_policy"}
+
+
+@pytest.mark.xdist_group("p2p-pa3")
+def test_skip_is_refused_when_the_case_fact_differs_from_the_erp_order(p01: dict[str, Any]) -> None:
+    # D51: the fact said 100000 while the ERP purchase order is 123000.
+    final = p01["final"]
+    assert final["orders"][0]["amount_twd"] == 123000
+    assert final["refused"]["error"]["code"] == "INVALID_TRANSITION"
+    assert p01["final"]["refused_state"] == "ready"
 
 
 @pytest.mark.xdist_group("p2p-pa3")
