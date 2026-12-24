@@ -1,0 +1,3 @@
+{"ts":"2026-12-24T03:22:19Z","event":"claim_acquired","ticket":"XAIOS-184","agent":"m2/orch-20261212-2isi","machine":"m2","session":"orch-20261212-2isi","data":{"stage":"refining"}}
+{"ts":"2026-12-24T03:23:24Z","event":"gate_requested","ticket":"XAIOS-184","agent":"m2/orch-20261212-2isi","machine":"m2","session":"orch-20261212-2isi","data":{"gate":"G1"}}
+{"ts":"2026-12-24T03:36:36Z","event":"gate_decided","ticket":"XAIOS-184","agent":"m2/orch-20261212-2isi","machine":"m2","session":"orch-20261212-2isi","data":{"gate":"G1","decision":"approved"}}
