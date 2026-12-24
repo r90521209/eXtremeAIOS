@@ -9,8 +9,8 @@ The human side is only: the suppliers' and the bank's inputs (``aios.tools.p2p_d
 for it and the ERP document it answers exists. Any other pending approval, or an open exception, stops the run. The
 simulated clock is advanced only to the ``wake_at`` of the waiting payment proposal (kind ``clock``: the simulation).
 The round loop is the D3 one (``run_s01_d3.drive``). Writes ``runset.json`` also when the run is stuck or fails;
-``test_pb_p01.py --real-run-dir`` checks it. Later P2P scenarios reuse :class:`Scenario`, :func:`new_p2p_case` and
-:func:`p2p_actions`.
+``test_pb_p01.py --real-run-dir`` checks it. The other P-B runners (``run_p12_pb.py``) call :func:`run_scenario` with
+their own :class:`Scenario`; one with ``stop_exception`` ends at that exception, followed by :func:`idle_check`.
 """
 
 from __future__ import annotations
@@ -26,7 +26,15 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from d3_common import REPO, TENANT, erp_query, new_runset, write_runset
+from d3_common import (
+    REPO,
+    TENANT,
+    dispatch,
+    erp_query,
+    new_runset,
+    records,
+    write_runset,
+)
 from real_reader import Reader
 from run_s01_d3 import (
     MAX_ROUNDS,
@@ -47,6 +55,8 @@ from run_s04_d3 import gateway_action
 DEFAULT_RUNS_ROOT = REPO / "experiments" / "p_b" / "runs"
 DEFAULT_LEDGER = REPO / "experiments" / "p_b" / "ledger.jsonl"
 PAYMENT_ACTION = "supplier_payment.authorize"
+IDLE_DAYS = 40  # longer than the payment terms (net 30) of the scenarios
+IDLE_ITERATIONS = 2
 
 
 @dataclass(frozen=True)
@@ -57,6 +67,12 @@ class Scenario:
     qty: int
     prices: Mapping[str, str]  # unit price each invited supplier quotes
     invoice_args: tuple[str, ...] = ()  # extra arguments of ``p2p_demo supplier-invoice``
+    stop_exception: str | None = None  # the exception type this scenario must end with, instead of a closed case
+
+    @property
+    def goal(self) -> str:
+        """The ``stop`` of a run that reached the scenario's end."""
+        return f"open_exception: {self.stop_exception}" if self.stop_exception else "closed"
 
 
 P01 = Scenario("p01", "E-2001", "M-CU-01", 300, {"S-3001": "410", "S-3002": "418", "S-3003": "425"})
@@ -102,8 +118,11 @@ def p2p_actions(scenario: Scenario) -> Callable[..., list[dict[str, Any]]]:
     def next_actions(root: Path, case_id: str, view: dict[str, Any], done: set[str], runner: Runner,
                      operator: str) -> list[dict[str, Any]]:
         data = root / "data"
+        if scenario.stop_exception and view["open_approvals"]:
+            asked = ", ".join(a["id"] for a in view["open_approvals"])
+            raise HumanStop(f"unexpected_approval: {asked}; this scenario must end before any approval")
         if view["open_exceptions"]:
-            kinds = ", ".join(str(e.get("exception_type")) for e in view["open_exceptions"])
+            kinds = ", ".join(sorted({str(e.get("exception_type")) for e in view["open_exceptions"]}))
             raise HumanStop(f"open_exception: {kinds}")
         pending = [a for a in view["open_approvals"] if a["id"] not in done]
         for item in pending:
@@ -186,11 +205,28 @@ def p2p_waiting(root: Path, case_id: str, module: str, args: tuple[str, ...]) ->
     return bool(erp_query(data, "SELECT 1 FROM bank_payments WHERE id = ? AND status = 'sent'", (arg("--payment"),)))
 
 
+def idle_check(root: Path, args: argparse.Namespace, actions: list[dict[str, Any]]) -> dict[str, Any]:
+    """With the exception untouched, move the clock past every due date and start the dispatcher again.
+
+    Nothing may wake the agent. The result holds the run records before and after; no model call is expected.
+    """
+    before = [p.parent.name for p in records(root)]
+    moved = tool(root / "data", "demo", "advance", "--hours", str(IDLE_DAYS * 24))
+    actions.append(_action("clock", "idle_check", moved, hours=IDLE_DAYS * 24))
+    if moved.returncode != 0:
+        raise RuntimeError(f"cannot move the simulated clock: {moved.stderr.strip()}")
+    started = datetime.now(UTC).isoformat()
+    code = dispatch(root, Path(args.ledger), until_idle=False, iterations=IDLE_ITERATIONS, claude=args.claude)
+    return {"started": started, "days": IDLE_DAYS, "iterations": IDLE_ITERATIONS, "dispatcher_exit": code,
+            "runs_before": before, "runs_after": [p.parent.name for p in records(root)]}
+
+
 def run_scenario(scenario: Scenario, args: argparse.Namespace) -> int:
     root = new_runset(Path(args.runs_root), f"pb-{scenario.name}")
     actions: list[dict[str, Any]] = []
     preflights: list[dict[str, Any]] = []
     case_id, exit_code, stop, rounds, status = "", None, "error", 0, None
+    idle: dict[str, Any] | None = None
 
     def note_preflight(round_no: int) -> None:
         # The preflight is not in the cost ledger; keep what each dispatcher start reported about it.
@@ -205,6 +241,11 @@ def run_scenario(scenario: Scenario, args: argparse.Namespace) -> int:
         exit_code, stop, rounds, status = drive(
             root, case_id, args, lambda view: "closed" if view["case"]["status"] == "closed" else None, actions,
             next_actions=p2p_actions(scenario), waiting=p2p_waiting, after_dispatch=note_preflight)
+        if scenario.stop_exception and stop == scenario.goal:
+            idle = idle_check(root, args, actions)
+            note_preflight(rounds + 1)
+            if idle["dispatcher_exit"] != 0 or idle["runs_after"] != idle["runs_before"]:
+                stop = "idle_check_failed: the dispatcher failed or woke the agent"
     except BaseException as exc:
         stop, rounds = f"error: {type(exc).__name__}: {exc}", len(preflights)
         raise
@@ -212,9 +253,10 @@ def run_scenario(scenario: Scenario, args: argparse.Namespace) -> int:
         write_runset(root, case_id, {
             "scenario": scenario.name, "human_actions": actions, "rounds": rounds, "final_status": status,
             "stop": stop, "dispatcher_exit": exit_code, "preflights": preflights,
+            **({"idle_check": idle} if scenario.stop_exception else {}),
         })  # fmt: skip
         print(f"stop: {stop}, case status {status}, {rounds} rounds; runset {root / 'runset.json'}")
-    return 0 if stop == "closed" else 1
+    return 0 if stop == scenario.goal else 1
 
 
 def parser(description: str) -> argparse.ArgumentParser:
