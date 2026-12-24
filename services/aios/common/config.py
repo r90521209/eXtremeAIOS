@@ -178,6 +178,33 @@ def _check_acyclic(ck: _Check, pid: str, steps: dict) -> None:
         visit(n)
 
 
+def _fact_in_schema(path: Any, facts_schema: dict) -> bool:
+    parts = path.split(".") if isinstance(path, str) else []
+    if len(parts) != 3 or parts[0] != "case":
+        return False
+    props = ((facts_schema.get("properties") or {}).get(parts[1]) or {}).get("properties") or {}
+    return parts[2] in props
+
+
+def _check_erp_check(ck: _Check, where: str, clause: dict, facts_schema: dict, erp_inputs: dict) -> None:
+    """D51: every skip_when clause names the ERP read that confirms the fact the tracker is about to trust."""
+    check = clause.get("erp_check")
+    if not isinstance(check, dict):
+        ck.err(f"{where}: skip_when clause on '{clause.get('fact')}' has no erp_check (D51)")
+        return
+    read, args = check.get("read"), check.get("args")
+    if read not in erp_inputs:
+        ck.err(f"{where}: erp_check read '{read}' is not an ERP tool in contracts/erp.tools.yaml")
+    if not isinstance(args, dict) or not isinstance(check.get("field"), str) or not check["field"]:
+        ck.err(f"{where}: erp_check needs args (a mapping) and field (a path in the read result)")
+        return
+    for name, value in args.items():
+        if read in erp_inputs and name not in erp_inputs[read]:
+            ck.err(f"{where}: erp_check arg '{name}' is not an input of ERP tool '{read}'")
+        if isinstance(value, dict) and not (set(value) == {"fact"} and _fact_in_schema(value["fact"], facts_schema)):
+            ck.err(f"{where}: erp_check arg '{name}' must be a literal or {{fact: case.<group>.<name>}} in the facts schema")
+
+
 def validate_processes(ck: _Check, platform: dict):
     processes = {}
     for p in platform.get("processes") or []:
@@ -202,6 +229,10 @@ def validate_processes(ck: _Check, platform: dict):
         used_actions = set()
         facts_schema = load(ck, ck.root / proc["case"]["facts_schema"]) or {}
         fact_roots = set((facts_schema.get("properties") or {}).keys())
+        erp_inputs = {
+            name: set((tool.get("input") or {}) if isinstance(tool, dict) else ())
+            for name, tool in ((load(ck, ck.root / "contracts" / "erp.tools.yaml") or {}).get("tools") or {}).items()
+        }
         for s in proc["steps"]:
             for d in s["depends_on"]:
                 if d not in steps:
@@ -226,6 +257,7 @@ def validate_processes(ck: _Check, platform: dict):
                     props = ((facts_schema.get("properties") or {}).get(parts[1]) or {}).get("properties") or {}
                     if parts[2] not in props:
                         ck.err(f"{pid}.{s['id']}: skip_when fact '{clause['fact']}' is not in the facts schema")
+                _check_erp_check(ck, f"{pid}.{s['id']}", clause, facts_schema, erp_inputs)
         _check_acyclic(ck, pid, steps)
         for a in action_ids - used_actions:
             ck.warn(f"{pid}: action '{a}' is not used by any step")
