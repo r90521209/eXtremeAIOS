@@ -24,6 +24,7 @@ case:
   facts_schema: config/processes/p2p/facts.schema.yaml
 
 events:
+  - {id: requisition.submitted, source: erp}
   - {id: supplier.quote_received, source: erp}
   - {id: supplier.po_confirmed, source: erp}
   - {id: supplier.contract_signed, source: erp}

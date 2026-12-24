@@ -5,7 +5,7 @@ server imports it. A preview runs the real operation inside a transaction that i
 the database, including its idempotency table, is left exactly as it was. The idempotency key of a
 preview is never recorded.
 
-``create_quotation``, ``create_sales_order``, ``set_order_credit_status``, ``reserve_stock``, ``release_shipment``, ``issue_invoice``, ``apply_payment``, ``close_reconciliation``, ``post_revenue_journal``, ``publish_revenue_report`` and ``outbox_send`` are wired; any other ``erp_op`` is a fault (``ValueError``) and the
+``create_quotation``, ``create_sales_order``, ``set_order_credit_status``, ``reserve_stock``, ``release_shipment``, ``issue_invoice``, ``apply_payment``, ``close_reconciliation``, ``post_revenue_journal``, ``publish_revenue_report`` and ``outbox_send`` are wired, and the P2P writes ``create_purchase_requisition`` and ``create_budget_commitment``; any other ``erp_op`` is a fault (``ValueError``) and the
 gateway answers ``INTERNAL_ERROR``. An ERP that refuses the data (:class:`IntegrityRejected`)
 becomes :class:`~aios.gateway.simulate.PreviewRejected`; a database that cannot be used becomes
 ``ERP_UNAVAILABLE``.
@@ -25,6 +25,7 @@ from aios.adapters.erp.mock.write_framework import (
     IntegrityRejected,
 )
 from aios.adapters.erp.mock.writes import MockErpWriter
+from aios.adapters.erp.mock.writes_p2p import P2pErpWriter
 from aios.common.errors import ToolError
 from aios.gateway.simulate import PreviewRejected
 
@@ -37,7 +38,7 @@ class MockGatewayErp:
     """Preview of the write operations of the mock ERP."""
 
     def __init__(self, writer: MockErpWriter | None = None) -> None:
-        self._writer = writer or MockErpWriter()
+        self._writer = writer or P2pErpWriter()  # the O2C writer plus the P2P writes (XAIOS-180)
 
     def preview(
         self, erp_op: str, payload: Mapping[str, Any], derived: Mapping[str, Any], *, case_id: str
@@ -161,6 +162,26 @@ class MockGatewayErp:
                 total_twd=Decimal(str(derived["report_total_twd"])),
                 **extra,
             )
+        if erp_op == "create_purchase_requisition":
+            # The estimate is the gateway's derived fact (quantity times ERP price), never the payload.
+            return self._writer.create_purchase_requisition(
+                key,
+                case_id=case_id,
+                requester_id=payload.get("requester_id"),  # type: ignore[arg-type]
+                cost_center=payload.get("cost_center"),  # type: ignore[arg-type]
+                lines=payload.get("lines"),  # type: ignore[arg-type]
+                needed_by=payload.get("needed_by"),  # type: ignore[arg-type]
+                justification=payload.get("justification"),  # type: ignore[arg-type]
+                estimated_amount_twd=derived["estimated_amount_twd"],
+                **extra,
+            )
+        if erp_op == "create_budget_commitment":
+            return self._writer.create_budget_commitment(
+                key,
+                case_id=case_id,
+                requisition_id=payload.get("requisition_id"),  # type: ignore[arg-type]
+                **extra,
+            )
         if erp_op == "outbox_send":
             return self._writer.outbox_send(
                 key,
@@ -202,6 +223,15 @@ class MockGatewayErp:
 
     def get_payment_applications(self, invoice_id: Any = None) -> dict[str, Any]:
         return read_tools.get_payment_applications(invoice_id)
+
+    def get_requester(self, requester_id: Any) -> dict[str, Any]:
+        return read_tools.get_requester(requester_id)
+
+    def get_material(self, material_id: Any) -> dict[str, Any]:
+        return read_tools.get_material(material_id)
+
+    def get_budget(self, cost_center: Any, period: Any = None) -> dict[str, Any]:
+        return read_tools.get_budget(cost_center, period)
 
     def get_document(self, doc_type: Any, doc_id: Any) -> dict[str, Any]:
         return read_tools.get_document(doc_type, doc_id)

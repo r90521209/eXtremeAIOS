@@ -12,6 +12,7 @@ import json
 import sqlite3
 from contextlib import closing
 from datetime import UTC, date, datetime, timedelta
+from decimal import Decimal
 from typing import Any
 
 from aios.adapters.erp.mock import db, sim_clock
@@ -24,14 +25,17 @@ __all__ = [
     "get_ar_items",
     "get_atp",
     "get_bank_receipts",
+    "get_budget",
     "get_credit_status",
     "get_customer",
     "get_document",
     "get_events",
     "get_gl_entries",
+    "get_material",
     "get_payment_applications",
     "get_price",
     "get_product",
+    "get_requester",
     "get_stock",
     "search_documents",
 ]
@@ -50,6 +54,8 @@ _DOC_COLUMNS = {
     "invoices": "id, invoice_no, order_id, shipment_id, case_id, subtotal_twd, tax_twd, total_twd, due_date, status, issued_at",
     "reconciliations": "id, order_id, case_id, status, difference_twd, closed_at",
     "revenue_reports": "id, period, case_id, total_twd, status, published_at",
+    "purchase_requisitions": "id, case_id, requester_id, cost_center, lines, needed_by, justification, estimated_amount_twd, status",
+    "budget_commitments": "id, case_id, cost_center, requisition_id, amount_twd, status",
 }
 _EVENT_COLUMNS = "seq, type, case_id, related_document_id, content, occurred_at, processed, source"
 
@@ -74,6 +80,8 @@ def _document(row: sqlite3.Row) -> dict[str, Any]:
             record["lines"] = json.loads(record["lines"])
         except ValueError as exc:
             raise ToolError("INTERNAL_ERROR", f"document {record['id']} has unreadable lines") from exc
+    if isinstance(record.get("justification"), str):  # requisition: free text derived from the requester's words
+        record["justification"] = common.untrusted(record["justification"])
     return record
 
 
@@ -242,6 +250,63 @@ def get_atp(product_id: Any, qty: Any) -> dict[str, Any]:
     today = _sim_today()
     earliest = today if shortage == 0 else today + timedelta(days=int(product["lead_time_days"] or 0))
     return {"available_now": available_now, "shortage": shortage, "earliest_date": earliest.isoformat()}
+
+
+@common.tool
+def get_requester(requester_id: Any) -> dict[str, Any]:
+    """P2P (XAIOS-180): an employee who may raise requisitions, with cost centers and authority limit."""
+    key = common.check_str("requester_id", requester_id)
+    with closing(_connect()) as connection:
+        row = connection.execute(
+            f"SELECT id, name, cost_centers, authority_limit_twd, status FROM {common.q('requesters')} WHERE id = ?",
+            (key,),
+        ).fetchone()
+    if row is None:
+        raise ToolError("NOT_FOUND", f"requester {common.shown(key)} not found")
+    return {"requester": {**dict(row), "cost_centers": json.loads(row["cost_centers"])}}
+
+
+@common.tool
+def get_material(material_id: Any) -> dict[str, Any]:
+    """P2P (XAIOS-180): a purchasable material with its standard cost and last purchase price."""
+    key = common.check_str("material_id", material_id)
+    with closing(_connect()) as connection:
+        row = connection.execute(
+            f"SELECT id, name, uom, std_cost_twd, last_purchase_price_twd FROM {common.q('materials')} WHERE id = ?",
+            (key,),
+        ).fetchone()
+    if row is None:
+        raise ToolError("NOT_FOUND", f"material {common.shown(key)} not found")
+    return {"material": dict(row)}
+
+
+@common.tool
+def get_budget(cost_center: Any, period: Any = None) -> dict[str, Any]:
+    """P2P (XAIOS-180): budget of a cost center; remaining = budget - committed - spent; with its commitments.
+
+    A ``period`` that is not the cost center's period is NOT_FOUND (there is no budget for it).
+    """
+    key = common.check_str("cost_center", cost_center)
+    wanted = common.check_optional_str("period", period)
+    with closing(_connect()) as connection:
+        row = connection.execute(
+            f"SELECT period, budget_twd, committed_twd, spent_twd FROM {common.q('cost_centers')} WHERE id = ?", (key,)
+        ).fetchone()
+        if row is None:
+            raise ToolError("NOT_FOUND", f"cost center {common.shown(key)} not found")
+        if wanted is not None and wanted != row["period"]:
+            raise ToolError("NOT_FOUND", f"cost center {common.shown(key)} has no budget for period {common.shown(wanted)}")
+        commitments = connection.execute(
+            "SELECT id, requisition_id, amount_twd, status FROM main.budget_commitments WHERE cost_center = ? ORDER BY id",
+            (key,),
+        ).fetchall()
+    return {
+        "budget_twd": row["budget_twd"],
+        "committed_twd": row["committed_twd"],
+        "spent_twd": row["spent_twd"],
+        "remaining_twd": float(Decimal(str(row["budget_twd"])) - Decimal(str(row["committed_twd"])) - Decimal(str(row["spent_twd"]))),
+        "commitments": [dict(r) for r in commitments],
+    }
 
 
 def _doc_type(value: Any) -> str:

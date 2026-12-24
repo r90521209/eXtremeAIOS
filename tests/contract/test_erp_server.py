@@ -32,6 +32,9 @@ SLICE_A = {
     "get_ar_items",
     "get_bank_receipts",
     "get_gl_entries",
+    "get_requester",  # P2P reads published by XAIOS-180
+    "get_material",
+    "get_budget",
 }
 
 
