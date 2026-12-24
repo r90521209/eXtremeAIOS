@@ -25,7 +25,7 @@ SQLite `var/<tenant>/erp.sqlite`。
 | `reconciliations` | 訂單、狀態、差額 |
 | `gl_entries` | 分錄編號、期間、科目、借、貸、參考單據 |
 | `revenue_reports` | id、期間、總額、狀態 |
-| `outbox` | id、客戶、收件人、範本、內容、相關單據、狀態 |
+| `outbox` | id、客戶或供應商（恰好一個）、收件人、範本、內容、相關單據、狀態、附件（系統產生的詢價單，僅供應商訊息） |
 | `events` | 遞增序號、類型、案件、相關單據、內容、發生時間、是否已處理、`source`（來源類型、輸入者、輸入時間、交易編號、證據參照；見第 4 節） |
 | `idempotency` | 冪等鍵、操作、結果 |
 | `clock` | 目前的模擬時間 |
@@ -51,9 +51,9 @@ ERP 沒有遷移機制：後續切片新增資料表時，以 `demo reset` 重�
 | `company_sites` | id、名稱、地址 |
 | `purchase_requisitions` | id、請購人、成本中心、明細、需求日、估計金額、狀態 |
 | `sourcing_events` | id、請購單、候選供應商、單一來源理由 |
-| `rfqs` | id、詢價事件、明細、截止日、狀態（sent、awarded、cancelled）、得標報價 |
+| `rfqs` | id、詢價事件、明細（自請購單複製）、截止日、狀態（sent、awarded、cancelled）、得標報價 |
 | `supplier_quotes` | id、詢價單、供應商、明細單價、交期、付款條件、有效期限、收到時間、備註（不可信文字） |
-| `purchase_orders` | id、請購單、報價、供應商、明細、金額、付款條件、交貨地址、狀態（issued、confirmed、cancelled）、未交數量 |
+| `purchase_orders` | id、請購單、詢價單、報價、供應商、明細、金額、付款條件、交貨地址（登記廠址的地址）、交貨日（得標報價的交期）、狀態（issued、confirmed、cancelled）、未交數量 |
 | `purchase_contracts` | id、採購單、狀態、簽署時間 |
 | `delivery_notes` | id、採購單、供應商、明細數量、到貨時間 |
 | `goods_receipts` | id、採購單、送貨單、數量、狀態 |
@@ -188,7 +188,7 @@ P2P 的外部世界：
 
 | 觸發 | 排定的事件 | 效果 |
 |---|---|---|
-| 詢價訊息已寄出 | `supplier.quote_received`（每家一次） | 新增一筆供應商報價；單價預設為最近採購價加減隨機幅度，可由情境指定 |
+| 詢價訊息已寄出 | `supplier.quote_received`（每張詢價單一次，受邀供應商全部回覆後） | 每家回覆各新增一筆供應商報價；單價預設為最近採購價加減隨機幅度，可由情境指定 |
 | 採購單訊息已寄出 | `supplier.po_confirmed` | 採購單狀態改為已確認 |
 | 採購合約已送簽 | `supplier.contract_signed` | 合約狀態改為已簽署 |
 | 採購單已確認 | `supplier.goods_delivered` | 新增送貨單 |
@@ -211,6 +211,14 @@ P2P 的外部世界：
 **切片 A 不做自動排定（D38）。** `world.py` 尚未實作，在它實作之前 `erp.mock.yaml` 的 `world_simulation.auto_events` 不生效，上表的自動排定一律不發生，包含客戶端事件。客戶端輸入一律由示範操作者或保證執行器經 `record_customer_input` 呼叫。`world.py` 實作時另開工單；屆時由模擬事件排定的客戶端輸入要以 `source.type = simulation` 經同一個函式記錄。
 
 事件在模擬時間到達排定時間時才寫入 `events` 表。情境可以覆寫行為（例如短付、客戶拒絕報價、重複事件）。
+
+**供應商報價（XAIOS-181）。** 報價是同一個函式的輸入類型 `supplier_quote`（`fields.case_id`、`supplier_id`、`unit_price`，可選 `delivery_date`，預設 ERP 日期加 14 天；有效期 30 天；付款條件取自主檔），示範時以 `python -m aios.tools.p2p_demo supplier-quote` 一次代一家回覆。每家回覆到達時立即寫入報價與 `external_input` 證據；`events` 的 `supplier.quote_received` 只在受邀供應商全部回覆後寫入一次，因為分派器對一個事件只喚醒一次，步驟若仍須等待會被記成「事件未處理」的例外。這是本節「同一交易寫入 `events` 一列」的唯一例外。未受邀、重複回覆或沒有待回覆詢價單時拒絕。已知限制：供應商遲遲不回覆的催詢與逾期評選未做；單一單價只能回覆單一明細的詢價單。
+
+**供應商確認採購單（XAIOS-182）。** 確認是輸入類型 `po_confirmation`（`fields.case_id`、`po_id`），示範時以 `python -m aios.tools.p2p_demo po-confirmation` 代供應商確認：同一交易把狀態為 issued 的採購單改為 confirmed、寫入事件 `supplier.po_confirmed` 與 `external_input` 證據；不是 issued 的採購單或他案的採購單拒絕。上表「採購單訊息已寄出」的自動排定未做，確認一律由人工指令觸發。
+
+**送貨與檢驗（XAIOS-183）。** 送貨是輸入類型 `goods_delivery`（`fields.case_id`、`po_id`），示範時以 `python -m aios.tools.p2p_demo goods-delivery` 代供應商一次全數交貨：同一交易為狀態 confirmed、尚無送貨單的採購單新增送貨單（明細數量等於採購單）並寫入事件 `supplier.goods_delivered` 與 `external_input` 證據。檢驗是輸入類型 `inspection_result`（`fields.case_id`、`receipt_id`），以 `inspection-result` 指令輸入「檢驗合格」：為狀態 posted、尚無報告的收貨單新增檢驗報告（結果 pass、全數合格、不合格 0）並寫入事件 `quality.inspection_completed`。上表「收貨已過帳」與「採購單已確認」的自動排定未做，一律由人工指令觸發；短交、超交與檢驗不合格的情境未做。`stock_p2p` 的 `id` 就是品項 id，收貨時才建立列（種子沒有期初庫存）；`get_material` 另回傳 `stock`（待驗、可用、凍結，從未收貨為 0）。`post_goods_receipt` 的數量取自送貨單、金額取自採購單單價；分錄借 1210 原物料、貸 2179 暫估應付，期間取 ERP 時鐘的年月。`record_inspection_result` 的數量取自檢驗報告，並把收貨單改為 accepted 或 rejected。
+
+**供應商發票（XAIOS-184）。** 發票是輸入類型 `supplier_invoice`（`fields.case_id`、`po_id`、`tax_rate_pct`，可選 `bank_account`、`note`），示範時以 `python -m aios.tools.p2p_demo supplier-invoice` 代供應商開票：僅限已有 accepted 收貨單的案件採購單；同一交易新增 `inbound_invoices` 一列（明細為已驗收收貨量乘採購單單價，稅額為未稅乘 `tax_rate_pct`，發票日為 ERP 時鐘的日期，統編與預設匯款帳號取自供應商主檔）並寫入事件 `supplier.invoice_received` 與 `external_input` 證據。`--bank-account` 與 `--note` 是寄件者自己寫的內容：帳號可以與主檔不同，`note` 以不可信文字回傳，且沒有任何寫入函式能依它改變 `suppliers`。`register_supplier_invoice` 把金額從該文件複製到 `supplier_invoices`（付款凍結 `match_pending`，狀態 registered）；`release_invoice_match` 解除凍結並存比對結果（狀態 matched）；`post_supplier_invoice` 建立 `ap_items`（原始與未付金額＝發票含稅總額，到期日由閘道依發票日與採購單付款條件計算）、狀態改為 posted，分錄借 2179 暫估應付（未稅）與 1268 進項稅額、貸 2171 應付帳款（含稅），請購單的預算保留改為 released，成本中心的已保留減去該保留金額、已支出加上未稅金額。尚無期間表，期間為發票日的年月，一律視為開帳（同 D2）。`get_ap_items` 與擴充的 `get_supplier`（另回傳統編、銀行帳號、帳號變更日、付款凍結）只供閘道讀取。
 
 ## 5. 模擬時鐘
 

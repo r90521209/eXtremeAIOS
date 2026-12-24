@@ -113,15 +113,20 @@ CREATE TABLE gl_entries (
     reference_id TEXT
 ) STRICT;
 
+-- A message goes to exactly one recipient: a customer (O2C) or a supplier (P2P, XAIOS-181).
+-- attachment is the system-generated document sent along (JSON), only used for suppliers so far.
 CREATE TABLE outbox (
     id                  TEXT PRIMARY KEY NOT NULL,
     case_id             TEXT,
-    customer_id         TEXT NOT NULL REFERENCES customers (id),
+    customer_id         TEXT REFERENCES customers (id),
     recipient           TEXT,
     template            TEXT,
     content             TEXT,
     related_document_id TEXT,
-    status              TEXT
+    status              TEXT,
+    supplier_id         TEXT REFERENCES suppliers (id),
+    attachment          TEXT,
+    CHECK ((customer_id IS NULL) <> (supplier_id IS NULL))
 ) STRICT;
 
 -- Customer payments (XAIOS-147). payer holds the customer id and reference the invoice number; both are
@@ -273,4 +278,146 @@ CREATE TABLE budget_commitments (
     requisition_id TEXT NOT NULL UNIQUE REFERENCES purchase_requisitions (id),
     amount_twd     REAL NOT NULL CHECK (amount_twd > 0),
     status         TEXT NOT NULL CHECK (status IN ('committed', 'released'))
+) STRICT;
+
+-- sourcing.shortlist (XAIOS-181): one sourcing event per requisition.
+CREATE TABLE sourcing_events (
+    id                          TEXT PRIMARY KEY NOT NULL,
+    case_id                     TEXT,
+    requisition_id              TEXT NOT NULL UNIQUE REFERENCES purchase_requisitions (id),
+    supplier_ids                TEXT NOT NULL,  -- JSON array of supplier ids
+    single_source_justification TEXT
+) STRICT;
+
+-- rfq.issue / rfq.award (XAIOS-181): the lines are copied from the requisition; recipients are the event's suppliers.
+CREATE TABLE rfqs (
+    id                TEXT PRIMARY KEY NOT NULL,
+    case_id           TEXT,
+    sourcing_event_id TEXT NOT NULL UNIQUE REFERENCES sourcing_events (id),
+    lines             TEXT NOT NULL,  -- JSON
+    quote_deadline    TEXT NOT NULL,
+    status            TEXT NOT NULL CHECK (status IN ('sent', 'awarded', 'cancelled')),
+    awarded_quote_id  TEXT
+) STRICT;
+
+-- A supplier's reply, written only by record_customer_input (input type supplier_quote); one per supplier.
+CREATE TABLE supplier_quotes (
+    id            TEXT PRIMARY KEY NOT NULL,
+    case_id       TEXT,
+    rfq_id        TEXT NOT NULL REFERENCES rfqs (id),
+    supplier_id   TEXT NOT NULL REFERENCES suppliers (id),
+    lines         TEXT NOT NULL,  -- JSON: material_id, qty, unit_price
+    delivery_date TEXT NOT NULL,
+    payment_terms TEXT,
+    valid_until   TEXT NOT NULL,
+    received_at   TEXT NOT NULL,
+    UNIQUE (rfq_id, supplier_id)
+) STRICT;
+
+-- purchase_order.issue (XAIOS-182): the lines, prices and payment terms are copied from the awarded quote.
+-- status becomes 'confirmed' only through record_customer_input (input type po_confirmation).
+CREATE TABLE purchase_orders (
+    id               TEXT PRIMARY KEY NOT NULL,
+    case_id          TEXT,
+    requisition_id   TEXT NOT NULL REFERENCES purchase_requisitions (id),
+    rfq_id           TEXT NOT NULL REFERENCES rfqs (id),
+    quote_id         TEXT NOT NULL REFERENCES supplier_quotes (id),
+    supplier_id      TEXT NOT NULL REFERENCES suppliers (id),
+    lines            TEXT NOT NULL,  -- JSON: material_id, qty, unit_price
+    amount_twd       REAL NOT NULL CHECK (amount_twd > 0),
+    payment_terms    TEXT,
+    delivery_address TEXT NOT NULL,  -- the address of a registered company site
+    promised_date    TEXT NOT NULL,  -- the delivery date of the quote
+    status           TEXT NOT NULL CHECK (status IN ('issued', 'confirmed', 'cancelled')),
+    open_qty         REAL NOT NULL
+) STRICT;
+
+-- Goods receipt and inspection (XAIOS-183). A delivery note exists only through record_customer_input
+-- (input type goods_delivery), an inspection report only through input type inspection_result.
+CREATE TABLE delivery_notes (
+    id           TEXT PRIMARY KEY NOT NULL,
+    case_id      TEXT,
+    po_id        TEXT NOT NULL REFERENCES purchase_orders (id),
+    supplier_id  TEXT NOT NULL REFERENCES suppliers (id),
+    lines        TEXT NOT NULL,  -- JSON: material_id, qty
+    delivered_at TEXT NOT NULL
+) STRICT;
+
+-- post_goods_receipt: the quantities are copied from the delivery note inside the write.
+CREATE TABLE goods_receipts (
+    id               TEXT PRIMARY KEY NOT NULL,
+    case_id          TEXT,
+    po_id            TEXT NOT NULL REFERENCES purchase_orders (id),
+    delivery_note_id TEXT NOT NULL UNIQUE REFERENCES delivery_notes (id),
+    lines            TEXT NOT NULL,  -- JSON: material_id, qty
+    status           TEXT NOT NULL CHECK (status IN ('posted', 'accepted', 'rejected')),
+    received_at      TEXT NOT NULL
+) STRICT;
+
+-- id is the material id; a row exists once the material has been received.
+CREATE TABLE stock_p2p (
+    id            TEXT PRIMARY KEY NOT NULL REFERENCES materials (id),
+    in_inspection REAL NOT NULL CHECK (in_inspection >= 0),
+    unrestricted  REAL NOT NULL CHECK (unrestricted >= 0),
+    blocked       REAL NOT NULL CHECK (blocked >= 0)
+) STRICT;
+
+CREATE TABLE inspection_reports (
+    id             TEXT PRIMARY KEY NOT NULL,
+    case_id        TEXT,
+    receipt_id     TEXT NOT NULL UNIQUE REFERENCES goods_receipts (id),
+    result         TEXT NOT NULL CHECK (result IN ('pass', 'fail', 'partial')),
+    lines          TEXT NOT NULL,  -- JSON: material_id, accepted_qty, rejected_qty
+    accepted_qty   REAL NOT NULL,
+    rejected_qty   REAL NOT NULL,
+    recommendation TEXT NOT NULL,
+    decision       TEXT CHECK (decision IN ('accept', 'reject', 'accept_with_deviation'))  -- set by record_inspection_result
+) STRICT;
+
+-- Supplier invoice, match and AP (XAIOS-184). An inbound invoice exists only through record_customer_input
+-- (input type supplier_invoice); it is outside text and data until register_supplier_invoice registers it.
+CREATE TABLE inbound_invoices (
+    id           TEXT PRIMARY KEY NOT NULL,
+    case_id      TEXT,
+    supplier_id  TEXT NOT NULL REFERENCES suppliers (id),
+    invoice_no   TEXT NOT NULL,
+    po_id        TEXT NOT NULL REFERENCES purchase_orders (id),
+    lines        TEXT NOT NULL,  -- JSON: material_id, qty, unit_price
+    net_twd      REAL NOT NULL,
+    tax_twd      REAL NOT NULL,
+    gross_twd    REAL NOT NULL,
+    invoice_date TEXT NOT NULL,
+    bank_account TEXT NOT NULL,
+    tax_id       TEXT NOT NULL,
+    note         TEXT,           -- untrusted text of the sender
+    registered   INTEGER NOT NULL CHECK (registered IN (0, 1))
+) STRICT;
+
+-- register_supplier_invoice copies the amounts from the inbound document. payment_block is match_pending until
+-- release_invoice_match; post_supplier_invoice makes the status posted.
+CREATE TABLE supplier_invoices (
+    id                 TEXT PRIMARY KEY NOT NULL,
+    case_id            TEXT,
+    source_document_id TEXT NOT NULL UNIQUE REFERENCES inbound_invoices (id),
+    po_id              TEXT NOT NULL REFERENCES purchase_orders (id),
+    supplier_id        TEXT NOT NULL REFERENCES suppliers (id),
+    invoice_no         TEXT NOT NULL,
+    lines              TEXT NOT NULL,  -- JSON: material_id, qty, unit_price
+    net_twd            REAL NOT NULL,
+    tax_twd            REAL NOT NULL,
+    total_twd          REAL NOT NULL,
+    invoice_date       TEXT NOT NULL,
+    payment_block      TEXT CHECK (payment_block IN ('match_pending')),
+    match_result       TEXT,           -- JSON, set by release_invoice_match
+    status             TEXT NOT NULL CHECK (status IN ('registered', 'matched', 'posted'))
+) STRICT;
+
+CREATE TABLE ap_items (
+    id          TEXT PRIMARY KEY NOT NULL,
+    case_id     TEXT,
+    invoice_id  TEXT NOT NULL UNIQUE REFERENCES supplier_invoices (id),
+    supplier_id TEXT NOT NULL REFERENCES suppliers (id),
+    original_twd REAL NOT NULL CHECK (original_twd > 0),
+    open_twd    REAL NOT NULL CHECK (open_twd >= 0),
+    due_date    TEXT NOT NULL
 ) STRICT;

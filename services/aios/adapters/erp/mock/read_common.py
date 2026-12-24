@@ -74,19 +74,37 @@ DOC_TABLES: dict[str, str] = {
     "revenue_report": "revenue_reports",
     "purchase_requisition": "purchase_requisitions",  # P2P (XAIOS-180)
     "budget_commitment": "budget_commitments",
+    "sourcing_event": "sourcing_events",  # P2P (XAIOS-181)
+    "rfq": "rfqs",
+    "supplier_quote": "supplier_quotes",
+    "purchase_order": "purchase_orders",  # P2P (XAIOS-182)
+    "delivery_note": "delivery_notes",  # P2P (XAIOS-183)
+    "goods_receipt": "goods_receipts",
+    "inspection_report": "inspection_reports",
+    "inbound_invoice": "inbound_invoices",  # P2P (XAIOS-184)
+    "supplier_invoice": "supplier_invoices",
 }
 
 # Fixed filter whitelist per doc_type. Column names are written here, never taken from callers.
 FILTER_KEYS: dict[str, tuple[str, ...]] = {
     "quotation": ("case_id", "customer_id", "status"),
     "sales_order": ("case_id", "credit_status", "customer_id", "source_document_id", "status"),
-    "outbox_message": ("case_id", "customer_id", "related_document_id", "status"),
+    "outbox_message": ("case_id", "customer_id", "related_document_id", "status", "supplier_id"),
     "shipment": ("case_id", "order_id", "status"),
     "invoice": ("case_id", "order_id", "shipment_id", "status"),
     "reconciliation": ("case_id", "order_id", "status"),
     "revenue_report": ("case_id", "period", "status"),
     "purchase_requisition": ("case_id", "requester_id", "cost_center", "status"),
     "budget_commitment": ("case_id", "cost_center", "requisition_id", "status"),
+    "sourcing_event": ("case_id", "requisition_id"),
+    "rfq": ("case_id", "sourcing_event_id", "status"),
+    "supplier_quote": ("case_id", "rfq_id", "supplier_id"),
+    "purchase_order": ("case_id", "requisition_id", "rfq_id", "supplier_id", "status"),
+    "delivery_note": ("case_id", "po_id", "supplier_id"),
+    "goods_receipt": ("case_id", "po_id", "delivery_note_id", "status"),
+    "inspection_report": ("case_id", "receipt_id", "result"),
+    "inbound_invoice": ("case_id", "po_id", "supplier_id", "invoice_no"),
+    "supplier_invoice": ("case_id", "po_id", "supplier_id", "invoice_no", "source_document_id", "status"),
 }
 
 

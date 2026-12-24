@@ -42,8 +42,8 @@ Goal: budget reserved, or a human decision that it may be exceeded.
 ## supplier_selection (sourcing)
 
 Goal: a shortlist the company can defend.
-- `find_suppliers` for each material (approved vendor list). Check status and blocks with
-  `get_supplier`. Look at `get_purchase_history` for past price and delivery performance.
+- `find_suppliers` for each material with `only_approved: true` (the approved vendor list:
+  active, no purchasing block).
 - Shortlist at least the number of suppliers tenant policy requires for the amount. Fewer
   available: set a single-source justification stating why; a human approves it.
 - Action `sourcing.shortlist`.
@@ -52,11 +52,14 @@ Goal: a shortlist the company can defend.
 ## rfq (sourcing)
 
 Goal: comparable quotes, one awarded.
-- Action `rfq.issue` with the requisition lines and a quote deadline from tenant policy. Then
-  one `supplier_message.send` per supplier, template `rfq_request`.
-- Set `waiting` with `wake_on: [supplier.quote_received, timer.due]`, `wake_at` = deadline.
-- When woken before the deadline with some quotes still missing, wait again. At the deadline,
-  evaluate what arrived (`search_documents` type `supplier_quote`). No valid quote: open
+- Action `rfq.issue` with the requisition lines and a quote deadline (ERP date plus
+  `procurement.quote_deadline_days`; a wrong date is rejected and the message states the right
+  one). Then one `supplier_message.send` per supplier, template `rfq_request`, with
+  `related_document_id` = the RFQ id and exactly the template's variables, copied from the ERP
+  (`contact_name` from `find_suppliers`, `rfq_id`, `quote_deadline`).
+- Set `waiting` with `wake_on: [supplier.quote_received]` and no `wake_at`. The event arrives
+  once, after every invited supplier has replied. Chasing late suppliers is not supported yet.
+- When woken, read the quotes (`search_documents` type `supplier_quote`). No valid quote: open
   `no_valid_quotes`.
 - Compare every quote: total cost for the full quantity, delivery date against needed-by,
   payment terms, validity. Write the comparison in `append_decision`.
