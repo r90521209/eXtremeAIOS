@@ -271,7 +271,7 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
 
 ## P-A（P2P 假代理跑完 P01）
 
-里程碑 Epic XAIOS-179。P2P 的人工輸入走同一個結構化輸入函式（D31，只新增輸入類型）；P2P 的人工指令在新模組 `services/aios/tools/p2p_demo.py`，不改 O2C 的 `tools/demo.py`。
+里程碑 Epic XAIOS-179。P2P 的人工輸入走同一個結構化輸入函式（D31，只新增輸入類型）；P2P 的人工指令在新模組 `services/aios/tools/p2p_demo.py`，O2C 的 `tools/demo.py` 不加指令（共用程式的例外見下表）。
 
 ### 為了 P2P 而修改的共用程式
 
@@ -287,6 +287,12 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
 | `contracts/erp.tools.yaml` | `get_requester`、`get_material`、`get_budget` 由 `undeclared` 改為 `declared` 並補上 `errors` | D49「P2P 以同一方式公開讀取工具」 |
 | `tests/contract/test_erp_server.py` | 預期公開的工具集合加入上述三個工具 | 契約的已宣告集合變了 |
 | `config/processes/p2p/process.yaml` | 事件清單新增 `requisition.submitted` | 新的輸入事件須在流程定義中宣告 |
+| `services/aios/adapters/erp/mock/customer_input.py`（XAIOS-181） | 新增輸入類型 `supplier_quote`：寫入報價與證據，全部受邀供應商回覆後才寫事件 `supplier.quote_received` | 報價是外部輸入，必須經 D31 的單一函式；分派器對一個事件只喚醒一次 |
+| `services/aios/adapters/erp/mock/schema.sql`（XAIOS-181） | 新增尋源事件、詢價單、供應商報價三表；`outbox` 的 `customer_id` 改為可空，新增 `supplier_id`、`attachment`，限定客戶與供應商恰好一個 | 寄件匣要能記錄供應商收件人與系統產生的詢價單 |
+| `services/aios/adapters/erp/mock/writes.py`、`services/aios/tools/demo.py`（XAIOS-181） | `outbox` 列的 `supplier_id`、`attachment` 為空時不輸出 | O2C 的輸出維持不變 |
+| `services/aios/adapters/erp/mock/read_common.py`、`read_tools.py`（XAIOS-181） | 新增文件類型 `sourcing_event`、`rfq`、`supplier_quote`；`outbox_message` 可依 `supplier_id` 篩選；新增 `find_suppliers`（公開）與 `get_supplier`（僅閘道用），不讀銀行資料 | 尋源與詢價的讀取與閘道驗證 |
+| `services/aios/adapters/erp/mock/gateway_erp.py`（XAIOS-181） | 新增 `create_sourcing_event`、`issue_rfq`、`award_quote` 的分派；`outbox_send` 依收件人分派到供應商訊息 | 閘道對 P2P 動作做預覽與執行 |
+| `contracts/erp.tools.yaml`、`tests/contract/test_erp_server.py`（XAIOS-181） | `find_suppliers` 由 `undeclared` 改為 `declared` | 尋源步驟需要合格供應商清單 |
 
 ## 垂直切片的順序
 

@@ -12,6 +12,11 @@ Commands:
     input type ``requisition``, event ``requisition.submitted``, one ``external_input`` evidence record on the
     case chain). It prints the case id. The text is data, never an instruction.
 
+``supplier-quote --case CASE --supplier S-3001 --unit-price 410 [--delivery-date YYYY-MM-DD]``
+    Stands in for one supplier answering the case's RFQ (input type ``supplier_quote``, one ``external_input``
+    record). Delivery defaults to 14 days from today. The event ``supplier.quote_received`` is written when every
+    invited supplier has replied. It prints the quote id and whether replies are still missing.
+
 ``--data-dir DIR`` names the data root and sets ``AIOS_DATA_DIR`` (given before or after the command); when
 ``AIOS_TENANT`` is unset it defaults to the demo tenant. Exit codes: 0 success, 1 the command failed,
 2 usage error, 4 invalid run context or storage configuration. Errors are one line on stderr.
@@ -66,6 +71,23 @@ def _cmd_requisition(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_supplier_quote(args: argparse.Namespace) -> int:
+    source = {
+        "type": "demo_operator",
+        "entered_by": args.operator,
+        "transaction_id": args.transaction_id or f"demo-{uuid.uuid4().hex}",
+    }
+    fields = {"case_id": args.case, "supplier_id": args.supplier, "unit_price": args.unit_price}
+    if args.delivery_date:
+        fields["delivery_date"] = args.delivery_date
+    result = record_customer_input("supplier_quote", fields, source)
+    if "error" in result:
+        return _fail(str(result["error"]["message"]))
+    state = "waiting for the other suppliers" if result["seq"] is None else "all suppliers have replied"
+    print(f"{result['related_document_id']}: {state}")
+    return EXIT_OK
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m aios.tools.p2p_demo", description="P2P demo tool.")
     parser.add_argument("--data-dir", dest="root_data_dir", help="data root of the services (sets AIOS_DATA_DIR)")
@@ -78,6 +100,15 @@ def _parser() -> argparse.ArgumentParser:
     requisition.add_argument("--operator", default="demo-operator")
     requisition.add_argument("--transaction-id")
     requisition.set_defaults(run=_cmd_requisition)
+    quote = sub.add_parser("supplier-quote", help="one supplier answers the case's RFQ")
+    quote.add_argument("--data-dir", dest="data_dir", help="data root of the services (sets AIOS_DATA_DIR)")
+    quote.add_argument("--case", required=True)
+    quote.add_argument("--supplier", required=True)
+    quote.add_argument("--unit-price", required=True)
+    quote.add_argument("--delivery-date")
+    quote.add_argument("--operator", default="demo-operator")
+    quote.add_argument("--transaction-id")
+    quote.set_defaults(run=_cmd_supplier_quote)
     return parser
 
 

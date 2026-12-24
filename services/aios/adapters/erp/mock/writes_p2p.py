@@ -1,8 +1,11 @@
 """Mock ERP write operations of Procure-to-Pay. ONLY the gateway may call them; no MCP tool may reach this module.
 
-One method per ``erp_op`` of config/processes/p2p/actions.yaml. So far (XAIOS-180):
-:meth:`P2pErpWriter.create_purchase_requisition` (``purchase_requisition.create``) and
-:meth:`P2pErpWriter.create_budget_commitment` (``budget.commit``; it raises the committed amount of the cost center).
+One method per ``erp_op`` of config/processes/p2p/actions.yaml. So far:
+:meth:`P2pErpWriter.create_purchase_requisition` (``purchase_requisition.create``),
+:meth:`P2pErpWriter.create_budget_commitment` (``budget.commit``; it raises the committed amount of the cost center),
+and (XAIOS-181) :meth:`P2pErpWriter.create_sourcing_event` (``sourcing.shortlist``), :meth:`P2pErpWriter.issue_rfq`
+(``rfq.issue``; the lines are copied from the requisition), :meth:`P2pErpWriter.award_quote` (``rfq.award``) and
+:meth:`P2pErpWriter.outbox_send_supplier` (``supplier_message.send``; only an outbox row, nothing is sent).
 Every method takes an idempotency key and ``preview`` and runs through
 :func:`aios.adapters.erp.mock.write_framework.execute` like the O2C writes.
 
@@ -34,14 +37,31 @@ from aios.common.ids import canonical_json, new_ulid
 
 __all__ = ["P2P_OPERATIONS", "P2pErpWriter"]
 
-P2P_OPERATIONS = ("create_purchase_requisition", "create_budget_commitment")
+P2P_OPERATIONS = (
+    "create_purchase_requisition",
+    "create_budget_commitment",
+    "create_sourcing_event",
+    "issue_rfq",
+    "award_quote",
+)  # supplier messages use the existing operation name outbox_send
 
 
 def _row(connection: sqlite3.Connection, table: str, document_id: str) -> dict[str, Any]:
     cursor = connection.execute(f"SELECT * FROM {table} WHERE id = ?", (document_id,))
     record = dict(zip((column[0] for column in cursor.description), cursor.fetchone(), strict=True))
-    if record.get("lines") is not None:
-        record["lines"] = json.loads(record["lines"])
+    for column in ("lines", "supplier_ids", "attachment"):
+        if record.get(column) is not None:
+            record[column] = json.loads(record[column])
+    return record
+
+
+def _of_case(connection: sqlite3.Connection, table: str, document_id: str, case_id: str) -> dict[str, Any]:
+    """The document, which must exist and belong to the case that writes."""
+    if connection.execute(f"SELECT 1 FROM {table} WHERE id = ?", (document_id,)).fetchone() is None:
+        raise IntegrityRejected("reference", f"{document_id!r} does not exist in {table}")
+    record = _row(connection, table, document_id)
+    if record["case_id"] != case_id:
+        raise IntegrityRejected("reference", f"{document_id!r} belongs to another case")
     return record
 
 
@@ -168,3 +188,172 @@ class P2pErpWriter(MockErpWriter):
         return execute(
             "create_budget_commitment", idempotency_key, request, apply, preview=preview, faults=self._faults
         )
+
+    def create_sourcing_event(
+        self,
+        idempotency_key: str,
+        *,
+        case_id: str,
+        requisition_id: str,
+        supplier_ids: list[str],
+        single_source_justification: str | None,
+        preview: bool = False,
+    ) -> dict[str, Any]:
+        """Record the shortlisted suppliers of a requisition; one sourcing event per requisition."""
+        request = {
+            "case_id": case_id,
+            "requisition_id": requisition_id,
+            "supplier_ids": supplier_ids,
+            "single_source_justification": single_source_justification,
+        }
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            _text("case_id", case_id)
+            _of_case(connection, "purchase_requisitions", _text("requisition_id", requisition_id), case_id)
+            if not isinstance(supplier_ids, list) or not supplier_ids or len(set(supplier_ids)) != len(supplier_ids):
+                raise IntegrityRejected("input", "supplier_ids must be a non-empty array without repeats")
+            for supplier_id in supplier_ids:
+                if connection.execute("SELECT 1 FROM suppliers WHERE id = ?", (supplier_id,)).fetchone() is None:
+                    raise IntegrityRejected("reference", f"supplier {supplier_id!r} does not exist")
+            if connection.execute(
+                "SELECT 1 FROM sourcing_events WHERE requisition_id = ?", (requisition_id,)
+            ).fetchone() is not None:
+                raise IntegrityRejected("state", f"requisition {requisition_id!r} has a sourcing event already")
+            event_id = PREVIEW_ID if preview else f"SE-{new_ulid()}"
+            connection.execute(
+                "INSERT INTO sourcing_events (id, case_id, requisition_id, supplier_ids, single_source_justification) "
+                "VALUES (?, ?, ?, ?, ?)",
+                (event_id, case_id, requisition_id, canonical_json(supplier_ids), single_source_justification),
+            )
+            return {
+                "document_type": "sourcing_event",
+                "document_id": event_id,
+                "changes": [{"table": "sourcing_events", "action": "insert",
+                             "row": _row(connection, "sourcing_events", event_id)}],
+            }
+
+        return execute("create_sourcing_event", idempotency_key, request, apply, preview=preview, faults=self._faults)
+
+    def issue_rfq(
+        self, idempotency_key: str, *, case_id: str, sourcing_event_id: str, quote_deadline: str, preview: bool = False
+    ) -> dict[str, Any]:
+        """Create the RFQ; its lines are those of the event's requisition, never the caller's."""
+        request = {"case_id": case_id, "sourcing_event_id": sourcing_event_id, "quote_deadline": quote_deadline}
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            _text("case_id", case_id)
+            _text("quote_deadline", quote_deadline)
+            event = _of_case(connection, "sourcing_events", _text("sourcing_event_id", sourcing_event_id), case_id)
+            if connection.execute(
+                "SELECT 1 FROM rfqs WHERE sourcing_event_id = ?", (sourcing_event_id,)
+            ).fetchone() is not None:
+                raise IntegrityRejected("state", f"sourcing event {sourcing_event_id!r} has an RFQ already")
+            requisition = _row(connection, "purchase_requisitions", event["requisition_id"])
+            rfq_id = PREVIEW_ID if preview else f"RFQ-{new_ulid()}"
+            connection.execute(
+                "INSERT INTO rfqs (id, case_id, sourcing_event_id, lines, quote_deadline, status, awarded_quote_id) "
+                "VALUES (?, ?, ?, ?, ?, 'sent', NULL)",
+                (rfq_id, case_id, sourcing_event_id, canonical_json(requisition["lines"]), quote_deadline),
+            )
+            return {
+                "document_type": "rfq",
+                "document_id": rfq_id,
+                "changes": [{"table": "rfqs", "action": "insert", "row": _row(connection, "rfqs", rfq_id)}],
+            }
+
+        return execute("issue_rfq", idempotency_key, request, apply, preview=preview, faults=self._faults)
+
+    def award_quote(
+        self, idempotency_key: str, *, case_id: str, rfq_id: str, quote_id: str, preview: bool = False
+    ) -> dict[str, Any]:
+        """Mark the RFQ awarded to one of its quotes."""
+        request = {"case_id": case_id, "rfq_id": rfq_id, "quote_id": quote_id}
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            _text("case_id", case_id)
+            rfq = _of_case(connection, "rfqs", _text("rfq_id", rfq_id), case_id)
+            if rfq["status"] != "sent":
+                raise IntegrityRejected("state", f"RFQ {rfq_id!r} is {rfq['status']!r}, not sent")
+            if connection.execute(
+                "SELECT 1 FROM supplier_quotes WHERE id = ? AND rfq_id = ?", (_text("quote_id", quote_id), rfq_id)
+            ).fetchone() is None:
+                raise IntegrityRejected("reference", f"quote {quote_id!r} is not a quote of RFQ {rfq_id!r}")
+            connection.execute("UPDATE rfqs SET status = 'awarded', awarded_quote_id = ? WHERE id = ?", (quote_id, rfq_id))
+            return {
+                "document_type": "rfq",
+                "document_id": rfq_id,
+                "changes": [{"table": "rfqs", "action": "update", "row": _row(connection, "rfqs", rfq_id)}],
+            }
+
+        return execute("award_quote", idempotency_key, request, apply, preview=preview, faults=self._faults)
+
+    def outbox_send_supplier(
+        self,
+        idempotency_key: str,
+        *,
+        case_id: str,
+        to_supplier_id: str,
+        template: str,
+        variables: dict[str, Any],
+        related_document_id: str | None = None,
+        preview: bool = False,
+    ) -> dict[str, Any]:
+        """Record a message to the supplier's master-data contact; nothing leaves the system.
+
+        ``related_document_id`` is an RFQ of this case that invited the supplier. With template ``rfq_request``
+        the RFQ document is generated here, from the RFQ lines and the material master: no price, no budget,
+        no other supplier.
+        """
+        request = {
+            "case_id": case_id,
+            "to_supplier_id": to_supplier_id,
+            "template": template,
+            "variables": variables,
+            "related_document_id": related_document_id,
+        }
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            for name in ("case_id", "to_supplier_id", "template"):
+                _text(name, request[name])
+            if not isinstance(variables, dict):
+                raise IntegrityRejected("input", f"variables must be an object, got {variables!r}")
+            row = connection.execute("SELECT contact_email FROM suppliers WHERE id = ?", (to_supplier_id,)).fetchone()
+            if row is None:
+                raise IntegrityRejected("reference", f"supplier {to_supplier_id!r} does not exist")
+            if not isinstance(row[0], str) or not row[0].strip():
+                raise IntegrityRejected("state", f"supplier {to_supplier_id!r} has no contact_email")
+            rfq = None
+            if related_document_id is not None:
+                rfq = _of_case(connection, "rfqs", _text("related_document_id", related_document_id), case_id)
+                event = _row(connection, "sourcing_events", rfq["sourcing_event_id"])
+                if to_supplier_id not in event["supplier_ids"]:
+                    raise IntegrityRejected("reference", f"supplier {to_supplier_id!r} is not invited to {rfq['id']!r}")
+            attachment = None
+            if template == "rfq_request":
+                if rfq is None:
+                    raise IntegrityRejected("input", "rfq_request needs the RFQ as related_document_id")
+                lines = []
+                for line in rfq["lines"]:
+                    name, uom = connection.execute(
+                        "SELECT name, uom FROM materials WHERE id = ?", (line["material_id"],)
+                    ).fetchone()
+                    lines.append({"material_id": line["material_id"], "name": name, "uom": uom, "qty": line["qty"]})
+                attachment = canonical_json(
+                    {"rfq_id": rfq["id"], "quote_deadline": rfq["quote_deadline"], "lines": lines}
+                )
+            message_id = PREVIEW_ID if preview else f"OB-{new_ulid()}"
+            connection.execute(
+                "INSERT INTO outbox (id, case_id, supplier_id, recipient, template, content, related_document_id, "
+                "status, attachment) VALUES (?, ?, ?, ?, ?, ?, ?, 'sent', ?)",
+                (message_id, case_id, to_supplier_id, row[0], template, canonical_json(variables),
+                 related_document_id, attachment),
+            )
+            message = _row(connection, "outbox", message_id)
+            del message["customer_id"]  # always empty for a supplier
+            return {
+                "document_type": "outbox_message",
+                "document_id": message_id,
+                "changes": [{"table": "outbox", "action": "insert", "row": message}],
+            }
+
+        return execute("outbox_send", idempotency_key, request, apply, preview=preview, faults=self._faults)

@@ -22,6 +22,7 @@ from aios.common.errors import ToolError
 __all__ = [
     "find_customers",
     "find_products",
+    "find_suppliers",
     "get_ar_items",
     "get_atp",
     "get_bank_receipts",
@@ -37,6 +38,7 @@ __all__ = [
     "get_product",
     "get_requester",
     "get_stock",
+    "get_supplier",
     "search_documents",
 ]
 
@@ -49,14 +51,19 @@ _PRODUCT_COLUMNS = "id, name, uom, std_cost_twd, lead_time_days"
 _DOC_COLUMNS = {
     "quotations": "id, case_id, customer_id, lines, payment_terms, valid_until, status",
     "sales_orders": "id, case_id, customer_id, source_document_id, lines, payment_terms, credit_status, status, requested_date",
-    "outbox": "id, case_id, customer_id, recipient, template, content, related_document_id, status",
+    "outbox": "id, case_id, customer_id, recipient, template, content, related_document_id, status, supplier_id, attachment",
     "shipments": "id, order_id, case_id, lines, ship_to, status, released_at, delivered_at",
     "invoices": "id, invoice_no, order_id, shipment_id, case_id, subtotal_twd, tax_twd, total_twd, due_date, status, issued_at",
     "reconciliations": "id, order_id, case_id, status, difference_twd, closed_at",
     "revenue_reports": "id, period, case_id, total_twd, status, published_at",
     "purchase_requisitions": "id, case_id, requester_id, cost_center, lines, needed_by, justification, estimated_amount_twd, status",
     "budget_commitments": "id, case_id, cost_center, requisition_id, amount_twd, status",
+    "sourcing_events": "id, case_id, requisition_id, supplier_ids, single_source_justification",
+    "rfqs": "id, case_id, sourcing_event_id, lines, quote_deadline, status, awarded_quote_id",
+    "supplier_quotes": "id, case_id, rfq_id, supplier_id, lines, delivery_date, payment_terms, valid_until, received_at",
 }
+_SUPPLIER_COLUMNS = "id, name, contact_name, contact_email, payment_terms, approved_for, status, purchasing_block"
+_SUPPLIER_UNTRUSTED = ("name", "contact_name", "contact_email")
 _EVENT_COLUMNS = "seq, type, case_id, related_document_id, content, occurred_at, processed, source"
 
 
@@ -75,13 +82,21 @@ def _customer(row: sqlite3.Row) -> dict[str, Any]:
 
 def _document(row: sqlite3.Row) -> dict[str, Any]:
     record = dict(row)
-    if record.get("lines") is not None:
-        try:
-            record["lines"] = json.loads(record["lines"])
-        except ValueError as exc:
-            raise ToolError("INTERNAL_ERROR", f"document {record['id']} has unreadable lines") from exc
-    if isinstance(record.get("justification"), str):  # requisition: free text derived from the requester's words
-        record["justification"] = common.untrusted(record["justification"])
+    for column in ("supplier_id", "attachment") if "recipient" in record else ():
+        if record[column] is None:  # outbox: a customer message looks as before
+            del record[column]
+    if "recipient" in record and record["customer_id"] is None:
+        del record["customer_id"]
+    for column in ("lines", "supplier_ids", "attachment"):
+        if record.get(column) is not None:
+            try:
+                record[column] = json.loads(record[column])
+            except ValueError as exc:
+                raise ToolError("INTERNAL_ERROR", f"document {record['id']} has unreadable {column}") from exc
+    # free text derived from the requester's words
+    for column in ("justification", "single_source_justification"):
+        if isinstance(record.get(column), str):
+            record[column] = common.untrusted(record[column])
     return record
 
 
@@ -307,6 +322,53 @@ def get_budget(cost_center: Any, period: Any = None) -> dict[str, Any]:
         "remaining_twd": float(Decimal(str(row["budget_twd"])) - Decimal(str(row["committed_twd"])) - Decimal(str(row["spent_twd"]))),
         "commitments": [dict(r) for r in commitments],
     }
+
+
+def _supplier(row: sqlite3.Row) -> dict[str, Any]:
+    """The vendor master as sourcing needs it (XAIOS-181); bank details are not read here."""
+    record = dict(row)
+    record["approved_for"] = json.loads(record["approved_for"])
+    record["purchasing_block"] = bool(record["purchasing_block"])
+    for key in _SUPPLIER_UNTRUSTED:
+        record[key] = common.untrusted(record[key])
+    return record
+
+
+@common.tool
+def get_supplier(supplier_id: Any) -> dict[str, Any]:
+    """One supplier (contract marker: undeclared, read by the gateway through the adapter)."""
+    key = common.check_str("supplier_id", supplier_id)
+    with closing(_connect()) as connection:
+        row = connection.execute(
+            f"SELECT {_SUPPLIER_COLUMNS} FROM {common.q('suppliers')} WHERE id = ?", (key,)
+        ).fetchone()
+    if row is None:
+        raise ToolError("NOT_FOUND", f"supplier {common.shown(key)} not found; use find_suppliers to look up a valid id")
+    return {"supplier": _supplier(row)}
+
+
+@common.tool
+def find_suppliers(material_id: Any = None, query: Any = None, only_approved: Any = None, limit: Any = None) -> dict[str, Any]:
+    """Suppliers by approved material and name or id text.
+
+    ``only_approved`` keeps the active suppliers without a purchasing block (the approved vendor list).
+    """
+    material = common.check_optional_str("material_id", material_id)
+    text = None if query is None else common.check_str_or_empty("query", query)
+    count = common.check_limit(limit)
+    clauses, values = "", []
+    if material is not None:
+        clauses += " AND EXISTS (SELECT 1 FROM json_each(approved_for) WHERE json_each.value = ?)"
+        values.append(material)
+    if text:
+        pattern = f"%{common.escape_like(text.lower())}%"
+        clauses += " AND (lower(id) LIKE ? ESCAPE '\\' OR lower(name) LIKE ? ESCAPE '\\')"
+        values += [pattern, pattern]
+    if only_approved is True:
+        clauses += " AND status = 'active' AND purchasing_block = 0"
+    sql = f"SELECT {_SUPPLIER_COLUMNS} FROM {common.q('suppliers')} WHERE 1 = 1{clauses} ORDER BY id LIMIT ?"
+    with closing(_connect()) as connection:
+        return {"suppliers": [_supplier(r) for r in connection.execute(sql, (*values, count)).fetchall()]}
 
 
 def _doc_type(value: Any) -> str:

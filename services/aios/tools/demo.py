@@ -233,7 +233,8 @@ def _cmd_show(args: argparse.Namespace) -> int:
         con.row_factory = sqlite3.Row
         documents = {
             table: [
-                dict(r)
+                # outbox columns of P2P suppliers are left out while empty (O2C output is unchanged)
+                {k: v for k, v in dict(r).items() if not (v is None and k in ("supplier_id", "attachment"))}
                 for r in con.execute(
                     f"SELECT * FROM {table} WHERE case_id = ?", (args.case,)
                 )

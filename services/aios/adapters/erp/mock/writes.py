@@ -93,6 +93,9 @@ def _document(connection: sqlite3.Connection, table: str, document_id: str) -> d
     record = dict(zip((column[0] for column in cursor.description), cursor.fetchone(), strict=True))
     if record.get("lines") is not None:
         record["lines"] = json.loads(record["lines"])
+    for column in ("supplier_id", "attachment"):  # outbox columns of P2P; an O2C row looks as before
+        if record.get(column) is None:
+            record.pop(column, None)
     return record
 
 
