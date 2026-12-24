@@ -208,6 +208,16 @@ class MockGatewayErp:
                 quote_id=payload.get("quote_id"),  # type: ignore[arg-type]
                 **extra,
             )
+        if erp_op == "issue_purchase_order":
+            # Lines, prices and payment terms come from the awarded quote inside the write, never from the payload.
+            return self._writer.issue_purchase_order(
+                key,
+                case_id=case_id,
+                rfq_id=payload.get("rfq_id"),  # type: ignore[arg-type]
+                quote_id=payload.get("quote_id"),  # type: ignore[arg-type]
+                delivery_site_id=payload.get("delivery_address"),  # type: ignore[arg-type]
+                **extra,
+            )
         if erp_op == "outbox_send" and "to_supplier_id" in payload:  # supplier_message.send
             return self._writer.outbox_send_supplier(
                 key,
@@ -271,6 +281,9 @@ class MockGatewayErp:
 
     def get_supplier(self, supplier_id: Any) -> dict[str, Any]:
         return read_tools.get_supplier(supplier_id)
+
+    def get_company_site(self, site_id: Any) -> dict[str, Any]:
+        return read_tools.get_company_site(site_id)
 
     def get_document(self, doc_type: Any, doc_id: Any) -> dict[str, Any]:
         return read_tools.get_document(doc_type, doc_id)

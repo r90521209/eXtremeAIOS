@@ -3,7 +3,7 @@
 Same plumbing as :class:`fake_agent.FakeAgent` (real MCP server subprocesses, temporary data directory, no fixed
 ports); the P2P roster identities and the P2P human command ``aios.tools.p2p_demo`` instead of the O2C ones.
 Later P-A stories add their steps to this class (PA-1: requisition and budget check; PA-2: supplier selection,
-RFQ, quote comparison and award).
+RFQ, quote comparison and award; PA-3: purchase order, supplier confirmation and the skipped contract).
 """
 
 from __future__ import annotations
@@ -41,6 +41,13 @@ class P2pAgent(FakeAgent):
         """The human command standing in for one supplier's reply; returns what it printed."""
         done = tool(self.env, "p2p_demo", "supplier-quote", "--data-dir", str(self.data_root),
                     "--case", case_id, "--supplier", supplier_id, "--unit-price", unit_price)
+        assert done.returncode == 0, done.stderr
+        return done.stdout.strip()
+
+    def po_confirmation_command(self, case_id: str, po_id: str) -> str:
+        """The human command standing in for the supplier confirming the order; returns what it printed."""
+        done = tool(self.env, "p2p_demo", "po-confirmation", "--data-dir", str(self.data_root),
+                    "--case", case_id, "--po", po_id)
         assert done.returncode == 0, done.stderr
         return done.stdout.strip()
 
@@ -211,3 +218,53 @@ class P2pAgent(FakeAgent):
             "quotes_received": len(quotes), "awarded_quote_id": best["id"],
             "awarded_supplier_id": best["supplier_id"], "awarded_amount_twd": totals[best["id"]]}},
             f"RFQ {rfq_id} awarded to {best['supplier_id']}", P2P_SOURCING)
+
+    # --- purchase order and contract (PA-3) -----------------------------------------------------
+
+    async def purchase_order_and_wait(self, case_id: str) -> dict[str, Any]:
+        """Issue the order of the awarded quote, send it to that supplier and wait for its confirmation."""
+        rfq_facts = (await self.case_of(case_id))["facts"]["rfq"]
+        rfq_id, quote_id, supplier_id = rfq_facts["id"], rfq_facts["awarded_quote_id"], rfq_facts["awarded_supplier_id"]
+        step = await self.p2p_step(case_id, "purchase_order", P2P_SOURCING)
+        issued = await self.gateway_action(
+            case_id, step, "purchase_order.issue",
+            {"rfq_id": rfq_id, "quote_id": quote_id, "delivery_address": "SITE-TY"},
+            f"Order the awarded quote {quote_id} of {supplier_id}, delivery to SITE-TY.", P2P_SOURCING)
+        po_id = issued["executed"]["erp_refs"]["document_id"]
+        order = (await self.ok("erp", "get_document", {"doc_type": "purchase_order", "doc_id": po_id}))["document"]
+        supplier = next(s for s in await self.suppliers(order["lines"][0]["material_id"], only_approved=False)
+                        if s["id"] == supplier_id)
+        message = {"to_supplier_id": supplier_id, "template": "purchase_order", "related_document_id": po_id,
+                   "variables": {"contact_name": supplier["contact_name"]["untrusted"], "po_id": po_id,
+                                 "promised_date": order["promised_date"]}}
+        await self.gateway_action(case_id, step, "supplier_message.send", message,
+                                  f"Send purchase order {po_id} to {supplier_id}.", P2P_SOURCING)
+        await self.p2p_facts(case_id, {"po": {
+            "id": po_id, "supplier_id": supplier_id, "amount_twd": float(order["amount_twd"]),
+            "payment_terms": order["payment_terms"], "promised_date": order["promised_date"]}}, P2P_SOURCING)
+        await self.p2p_move(case_id, step, "waiting", "waiting for the supplier to confirm",
+                            P2P_SOURCING, wake_on=["supplier.po_confirmed"])
+        return {"step": step, "po_id": po_id, "issued": issued, "message": message}
+
+    async def po_confirmed(self, case_id: str) -> None:
+        """Woken by supplier.po_confirmed: the order is confirmed, the step is finished."""
+        order = (await self.documents("purchase_order", case_id=case_id))[0]
+        assert order["status"] == "confirmed", order
+        step = await self.step_of(case_id, "purchase_order")
+        await self.p2p_move(case_id, step, "in_progress", "woken by supplier.po_confirmed", P2P_SOURCING)
+        await self.write("tracker", "claim_item", P2P_SOURCING, item_id=step["id"], lease_minutes=20)
+        await self.p2p_move(case_id, step, "done", f"purchase order {order['id']} confirmed", P2P_SOURCING)
+
+    async def skip_contract(self, case_id: str) -> dict[str, Any]:
+        """The orchestrator skips the contract step by rule; the decision cites the fact the rule reads."""
+        po = (await self.case_of(case_id))["facts"]["po"]
+        opened = await self.write("tracker", "create_item", P2P_BOSS, type="step", case_id=case_id,
+                                  fields={"step_id": "contract"}, idempotency_key=f"{case_id}:contract")
+        await self.write(
+            "evidence", "append_decision", P2P_BOSS, case_id=case_id, step_id="contract",
+            summary=f"The order amount {po['amount_twd']:.0f} is within the contract skip threshold; skipping.",
+            data_refs=[{"type": "case_fact", "id": "case.po.amount_twd"}])
+        skipped = await self.write("tracker", "transition_item", P2P_BOSS, item_id=opened["item"]["id"],
+                                   to_status="cancelled", expected_version=opened["item"]["version"],
+                                   outcome="skipped", note="the order amount is within the contract skip threshold")
+        return skipped["item"]

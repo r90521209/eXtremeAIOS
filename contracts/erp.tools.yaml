@@ -115,6 +115,11 @@ tools:
     input: {supplier_id: string}
     output: {supplier: object}
     notes: Vendor master incl. status, blocks, tax id, payment terms, bank account and the date it last changed.
+  get_company_site:
+    subset: undeclared
+    input: {site_id: string}
+    output: {site: object}
+    notes: A registered company site (id, name, address); read by the gateway to check a delivery address.
   find_suppliers:
     subset: declared
     input: {material_id: "string?", query: "string?", only_approved: "boolean?", limit: "integer?"}

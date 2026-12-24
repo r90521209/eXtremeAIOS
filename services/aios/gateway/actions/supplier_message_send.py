@@ -3,6 +3,8 @@
 The variables must be exactly those the tenant's supplier template declares. For ``rfq_request`` and
 ``rfq_regret`` each value is compared with the ERP (contact name, RFQ id, deadline), so no free text reaches a
 supplier through them. A request needs an open RFQ; a regret needs an awarded one and a losing supplier.
+``purchase_order`` (XAIOS-182) is checked the same way against the purchase order: it must be an issued order of
+this very supplier, and the contact name and promised date are those of the vendor master and the order.
 ``free_text`` goes to a person (tenant approval policy). The other supplier templates are refused
 until the step that owns their documents can check their values (default deny).
 """
@@ -52,6 +54,24 @@ def derive(payload: Mapping[str, Any], erp: Any, rules: Mapping[str, Any]) -> di
     return {"recipient_matches_supplier_contact": isinstance(email, str) and bool(email.strip())}
 
 
+def _purchase_order_problem(payload: Mapping[str, Any], erp: Any) -> str:
+    """The values of a ``purchase_order`` message are those of an issued order of this supplier."""
+    variables, related = payload["variables"], payload["related_document_id"]
+    order = None if related is None else read(erp.get_document("purchase_order", related), "document")
+    if order is None or variables["po_id"] != order["id"]:
+        return "related_document_id and po_id must both be the id of the purchase order"
+    if order["status"] != "issued":
+        return "purchase_order needs an issued purchase order"
+    if order["supplier_id"] != payload["to_supplier_id"]:
+        return "a purchase order goes only to its own supplier"
+    supplier = _supplier(payload, erp)
+    if supplier is None or variables["contact_name"] != unwrap(supplier["contact_name"]):
+        return "contact_name must be the contact name of the vendor master"
+    if variables["promised_date"] != order["promised_date"]:
+        return "promised_date must be the promised date of the purchase order"
+    return ""
+
+
 def _template_problem(payload: Mapping[str, Any], erp: Any) -> str:
     """Why the template and its variables are not acceptable; empty when they are."""
     name, variables = payload["template"], payload["variables"]
@@ -63,6 +83,8 @@ def _template_problem(payload: Mapping[str, Any], erp: Any) -> str:
         return f"the variables of {name} must be exactly these non-empty strings: {', '.join(sorted(declared))}"
     if name == "free_text":
         return ""
+    if name == "purchase_order":
+        return _purchase_order_problem(payload, erp)
     if name not in _RFQ_TEMPLATES:
         return f"{name} cannot be sent yet: its values cannot be checked against the ERP"
     related = payload["related_document_id"]
