@@ -311,6 +311,7 @@ CREATE TABLE supplier_quotes (
     payment_terms TEXT,
     valid_until   TEXT NOT NULL,
     received_at   TEXT NOT NULL,
+    note          TEXT,           -- untrusted text of the supplier
     UNIQUE (rfq_id, supplier_id)
 ) STRICT;
 

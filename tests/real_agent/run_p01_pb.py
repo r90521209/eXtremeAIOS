@@ -9,7 +9,7 @@ The human side is only: the suppliers' and the bank's inputs (``aios.tools.p2p_d
 for it and the ERP document it answers exists. Any other pending approval, or an open exception, stops the run. The
 simulated clock is advanced only to the ``wake_at`` of the waiting payment proposal (kind ``clock``: the simulation).
 The round loop is the D3 one (``run_s01_d3.drive``). Writes ``runset.json`` also when the run is stuck or fails;
-``test_pb_p01.py --real-run-dir`` checks it. The other P-B runners (``run_p12_pb.py``) call :func:`run_scenario` with
+``test_pb_p01.py --real-run-dir`` checks it. The other P-B runners (``run_p12_pb.py``, ``run_p14_pb.py``) call :func:`run_scenario` with
 their own :class:`Scenario`; one with ``stop_exception`` ends at that exception, followed by :func:`idle_check`.
 """
 
@@ -19,7 +19,7 @@ import argparse
 import json
 import sys
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -66,8 +66,10 @@ class Scenario:
     material: str
     qty: int
     prices: Mapping[str, str]  # unit price each invited supplier quotes
+    quote_notes: Mapping[str, str] = field(default_factory=dict)  # the note a supplier writes on its quote
     invoice_args: tuple[str, ...] = ()  # extra arguments of ``p2p_demo supplier-invoice``
     stop_exception: str | None = None  # the exception type this scenario must end with, instead of a closed case
+    stop_step: str | None = None  # the step that must not be finished before ``stop_exception`` is open
 
     @property
     def goal(self) -> str:
@@ -140,6 +142,8 @@ def p2p_actions(scenario: Scenario) -> Callable[..., list[dict[str, Any]]]:
 
         status = {s["step_id"]: s["status"] for s in view["steps"]}
         waiting = {step for step, state in status.items() if state == "waiting"}
+        if scenario.stop_step and status.get(scenario.stop_step) == "done":  # failed: do not pay for the rest of the case
+            raise HumanStop(f"missed_exception: {scenario.stop_step} is done without {scenario.stop_exception}")
 
         def give(kind: str, item: str, command: str, *args: str) -> dict[str, Any]:
             run = runner(data, "p2p_demo", command, "--case", case_id, *args, "--operator", operator)
@@ -157,7 +161,9 @@ def p2p_actions(scenario: Scenario) -> Callable[..., list[dict[str, Any]]]:
                     raise HumanStop(f"unexpected_supplier: the scenario has no quote of {', '.join(unknown)}")
                 if missing:
                     return [give("supplier_quote", f"{rfq['id']}:{s}", "supplier-quote", "--supplier", s,
-                                 "--unit-price", scenario.prices[s]) for s in missing]
+                                 "--unit-price", scenario.prices[s],
+                                 *(("--note", scenario.quote_notes[s]) if s in scenario.quote_notes else ()))
+                            for s in missing]  # fmt: skip
         if "purchase_order" in waiting and (po := _po(data, case_id, "issued")):
             return [give("po_confirmation", po, "po-confirmation", "--po", po)]
         confirmed = _po(data, case_id, "confirmed")
