@@ -5,7 +5,7 @@ server imports it. A preview runs the real operation inside a transaction that i
 the database, including its idempotency table, is left exactly as it was. The idempotency key of a
 preview is never recorded.
 
-``create_quotation``, ``create_sales_order``, ``set_order_credit_status``, ``reserve_stock``, ``release_shipment``, ``issue_invoice``, ``apply_payment``, ``close_reconciliation``, ``post_revenue_journal``, ``publish_revenue_report`` and ``outbox_send`` are wired, and the P2P writes ``create_purchase_requisition`` and ``create_budget_commitment``; any other ``erp_op`` is a fault (``ValueError``) and the
+``create_quotation``, ``create_sales_order``, ``set_order_credit_status``, ``reserve_stock``, ``release_shipment``, ``issue_invoice``, ``apply_payment``, ``close_reconciliation``, ``post_revenue_journal``, ``publish_revenue_report`` and ``outbox_send`` are wired, and the P2P writes ``create_purchase_requisition``, ``create_budget_commitment``, ``create_sourcing_event``, ``issue_rfq``, ``award_quote`` and ``outbox_send`` to a supplier; any other ``erp_op`` is a fault (``ValueError``) and the
 gateway answers ``INTERNAL_ERROR``. An ERP that refuses the data (:class:`IntegrityRejected`)
 becomes :class:`~aios.gateway.simulate.PreviewRejected`; a database that cannot be used becomes
 ``ERP_UNAVAILABLE``.
@@ -182,6 +182,42 @@ class MockGatewayErp:
                 requisition_id=payload.get("requisition_id"),  # type: ignore[arg-type]
                 **extra,
             )
+        if erp_op == "create_sourcing_event":
+            return self._writer.create_sourcing_event(
+                key,
+                case_id=case_id,
+                requisition_id=payload.get("requisition_id"),  # type: ignore[arg-type]
+                supplier_ids=payload.get("supplier_ids"),  # type: ignore[arg-type]
+                single_source_justification=payload.get("single_source_justification"),
+                **extra,
+            )
+        if erp_op == "issue_rfq":
+            # payload["lines"] is only checked by the action; the RFQ is generated from the requisition.
+            return self._writer.issue_rfq(
+                key,
+                case_id=case_id,
+                sourcing_event_id=payload.get("sourcing_event_id"),  # type: ignore[arg-type]
+                quote_deadline=payload.get("quote_deadline"),  # type: ignore[arg-type]
+                **extra,
+            )
+        if erp_op == "award_quote":
+            return self._writer.award_quote(
+                key,
+                case_id=case_id,
+                rfq_id=payload.get("rfq_id"),  # type: ignore[arg-type]
+                quote_id=payload.get("quote_id"),  # type: ignore[arg-type]
+                **extra,
+            )
+        if erp_op == "outbox_send" and "to_supplier_id" in payload:  # supplier_message.send
+            return self._writer.outbox_send_supplier(
+                key,
+                case_id=case_id,
+                to_supplier_id=payload.get("to_supplier_id"),  # type: ignore[arg-type]
+                template=payload.get("template"),  # type: ignore[arg-type]
+                variables=payload.get("variables"),  # type: ignore[arg-type]
+                related_document_id=payload.get("related_document_id"),
+                **extra,
+            )
         if erp_op == "outbox_send":
             return self._writer.outbox_send(
                 key,
@@ -232,6 +268,9 @@ class MockGatewayErp:
 
     def get_budget(self, cost_center: Any, period: Any = None) -> dict[str, Any]:
         return read_tools.get_budget(cost_center, period)
+
+    def get_supplier(self, supplier_id: Any) -> dict[str, Any]:
+        return read_tools.get_supplier(supplier_id)
 
     def get_document(self, doc_type: Any, doc_id: Any) -> dict[str, Any]:
         return read_tools.get_document(doc_type, doc_id)

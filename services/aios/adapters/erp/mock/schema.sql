@@ -113,15 +113,20 @@ CREATE TABLE gl_entries (
     reference_id TEXT
 ) STRICT;
 
+-- A message goes to exactly one recipient: a customer (O2C) or a supplier (P2P, XAIOS-181).
+-- attachment is the system-generated document sent along (JSON), only used for suppliers so far.
 CREATE TABLE outbox (
     id                  TEXT PRIMARY KEY NOT NULL,
     case_id             TEXT,
-    customer_id         TEXT NOT NULL REFERENCES customers (id),
+    customer_id         TEXT REFERENCES customers (id),
     recipient           TEXT,
     template            TEXT,
     content             TEXT,
     related_document_id TEXT,
-    status              TEXT
+    status              TEXT,
+    supplier_id         TEXT REFERENCES suppliers (id),
+    attachment          TEXT,
+    CHECK ((customer_id IS NULL) <> (supplier_id IS NULL))
 ) STRICT;
 
 -- Customer payments (XAIOS-147). payer holds the customer id and reference the invoice number; both are
@@ -273,4 +278,38 @@ CREATE TABLE budget_commitments (
     requisition_id TEXT NOT NULL UNIQUE REFERENCES purchase_requisitions (id),
     amount_twd     REAL NOT NULL CHECK (amount_twd > 0),
     status         TEXT NOT NULL CHECK (status IN ('committed', 'released'))
+) STRICT;
+
+-- sourcing.shortlist (XAIOS-181): one sourcing event per requisition.
+CREATE TABLE sourcing_events (
+    id                          TEXT PRIMARY KEY NOT NULL,
+    case_id                     TEXT,
+    requisition_id              TEXT NOT NULL UNIQUE REFERENCES purchase_requisitions (id),
+    supplier_ids                TEXT NOT NULL,  -- JSON array of supplier ids
+    single_source_justification TEXT
+) STRICT;
+
+-- rfq.issue / rfq.award (XAIOS-181): the lines are copied from the requisition; recipients are the event's suppliers.
+CREATE TABLE rfqs (
+    id                TEXT PRIMARY KEY NOT NULL,
+    case_id           TEXT,
+    sourcing_event_id TEXT NOT NULL UNIQUE REFERENCES sourcing_events (id),
+    lines             TEXT NOT NULL,  -- JSON
+    quote_deadline    TEXT NOT NULL,
+    status            TEXT NOT NULL CHECK (status IN ('sent', 'awarded', 'cancelled')),
+    awarded_quote_id  TEXT
+) STRICT;
+
+-- A supplier's reply, written only by record_customer_input (input type supplier_quote); one per supplier.
+CREATE TABLE supplier_quotes (
+    id            TEXT PRIMARY KEY NOT NULL,
+    case_id       TEXT,
+    rfq_id        TEXT NOT NULL REFERENCES rfqs (id),
+    supplier_id   TEXT NOT NULL REFERENCES suppliers (id),
+    lines         TEXT NOT NULL,  -- JSON: material_id, qty, unit_price
+    delivery_date TEXT NOT NULL,
+    payment_terms TEXT,
+    valid_until   TEXT NOT NULL,
+    received_at   TEXT NOT NULL,
+    UNIQUE (rfq_id, supplier_id)
 ) STRICT;
