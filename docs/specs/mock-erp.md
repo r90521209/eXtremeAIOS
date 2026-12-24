@@ -25,7 +25,7 @@ SQLite `var/<tenant>/erp.sqlite`。
 | `reconciliations` | 訂單、狀態、差額 |
 | `gl_entries` | 分錄編號、期間、科目、借、貸、參考單據 |
 | `revenue_reports` | id、期間、總額、狀態 |
-| `outbox` | id、客戶、收件人、範本、內容、相關單據、狀態 |
+| `outbox` | id、客戶或供應商（恰好一個）、收件人、範本、內容、相關單據、狀態、附件（系統產生的詢價單，僅供應商訊息） |
 | `events` | 遞增序號、類型、案件、相關單據、內容、發生時間、是否已處理、`source`（來源類型、輸入者、輸入時間、交易編號、證據參照；見第 4 節） |
 | `idempotency` | 冪等鍵、操作、結果 |
 | `clock` | 目前的模擬時間 |
@@ -51,7 +51,7 @@ ERP 沒有遷移機制：後續切片新增資料表時，以 `demo reset` 重�
 | `company_sites` | id、名稱、地址 |
 | `purchase_requisitions` | id、請購人、成本中心、明細、需求日、估計金額、狀態 |
 | `sourcing_events` | id、請購單、候選供應商、單一來源理由 |
-| `rfqs` | id、詢價事件、明細、截止日、狀態（sent、awarded、cancelled）、得標報價 |
+| `rfqs` | id、詢價事件、明細（自請購單複製）、截止日、狀態（sent、awarded、cancelled）、得標報價 |
 | `supplier_quotes` | id、詢價單、供應商、明細單價、交期、付款條件、有效期限、收到時間、備註（不可信文字） |
 | `purchase_orders` | id、請購單、報價、供應商、明細、金額、付款條件、交貨地址、狀態（issued、confirmed、cancelled）、未交數量 |
 | `purchase_contracts` | id、採購單、狀態、簽署時間 |
@@ -188,7 +188,7 @@ P2P 的外部世界：
 
 | 觸發 | 排定的事件 | 效果 |
 |---|---|---|
-| 詢價訊息已寄出 | `supplier.quote_received`（每家一次） | 新增一筆供應商報價；單價預設為最近採購價加減隨機幅度，可由情境指定 |
+| 詢價訊息已寄出 | `supplier.quote_received`（每張詢價單一次，受邀供應商全部回覆後） | 每家回覆各新增一筆供應商報價；單價預設為最近採購價加減隨機幅度，可由情境指定 |
 | 採購單訊息已寄出 | `supplier.po_confirmed` | 採購單狀態改為已確認 |
 | 採購合約已送簽 | `supplier.contract_signed` | 合約狀態改為已簽署 |
 | 採購單已確認 | `supplier.goods_delivered` | 新增送貨單 |
@@ -211,6 +211,8 @@ P2P 的外部世界：
 **切片 A 不做自動排定（D38）。** `world.py` 尚未實作，在它實作之前 `erp.mock.yaml` 的 `world_simulation.auto_events` 不生效，上表的自動排定一律不發生，包含客戶端事件。客戶端輸入一律由示範操作者或保證執行器經 `record_customer_input` 呼叫。`world.py` 實作時另開工單；屆時由模擬事件排定的客戶端輸入要以 `source.type = simulation` 經同一個函式記錄。
 
 事件在模擬時間到達排定時間時才寫入 `events` 表。情境可以覆寫行為（例如短付、客戶拒絕報價、重複事件）。
+
+**供應商報價（XAIOS-181）。** 報價是同一個函式的輸入類型 `supplier_quote`（`fields.case_id`、`supplier_id`、`unit_price`，可選 `delivery_date`，預設 ERP 日期加 14 天；有效期 30 天；付款條件取自主檔），示範時以 `python -m aios.tools.p2p_demo supplier-quote` 一次代一家回覆。每家回覆到達時立即寫入報價與 `external_input` 證據；`events` 的 `supplier.quote_received` 只在受邀供應商全部回覆後寫入一次，因為分派器對一個事件只喚醒一次，步驟若仍須等待會被記成「事件未處理」的例外。這是本節「同一交易寫入 `events` 一列」的唯一例外。未受邀、重複回覆或沒有待回覆詢價單時拒絕。已知限制：供應商遲遲不回覆的催詢與逾期評選未做；單一單價只能回覆單一明細的詢價單。
 
 ## 5. 模擬時鐘
 
