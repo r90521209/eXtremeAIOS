@@ -485,6 +485,12 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 | `services/aios/gateway/simulate.py`、`submit.py`、`execute.py`（XAIOS-203） | 動作模組可匯出 `NEEDS_CONTEXT = True`，此時 `derive`、`check_invariants` 多收一個關鍵字參數 `context`（案件編號、案件事實的副本、tracker 規則層）；`_derive`、`_invariants` 多一個選用參數 `case_id`；其他模組呼叫方式完全不變 | `close.initiate` 要向 tracker 列出未結案件，`close_data.certify` 要讀案件事實 `close.is_group`；模組原本拿不到兩者 |
 | `config/processes/r2r/actions.yaml`、`process.yaml`（XAIOS-203） | `close_data.certify` 的衍生事實新增 `checklist`（逐項狀態）；`erp_check` 旁的註解改為已實作 | 資料證明要逐項列出五項狀態，ERP 寫入只能收到閘道的衍生事實 |
 | `docs/specs/mock-erp.md`、`docs/specs/gateway.md`（XAIOS-203） | R2R 資料表、期間資料、四個讀取工具、資料證明寫入、外部事件尚未排定的說明 | 規格與實作一致 |
+| `services/aios/adapters/erp/mock/schema.sql`（XAIOS-204） | 新增 `journals`（含「同範本、公司、期間只能有一張暫存或已過帳分錄」的唯一索引）、`validation_reports`、`subledger_status` 三張表 | 經常性分錄、驗證報告、子帳關帳 |
+| `services/aios/adapters/erp/mock/read_common.py`、`read_tools.py`（XAIOS-204） | 新增文件類型 `validation_report`、`subledger_close`；新增讀取工具 `get_journal_templates`、`get_calculation_basis`、`get_journal`、`search_journals`、`get_subledger_summary`，與只給閘道用的 `get_gl_account`（不在契約）；分錄內容雜湊 `journal_content_hash` | 閘道的衍生事實、不變條件與讀回驗證 |
+| `contracts/erp.tools.yaml`、`tests/contract/test_erp_server.py`（XAIOS-204） | 上述五個契約讀取工具由 `undeclared` 改為 `declared` 並補上 `errors` | D49 的作法 |
+| `services/aios/adapters/erp/mock/writes_r2r.py`、`gateway_erp.py`（XAIOS-204） | 新增四個寫入與四個補償及其分派、六個讀取轉接 | 閘道對 R2R 動作做預覽、執行與補償；O2C、P2P 的分派不變 |
+| `.claude/skills/r2r-playbook/SKILL.md`（XAIOS-204） | 分錄編製一節：手工分錄本切片不支援，開例外 | 原文說手工分錄會送人工核准，與實作不符 |
+| `docs/specs/mock-erp.md`（XAIOS-204） | 三張新表、五個讀取工具、四個寫入與補償 | 規格與實作一致 |
 
 ### XAIOS-203（RA-1 開帳與資料蒐集）
 
@@ -495,6 +501,17 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - 資料蒐集不進入 `waiting`：期末銀行明細已在期間資料裡、沒有子公司，ERP 事件 `bank.statement_loaded` 等尚未排定（`waits_for` 只限制 `wake_on` 可填的事件）。
 - 已知限制（RA-6 要處理）：`get_entities.is_group` 在 ERP 有兩家公司時為 true，案件事實 `close.is_group` 為 false，所以步驟 9、10 的略過（D51 核對）會被拒；契約的 `get_entities` 沒有參數能限定範圍。
 - 驗收測試：`tests/integration/test_r2r_open_and_data.py`，四個測試對應四條驗收條件。
+
+### XAIOS-204（RA-2 經常性分錄與總帳過帳）
+
+- 新增閘道動作 `journal.park`、`journal_batch.validate`、`subledger.close`、`journal_batch.post`（各有衍生事實、不變條件、讀回驗證）；共用的結帳執行檢查在 `gateway/actions/_r2r.py`。四個動作都要求結帳執行為 active、屬於提出請求的案件，且公司在其範圍內。
+- 代理不給金額：分錄的明細與金額只來自範本指定類型的計算基礎。沒有範本的要求（手工分錄）在模擬時因不變條件不通過被拒，不會走到核准。
+- 補償已實作（未另寫測試）：`delete_parked_journal`、`discard_validation_report`、`reopen_subledger`、`reverse_journal_batch`。
+- 驗證規則的定義寫在 `gateway/actions/journal_batch_validate.py` 的模組說明；租戶規則裡有閘道不認得的代號時一律拒絕。
+- 職責分離沿用 `gateway/submission.py` 既有的檢查；驗收測試在行程內直接呼叫閘道服務，名冊刻意放寬，只剩職責分離能擋。
+- 分錄表沒有「編製者」欄位：編製與過帳的身分由閘道的動作紀錄佐證。事實 `journals.parked_batch_id` 在暫存時還沒有批次編號，填結帳執行編號。
+- 已知限制：取消結帳執行不會一併處理它的暫存分錄與子帳狀態，重開結帳前要先以補償刪除分錄。
+- 驗收測試：`tests/integration/test_r2r_journals_posting.py`，四個測試對應四條驗收條件。
 
 ## 垂直切片的順序
 
