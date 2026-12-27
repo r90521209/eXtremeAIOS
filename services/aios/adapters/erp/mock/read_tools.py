@@ -8,6 +8,7 @@ output object or ``{"error": {...}}``; none raises and none writes. Connections 
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sqlite3
@@ -19,6 +20,7 @@ from typing import Any
 from aios.adapters.erp.mock import db, sim_clock
 from aios.adapters.erp.mock import read_common as common
 from aios.common.errors import ToolError
+from aios.common.ids import canonical_json
 
 __all__ = [
     "find_customers",
@@ -30,6 +32,7 @@ __all__ = [
     "get_bank_receipts",
     "get_bank_statement_lines",
     "get_budget",
+    "get_calculation_basis",
     "get_close_checklist",
     "get_company_site",
     "get_credit_status",
@@ -38,6 +41,8 @@ __all__ = [
     "get_entities",
     "get_events",
     "get_gl_entries",
+    "get_journal",
+    "get_journal_templates",
     "get_material",
     "get_payment_applications",
     "get_period",
@@ -45,9 +50,11 @@ __all__ = [
     "get_product",
     "get_requester",
     "get_stock",
+    "get_subledger_summary",
     "get_supplier",
     "get_trial_balance",
     "search_documents",
+    "search_journals",
 ]
 
 _CUSTOMER_COLUMNS = (
@@ -84,6 +91,9 @@ _DOC_COLUMNS = {
     "payment_reconciliations": "id, case_id, po_id, status, difference_twd, bank_debit_twd, closed_at",
     "close_runs": "id, case_id, period, entities, status, started_at",  # R2R (XAIOS-203)
     "data_certificates": "id, case_id, close_run_id, items, completeness_pct, missing_items, certified_at, status",
+    "validation_reports": "id, case_id, close_run_id, journals, errors, warnings, status, validated_at",  # XAIOS-204
+    "subledger_status": "id, case_id, close_run_id, subledger, entity_id, period, status, total_twd, "
+    "control_account_id, control_account_balance_twd, closed_at",
 }
 _SUPPLIER_COLUMNS = "id, name, contact_name, contact_email, payment_terms, approved_for, status, purchasing_block"
 # get_supplier is read only by the gateway (contract: undeclared) and adds the vendor master's payment data.
@@ -120,7 +130,8 @@ def _document(row: sqlite3.Row) -> dict[str, Any]:
             del record[column]
     if "recipient" in record and record["customer_id"] is None:
         del record["customer_id"]
-    for column in ("lines", "supplier_ids", "attachment", "match_result", "entities", "items", "missing_items"):
+    for column in ("lines", "supplier_ids", "attachment", "match_result", "entities", "items", "missing_items",
+                   "journals", "errors", "warnings"):
         if record.get(column) is not None:
             try:
                 record[column] = json.loads(record[column])
@@ -853,3 +864,174 @@ def get_close_checklist(close_run_id: Any) -> dict[str, Any]:
         entities = json.loads(run["entities"])
         items = _checklist_items(connection, run["period"], entities)
     return {"close_run_id": run["id"], "period": run["period"], "entities": entities, "items": items}
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# R2R reads (XAIOS-204): recurring journal templates and bases, journals and subledger summaries.
+# ---------------------------------------------------------------------------------------------------------------
+_JOURNAL_COLUMNS = (
+    "id, case_id, close_run_id, entity_id, period, template_id, lines, amount_twd, status, basis_document_id, "
+    "supporting_document_id, batch_id"
+)
+_HASHED_COLUMNS = tuple(c for c in _JOURNAL_COLUMNS.split(", ") if c not in ("status", "batch_id"))
+# Documents of the parent's subledger dated in the period without their ledger posting (as close.initiate counts them).
+_UNPOSTED = {
+    "receivables": "SELECT COUNT(*) FROM main.invoices i WHERE substr(i.issued_at, 1, 7) = ? AND NOT EXISTS "
+    "(SELECT 1 FROM main.gl_entries g WHERE g.reference_id = i.id)",
+    "payables": "SELECT COUNT(*) FROM main.supplier_invoices WHERE substr(invoice_date, 1, 7) = ? AND status <> 'posted'",
+}
+
+
+def journal_content_hash(journal: dict[str, Any]) -> str:
+    """SHA-256 of what a journal books (not its status or batch); ``lines`` is the parsed array."""
+    content = {column: journal[column] for column in _HASHED_COLUMNS}
+    return hashlib.sha256(canonical_json(content).encode("utf-8")).hexdigest()
+
+
+def _journal(row: sqlite3.Row) -> dict[str, Any]:
+    record = dict(row)
+    record["lines"] = json.loads(record["lines"])
+    record["content_hash"] = journal_content_hash(record)
+    return record
+
+
+def _is_parent(connection: sqlite3.Connection, entity: str) -> bool:
+    """Whether ``entity`` is the parent, which owns the rows of the tables without an entity column (XAIOS-203)."""
+    row = connection.execute("SELECT role FROM main.entities WHERE id = ?", (entity,)).fetchone()
+    if row is None:
+        raise ToolError("NOT_FOUND", f"entity {common.shown(entity)} not found")
+    return row["role"] == "parent"
+
+
+@common.tool
+def get_journal_templates(period: Any, entity_id: Any = None) -> dict[str, Any]:
+    """Recurring journal templates due in ``period`` (every template is monthly), optionally of one entity."""
+    _period(period)
+    entity = common.check_optional_str("entity_id", entity_id)
+    with closing(_connect()) as connection:
+        rows = connection.execute(
+            "SELECT id, basis_type, debit_account, credit_account, entities FROM main.journal_templates ORDER BY id"
+        ).fetchall()
+    templates = [{**dict(r), "entities": json.loads(r["entities"])} for r in rows]
+    return {"templates": [t for t in templates if entity is None or entity in t["entities"]]}
+
+
+@common.tool
+def get_calculation_basis(basis_type: Any, period: Any, entity_id: Any) -> dict[str, Any]:
+    """The registered calculation basis of one type, period and entity."""
+    kind = common.check_str("basis_type", basis_type)
+    text = _period(period)
+    entity = common.check_str("entity_id", entity_id)
+    with closing(_connect()) as connection:
+        row = connection.execute(
+            "SELECT id, amount_twd, lines FROM main.calculation_bases WHERE basis_type = ? AND period = ? AND entity_id = ?",
+            (kind, text, entity),
+        ).fetchone()
+    if row is None:
+        raise ToolError("NOT_FOUND", f"no calculation basis of type {common.shown(kind)} for this period and entity")
+    return {"basis_document_id": row["id"], "amount_twd": row["amount_twd"], "lines": json.loads(row["lines"])}
+
+
+@common.tool
+def get_journal(journal_id: Any) -> dict[str, Any]:
+    key = common.check_str("journal_id", journal_id)
+    with closing(_connect()) as connection:
+        row = connection.execute(f"SELECT {_JOURNAL_COLUMNS} FROM main.journals WHERE id = ?", (key,)).fetchone()
+    if row is None:
+        raise ToolError("NOT_FOUND", f"journal {common.shown(key)} not found; use search_journals to list valid ids")
+    return {"journal": _journal(row)}
+
+
+@common.tool
+def search_journals(
+    period: Any, entity_id: Any = None, status: Any = None, template_id: Any = None, account_id: Any = None, limit: Any = None
+) -> dict[str, Any]:
+    text = _period(period)
+    clauses, values = "", [text]
+    for column, value in (("entity_id", entity_id), ("status", status), ("template_id", template_id)):
+        checked = common.check_optional_str(column, value)
+        if checked is not None:
+            clauses += f" AND {column} = ?"
+            values.append(checked)
+    account = common.check_optional_str("account_id", account_id)
+    if account is not None:
+        clauses += " AND EXISTS (SELECT 1 FROM json_each(lines) WHERE json_extract(json_each.value, '$.account_id') = ?)"
+        values.append(account)
+    sql = f"SELECT {_JOURNAL_COLUMNS} FROM main.journals WHERE period = ?{clauses} ORDER BY id LIMIT ?"
+    with closing(_connect()) as connection:
+        rows = connection.execute(sql, (*values, common.check_limit(limit))).fetchall()
+    return {"journals": [_journal(r) for r in rows]}
+
+
+def _subledger_total(connection: sqlite3.Connection, subledger: str, entity: str, parent: bool) -> Decimal:
+    if subledger == "fixed_assets":
+        rows = connection.execute("SELECT cost_twd, 1 FROM main.fixed_assets WHERE entity_id = ?", (entity,))
+    elif not parent:
+        return Decimal(0)
+    elif subledger == "receivables":
+        rows = connection.execute("SELECT open_twd, 1 FROM main.ar_items")
+    elif subledger == "payables":
+        rows = connection.execute("SELECT open_twd, 1 FROM main.ap_items")
+    else:  # inventory: quantity of every status times the standard cost of the material
+        rows = connection.execute(
+            "SELECT s.in_inspection + s.unrestricted + s.blocked, m.std_cost_twd FROM main.stock_p2p s "
+            "JOIN main.materials m ON m.id = s.id"
+        )
+    return sum((Decimal(str(a)) * Decimal(str(b)) for a, b in rows.fetchall()), Decimal(0))
+
+
+@common.tool
+def get_subledger_summary(subledger: Any, period: Any, entity_id: Any) -> dict[str, Any]:
+    """Subledger total, its control account and balance up to ``period``, unposted documents and close status.
+
+    The balance is signed by the account category, so a liability compares positively with its subledger.
+    """
+    name = common.check_str("subledger", subledger)
+    text = _period(period)
+    entity = common.check_str("entity_id", entity_id)
+    if name not in _SUBLEDGERS:
+        raise ToolError("NOT_FOUND", f"subledger {common.shown(name)} not found; one of {', '.join(_SUBLEDGERS)}")
+    with closing(_connect()) as connection:
+        parent = _is_parent(connection, entity)
+        accounts = connection.execute(
+            "SELECT id, category FROM main.gl_accounts WHERE control_for = ? AND is_active = 1", (name,)
+        ).fetchall()
+        if len(accounts) != 1:
+            raise ToolError("NOT_FOUND", f"subledger {name} has no single active control account")
+        debit, credit = connection.execute(
+            "SELECT COALESCE(SUM(debit), 0), COALESCE(SUM(credit), 0) FROM main.gl_entries "
+            "WHERE account_id = ? AND entity_id = ? AND period <= ?",
+            (accounts[0]["id"], entity, text),
+        ).fetchone()
+        balance = Decimal(str(debit)) - Decimal(str(credit))
+        if accounts[0]["category"] not in ("asset", "expense"):
+            balance = -balance
+        total = _subledger_total(connection, name, entity, parent)
+        unposted = 0
+        if parent and name in _UNPOSTED:
+            unposted = connection.execute(_UNPOSTED[name], (text,)).fetchone()[0]
+        row = connection.execute(
+            "SELECT status, close_run_id FROM main.subledger_status WHERE subledger = ? AND entity_id = ? AND period = ?",
+            (name, entity, text),
+        ).fetchone()
+    return {
+        "total_twd": _twd(total),
+        "control_account_id": accounts[0]["id"],
+        "control_account_balance_twd": _twd(balance),
+        "unposted_documents": unposted,
+        "status": row["status"] if row else "open",
+        "close_run_id": row["close_run_id"] if row and row["status"] == "closed" else None,  # the run that closed it
+    }
+
+
+@common.tool
+def get_gl_account(account_id: Any) -> dict[str, Any]:
+    """One ledger account (not a contract tool: read only by the gateway through the adapter)."""
+    key = common.check_str("account_id", account_id)
+    with closing(_connect()) as connection:
+        row = connection.execute(
+            "SELECT id, name, category, control_for, is_active FROM main.gl_accounts WHERE id = ?", (key,)
+        ).fetchone()
+    if row is None:
+        raise ToolError("NOT_FOUND", f"account {common.shown(key)} not found")
+    return {"account": {**dict(row), "is_active": bool(row["is_active"])}}

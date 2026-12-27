@@ -575,3 +575,52 @@ CREATE TABLE fixed_assets (
     life_months                   INTEGER NOT NULL CHECK (life_months > 0),
     accumulated_depreciation_twd  REAL NOT NULL CHECK (accumulated_depreciation_twd >= 0)
 ) STRICT;
+
+-- journal.park / journal_batch.post (XAIOS-204). lines is the JSON array of {account_id, debit, credit}; template_id
+-- is NULL only for a manual journal (none is created in this slice). batch_id is set when the batch is posted. The
+-- preparer is not stored here: the gateway's action record is the evidence of who parked and who posted.
+CREATE TABLE journals (
+    id                     TEXT PRIMARY KEY NOT NULL,
+    case_id                TEXT,
+    close_run_id           TEXT NOT NULL REFERENCES close_runs (id),
+    entity_id              TEXT NOT NULL REFERENCES entities (id),
+    period                 TEXT NOT NULL,
+    template_id            TEXT REFERENCES journal_templates (id),
+    lines                  TEXT NOT NULL,  -- JSON
+    amount_twd             REAL NOT NULL CHECK (amount_twd > 0),
+    status                 TEXT NOT NULL CHECK (status IN ('parked', 'posted', 'reversed')),
+    basis_document_id      TEXT REFERENCES calculation_bases (id),
+    supporting_document_id TEXT,
+    batch_id               TEXT
+) STRICT;
+
+CREATE UNIQUE INDEX journals_one_per_template ON journals (template_id, entity_id, period)
+    WHERE status IN ('parked', 'posted');
+
+-- journal_batch.validate (XAIOS-204): journals is the JSON array of {journal_id, content_hash}.
+CREATE TABLE validation_reports (
+    id           TEXT PRIMARY KEY NOT NULL,
+    case_id      TEXT,
+    close_run_id TEXT NOT NULL REFERENCES close_runs (id),
+    journals     TEXT NOT NULL,  -- JSON
+    errors       TEXT NOT NULL,  -- JSON
+    warnings     TEXT NOT NULL,  -- JSON
+    status       TEXT NOT NULL CHECK (status IN ('active', 'discarded')),  -- discarded by the compensation
+    validated_at TEXT NOT NULL
+) STRICT;
+
+-- subledger.close (XAIOS-204): one row per subledger, entity and period; 'open' after the compensation.
+CREATE TABLE subledger_status (
+    id                          TEXT PRIMARY KEY NOT NULL,
+    case_id                     TEXT,
+    close_run_id                TEXT NOT NULL REFERENCES close_runs (id),
+    subledger                   TEXT NOT NULL,
+    entity_id                   TEXT NOT NULL REFERENCES entities (id),
+    period                      TEXT NOT NULL,
+    status                      TEXT NOT NULL CHECK (status IN ('open', 'closed')),
+    total_twd                   REAL NOT NULL,
+    control_account_id          TEXT NOT NULL REFERENCES gl_accounts (id),
+    control_account_balance_twd REAL NOT NULL,
+    closed_at                   TEXT NOT NULL,
+    UNIQUE (subledger, entity_id, period)
+) STRICT;

@@ -42,6 +42,11 @@ SLICE_A = {
     "get_period",
     "get_trial_balance",
     "get_close_checklist",
+    "get_journal_templates",  # R2R reads published by XAIOS-204
+    "get_calculation_basis",
+    "get_journal",
+    "search_journals",
+    "get_subledger_summary",
 }
 
 

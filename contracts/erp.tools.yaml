@@ -179,26 +179,32 @@ tools:
     input: {account_id: string, period: string, entity_id: string}
     output: {balance: number, open_items: array}
   get_subledger_summary:
-    subset: undeclared
+    subset: declared
     input: {subledger: string, period: string, entity_id: string}
-    output: {total_twd: number, control_account_id: string, control_account_balance_twd: number, unposted_documents: integer, status: string}
+    output: {total_twd: number, control_account_id: string, control_account_balance_twd: number, unposted_documents: integer, status: string, close_run_id: "string?"}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
+    notes: Subledger total, the control account balance up to the period (signed by account category), unposted documents of the period, whether the subledger is open or closed, and the close run that closed it.
   get_journal_templates:
-    subset: undeclared
+    subset: declared
     input: {period: string, entity_id: "string?"}
     output: {templates: array}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
   get_calculation_basis:
-    subset: undeclared
+    subset: declared
     input: {basis_type: string, period: string, entity_id: string}
     output: {basis_document_id: string, amount_twd: number, lines: array}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
     notes: Asset register depreciation run, amortization schedule, goods-received-not-invoiced report, unbilled deliveries, payroll accrual base.
   get_journal:
-    subset: undeclared
+    subset: declared
     input: {journal_id: string}
     output: {journal: object}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
   search_journals:
-    subset: undeclared
+    subset: declared
     input: {period: string, entity_id: "string?", status: "string?", template_id: "string?", account_id: "string?", limit: "integer?"}
     output: {journals: array}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
   get_intercompany_balances:
     subset: undeclared
     input: {period: string, entity_a: string, entity_b: string}

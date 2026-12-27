@@ -103,7 +103,15 @@ ERP 沒有遷移機制：後續切片新增資料表時，以 `demo reset` 重�
 
 **XAIOS-203（R-A 第一刀）實作的部分**：`entities`、`intercompany_pairs`、`gl_accounts`（欄位：id、名稱、類別 asset／liability／equity／revenue／expense、`control_for`＝所控制的子帳 receivables／payables／inventory／fixed_assets 或空、是否啟用）、`periods`（期間 × 公司，主鍵為兩者；`close_run_id`、`locked_at`）、`close_runs`（id、案件、期間、公司範圍、狀態 active／cancelled／completed、開始時間）、`data_certificates`（結帳執行、逐項狀態、完整度、缺漏項目、時間）、`journal_templates`、`calculation_bases`（每個基礎類型、期間、公司唯一）、`fixed_assets`（固定資產登記簿）。其餘表由需要它們的後續票建立。`gl_entries` 與 `bank_statement_lines` 新增 `entity_id`（預設 `E-TW01`，母公司）：O2C、P2P 的既有寫入不指定公司，行為不變，其分錄屬於母公司。
 
-子帳的來源（供 R-A 後續的子帳關帳使用）：應收＝`ar_items.open_twd` 合計；應付＝`ap_items.open_twd` 合計；存貨＝`stock_p2p` 各存放狀態數量 × 品項標準成本；固定資產＝`fixed_assets.cost_twd` 合計。O2C 的 `customers.ar_open_twd` 是信用管理用的主檔數字，不是子帳。
+**XAIOS-204（RA-2）實作的部分**：
+
+- `journals`（id、案件、結帳執行、公司、期間、範本、明細、金額、狀態 parked／posted／reversed、基礎文件、佐證文件、過帳批次）。同一範本、公司、期間只能有一張 parked 或 posted（資料庫唯一索引）。**沒有「編製者」欄位**：編製者的身分由閘道的動作紀錄佐證；自動迴轉日待調整分錄的票再加。
+- `validation_reports`（結帳執行、涵蓋的分錄與各自的內容雜湊、錯誤、警告、狀態 active／discarded）。內容雜湊涵蓋分錄記帳的內容，不含狀態與過帳批次。
+- `subledger_status`（子帳、公司、期間、狀態 open／closed、合計、統制科目與餘額）；子帳 × 公司 × 期間唯一。
+
+沒有公司欄位的表（`ar_items`、`ap_items`、`stock_p2p`、`invoices`、`supplier_invoices`）屬於母公司 E-TW01。統制科目是 `control_for` 指向該子帳且啟用的科目，餘額取截至該期間的累計，資產為借減貸、負債為貸減借。驗證規則的定義（含 `round_amount_above_materiality`＝金額大於 `materiality_twd` 且為 1,000 的倍數、`posted_outside_business_days`＝ERP 模擬時鐘的日期落在週六或週日）見 `services/aios/gateway/actions/journal_batch_validate.py` 的模組說明。
+
+子帳的來源（子帳關帳使用）：應收＝`ar_items.open_twd` 合計；應付＝`ap_items.open_twd` 合計；存貨＝`stock_p2p` 各存放狀態數量 × 品項標準成本；固定資產＝`fixed_assets.cost_twd` 合計。O2C 的 `customers.ar_open_twd` 是信用管理用的主檔數字，不是子帳。
 
 ### 期間資料
 
@@ -121,7 +129,16 @@ R2R 需要一個月的帳才有東西可結。R-A 不做大量交易的產生器
 
 實作 `contracts/erp.tools.yaml` 的每個工具。使用唯讀的資料庫連線。來自外部的文字（客戶名稱、聯絡人、收到的訊息內容）回傳時包裝為不可信內容。
 
-O2C 主線用到的讀取工具全數為 `subset: declared`，由 erp MCP 伺服器公開（D49）：`get_customer`、`find_customers`、`get_product`、`find_products`、`get_price`、`get_document`、`search_documents`、`get_events`，以及 `get_stock`、`get_ar_items`、`get_bank_receipts`、`get_gl_entries`、`get_credit_status`、`get_atp`。P2P、R2R 的其餘讀取工具仍為 `undeclared`（P2P 已公開的見 D49 之後各票；R2R 已公開 XAIOS-203 的四個：`get_entities`、`get_period`、`get_trial_balance`、`get_close_checklist`）。
+O2C 主線用到的讀取工具全數為 `subset: declared`，由 erp MCP 伺服器公開（D49）：`get_customer`、`find_customers`、`get_product`、`find_products`、`get_price`、`get_document`、`search_documents`、`get_events`，以及 `get_stock`、`get_ar_items`、`get_bank_receipts`、`get_gl_entries`、`get_credit_status`、`get_atp`。P2P、R2R 的其餘讀取工具仍為 `undeclared`（P2P 已公開的見 D49 之後各票；R2R 已公開 XAIOS-203 的四個：`get_entities`、`get_period`、`get_trial_balance`、`get_close_checklist`，與 XAIOS-204 的五個：`get_journal_templates`、`get_calculation_basis`、`get_journal`、`search_journals`、`get_subledger_summary`）。
+
+XAIOS-204 的五個讀取工具（唯讀）：
+
+- `get_journal_templates(period, entity_id?)`：該期間到期的分錄範本（範本皆為每月）。
+- `get_calculation_basis(basis_type, period, entity_id)`：計算基礎的文件編號、金額與明細；沒有回 `NOT_FOUND`。
+- `get_journal(journal_id)`、`search_journals(period, entity_id?, status?, template_id?, account_id?, limit?)`：分錄含明細與 `content_hash`。
+- `get_subledger_summary(subledger, period, entity_id)`：子帳合計、統制科目與餘額、該期間未過帳單據數、狀態（open、closed）、關帳的結帳執行編號（未關帳為空）。
+
+另有只給閘道用、不在契約裡的 `get_gl_account(account_id)`（科目是否啟用、控制哪個子帳）。`get_document` 可讀 `validation_report` 與 `subledger_close`。
 
 R2R 四個讀取工具（唯讀）：
 
@@ -185,7 +202,11 @@ R2R 的連帶效果：
 |---|---|
 | `start_close_run` | 範圍內各公司的期間狀態改為 closing |
 | `record_data_certificate` | 寫入資料證明：逐項狀態（obtained、missing、not_applicable）、完整度、缺漏項目；執行必須是 active。逐項狀態與完整度是閘道的衍生事實，由閘道傳入（XAIOS-203） |
-| `post_journal_batch` | 批次內所有分錄在單一交易中過帳；任何一張失敗則全部回滾 |
+| `park_journal` | 由範本與計算基礎產生借貸兩行的暫存分錄；閘道傳入的金額必須等於基礎（XAIOS-204） |
+| `record_validation_report` | 記錄結帳執行全部暫存分錄的內容雜湊與警告（XAIOS-204） |
+| `close_subledger` | 子帳該公司該期間改為 closed，記錄閘道讀到的合計與統制科目餘額（XAIOS-204） |
+| `post_journal_batch` | 批次內所有分錄在單一交易中過帳；任何一張失敗則全部回滾。寫入時重查：報告涵蓋且僅涵蓋暫存分錄、內容未變、借貸平衡、科目啟用、期間結帳中（XAIOS-204） |
+| `delete_parked_journal`、`discard_validation_report`、`reopen_subledger`、`reverse_journal_batch` | 上面四個的補償：刪除暫存分錄、報告改為 discarded、子帳改回 open、寫入反向分錄並把分錄改為 reversed（XAIOS-204） |
 | `post_adjusting_journal` | 過帳；應計類型另建立一張下期首日的迴轉分錄（狀態 parked，下期自動納入批次） |
 | `run_consolidation` | 依關係人科目對與持股資料產生沖銷分錄與合併試算表 |
 | `generate_financial_statements` | 依科目對應產生四張報表、勾稽結果、與比較期間的差異，並為每個數字產生參照代號 |
