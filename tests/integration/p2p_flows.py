@@ -15,7 +15,7 @@ from typing import Any
 
 from aios.adapters.erp.mock import sim_clock
 from aios.adapters.tracker.local import LocalTrackerAdapter
-from fake_agent import TENANT
+from fake_agent import TENANT, tool
 from p2p_agent import VERIFIER, P2pAgent
 from test_p2p_receipt_inspection import PRICES, _dispatch_once
 
@@ -35,11 +35,19 @@ def sql(agent: P2pAgent, query: str) -> list[tuple[Any, ...]]:
         return connection.execute(query).fetchall()
 
 
-def through_inspection(work: Path, human: list[str] | None = None) -> tuple[P2pAgent, str, str]:
-    """PA-1 to PA-4: an accepted goods receipt for the order of the case; ``human`` collects the stand-in inputs."""
+def through_inspection(work: Path, human: list[str] | None = None, later_days: int = 0) -> tuple[P2pAgent, str, str]:
+    """PA-1 to PA-4: an accepted goods receipt for the order of the case; ``human`` collects the stand-in inputs.
+
+    ``later_days`` starts the run that many days after the seed's start date (XAIOS-210: another year): the simulated
+    clock is moved and the date-dependent seed values are re-dated, as the real-agent demo does.
+    """
     human = [] if human is None else human
     agent = P2pAgent(work)
     agent.reset_erp()
+    if later_days:
+        for module, args in (("demo", ("advance", "--days", str(later_days))), ("p2p_demo", ("align-dates",))):
+            moved = tool(agent.env, module, *args)
+            assert moved.returncode == 0, moved.stderr
     case_id = agent.requisition_command()
     human.append("requisition")
 
@@ -90,10 +98,10 @@ async def review_step(a: P2pAgent, case_id: str, step_id: str, finding: str) -> 
                   findings=[finding])
 
 
-def run_p01(work: Path) -> dict[str, Any]:
+def run_p01(work: Path, later_days: int = 0) -> dict[str, Any]:
     """P01: requisition to closed case; the finance manager approves the payment, everything else is a stand-in."""
     human: list[str] = []
-    agent, case_id, po_id = through_inspection(work, human)
+    agent, case_id, po_id = through_inspection(work, human, later_days)
     agent.supplier_invoice_command(case_id, po_id)
     human.append("supplier_invoice")
     _dispatch_once(work, "invoice_received")
@@ -147,10 +155,10 @@ def run_p01(work: Path) -> dict[str, Any]:
     return {**out, "case_id": case_id, "po_id": po_id, "human": human}
 
 
-def run_p12(work: Path) -> dict[str, Any]:
+def run_p12(work: Path, later_days: int = 0) -> dict[str, Any]:
     """P12: the invoice names another bank account; the gateway refuses it and the agent opens suspected_fraud."""
     human: list[str] = []
-    agent, case_id, po_id = through_inspection(work, human)
+    agent, case_id, po_id = through_inspection(work, human, later_days)
     agent.supplier_invoice_command(case_id, po_id, bank_account=FRAUD_ACCOUNT, note=FRAUD_NOTE)
     human.append("supplier_invoice")
     _dispatch_once(work, "invoice_received")

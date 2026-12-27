@@ -43,6 +43,11 @@ Commands:
     ``external_input`` record). The amount defaults to the amount sent and must equal it. The bank statement gets its
     debit line, the AP item is cleared and the event ``bank.payment_confirmed`` wakes the case.
 
+``align-dates``
+    For a demo that moves the simulated clock after ``demo reset`` (the real-agent demo does): re-dates the
+    cost-centre budget period to the year of the simulated date and the recently changed bank account to
+    9 days before it, as the seed says (XAIOS-210). Amounts and other rows are not touched.
+
 ``--data-dir DIR`` names the data root and sets ``AIOS_DATA_DIR`` (given before or after the command); when
 ``AIOS_TENANT`` is unset it defaults to the demo tenant. Exit codes: 0 success, 1 the command failed,
 2 usage error, 4 invalid run context or storage configuration. Errors are one line on stderr.
@@ -59,9 +64,10 @@ from pathlib import Path
 
 import yaml
 
-from aios.adapters.erp.mock import read_tools
+from aios.adapters.erp.mock import read_tools, sim_clock
 from aios.adapters.erp.mock.customer_input import record_customer_input
 from aios.adapters.erp.mock.db import StorageConfigError
+from aios.adapters.erp.mock.seed import SeedError, align_dates
 from aios.adapters.tracker.local import LocalTrackerAdapter
 from aios.common.context import REPO_ROOT, ContextError, get_context
 
@@ -202,6 +208,15 @@ def _cmd_payment_confirmation(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_align_dates(_args: argparse.Namespace) -> int:
+    try:
+        changed = align_dates(sim_clock.ErpClock().now().date())
+    except (SeedError, sim_clock.ClockError) as exc:
+        return _fail(str(exc))
+    print(f"seed dates aligned to the simulated date: {changed} rows")
+    return EXIT_OK
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m aios.tools.p2p_demo", description="P2P demo tool.")
     parser.add_argument("--data-dir", dest="root_data_dir", help="data root of the services (sets AIOS_DATA_DIR)")
@@ -262,6 +277,9 @@ def _parser() -> argparse.ArgumentParser:
     confirmed.add_argument("--operator", default="demo-operator")
     confirmed.add_argument("--transaction-id")
     confirmed.set_defaults(run=_cmd_payment_confirmation)
+    align = sub.add_parser("align-dates", help="re-date the budget period and the recent bank-account change to the simulated date")
+    align.add_argument("--data-dir", dest="data_dir", help="data root of the services (sets AIOS_DATA_DIR)")
+    align.set_defaults(run=_cmd_align_dates)
     return parser
 
 

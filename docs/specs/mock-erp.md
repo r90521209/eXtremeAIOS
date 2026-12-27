@@ -228,7 +228,9 @@ P2P 的外部世界：
 - `python -m aios.tools.demo advance --days 5` 或保證執行器呼叫推進函式。
 - 推進時，到期的排定事件依序寫入 `events` 表。
 - 所有服務透過共用的時間函式取得現在時間，所以到期日、催收時點、租約都跟著模擬時鐘走。
-- 起始模擬時間來自租戶的 `adapters/erp.mock.yaml` 欄位 `clock_start`（ISO 8601，UTC）；`demo reset` 以它初始化時鐘，缺少時 `reset` 失敗（結束碼 1）。示範租戶的值為 `2026-11-16T09:00:00Z`：種子資料有一家供應商的銀行帳號 `changed_at` 是 2026-11-07，用來測 30 天冷靜期（`bank_account_cooling_off_days`），時鐘要落在 2026-11-07 到 2026-12-06 之間才測得到。
+- 起始模擬時間來自租戶的 `adapters/erp.mock.yaml` 欄位 `clock_start`（ISO 8601，UTC）；`demo reset` 以它初始化時鐘，缺少時 `reset` 失敗（結束碼 1）。示範租戶的值為 `2026-11-16T09:00:00Z`。
+- 種子資料中與日期有關的值寫成相對於起始日（`clock_start` 的日期），在任何年份都保持原意（XAIOS-210）：成本中心的 `period` 寫 `start-year`，載入時成為起始日的年份；供應商銀行帳號的 `changed_at` 寫 `start-9d`，載入時成為起始日前 9 天，用來測 30 天冷靜期（`bank_account_cooling_off_days`）。其他日期照寫（其他供應商的變更日都早於冷靜期）。預算檢查與冷靜期規則本身不變。
+- 示範若在 `reset` 之後才把模擬時鐘移到別的日期（真實代理的示範移到真實日期），要再執行 `python -m aios.tools.p2p_demo align-dates`：把這些相對值改以目前模擬日期計算，金額與其他資料不動。
 
 ## 6. 錯誤注入
 

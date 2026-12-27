@@ -8,24 +8,54 @@ touches the ERP database file, never policy or evidence.
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
+from contextlib import closing
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import yaml
 
+from aios.adapters.erp.mock import db, sim_clock
 from aios.adapters.erp.mock.db import database_path, seed_path
+from aios.common import clock
 
-__all__ = ["SeedError", "reset"]
+__all__ = ["SeedError", "align_dates", "reset"]
 
 _SCHEMA_FILE = Path(__file__).with_name("schema.sql")
+# Date-dependent seed values are written relative to the start date of the demo (XAIOS-210), so they keep
+# their meaning in any year: a budget ``period`` of ``start-year`` is the year of the start date, a bank
+# account ``changed_at`` of ``start-9d`` is nine days before it. Any other value is taken as written.
+_START_YEAR = "start-year"
+_DAYS_BEFORE_START = re.compile(r"start-(\d+)d")
 
 
 class SeedError(Exception):
     """The reset failed; nothing was changed in the database."""
 
 
-def _rows(seed: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
+def _period(value: Any, today: date) -> str:
+    return str(today.year) if value == _START_YEAR else str(value)
+
+
+def _changed_at(value: Any, today: date) -> str:
+    found = _DAYS_BEFORE_START.fullmatch(str(value))
+    return (today - timedelta(days=int(found[1]))).isoformat() if found else str(value)
+
+
+def _start_date() -> date:
+    """The date the demo starts on: ``clock_start`` of the ERP adapter config, or today with a real clock."""
+    try:
+        if sim_clock.clock_mode() == "real":
+            return clock.SystemClock().now().date()
+        raw = db.adapter_config()["world_simulation"]["clock_start"]
+        return (raw if isinstance(raw, datetime) else datetime.fromisoformat(str(raw))).date()
+    except (sim_clock.ClockError, KeyError, TypeError, ValueError) as exc:
+        raise SeedError(f"cannot find the start date of the demo: {exc!r}") from exc
+
+
+def _rows(seed: dict[str, Any], today: date) -> dict[str, list[dict[str, Any]]]:
     """Table name to rows. A missing key is an error; ``null`` stays NULL."""
     return {
         "customers": [
@@ -74,7 +104,10 @@ def _rows(seed: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
             for r in seed["requesters"]
         ],
         "cost_centers": [
-            {key: c[key] for key in ("id", "name", "period", "budget_twd", "committed_twd", "spent_twd")}
+            {
+                **{key: c[key] for key in ("id", "name", "budget_twd", "committed_twd", "spent_twd")},
+                "period": _period(c["period"], today),
+            }
             for c in seed["cost_centers"]
         ],
         "materials": [
@@ -91,7 +124,7 @@ def _rows(seed: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
                 "payment_terms": s["payment_terms"],
                 "bank_code": s["bank_account"]["bank"],
                 "bank_account": s["bank_account"]["account"],
-                "bank_account_changed_at": s["bank_account"]["changed_at"],
+                "bank_account_changed_at": _changed_at(s["bank_account"]["changed_at"], today),
                 "approved_for": json.dumps(s["approved_for"]),
                 "status": s["status"],
                 "purchasing_block": int(bool(s["purchasing_block"])),
@@ -138,8 +171,9 @@ def _rebuild(connection: sqlite3.Connection, rows: dict[str, list[dict[str, Any]
 def reset(seed_file: Path | None = None) -> dict[str, int]:
     """Rebuild the database from ``seed_file`` (default: the configured seed); return row counts."""
     source = seed_path() if seed_file is None else seed_file
+    today = _start_date()
     try:
-        rows = _rows(yaml.safe_load(source.read_text(encoding="utf-8")))
+        rows = _rows(yaml.safe_load(source.read_text(encoding="utf-8")), today)
     except (OSError, UnicodeError, yaml.YAMLError, KeyError, TypeError) as exc:
         raise SeedError(f"cannot read seed data from {source}: {exc!r}") from exc
 
@@ -158,3 +192,30 @@ def reset(seed_file: Path | None = None) -> dict[str, int]:
     except (OSError, sqlite3.Error) as exc:
         raise SeedError(f"cannot load seed data into {target}: {exc}") from exc
     return {table: len(table_rows) for table, table_rows in rows.items()}
+
+
+def align_dates(today: date, seed_file: Path | None = None) -> int:
+    """Re-date the date-dependent seed values (see ``_START_YEAR``) to ``today``; return the rows changed.
+
+    For a demo that moves the simulated clock after the reset: the budget period becomes the year of
+    ``today`` and a recently changed bank account is again as many days before ``today`` as the seed says.
+    Only rows whose seed value is relative are touched; amounts and every other row stay as they are.
+    """
+    source = seed_path() if seed_file is None else seed_file
+    try:
+        seed = yaml.safe_load(source.read_text(encoding="utf-8"))
+        periods = [(_period(c["period"], today), c["id"]) for c in seed["cost_centers"] if c["period"] == _START_YEAR]
+        changes = [
+            (_changed_at(s["bank_account"]["changed_at"], today), s["id"])
+            for s in seed["suppliers"]
+            if _DAYS_BEFORE_START.fullmatch(str(s["bank_account"]["changed_at"]))
+        ]
+    except (OSError, UnicodeError, yaml.YAMLError, KeyError, TypeError) as exc:
+        raise SeedError(f"cannot read seed data from {source}: {exc!r}") from exc
+    try:
+        with closing(db.connect_readwrite()) as connection, connection:
+            connection.executemany("UPDATE cost_centers SET period = ? WHERE id = ?", periods)
+            connection.executemany("UPDATE suppliers SET bank_account_changed_at = ? WHERE id = ?", changes)
+    except sqlite3.Error as exc:
+        raise SeedError(f"cannot re-date the seed data: {exc}") from exc
+    return len(periods) + len(changes)
