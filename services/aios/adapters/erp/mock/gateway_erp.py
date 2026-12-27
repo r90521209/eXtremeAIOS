@@ -327,6 +327,14 @@ class MockGatewayErp:
                 missing_items=derived["missing_items"],
                 **extra,
             )
+        if erp_op == "cancel_close_run":  # compensation of start_close_run
+            return self._writer.cancel_close_run(  # type: ignore[attr-defined]
+                key, close_run_id=payload.get("close_run_id"), **extra
+            )
+        if erp_op == "revoke_data_certificate":  # compensation of record_data_certificate
+            return self._writer.revoke_data_certificate(  # type: ignore[attr-defined]
+                key, certificate_id=payload.get("certificate_id"), **extra
+            )
         if erp_op == "outbox_send" and "to_supplier_id" in payload:  # supplier_message.send
             return self._writer.outbox_send_supplier(
                 key,

@@ -541,7 +541,8 @@ CREATE TABLE data_certificates (
     items            TEXT NOT NULL,  -- JSON
     completeness_pct REAL NOT NULL CHECK (completeness_pct >= 0 AND completeness_pct <= 100),
     missing_items    TEXT NOT NULL,  -- JSON array of item names
-    certified_at     TEXT NOT NULL
+    certified_at     TEXT NOT NULL,
+    status           TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'revoked'))  -- revoked by the compensation
 ) STRICT;
 
 CREATE TABLE journal_templates (

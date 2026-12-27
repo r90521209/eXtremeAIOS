@@ -83,7 +83,7 @@ _DOC_COLUMNS = {
     "bank_payments": "id, case_id, proposal_id, amount_twd, bank_account, status, sent_at, confirmed_at",
     "payment_reconciliations": "id, case_id, po_id, status, difference_twd, bank_debit_twd, closed_at",
     "close_runs": "id, case_id, period, entities, status, started_at",  # R2R (XAIOS-203)
-    "data_certificates": "id, case_id, close_run_id, items, completeness_pct, missing_items, certified_at",
+    "data_certificates": "id, case_id, close_run_id, items, completeness_pct, missing_items, certified_at, status",
 }
 _SUPPLIER_COLUMNS = "id, name, contact_name, contact_email, payment_terms, approved_for, status, purchasing_block"
 # get_supplier is read only by the gateway (contract: undeclared) and adds the vendor master's payment data.

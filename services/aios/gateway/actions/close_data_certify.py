@@ -5,7 +5,11 @@ agent. Each item is judged ``obtained``, ``missing`` or ``not_applicable``. ``no
 fixed rules, never by what the agent says:
 
 - ``fx_rates``: every entity of the close run (ERP ``entities``) reports in TWD;
-- ``subsidiary_packages``: the case fact ``close.is_group`` is false (a missing fact does not count as false).
+- ``subsidiary_packages``: the case fact ``close.is_group`` is false (a missing fact does not count as false) AND the
+  close run recorded in the ERP covers exactly one entity. Agents can patch case facts, the close run is written by
+  the gateway at ``close.initiate``, so the fact alone never decides.
+
+Both rules use the entities of the ERP close run, not the case.
 
 Every other item is ``obtained`` when the ERP holds it (``get_close_checklist``) and ``missing`` otherwise, also an
 item the ERP does not know. Derived facts (the approval gate reads ``completeness_pct``):
@@ -75,7 +79,8 @@ def derive(
     obtained = {entry["item"]: entry["obtained"] is True for entry in items}
     checklist = []
     for item in _tenant_items(rules):
-        if (item == "fx_rates" and all_twd) or (item == "subsidiary_packages" and _is_group(context) is False):
+        single = _is_group(context) is False and len(in_scope) == 1  # the case fact alone is not trusted
+        if (item == "fx_rates" and all_twd) or (item == "subsidiary_packages" and single):
             status = "not_applicable"
         else:
             status = "obtained" if obtained.get(item) else "missing"

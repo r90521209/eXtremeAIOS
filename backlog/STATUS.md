@@ -480,7 +480,9 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 ### XAIOS-203（RA-1 開帳與資料蒐集）
 
 - 人工指令：`python -m aios.tools.demo reset`、`python -m aios.tools.demo seed-period --period 2026-10`、`python -m aios.tools.r2r_demo open-close --period 2026-10 --entity E-TW01`。
-- 新增閘道動作 `close.initiate`、`close_data.certify`（各有衍生事實、不變條件、讀回驗證）；補償（`cancel_close_run`、`revoke_data_certificate`）本票未實作。
+- 新增閘道動作 `close.initiate`、`close_data.certify`（各有衍生事實、不變條件、讀回驗證）。
+- 補償已實作：`cancel_close_run`（執行改為 cancelled、期間回到 open）、`revoke_data_certificate`（資料證明改為 revoked，`data_certificates` 新增 `status`）；依 `erp_op` 名稱由閘道轉接分派。
+- 「不適用」判定更嚴（lead 審查）：案件事實可被角色代理以 `patch_case_facts` 修改，所以 `subsidiary_packages` 只有在 `close.is_group` 為 false **且** ERP 的結帳執行（由閘道在 `close.initiate` 記錄）剛好只涵蓋一家公司時才不適用；`fx_rates` 同樣以 ERP 結帳執行的公司判定，不看案件。
 - 資料蒐集不進入 `waiting`：期末銀行明細已在期間資料裡、沒有子公司，ERP 事件 `bank.statement_loaded` 等尚未排定（`waits_for` 只限制 `wake_on` 可填的事件）。
 - 已知限制（RA-6 要處理）：`get_entities.is_group` 在 ERP 有兩家公司時為 true，案件事實 `close.is_group` 為 false，所以步驟 9、10 的略過（D51 核對）會被拒；契約的 `get_entities` 沒有參數能限定範圍。
 - 驗收測試：`tests/integration/test_r2r_open_and_data.py`，四個測試對應四條驗收條件。
