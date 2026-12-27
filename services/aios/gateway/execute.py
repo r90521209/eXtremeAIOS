@@ -282,8 +282,8 @@ def _run(gateway: Gateway, record: dict[str, Any], run_id: str) -> dict[str, Any
     action = gateway.actions[record["action_type"]]
     payload = record["payload"]
     module = simulate._load_module(record["action_type"])
-    derived = simulate._derive(module, action, gateway, payload)
-    results = simulate._invariants(module, action, gateway, payload, derived)
+    derived = simulate._derive(module, action, gateway, payload, record["case_id"])
+    results = simulate._invariants(module, action, gateway, payload, derived, record["case_id"])
     failed = [entry["id"] for entry in results if not entry["passed"]]
     reason = None
     if failed:

@@ -1,6 +1,6 @@
 """Demo command-line tool: ``python -m aios.tools.demo <command>`` (docs/specs/mock-erp.md section 7).
 
-Commands: ``reset``, ``new-case``, ``advance``, ``customer-input accept-quote``, ``customer-input confirm-receipt``, ``customer-input customer-payment``, ``show``. All but ``reset``
+Commands: ``reset``, ``seed-period`` (R2R, XAIOS-203: loads the fixed dataset of one period after a reset), ``new-case``, ``advance``, ``customer-input accept-quote``, ``customer-input confirm-receipt``, ``customer-input customer-payment``, ``show``. All but ``reset``
 are thin wrappers over ``record_customer_input`` (the only door for customer-side input, D31) and the
 simulated clock; ``show`` uses a read-only connection. The ``--quotation`` rule of ``accept-quote`` is
 checked here before anything is written (D38).
@@ -34,7 +34,7 @@ from pathlib import Path
 from aios.adapters.erp.mock import db, read_tools, sim_clock
 from aios.adapters.erp.mock.customer_input import record_customer_input
 from aios.adapters.erp.mock.db import StorageConfigError, database_path
-from aios.adapters.erp.mock.seed import SeedError, reset
+from aios.adapters.erp.mock.seed import SeedError, reset, seed_period
 from aios.common.context import ContextError
 
 __all__ = ["main"]
@@ -268,6 +268,15 @@ def _cmd_reset(_args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_seed_period(args: argparse.Namespace) -> int:
+    counts = seed_period(args.period)
+    if not counts:
+        print(f"seed-period ok: the dataset of {args.period} is already loaded")
+        return EXIT_OK
+    print(f"seed-period ok: {args.period} " + " ".join(f"{table}={count}" for table, count in counts.items()))
+    return EXIT_OK
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m aios.tools.demo", description="Demo tool."
@@ -277,6 +286,13 @@ def _parser() -> argparse.ArgumentParser:
     sub.add_parser(
         "reset", help="clear the mock ERP and load the seed data"
     ).set_defaults(run=_cmd_reset)
+
+    seed = sub.add_parser(
+        "seed-period",
+        help="load the fixed dataset of a period close (opening balances, transactions, calculation bases)",
+    )
+    seed.add_argument("--period", required=True, help="the period of the seed dataset, e.g. 2026-10")
+    seed.set_defaults(run=_cmd_seed_period)
 
     new_case = sub.add_parser(
         "new-case", help="record an initial inquiry and print the new case id"

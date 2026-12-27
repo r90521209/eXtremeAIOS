@@ -103,6 +103,8 @@ CREATE TABLE sales_orders (
 ) STRICT;
 
 -- One row per journal line; the lines of one entry_no must balance (write_framework self-check).
+-- entity_id (R2R, XAIOS-203): the legal entity whose ledger the line belongs to. The O2C and P2P writes do not
+-- name an entity, so their lines belong to the default entity E-TW01 (the parent, which runs the operations).
 CREATE TABLE gl_entries (
     entry_no     TEXT NOT NULL,
     case_id      TEXT,
@@ -110,7 +112,8 @@ CREATE TABLE gl_entries (
     account_id   TEXT NOT NULL,
     debit        REAL NOT NULL CHECK (debit >= 0),
     credit       REAL NOT NULL CHECK (credit >= 0),
-    reference_id TEXT
+    reference_id TEXT,
+    entity_id    TEXT NOT NULL DEFAULT 'E-TW01' REFERENCES entities (id)
 ) STRICT;
 
 -- A message goes to exactly one recipient: a customer (O2C) or a supplier (P2P, XAIOS-181).
@@ -456,6 +459,7 @@ CREATE TABLE bank_payments (
     confirmed_at TEXT
 ) STRICT;
 
+-- entity_id (R2R, XAIOS-203): the entity whose bank account the statement belongs to (default: the parent).
 CREATE TABLE bank_statement_lines (
     id                   TEXT PRIMARY KEY NOT NULL,
     case_id              TEXT,
@@ -463,7 +467,8 @@ CREATE TABLE bank_statement_lines (
     amount_twd           REAL NOT NULL CHECK (amount_twd > 0),
     counterparty_account TEXT NOT NULL,
     reference            TEXT NOT NULL,  -- the bank payment id
-    date                 TEXT NOT NULL
+    date                 TEXT NOT NULL,
+    entity_id            TEXT NOT NULL DEFAULT 'E-TW01' REFERENCES entities (id)
 ) STRICT;
 
 CREATE TABLE payment_reconciliations (
@@ -474,4 +479,99 @@ CREATE TABLE payment_reconciliations (
     difference_twd REAL NOT NULL,
     bank_debit_twd REAL NOT NULL,
     closed_at      TEXT NOT NULL
+) STRICT;
+
+-- ---------------------------------------------------------------------------------------------
+-- R2R tables (XAIOS-203, docs/specs/mock-erp.md section 1, "R2R tables"). Additions only: the tables of the
+-- later R2R steps (journals, reconciliations, statements, ...) are created by the stories that need them.
+-- entities, intercompany_pairs, gl_accounts, periods and journal_templates are master data (loaded by reset);
+-- calculation_bases and fixed_assets are period data (loaded by `demo seed-period`).
+-- ---------------------------------------------------------------------------------------------
+CREATE TABLE entities (
+    id            TEXT PRIMARY KEY NOT NULL,
+    name          TEXT NOT NULL,
+    role          TEXT NOT NULL CHECK (role IN ('parent', 'subsidiary')),
+    currency      TEXT NOT NULL,
+    owned_by      TEXT REFERENCES entities (id),
+    ownership_pct REAL
+) STRICT;
+
+CREATE TABLE intercompany_pairs (
+    entity_a           TEXT NOT NULL REFERENCES entities (id),
+    entity_b           TEXT NOT NULL REFERENCES entities (id),
+    receivable_account TEXT NOT NULL,
+    payable_account    TEXT NOT NULL,
+    PRIMARY KEY (entity_a, entity_b)
+) STRICT;
+
+-- control_for names the subledger this account controls (receivables, payables, inventory, fixed_assets); NULL otherwise.
+CREATE TABLE gl_accounts (
+    id          TEXT PRIMARY KEY NOT NULL,
+    name        TEXT NOT NULL,
+    category    TEXT NOT NULL CHECK (category IN ('asset', 'liability', 'equity', 'revenue', 'expense')),
+    control_for TEXT,
+    is_active   INTEGER NOT NULL CHECK (is_active IN (0, 1))
+) STRICT;
+
+-- One row per period and entity. close_run_id is set while the period is closing.
+CREATE TABLE periods (
+    period       TEXT NOT NULL,
+    entity_id    TEXT NOT NULL REFERENCES entities (id),
+    status       TEXT NOT NULL CHECK (status IN ('open', 'closing', 'locked')),
+    close_run_id TEXT REFERENCES close_runs (id),
+    locked_at    TEXT,
+    PRIMARY KEY (period, entity_id)
+) STRICT;
+
+-- close.initiate (XAIOS-203): one run per close case; entities is the JSON array of entity ids in scope.
+CREATE TABLE close_runs (
+    id         TEXT PRIMARY KEY NOT NULL,
+    case_id    TEXT,
+    period     TEXT NOT NULL,
+    entities   TEXT NOT NULL,  -- JSON array
+    status     TEXT NOT NULL CHECK (status IN ('active', 'cancelled', 'completed')),
+    started_at TEXT NOT NULL
+) STRICT;
+
+-- close_data.certify (XAIOS-203): items is the JSON array of {item, status} (obtained, missing, not_applicable).
+CREATE TABLE data_certificates (
+    id               TEXT PRIMARY KEY NOT NULL,
+    case_id          TEXT,
+    close_run_id     TEXT NOT NULL REFERENCES close_runs (id),
+    items            TEXT NOT NULL,  -- JSON
+    completeness_pct REAL NOT NULL CHECK (completeness_pct >= 0 AND completeness_pct <= 100),
+    missing_items    TEXT NOT NULL,  -- JSON array of item names
+    certified_at     TEXT NOT NULL,
+    status           TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'revoked'))  -- revoked by the compensation
+) STRICT;
+
+CREATE TABLE journal_templates (
+    id             TEXT PRIMARY KEY NOT NULL,
+    basis_type     TEXT NOT NULL,
+    debit_account  TEXT NOT NULL REFERENCES gl_accounts (id),
+    credit_account TEXT NOT NULL REFERENCES gl_accounts (id),
+    entities       TEXT NOT NULL  -- JSON array of entity ids
+) STRICT;
+
+-- The amounts the recurring journals and accruals are computed from (asset register run, amortization schedule,
+-- payroll accrual base, goods-received-not-invoiced report). Written only by seed data in this slice.
+CREATE TABLE calculation_bases (
+    id         TEXT PRIMARY KEY NOT NULL,
+    basis_type TEXT NOT NULL,
+    period     TEXT NOT NULL,
+    entity_id  TEXT NOT NULL REFERENCES entities (id),
+    amount_twd REAL NOT NULL CHECK (amount_twd >= 0),
+    lines      TEXT NOT NULL,  -- JSON
+    UNIQUE (basis_type, period, entity_id)
+) STRICT;
+
+-- The fixed asset register: its total cost is the fixed-assets subledger that account 1600 controls.
+CREATE TABLE fixed_assets (
+    id                            TEXT PRIMARY KEY NOT NULL,
+    entity_id                     TEXT NOT NULL REFERENCES entities (id),
+    name                          TEXT NOT NULL,
+    cost_twd                      REAL NOT NULL CHECK (cost_twd > 0),
+    acquired_on                   TEXT NOT NULL,
+    life_months                   INTEGER NOT NULL CHECK (life_months > 0),
+    accumulated_depreciation_twd  REAL NOT NULL CHECK (accumulated_depreciation_twd >= 0)
 ) STRICT;

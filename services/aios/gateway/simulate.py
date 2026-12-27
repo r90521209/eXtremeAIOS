@@ -123,8 +123,24 @@ def _load_module(action_type: str) -> Any:
     return module
 
 
-def _derive(module: Any, action: Mapping[str, Any], gateway: Gateway, payload: Mapping[str, Any]) -> dict[str, Any]:
-    result = module.derive(copy.deepcopy(payload), gateway.erp, copy.deepcopy(gateway.business_rules))
+def _context(module: Any, gateway: Gateway, case_id: str | None) -> dict[str, Any]:
+    """Extra arguments for a module that declares ``NEEDS_CONTEXT = True`` (XAIOS-203; only the R2R close actions).
+
+    ``context`` holds the case id, a copy of the case facts as read from the tracker now, and the tracker rules layer
+    (read-only use: ``search_items``). Every other module is called exactly as before.
+    """
+    if getattr(module, "NEEDS_CONTEXT", False) is not True:
+        return {}
+    if case_id is None:
+        _fault("the action module needs the case, but no case id was given")
+    return {"context": {"case_id": case_id, "case_facts": copy.deepcopy(dict(_case_facts(gateway, case_id))), "tracker": gateway.tracker}}
+
+
+def _derive(
+    module: Any, action: Mapping[str, Any], gateway: Gateway, payload: Mapping[str, Any], case_id: str | None = None
+) -> dict[str, Any]:
+    extra = _context(module, gateway, case_id)
+    result = module.derive(copy.deepcopy(payload), gateway.erp, copy.deepcopy(gateway.business_rules), **extra)
     if not isinstance(result, Mapping):
         _fault("derive did not return a mapping")
     declared = list(action.get("derived") or [])
@@ -136,11 +152,17 @@ def _derive(module: Any, action: Mapping[str, Any], gateway: Gateway, payload: M
 
 
 def _invariants(
-    module: Any, action: Mapping[str, Any], gateway: Gateway, payload: Mapping[str, Any], derived: Mapping[str, Any]
+    module: Any,
+    action: Mapping[str, Any],
+    gateway: Gateway,
+    payload: Mapping[str, Any],
+    derived: Mapping[str, Any],
+    case_id: str | None = None,
 ) -> list[dict[str, Any]]:
     """One entry per declared invariant, in declaration order, every failure with a detail."""
+    extra = _context(module, gateway, case_id)
     reported = module.check_invariants(
-        copy.deepcopy(payload), copy.deepcopy(dict(derived)), gateway.erp, copy.deepcopy(gateway.business_rules)
+        copy.deepcopy(payload), copy.deepcopy(dict(derived)), gateway.erp, copy.deepcopy(gateway.business_rules), **extra
     )
     if not isinstance(reported, (list, tuple)):
         _fault("check_invariants did not return a list")
@@ -361,9 +383,9 @@ def _simulate(
     payload_hash = _hash(stored_payload)
 
     module = _load_module(action_type)
-    derived_facts = _derive(module, action, gateway, stored_payload)
+    derived_facts = _derive(module, action, gateway, stored_payload, case_id)
     derived = _json_value(derived_facts, "derived")
-    invariant_results = _invariants(module, action, gateway, stored_payload, derived_facts)
+    invariant_results = _invariants(module, action, gateway, stored_payload, derived_facts, case_id)
     invariants_ok = all(entry["passed"] for entry in invariant_results)
 
     case_facts = _case_facts(gateway, case_id)

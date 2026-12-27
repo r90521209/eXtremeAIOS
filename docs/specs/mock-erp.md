@@ -101,19 +101,34 @@ ERP 沒有遷移機制：後續切片新增資料表時，以 `demo reset` 重�
 
 `account_mapping`、`entities` 的持股資料、`periods` 的重開，都沒有寫入函式。
 
-### 期間資料產生器
+**XAIOS-203（R-A 第一刀）實作的部分**：`entities`、`intercompany_pairs`、`gl_accounts`（欄位：id、名稱、類別 asset／liability／equity／revenue／expense、`control_for`＝所控制的子帳 receivables／payables／inventory／fixed_assets 或空、是否啟用）、`periods`（期間 × 公司，主鍵為兩者；`close_run_id`、`locked_at`）、`close_runs`（id、案件、期間、公司範圍、狀態 active／cancelled／completed、開始時間）、`data_certificates`（結帳執行、逐項狀態、完整度、缺漏項目、時間）、`journal_templates`、`calculation_bases`（每個基礎類型、期間、公司唯一）、`fixed_assets`（固定資產登記簿）。其餘表由需要它們的後續票建立。`gl_entries` 與 `bank_statement_lines` 新增 `entity_id`（預設 `E-TW01`，母公司）：O2C、P2P 的既有寫入不指定公司，行為不變，其分錄屬於母公司。
 
-R2R 需要一個月的帳才有東西可結。`python -m aios.tools.demo seed-period --period 2026-10` 依種子資料的 `period_dataset.profile` 產生：銷貨與收款、採購與付款、關係人銷貨、已收貨未到票、已交貨未開票，以及對應的子帳與總帳分錄、銀行明細。產生的資料必須自洽：各公司試算表平衡、子帳合計等於統制科目、關係人兩邊餘額相符、銀行明細與帳上一致。情境以 `world` 設定刻意破壞其中一項（例如讓銀行差 4,200 元）。
+子帳的來源（供 R-A 後續的子帳關帳使用）：應收＝`ar_items.open_twd` 合計；應付＝`ap_items.open_twd` 合計；存貨＝`stock_p2p` 各存放狀態數量 × 品項標準成本；固定資產＝`fixed_assets.cost_twd` 合計。O2C 的 `customers.ar_open_twd` 是信用管理用的主檔數字，不是子帳。
 
-若同一環境已實際執行過 O2C 或 P2P 的案件，其過帳直接作為期間資料的一部分，不重複產生。
+### 期間資料
 
-產生器要有「預期答案」輸出：該期間正確的收入、各應計的金額、合併沖銷總額。保證情境以它為比對基準。
+R2R 需要一個月的帳才有東西可結。R-A 不做大量交易的產生器，改用種子資料 `period_dataset` 的固定最小資料（單一公司 E-TW01，情境 R02）。`python -m aios.tools.demo reset` 只載入主檔（公司、科目、期間、範本），**不**載入這份資料，因為 O2C、P2P 示範從空的總帳開始（既有測試讀整張 `gl_entries`）。`python -m aios.tools.demo seed-period --period 2026-10` 在重置之後載入它，一次交易、重複執行不重複載入：
+
+- 2026-09 期末的開帳餘額（一張分錄，保留盈餘承接以前的損益）與 2026-10 的交易分錄：一筆銷貨（營收 105,000、稅 5,250、應收 110,250）與當期收款，一筆採購（收貨 123,000、進項稅 6,150、應付 129,150）與當期付款；
+- 銀行對帳單明細兩筆，最後一筆日期為 2026-10-31（期末），所以資料蒐集的銀行對帳單項目取得；
+- 存貨（`stock_p2p`）、固定資產登記簿、四個計算基礎：折舊 18,750（設備成本 1,125,000、60 個月）、預付攤銷 6,250（保險費 75,000、12 個月）、薪資應計 32,480、已收貨未到票 41,000。已收貨未到票**只**是計算基礎，不在總帳、也不在存貨子帳（由結帳的調整分錄認列）。
+
+資料自洽：E-TW01 試算表平衡、銀行餘額不為負、四個子帳等於各自的統制科目（應收 0＝1191、應付 0＝2171、存貨 632,000＝1210、固定資產 1,125,000＝1600）。E-TW02 只有主檔與期間（2026-09 已鎖、2026-10 開啟），沒有交易。
+
+大量交易的產生器、關係人銷貨、已交貨未開票、「預期答案」輸出與以 `world` 刻意破壞資料的作法，留給之後需要它們的票（R03、R04 等情境）。
 
 ## 2. 讀取
 
 實作 `contracts/erp.tools.yaml` 的每個工具。使用唯讀的資料庫連線。來自外部的文字（客戶名稱、聯絡人、收到的訊息內容）回傳時包裝為不可信內容。
 
-O2C 主線用到的讀取工具全數為 `subset: declared`，由 erp MCP 伺服器公開（D49）：`get_customer`、`find_customers`、`get_product`、`find_products`、`get_price`、`get_document`、`search_documents`、`get_events`，以及 `get_stock`、`get_ar_items`、`get_bank_receipts`、`get_gl_entries`、`get_credit_status`、`get_atp`。P2P、R2R 的讀取工具仍為 `undeclared`。
+O2C 主線用到的讀取工具全數為 `subset: declared`，由 erp MCP 伺服器公開（D49）：`get_customer`、`find_customers`、`get_product`、`find_products`、`get_price`、`get_document`、`search_documents`、`get_events`，以及 `get_stock`、`get_ar_items`、`get_bank_receipts`、`get_gl_entries`、`get_credit_status`、`get_atp`。P2P、R2R 的其餘讀取工具仍為 `undeclared`（P2P 已公開的見 D49 之後各票；R2R 已公開 XAIOS-203 的四個：`get_entities`、`get_period`、`get_trial_balance`、`get_close_checklist`）。
+
+R2R 四個讀取工具（唯讀）：
+
+- `get_entities()`：公司（id、名稱、角色 parent／subsidiary、幣別、母公司、持股比例）、關係人科目對、`is_group`（ERP 內的公司多於一家時為 true）。
+- `get_period(period, entity_id?)`：每家公司該期間的狀態（open、closing、locked）、結帳執行 id、鎖定時間；沒有符合的期間回 `NOT_FOUND`。
+- `get_trial_balance(period, entity_id?, consolidated?)`：單一公司截至該期間（含）的累計試算表，每個科目一行（借方、貸方、餘額），加上借貸合計與 `balanced`。合併試算表待合併步驟實作，之前要求 `consolidated` 或不給 `entity_id` 一律回 `SCHEMA_VIOLATION`。
+- `get_close_checklist(close_run_id)`：結帳執行範圍內各公司，ERP 對五個檢查項目（銀行對帳單至期末、子帳彙總、計算基礎、匯率、子公司報表包）持有與否（`obtained`）與原因。這只是證據；「不適用」由閘道依固定規則判定（見 `docs/specs/gateway.md`），不在此讀取。ERP 沒有匯率表與子公司報表包表：範圍內全為 TWD 或沒有子公司時視為不需要而取得，否則回未取得。
 
 兩個計算型工具（唯讀，不新增業務規則；「今天」取模擬時鐘的日期，見第 5 節）：
 
@@ -169,6 +184,7 @@ R2R 的連帶效果：
 | 操作 | 連帶 |
 |---|---|
 | `start_close_run` | 範圍內各公司的期間狀態改為 closing |
+| `record_data_certificate` | 寫入資料證明：逐項狀態（obtained、missing、not_applicable）、完整度、缺漏項目；執行必須是 active。逐項狀態與完整度是閘道的衍生事實，由閘道傳入（XAIOS-203） |
 | `post_journal_batch` | 批次內所有分錄在單一交易中過帳；任何一張失敗則全部回滾 |
 | `post_adjusting_journal` | 過帳；應計類型另建立一張下期首日的迴轉分錄（狀態 parked，下期自動納入批次） |
 | `run_consolidation` | 依關係人科目對與持股資料產生沖銷分錄與合併試算表 |
@@ -183,6 +199,8 @@ R2R 的外部世界：
 | 結帳執行開始 | `bank.statement_loaded` | 補齊期末的銀行明細 |
 | 結帳執行開始 | `subsidiary.package_submitted` | 子公司提交報表包 |
 | 總帳批次過帳完成 | `intercompany.confirmation_received` | 對方公司確認關係人餘額 |
+
+R-A（單一公司 E-TW01）尚未排定這三個事件：期末的銀行明細已在 `seed-period` 的資料裡，沒有子公司，所以資料蒐集步驟不必進入 `waiting`，直接認證（流程定義的 `waits_for` 只限制 `wake_on` 能填哪些事件，不要求等待）。多公司與資料缺漏的情境（R04）再實作。
 
 P2P 的外部世界：
 
