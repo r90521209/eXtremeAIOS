@@ -157,7 +157,7 @@ class R2rAgent(FakeAgent):
         return {"closed": closed, "summaries": summaries, "open_approvals": case["open_approvals"]}
 
     async def gl_posting(self, case_id: str, run_id: str, report_id: str) -> dict[str, Any]:
-        """RA-2, step 6: post the validated batch; the step is done only after the verifier's independent review."""
+        """RA-2, step 6: post the validated batch; the verifier's independent review completes the step's evidence."""
         query = {"period": PERIOD, "entity_id": ENTITY}
         before = await self.ok("erp", "get_trial_balance", query)
         step = await self.r2r_step(case_id, "gl_posting", R2R_LEDGER)
@@ -173,4 +173,6 @@ class R2rAgent(FakeAgent):
             "posted_count": sum(1 for j in journals if j["status"] == "posted"),
             "trial_balance_balanced": after["balanced"]}}, "batch posted", R2R_LEDGER)
         return {"posted": posted, "before": before, "after": after, "journals_after": journals,
-                "step": await self.step_of(case_id, "gl_posting")}
+                "step": await self.step_of(case_id, "gl_posting"),
+                "evidence": await self.ok("evidence", "check_step_completeness",
+                                          {"case_id": case_id, "step_id": "gl_posting"})}

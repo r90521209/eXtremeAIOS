@@ -134,7 +134,10 @@ def test_posting_posts_the_whole_batch_and_the_trial_balance_balances(ra2: dict[
     assert round(after["total_debit"] - before["total_debit"], 2) == 57480.0
     assert round(after["total_credit"] - before["total_credit"], 2) == 57480.0
     assert after["balanced"] is True
-    assert ra2["step"]["status"] == "done"  # gl_posting needs the verifier's independent review
+    assert ra2["step"]["status"] == "done"
+    # Rule R6 is the independent review with verdict pass. R5 needs the tool_call records of the hooks, which only a
+    # real agent run has; nothing else may be missing.
+    assert {m["rule"] for m in ra2["evidence"]["missing"]} <= {"R5"}, ra2["evidence"]
 
 
 @pytest.mark.xdist_group("r2r-ra2")
