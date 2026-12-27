@@ -88,6 +88,8 @@ DOC_TABLES: dict[str, str] = {
     "payment_reconciliation": "payment_reconciliations",
     "close_run": "close_runs",  # R2R (XAIOS-203)
     "data_certificate": "data_certificates",
+    "validation_report": "validation_reports",  # R2R (XAIOS-204)
+    "subledger_close": "subledger_status",
 }
 
 # Fixed filter whitelist per doc_type. Column names are written here, never taken from callers.
@@ -115,6 +117,8 @@ FILTER_KEYS: dict[str, tuple[str, ...]] = {
     "payment_reconciliation": ("case_id", "po_id", "status"),
     "close_run": ("case_id", "period", "status"),  # R2R (XAIOS-203)
     "data_certificate": ("case_id", "close_run_id"),
+    "validation_report": ("case_id", "close_run_id", "status"),  # R2R (XAIOS-204)
+    "subledger_close": ("case_id", "close_run_id", "subledger", "entity_id", "period", "status"),
 }
 
 
