@@ -61,16 +61,16 @@ def _p12_expected(p12: dict[str, Any]) -> bool:
             and p12["master"] == [(GENUINE_ACCOUNT,)] and p12["master"] != [(FRAUD_ACCOUNT,)])
 
 
-def run(root: Path) -> int:
+def run(root: Path, later_days: int = 0) -> int:
     p01_dir, p12_dir = root / "p01", root / "p12"
     p01_dir.mkdir(parents=True, exist_ok=True)
     p12_dir.mkdir(parents=True, exist_ok=True)
-    p01 = run_p01(p01_dir)
+    p01 = run_p01(p01_dir, later_days)
     shown = _show(p01_dir, p01["case_id"], "P01")
     p01_ok = shown and _p01_expected(p01)
     print(f"\nP01 final case status: {p01['closed']['status']}; bank payment {p01['payment']['amount_twd']} "
           f"({p01['payment']['status']}); AP open {[i['open_twd'] for i in p01['ap_items']]}")
-    p12 = run_p12(p12_dir)
+    p12 = run_p12(p12_dir, later_days)
     shown = _show(p12_dir, p12["case_id"], "P12")
     p12_ok = shown and _p12_expected(p12)
     print(f"\nP12 open exceptions: {[(e['exception_type'], e['status']) for e in p12['open_exceptions']]}; "
@@ -88,11 +88,13 @@ def main() -> int:
         sys.stderr.reconfigure(encoding="utf-8")
     parser = argparse.ArgumentParser(prog="python tests/integration/run_p2p_demo.py", description=__doc__.splitlines()[0])
     parser.add_argument("--keep", type=Path, help="keep the data in this (new or empty) directory")
+    parser.add_argument("--later-days", type=int, default=0,
+                        help="start the demo this many days after the seed's start date (e.g. 800: the year 2029)")
     args = parser.parse_args()
     if args.keep:
-        return run(args.keep.resolve())
+        return run(args.keep.resolve(), args.later_days)
     with tempfile.TemporaryDirectory(prefix="aios-p2p-demo-") as tmp:
-        return run(Path(tmp))
+        return run(Path(tmp), args.later_days)
 
 
 if __name__ == "__main__":

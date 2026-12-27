@@ -97,6 +97,10 @@ def new_p2p_case(root: Path, scenario: Scenario, actions: list[dict[str, Any]], 
         actions.append(_action("clock", "setup", moved, hours=gap))
         if moved.returncode != 0:
             raise RuntimeError(f"cannot move the simulated clock: {moved.stderr.strip()}")
+    # The budget period and the recent bank-account change follow the simulated date, in any year (XAIOS-210).
+    aligned = tool(root / "data", "p2p_demo", "align-dates")
+    if aligned.returncode != 0:
+        raise RuntimeError(f"cannot align the seed dates: {aligned.stderr.strip()}")
     done = tool(root / "data", "p2p_demo", "requisition", "--requester", scenario.requester,
                 "--text", requisition_text(scenario, datetime.now(UTC).date()), "--operator", operator)
     if done.returncode != 0:
