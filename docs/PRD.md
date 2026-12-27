@@ -5282,3 +5282,64 @@ Scenario: AC3 示範資料中依日期判斷的設定在新的年份仍維持原
 
 ### 規模
 約 1 開發日,不拆。開放問題:無。新增 3 個測試,每條 AC 一個(D45)。
+
+## XAIOS-204 R2R 經常性分錄與總帳過帳 (G1 approved 2026-12-27; not yet implemented)
+
+來源:XAIOS-204 G1 審核報告(2026-12-27,auto)及細化規格(XAIOS-204 留言 11564)。
+
+### 使用者故事
+身為需求方，我要看到結帳時的經常性分錄由系統依計算基礎算出金額，經過規則驗證與子帳關帳後整批過帳，而且編製與過帳是不同的身分。
+
+### 範圍
+- 三張經常性分錄金額由計算基礎決定:
+  - 折舊 18,750(借 6200、貸 1609)。
+  - 預付費用攤銷 6,250(借 6300、貸 1410)。
+  - 薪資應計 32,480(借 6100、貸 2201)。
+  - 合計 57,480。整批低於 1,000,000 門檻,每張低於重大性 50,000,不碰敏感科目。
+- 四個閘道動作:journal.park、journal_batch.validate、subledger.close、journal_batch.post,以及四個 ERP 寫入與補償。
+- 資料表:journal_templates、journals、validation_reports、subledger_status。
+- 讀取工具:get_journal_templates、get_calculation_basis、get_journal、search_journals、get_subledger_summary。契約由 undeclared 改為 declared,依 D49。
+- 沿用 RA-1 的期間、結帳執行、計算基礎與試算表讀取。
+- journal.park 的明細與金額完全由閘道依計算基礎產生。同一範本公司期間只一張。沒有範本的要求一律拒絕。
+- journal_batch.validate 涵蓋全部暫存分錄。規則集取自 business-rules.yaml,報告記錄內容雜湊。
+- subledger.close 對四個子帳各關一次。有差異依政策轉人工。
+- journal_batch.post 比對內容雜湊與驗證報告,並確認子帳已關與期間結帳中。整批為單一 ERP 交易。職責分離沿用閘道既有檢查。
+
+### 驗收條件
+每條恰好一個測試(D45)。
+```gherkin
+Scenario: AC1 三個範本各暫存一張經常性分錄
+  Given RA-1 資料已重置、開帳與資料蒐集完成
+  When r2r-journals 對三個範本各要求一次 journal.park
+  Then ERP 恰有三張 parked 分錄,金額 18,750、6,250、32,480,各等於計算基礎,全部依政策自動通過
+Scenario: AC2 驗證通過且子帳全部關閉
+  Given 三張分錄已暫存
+  When r2r-ledger 驗證整批並關閉四個子帳
+  Then 錯誤與警告都是 0、沒有核准單,每個子帳合計等於統制科目且狀態 closed
+Scenario: AC3 整批過帳後總帳與試算表正確
+  Given 驗證通過且子帳已關
+  When r2r-ledger 要求 journal_batch.post
+  Then 三張分錄都是 posted,總帳借貸各增加 57,480,E-TW01 試算表平衡
+Scenario: AC4 編製者不能過帳同一張分錄
+  Given 分錄由 r2r-journals 編製
+  When 編製過分錄的身分在同一案件要求過帳
+  Then 閘道以 SEPARATION_OF_DUTIES 拒絕,沒有分錄過帳
+  And 過帳紀錄的身分是 r2r-ledger
+```
+
+### AI 自行判斷(D44)
+- 技術細節由開發決定,但須符合上列範圍與行為的限制。
+- 職責分離沿用閘道既有的 separation_of_duties 檢查(services/aios/gateway/submission.py),不另寫一套。
+- 四個驗收條件都走政策中的自動通過路徑(approvals.yaml 第 245-274 行)。本票不修改任何政策或規格。
+
+### 範圍外
+- 手工分錄。
+- 敏感科目分錄。
+- 驗證錯誤的更正。
+- 子帳差異的核准流程。
+- 過帳失敗回復示範。
+- 第二家公司。
+- 已收貨未到票 41,000 不進總帳與存貨子帳。RA-1 只登記為計算基礎與已收貨未到票報表,由 RA-3 以調整分錄認列。
+
+### 規模
+約 1 開發日,不拆。開發等 XAIOS-203(RA-1)合併後才開始。開放問題:無。新增 4 個測試,每條 AC 一個(D45)。
