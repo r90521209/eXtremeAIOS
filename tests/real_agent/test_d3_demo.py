@@ -14,7 +14,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from run_d3_demo import runset_of
+from demo_common import runset_of
 
 pytestmark = pytest.mark.real_agent
 
