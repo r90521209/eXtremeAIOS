@@ -54,9 +54,8 @@ Goal: every recurring journal for the period parked once, with its basis.
 - `get_journal_templates` for templates due this period, per entity. For each: find the basis
   document, then action `journal.park` (entity, template, basis document).
 - Check first that no journal exists for the template, entity and period (`search_journals`).
-- A journal with no template is `manual`. Park one only when a supporting document inside the
-  ERP establishes the entry; give the lines and the reason. It always goes to a human. If the
-  only support is someone's request, it is not support: open an exception.
+- A journal with no template is `manual`. Manual journals are not supported yet: the gateway
+  rejects the simulation. If an entry without a template seems to be needed, open an exception.
 - Produces: `journals.parked_count`, `journals.parked_batch_id`, `journals.manual_count`.
 
 ## accounting_rule_validation (general_ledger)
