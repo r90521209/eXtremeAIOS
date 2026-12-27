@@ -9,8 +9,8 @@ Runs, in order, P01 (requisition to ``closed``), P12 (the invoice names another 
 its own run set under one demo directory ``<runs root>/<stamp>-pb-demo/{p01,p12,p14}/<run set>``. Agents are started
 only by the dispatcher. When a case does not reach its end, the next cases are not started.
 
-The seed data has a budget for one year only (cost centre period). In another year the agent would stop at the budget
-check, so the command refuses to start, before any cost. ``--from-runs`` works at any time.
+It works in any year (XAIOS-210): before each case the command moves the simulated clock to the real date and re-dates
+the budget period and the recently changed bank account to it (``p2p_demo align-dates``). ``--from-runs`` works at any time.
 
 Human steps (supplier quotes, order confirmation, delivery, inspection result, supplier invoice, payment approval, bank
 confirmation): without ``--act-as`` the command prints the exact command line (one for PowerShell, one for bash) and
@@ -100,10 +100,14 @@ def show(problems: list[str], key: str, runset_dir: Path, scratch: Path) -> tupl
 
 
 def budget_problem(year: int) -> str:
-    """Why a case opened in ``year`` cannot pass the budget check; empty when it can."""
+    """Why a case opened in ``year`` cannot pass the budget check; empty when it can.
+
+    Since XAIOS-210 the seed budget period is relative to the start date and ``new_p2p_case`` re-dates it to the
+    simulated date, so any year works. What is left to check is that every period is relative or is ``year``.
+    """
     centers = yaml.safe_load(SEED.read_text(encoding="utf-8"))["cost_centers"]
-    periods = {str(c["period"]) for c in centers}
-    return "" if str(year) in periods else f"the seed budget is for {', '.join(sorted(periods))}, not {year}; nothing was started"
+    fixed = {str(c["period"]) for c in centers} - {"start-year", str(year)}
+    return f"the seed budget is fixed to {', '.join(sorted(fixed))}, not {year}; nothing was started" if fixed else ""
 
 
 def main(argv: list[str] | None = None) -> int:

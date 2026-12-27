@@ -10,11 +10,12 @@ proposal, human authorization, execution, remittance advice and bank reconciliat
 
 from __future__ import annotations
 
-from datetime import date, timedelta
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 import yaml
+from aios.adapters.erp.mock import sim_clock
 from fake_agent import REPO, RUN_ID, TENANT, FakeAgent, server_env, tool
 
 P2P_BOSS, P2P_REQUISITION, P2P_SOURCING = "p2p-orchestrator", "p2p-requisition", "p2p-sourcing"
@@ -123,18 +124,20 @@ class P2pAgent(FakeAgent):
         cost_center = requester["cost_centers"][0]  # derived from the requester's master record
         budget_before = await self.ok("erp", "get_budget", {"cost_center": cost_center})
         step = await self.p2p_step(case_id, "requisition")
-        payload = {"requester_id": requester["id"], "cost_center": cost_center, "needed_by": "2026-12-10",
+        with self.in_context():  # 24 days after the ERP date: 2026-12-10 for the seed's start date, in any year
+            needed_by = (sim_clock.ErpClock().now().date() + timedelta(days=24)).isoformat()
+        payload = {"requester_id": requester["id"], "cost_center": cost_center, "needed_by": needed_by,
                    "justification": "Production needs the copper alloy strip by 12/10.",
                    "lines": [{"material_id": material["id"], "qty": 300}]}
         created = await self.gateway_action(
             case_id, step, "purchase_requisition.create", payload,
-            f"Map the request to {material['id']} x 300 {material['uom']} for {cost_center}, needed by 2026-12-10.")
+            f"Map the request to {material['id']} x 300 {material['uom']} for {cost_center}, needed by {needed_by}.")
         requisition_id = created["executed"]["erp_refs"]["document_id"]
         requisition = (await self.ok("erp", "get_document", {"doc_type": "purchase_requisition",
                                                               "doc_id": requisition_id}))["document"]
         estimate = float(created["simulated"]["derived"]["estimated_amount_twd"])
         await self.p2p_finish(case_id, step, {"requisition": {
-            "id": requisition_id, "items": [{"material_id": material["id"], "qty": 300}], "needed_by": "2026-12-10",
+            "id": requisition_id, "items": [{"material_id": material["id"], "qty": 300}], "needed_by": needed_by,
             "cost_center": cost_center, "estimated_amount_twd": estimate}}, f"requisition {requisition_id} created")
         step = await self.p2p_step(case_id, "budget_check")
         committed = await self.gateway_action(
@@ -200,9 +203,8 @@ class P2pAgent(FakeAgent):
                                                               "doc_id": facts["requisition"]["id"]}))["document"]
         rules = yaml.safe_load((REPO / "config" / "tenants" / TENANT / "policy" / "business-rules.yaml")
                                .read_text(encoding="utf-8"))
-        adapter = yaml.safe_load((REPO / "config" / "tenants" / TENANT / "adapters" / "erp.mock.yaml")
-                                 .read_text(encoding="utf-8"))
-        today = date.fromisoformat(str(adapter["world_simulation"]["clock_start"])[:10])  # the ERP date after reset
+        with self.in_context():
+            today = sim_clock.ErpClock().now().date()  # the ERP date, in whatever year the run started (XAIOS-210)
         deadline = (today + timedelta(days=rules["procurement"]["quote_deadline_days"])).isoformat()
         step = await self.p2p_step(case_id, "rfq", P2P_SOURCING)
         issued = await self.gateway_action(

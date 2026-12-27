@@ -63,9 +63,9 @@ requesters:
   - {id: E-2001, name: 生產課 張課長, cost_centers: [CC-PRD], authority_limit_twd: 200000, status: active}
   - {id: E-2002, name: 行政部 李專員, cost_centers: [CC-ADM], authority_limit_twd: 30000, status: active}
 
-cost_centers:
-  - {id: CC-PRD, name: 生產, period: "2026", budget_twd: 3000000, committed_twd: 600000, spent_twd: 1200000}
-  - {id: CC-ADM, name: 行政, period: "2026", budget_twd: 300000, committed_twd: 20000, spent_twd: 230000}
+cost_centers:   # period "start-year" = the year of the demo's start date (clock_start), so the budget exists in any year
+  - {id: CC-PRD, name: 生產, period: "start-year", budget_twd: 3000000, committed_twd: 600000, spent_twd: 1200000}
+  - {id: CC-ADM, name: 行政, period: "start-year", budget_twd: 300000, committed_twd: 20000, spent_twd: 230000}
 
 materials:
   - {id: M-CU-01, name: 銅合金帶料 C5210, uom: kg, std_cost_twd: 420, last_purchase_price_twd: 415}
@@ -98,7 +98,7 @@ suppliers:
     tax_id: "00000013"
     contact: {name: 許小姐, email: hsu@guanshuo.example}
     payment_terms: net30
-    bank_account: {bank: "000", account: "0000-1111-0003", changed_at: "2026-11-07"}   # recently changed: cooling-off applies
+    bank_account: {bank: "000", account: "0000-1111-0003", changed_at: "start-9d"}   # recently changed (9 days before the start date): cooling-off applies
     approved_for: [M-CU-01, M-LCP-01]
     status: active
     purchasing_block: false
