@@ -461,9 +461,9 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 
 - 種子資料與日期有關的值改為相對於起始日：成本中心 `period: start-year`、S-3003 的 `changed_at: start-9d`（起始日前 9 天，與 2026 年的行為相同）；其他供應商的變更日不變，仍在冷靜期之外。預算檢查與冷靜期規則沒有改。
 - 新指令 `python -m aios.tools.p2p_demo align-dates`：真實代理示範把模擬時鐘移到真實日期之後呼叫（`run_p01_pb.new_p2p_case`），讓預算期間與 S-3003 的變更日以該日期計算。
-- `run_pb_demo.py` 不再因年份拒絕執行；不啟動任何真實代理的測試 `tests/real_agent/test_pb_demo_year.py`。
+- `run_pb_demo.py` 不再因年份拒絕執行；不啟動任何真實代理的測試 `tests/integration/test_pb_demo_year.py`。
 - 腳本版示範：`run_p2p_demo.py --later-days N` 讓整個示範在起始日之後 N 天開始；腳本代理原本寫死的需求日（2026-12-10）與詢價期限改為跟著模擬日期。
-- 驗收測試：AC1 `tests/integration/test_p2p_demo.py::test_ac1_p2p_demo_runs_in_a_later_year`、AC2 `tests/real_agent/test_pb_demo_year.py::test_ac2_demo_does_not_refuse_in_a_later_year`、AC3 `tests/integration/test_p2p_demo_dates.py::test_ac3_seed_dates_keep_their_meaning_in_a_later_year`。
+- 驗收測試：AC1 `tests/integration/test_p2p_demo.py::test_ac1_p2p_demo_runs_in_a_later_year`、AC2 `tests/integration/test_pb_demo_year.py::test_ac2_demo_does_not_refuse_in_a_later_year`、AC3 `tests/integration/test_p2p_demo_dates.py::test_ac3_seed_dates_keep_their_meaning_in_a_later_year`。
 
 ## 垂直切片的順序
 
