@@ -30,7 +30,7 @@ actions:
     external_effect: false
     erp_op: record_data_certificate
     payload: [close_run_id]
-    derived: [completeness_pct, missing_items, bank_statements_complete, subsidiary_packages_received, fx_rates_loaded]
+    derived: [checklist, completeness_pct, missing_items, bank_statements_complete, subsidiary_packages_received, fx_rates_loaded]
     invariants:
       - {id: close_run_active, rule: close run is active}
       - {id: checklist_from_tenant, rule: required items are taken from the tenant close checklist by the gateway}

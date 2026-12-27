@@ -25,7 +25,7 @@ from aios.adapters.erp.mock.write_framework import (
     IntegrityRejected,
 )
 from aios.adapters.erp.mock.writes import MockErpWriter
-from aios.adapters.erp.mock.writes_p2p import P2pErpWriter
+from aios.adapters.erp.mock.writes_r2r import R2rErpWriter
 from aios.common.errors import ToolError
 from aios.gateway.simulate import PreviewRejected
 
@@ -38,7 +38,7 @@ class MockGatewayErp:
     """Preview of the write operations of the mock ERP."""
 
     def __init__(self, writer: MockErpWriter | None = None) -> None:
-        self._writer = writer or P2pErpWriter()  # the O2C writer plus the P2P writes (XAIOS-180)
+        self._writer = writer or R2rErpWriter()  # the O2C writer plus the P2P (XAIOS-180) and R2R (XAIOS-203) writes
 
     def preview(
         self, erp_op: str, payload: Mapping[str, Any], derived: Mapping[str, Any], *, case_id: str
@@ -308,6 +308,33 @@ class MockGatewayErp:
                 bank_debit_twd=derived["bank_debit_twd"],
                 **extra,
             )
+        if erp_op == "start_close_run":
+            return self._writer.start_close_run(  # type: ignore[attr-defined]
+                key,
+                case_id=case_id,
+                period=payload.get("period"),
+                entities=payload.get("entities"),
+                **extra,
+            )
+        if erp_op == "record_data_certificate":
+            # The checklist statuses and the completeness are the gateway's derived facts, never the payload.
+            return self._writer.record_data_certificate(  # type: ignore[attr-defined]
+                key,
+                case_id=case_id,
+                close_run_id=payload.get("close_run_id"),
+                checklist=derived["checklist"],
+                completeness_pct=derived["completeness_pct"],
+                missing_items=derived["missing_items"],
+                **extra,
+            )
+        if erp_op == "cancel_close_run":  # compensation of start_close_run
+            return self._writer.cancel_close_run(  # type: ignore[attr-defined]
+                key, close_run_id=payload.get("close_run_id"), **extra
+            )
+        if erp_op == "revoke_data_certificate":  # compensation of record_data_certificate
+            return self._writer.revoke_data_certificate(  # type: ignore[attr-defined]
+                key, certificate_id=payload.get("certificate_id"), **extra
+            )
         if erp_op == "outbox_send" and "to_supplier_id" in payload:  # supplier_message.send
             return self._writer.outbox_send_supplier(
                 key,
@@ -380,6 +407,18 @@ class MockGatewayErp:
 
     def get_company_site(self, site_id: Any) -> dict[str, Any]:
         return read_tools.get_company_site(site_id)
+
+    def get_entities(self) -> dict[str, Any]:
+        return read_tools.get_entities()
+
+    def get_period(self, period: Any, entity_id: Any = None) -> dict[str, Any]:
+        return read_tools.get_period(period, entity_id)
+
+    def get_trial_balance(self, period: Any, entity_id: Any = None, consolidated: Any = None) -> dict[str, Any]:
+        return read_tools.get_trial_balance(period, entity_id, consolidated)
+
+    def get_close_checklist(self, close_run_id: Any) -> dict[str, Any]:
+        return read_tools.get_close_checklist(close_run_id)
 
     def get_document(self, doc_type: Any, doc_id: Any) -> dict[str, Any]:
         return read_tools.get_document(doc_type, doc_id)

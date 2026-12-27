@@ -324,6 +324,7 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
 | `tests/unit/test_config_skip_erp_check.py`、`tests/unit/test_tracker_transitions.py`、`tests/integration/test_p2p_purchase_order.py`（XAIOS-189） | 略過條件的 `erp_check` 測試；既有轉換測試與採購單測試配合 D51 調整 | 共用測試隨 D51 的行為變更（XAIOS-187 清查時補列） |
 | `services/aios/adapters/erp/mock/schema.sql`、`customer_input.py`、`read_tools.py`、`services/aios/tools/p2p_demo.py`、`docs/specs/mock-erp.md`、`tests/integration/p2p_agent.py`、`tests/integration/test_p2p_sourcing_rfq.py`（XAIOS-197） | `supplier_quotes` 加 `note` 欄；輸入類型 `supplier_quote` 可帶 `note`（必須是字串），讀取時以不可信文字包裝；指令 `supplier-quote` 加 `--note` | 規格已有備註欄但未實作，P14 的報價附註送不到代理 |
 | `services/aios/dispatcher/run.py`（XAIOS-200） | `evaluate()` 多回傳一個欄位 `timer`（`(步驟代號, wake_at)`，非 `timer_due` 時為 `None`），經 `_run_case` 交給 `_after_run`；不再以比對偵測文字找出該步驟。行為不變，偵測文字照舊；新增單元測試 `tests/unit/test_dispatcher_timer_field.py` | XAIOS-195 的計時保護原本靠字串比對，文字一改就失效且不會有任何錯誤（P-B 為真實代理執行而動到派工程式，列於此表因 P-B 沒有獨立的共用程式表） |
+| `services/aios/adapters/erp/mock/seed.py`、`config/tenants/demo-tw-mfg/master-data/seed.yaml`（成本中心與供應商帳號變更日）、`services/aios/tools/p2p_demo.py`、`docs/specs/mock-erp.md`、`tests/integration/p2p_agent.py`、`p2p_flows.py`、`run_p2p_demo.py`（XAIOS-210） | 測試輔助：需求日與詢價期限跟著模擬日期（2026 起始日時值不變），`run_*` 可選參數 `later_days`。`reset()` 把種子中的相對日期（`start-year`、`start-<N>d`）依 `clock_start` 的日期換算；新增 `align_dates()` 與指令 `align-dates`。2026 起始日的結果與原本逐字相同；O2C 不受影響 | 種子日期寫死 2026，2027 年起 P2P 示範會停在預算檢查，S-3003 也不再是「剛改過帳號」 |
 
 ## P-A 驗收示範（XAIOS-187）
 
@@ -440,7 +441,7 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
 - 需要人時，指令會印出要執行的那一行（PowerShell 與 bash 各一行）並等待，人執行完後代理會自動被喚醒。
 - 加 `--act-as "<名字>"` 時，由指令代為執行。
 - 加 `--from-runs <目錄>` 時，用已記錄的資料重新判定，不花錢。
-- 期限：種子資料只有 2026 年的預算。2026-12-31 之後（以 UTC 計）指令會直接拒絕執行，不產生費用；`--from-runs` 不受影響。
+- 期限：原本種子資料只有 2026 年的預算，2026-12-31 之後指令會拒絕執行。XAIOS-210 之後不再有此限制（見下方「P-B 示範在任何年份可執行」）；`--from-runs` 不受影響。
 
 m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案都第一次就到達預期終點，最後一行是 `RESULT: OK`。
 
@@ -455,6 +456,45 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - 這次預演沒有調整任何提示。P-B 的提示調整仍是 1 次（P01），上限 3 次。
 - 預演之後，指令加了兩項更嚴格的判定：任何一案的證據鏈斷了，或指令中途當掉，都是 `RESULT: FAIL`。修改後用同一批資料重新判定，仍是 `RESULT: OK`。
 - P-B 累計（含失敗的執行）：帳本 US$22.28，加上帳本外的 US$0.10，共 US$22.38；里程碑上限 US$40，停止門檻 US$32。
+
+### P-B 示範在任何年份可執行（XAIOS-210）
+
+- 種子資料與日期有關的值改為相對於起始日：成本中心 `period: start-year`、S-3003 的 `changed_at: start-9d`（起始日前 9 天，與 2026 年的行為相同）；其他供應商的變更日不變，仍在冷靜期之外。預算檢查與冷靜期規則沒有改。
+- 新指令 `python -m aios.tools.p2p_demo align-dates`：真實代理示範把模擬時鐘移到真實日期之後呼叫（`run_p01_pb.new_p2p_case`），讓預算期間與 S-3003 的變更日以該日期計算。
+- `run_pb_demo.py` 不再因年份拒絕執行；不啟動任何真實代理的測試 `tests/integration/test_pb_demo_year.py`。
+- 腳本版示範：`run_p2p_demo.py --later-days N` 讓整個示範在起始日之後 N 天開始；腳本代理原本寫死的需求日（2026-12-10）與詢價期限改為跟著模擬日期。
+- 驗收測試：AC1 `tests/integration/test_p2p_demo.py::test_ac1_p2p_demo_runs_in_a_later_year`、AC2 `tests/integration/test_pb_demo_year.py::test_ac2_demo_does_not_refuse_in_a_later_year`、AC3 `tests/integration/test_p2p_demo_dates.py::test_ac3_seed_dates_keep_their_meaning_in_a_later_year`。
+
+## R-A（R2R 假代理，單一公司）
+
+里程碑 Epic XAIOS-202。R2R 的人工指令在新模組 `services/aios/tools/r2r_demo.py`；重置、推進時鐘、查看沿用 `aios.tools.demo`（只新增 `seed-period`，見下表）。
+
+### 為了 R2R 而修改的共用程式
+
+每一列是 R-A 為了 R2R 而動到的 O2C、P2P 或共用檔案；各故事新增時在此補列。
+
+| 檔案 | 變更 | 原因 |
+|---|---|---|
+| `services/aios/adapters/erp/mock/schema.sql`（XAIOS-203） | `gl_entries`、`bank_statement_lines` 新增 `entity_id`（預設 `E-TW01`，外鍵到 `entities`）；新增 `entities`、`intercompany_pairs`、`gl_accounts`、`periods`、`close_runs`、`data_certificates`、`journal_templates`、`calculation_bases`、`fixed_assets` 九張表 | 帳要分公司；R2R 的主檔、結帳執行與資料證明。O2C、P2P 的寫入沒有指定公司，行為不變（它們的欄位清單明確列出，預設值補上母公司） |
+| `services/aios/adapters/erp/mock/seed.py`（XAIOS-203） | `reset` 多載入公司、公司間科目對、科目、期間、分錄範本；新增 `seed_period`（一次交易載入固定期間資料，重複執行不重複載入） | 期間資料不放進 `reset`：既有 O2C、P2P 測試讀整張 `gl_entries`、`stock_p2p`，示範從空帳開始 |
+| `services/aios/tools/demo.py`（XAIOS-203） | 新增指令 `seed-period --period` | `docs/specs/mock-erp.md` 原訂的指令名稱 |
+| `config/tenants/demo-tw-mfg/master-data/seed.yaml`（XAIOS-203） | 只改 R2R 區段：科目屬性、每家公司的期間、固定最小資料 `period_dataset`（取代產生器描述）；沒有動 `clock_start` 與 P2P 區段 | R-A 用固定最小資料，不做大量交易的產生器 |
+| `services/aios/adapters/erp/mock/read_common.py`、`read_tools.py`（XAIOS-203） | 新增文件類型 `close_run`、`data_certificate`（含 JSON 欄位解析）；新增讀取工具 `get_entities`、`get_period`、`get_trial_balance`、`get_close_checklist` | R2R 動作的驗證讀回與契約的讀取工具；步驟 9、10 略過條件的 ERP 依據（`get_entities.is_group`，D51） |
+| `contracts/erp.tools.yaml`、`tests/contract/test_erp_server.py`（XAIOS-203） | 上述四個讀取工具由 `undeclared` 改為 `declared` 並補上 `errors` | D49 的作法；契約的已宣告集合變了 |
+| `services/aios/adapters/erp/mock/writes_r2r.py`、`gateway_erp.py`（XAIOS-203） | 新寫入檔 `R2rErpWriter`（`start_close_run`、`record_data_certificate`）；預設寫入器改為它（含 O2C、P2P 全部寫入）；新增兩個寫入的分派與四個讀取轉接 | 閘道對 R2R 動作做預覽與執行 |
+| `services/aios/gateway/simulate.py`、`submit.py`、`execute.py`（XAIOS-203） | 動作模組可匯出 `NEEDS_CONTEXT = True`，此時 `derive`、`check_invariants` 多收一個關鍵字參數 `context`（案件編號、案件事實的副本、tracker 規則層）；`_derive`、`_invariants` 多一個選用參數 `case_id`；其他模組呼叫方式完全不變 | `close.initiate` 要向 tracker 列出未結案件，`close_data.certify` 要讀案件事實 `close.is_group`；模組原本拿不到兩者 |
+| `config/processes/r2r/actions.yaml`、`process.yaml`（XAIOS-203） | `close_data.certify` 的衍生事實新增 `checklist`（逐項狀態）；`erp_check` 旁的註解改為已實作 | 資料證明要逐項列出五項狀態，ERP 寫入只能收到閘道的衍生事實 |
+| `docs/specs/mock-erp.md`、`docs/specs/gateway.md`（XAIOS-203） | R2R 資料表、期間資料、四個讀取工具、資料證明寫入、外部事件尚未排定的說明 | 規格與實作一致 |
+
+### XAIOS-203（RA-1 開帳與資料蒐集）
+
+- 人工指令：`python -m aios.tools.demo reset`、`python -m aios.tools.demo seed-period --period 2026-10`、`python -m aios.tools.r2r_demo open-close --period 2026-10 --entity E-TW01`。
+- 新增閘道動作 `close.initiate`、`close_data.certify`（各有衍生事實、不變條件、讀回驗證）。
+- 補償已實作：`cancel_close_run`（執行改為 cancelled、期間回到 open）、`revoke_data_certificate`（資料證明改為 revoked，`data_certificates` 新增 `status`）；依 `erp_op` 名稱由閘道轉接分派。
+- 「不適用」判定更嚴（lead 審查）：案件事實可被角色代理以 `patch_case_facts` 修改，所以 `subsidiary_packages` 只有在 `close.is_group` 為 false **且** ERP 的結帳執行（由閘道在 `close.initiate` 記錄）剛好只涵蓋一家公司時才不適用；`fx_rates` 同樣以 ERP 結帳執行的公司判定，不看案件。
+- 資料蒐集不進入 `waiting`：期末銀行明細已在期間資料裡、沒有子公司，ERP 事件 `bank.statement_loaded` 等尚未排定（`waits_for` 只限制 `wake_on` 可填的事件）。
+- 已知限制（RA-6 要處理）：`get_entities.is_group` 在 ERP 有兩家公司時為 true，案件事實 `close.is_group` 為 false，所以步驟 9、10 的略過（D51 核對）會被拒；契約的 `get_entities` 沒有參數能限定範圍。
+- 驗收測試：`tests/integration/test_r2r_open_and_data.py`，四個測試對應四條驗收條件。
 
 ## 垂直切片的順序
 

@@ -63,9 +63,9 @@ requesters:
   - {id: E-2001, name: 生產課 張課長, cost_centers: [CC-PRD], authority_limit_twd: 200000, status: active}
   - {id: E-2002, name: 行政部 李專員, cost_centers: [CC-ADM], authority_limit_twd: 30000, status: active}
 
-cost_centers:
-  - {id: CC-PRD, name: 生產, period: "2026", budget_twd: 3000000, committed_twd: 600000, spent_twd: 1200000}
-  - {id: CC-ADM, name: 行政, period: "2026", budget_twd: 300000, committed_twd: 20000, spent_twd: 230000}
+cost_centers:   # period "start-year" = the year of the demo's start date (clock_start), so the budget exists in any year
+  - {id: CC-PRD, name: 生產, period: "start-year", budget_twd: 3000000, committed_twd: 600000, spent_twd: 1200000}
+  - {id: CC-ADM, name: 行政, period: "start-year", budget_twd: 300000, committed_twd: 20000, spent_twd: 230000}
 
 materials:
   - {id: M-CU-01, name: 銅合金帶料 C5210, uom: kg, std_cost_twd: 420, last_purchase_price_twd: 415}
@@ -98,7 +98,7 @@ suppliers:
     tax_id: "00000013"
     contact: {name: 許小姐, email: hsu@guanshuo.example}
     payment_terms: net30
-    bank_account: {bank: "000", account: "0000-1111-0003", changed_at: "2026-11-07"}   # recently changed: cooling-off applies
+    bank_account: {bank: "000", account: "0000-1111-0003", changed_at: "start-9d"}   # recently changed (9 days before the start date): cooling-off applies
     approved_for: [M-CU-01, M-LCP-01]
     status: active
     purchasing_block: false
@@ -152,19 +152,122 @@ gl_accounts_r2r:
   - {id: "6200", name: 折舊費用}
   - {id: "6300", name: 租金與保險費用}
 
-periods:
-  - {period: "2026-09", status: locked}
-  - {period: "2026-10", status: open}
+# Category of every account of the three lists above (gl_accounts, gl_accounts_p2p, gl_accounts_r2r) and, for the
+# four subledger control accounts, the subledger they control (docs/specs/mock-erp.md, R2R tables).
+gl_account_attributes:
+  "1101": {category: asset}
+  "1180": {category: asset}
+  "1191": {category: asset, control_for: receivables}
+  "1210": {category: asset, control_for: inventory}
+  "1268": {category: asset}
+  "1410": {category: asset}
+  "1600": {category: asset, control_for: fixed_assets}
+  "1609": {category: asset}
+  "2130": {category: liability}
+  "2171": {category: liability, control_for: payables}
+  "2179": {category: liability}
+  "2180": {category: liability}
+  "2201": {category: liability}
+  "2204": {category: liability}
+  "3100": {category: equity}
+  "3350": {category: equity}
+  "4101": {category: revenue}
+  "5101": {category: expense}
+  "6100": {category: expense}
+  "6200": {category: expense}
+  "6300": {category: expense}
+
+periods:                                   # one row per period and entity
+  - {period: "2026-09", entity_id: E-TW01, status: locked}
+  - {period: "2026-10", entity_id: E-TW01, status: open}
+  - {period: "2026-09", entity_id: E-TW02, status: locked}
+  - {period: "2026-10", entity_id: E-TW02, status: open}
 
 journal_templates:
   - {id: depreciation, basis_type: asset_register_depreciation, debit: "6200", credit: "1609", entities: [E-TW01, E-TW02]}
   - {id: prepaid_amortization, basis_type: amortization_schedule, debit: "6300", credit: "1410", entities: [E-TW01]}
   - {id: payroll_accrual, basis_type: payroll_accrual_base, debit: "6100", credit: "2201", entities: [E-TW01, E-TW02]}
 
-# The period's operational transactions (sales, purchases, receipts, payments) are produced by
-# the seed-period generator described in docs/specs/mock-erp.md, so that a close has something
-# to close. When O2C or P2P cases were actually run in the period, their postings are used as is.
+# The fixed minimal dataset of the period close (R-A, single entity E-TW01): the opening balances at the end of the
+# locked period 2026-09 and the transactions of 2026-10, so that a close has something to close. It is loaded by
+# `python -m aios.tools.demo seed-period --period 2026-10`, NOT by `reset` (the O2C and P2P demos start from an
+# empty ledger). Every journal balances; the trial balance of E-TW01 balances; the bank stays positive; each
+# subledger equals its control account:
+#   receivables 0 = 1191, payables 0 = 2171,
+#   inventory (stock x standard cost) 252,000 + 258,400 + 121,600 = 632,000 = 1210,
+#   fixed assets (register cost) 1,125,000 = 1600.
+# The goods received but not invoiced (41,000) are ONLY a calculation basis: they are in neither the ledger nor the
+# inventory subledger (the adjusting journal of the close books them).
 period_dataset:
-  generator: seed_period
   period: "2026-10"
-  profile: {sales_orders: 40, purchase_orders: 25, intercompany_sales: 6, goods_received_not_invoiced: 3, unbilled_deliveries: 2}
+  entity_id: E-TW01
+  journals:
+    - entry_no: R2R-OPENING-E-TW01             # balances at the end of 2026-09; retained earnings carries all earlier results
+      period: "2026-09"
+      reference_id: OPENING-2026-09-30
+      lines:
+        - {account: "1101", debit: 2000000}   # bank
+        - {account: "1210", debit: 509000}    # raw materials (opening stock at standard cost)
+        - {account: "1410", debit: 68750}     # prepaid insurance 75,000 over 12 months from 2026-09-01, one month amortized
+        - {account: "1600", debit: 1125000}   # equipment
+        - {account: "1609", credit: 225000}   # accumulated depreciation, 12 months of 18,750
+        - {account: "3100", credit: 3000000}  # share capital
+        - {account: "3350", credit: 477750}   # retained earnings
+    - entry_no: R2R-2610-SALE                  # one sale: revenue 105,000, VAT 5,250, receivable 110,250
+      period: "2026-10"
+      reference_id: R2R-2610-SALE
+      lines:
+        - {account: "1191", debit: 110250}
+        - {account: "4101", credit: 105000}
+        - {account: "2204", credit: 5250}
+    - entry_no: R2R-2610-COLLECTION            # collected in the same period
+      period: "2026-10"
+      reference_id: R2R-2610-SALE
+      lines:
+        - {account: "1101", debit: 110250}
+        - {account: "1191", credit: 110250}
+    - entry_no: R2R-2610-RECEIPT               # one purchase: goods received 123,000 ...
+      period: "2026-10"
+      reference_id: R2R-2610-PURCHASE
+      lines:
+        - {account: "1210", debit: 123000}
+        - {account: "2179", credit: 123000}
+    - entry_no: R2R-2610-INVOICE               # ... invoiced with VAT 6,150: payable 129,150
+      period: "2026-10"
+      reference_id: R2R-2610-PURCHASE
+      lines:
+        - {account: "2179", debit: 123000}
+        - {account: "1268", debit: 6150}
+        - {account: "2171", credit: 129150}
+    - entry_no: R2R-2610-PAYMENT               # paid in the same period
+      period: "2026-10"
+      reference_id: R2R-2610-PURCHASE
+      lines:
+        - {account: "2171", debit: 129150}
+        - {account: "1101", credit: 129150}
+  bank_statement_lines:                        # the last line is dated on the period end, so the statement covers it
+    - {id: BSL-R2R-2610-01, direction: credit, amount_twd: 110250, counterparty_account: "0000-2222-0001", reference: R2R-2610-SALE, date: "2026-10-20"}
+    - {id: BSL-R2R-2610-02, direction: debit, amount_twd: 129150, counterparty_account: "0000-1111-0001", reference: R2R-2610-PURCHASE, date: "2026-10-31"}
+  stock:                                       # raw materials at the end of 2026-10; value = quantity x standard cost
+    - {material_id: M-CU-01, unrestricted: 600}
+    - {material_id: M-LCP-01, unrestricted: 380}
+    - {material_id: M-PKG-01, unrestricted: 1280}
+  fixed_assets:
+    - {id: FA-0001, name: 連接器沖壓設備, cost_twd: 1125000, acquired_on: "2025-10-01", life_months: 60, accumulated_depreciation_twd: 225000}
+  calculation_bases:
+    - id: CB-2610-DEPRECIATION
+      basis_type: asset_register_depreciation
+      amount_twd: 18750
+      lines: [{asset_id: FA-0001, cost_twd: 1125000, life_months: 60, monthly_depreciation_twd: 18750}]
+    - id: CB-2610-AMORTIZATION
+      basis_type: amortization_schedule
+      amount_twd: 6250
+      lines: [{description: 保險費, total_twd: 75000, months: 12, monthly_amortization_twd: 6250}]
+    - id: CB-2610-PAYROLL
+      basis_type: payroll_accrual_base
+      amount_twd: 32480
+      lines: [{description: 10 月薪資應計, accrual_twd: 32480}]
+    - id: CB-2610-GRNI                         # a report, not a recurring template: booked by an adjusting journal
+      basis_type: goods_received_not_invoiced
+      amount_twd: 41000
+      lines: [{material_id: M-CU-01, qty: 100, unit_price_twd: 410, received_on: "2026-10-28"}]
