@@ -465,6 +465,37 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - 腳本版示範：`run_p2p_demo.py --later-days N` 讓整個示範在起始日之後 N 天開始；腳本代理原本寫死的需求日（2026-12-10）與詢價期限改為跟著模擬日期。
 - 驗收測試：AC1 `tests/integration/test_p2p_demo.py::test_ac1_p2p_demo_runs_in_a_later_year`、AC2 `tests/integration/test_pb_demo_year.py::test_ac2_demo_does_not_refuse_in_a_later_year`、AC3 `tests/integration/test_p2p_demo_dates.py::test_ac3_seed_dates_keep_their_meaning_in_a_later_year`。
 
+## R-A（R2R 假代理，單一公司）
+
+里程碑 Epic XAIOS-202。R2R 的人工指令在新模組 `services/aios/tools/r2r_demo.py`；重置、推進時鐘、查看沿用 `aios.tools.demo`（只新增 `seed-period`，見下表）。
+
+### 為了 R2R 而修改的共用程式
+
+每一列是 R-A 為了 R2R 而動到的 O2C、P2P 或共用檔案；各故事新增時在此補列。
+
+| 檔案 | 變更 | 原因 |
+|---|---|---|
+| `services/aios/adapters/erp/mock/schema.sql`（XAIOS-203） | `gl_entries`、`bank_statement_lines` 新增 `entity_id`（預設 `E-TW01`，外鍵到 `entities`）；新增 `entities`、`intercompany_pairs`、`gl_accounts`、`periods`、`close_runs`、`data_certificates`、`journal_templates`、`calculation_bases`、`fixed_assets` 九張表 | 帳要分公司；R2R 的主檔、結帳執行與資料證明。O2C、P2P 的寫入沒有指定公司，行為不變（它們的欄位清單明確列出，預設值補上母公司） |
+| `services/aios/adapters/erp/mock/seed.py`（XAIOS-203） | `reset` 多載入公司、公司間科目對、科目、期間、分錄範本；新增 `seed_period`（一次交易載入固定期間資料，重複執行不重複載入） | 期間資料不放進 `reset`：既有 O2C、P2P 測試讀整張 `gl_entries`、`stock_p2p`，示範從空帳開始 |
+| `services/aios/tools/demo.py`（XAIOS-203） | 新增指令 `seed-period --period` | `docs/specs/mock-erp.md` 原訂的指令名稱 |
+| `config/tenants/demo-tw-mfg/master-data/seed.yaml`（XAIOS-203） | 只改 R2R 區段：科目屬性、每家公司的期間、固定最小資料 `period_dataset`（取代產生器描述）；沒有動 `clock_start` 與 P2P 區段 | R-A 用固定最小資料，不做大量交易的產生器 |
+| `services/aios/adapters/erp/mock/read_common.py`、`read_tools.py`（XAIOS-203） | 新增文件類型 `close_run`、`data_certificate`（含 JSON 欄位解析）；新增讀取工具 `get_entities`、`get_period`、`get_trial_balance`、`get_close_checklist` | R2R 動作的驗證讀回與契約的讀取工具；步驟 9、10 略過條件的 ERP 依據（`get_entities.is_group`，D51） |
+| `contracts/erp.tools.yaml`、`tests/contract/test_erp_server.py`（XAIOS-203） | 上述四個讀取工具由 `undeclared` 改為 `declared` 並補上 `errors` | D49 的作法；契約的已宣告集合變了 |
+| `services/aios/adapters/erp/mock/writes_r2r.py`、`gateway_erp.py`（XAIOS-203） | 新寫入檔 `R2rErpWriter`（`start_close_run`、`record_data_certificate`）；預設寫入器改為它（含 O2C、P2P 全部寫入）；新增兩個寫入的分派與四個讀取轉接 | 閘道對 R2R 動作做預覽與執行 |
+| `services/aios/gateway/simulate.py`、`submit.py`、`execute.py`（XAIOS-203） | 動作模組可匯出 `NEEDS_CONTEXT = True`，此時 `derive`、`check_invariants` 多收一個關鍵字參數 `context`（案件編號、案件事實的副本、tracker 規則層）；`_derive`、`_invariants` 多一個選用參數 `case_id`；其他模組呼叫方式完全不變 | `close.initiate` 要向 tracker 列出未結案件，`close_data.certify` 要讀案件事實 `close.is_group`；模組原本拿不到兩者 |
+| `config/processes/r2r/actions.yaml`、`process.yaml`（XAIOS-203） | `close_data.certify` 的衍生事實新增 `checklist`（逐項狀態）；`erp_check` 旁的註解改為已實作 | 資料證明要逐項列出五項狀態，ERP 寫入只能收到閘道的衍生事實 |
+| `docs/specs/mock-erp.md`、`docs/specs/gateway.md`（XAIOS-203） | R2R 資料表、期間資料、四個讀取工具、資料證明寫入、外部事件尚未排定的說明 | 規格與實作一致 |
+
+### XAIOS-203（RA-1 開帳與資料蒐集）
+
+- 人工指令：`python -m aios.tools.demo reset`、`python -m aios.tools.demo seed-period --period 2026-10`、`python -m aios.tools.r2r_demo open-close --period 2026-10 --entity E-TW01`。
+- 新增閘道動作 `close.initiate`、`close_data.certify`（各有衍生事實、不變條件、讀回驗證）。
+- 補償已實作：`cancel_close_run`（執行改為 cancelled、期間回到 open）、`revoke_data_certificate`（資料證明改為 revoked，`data_certificates` 新增 `status`）；依 `erp_op` 名稱由閘道轉接分派。
+- 「不適用」判定更嚴（lead 審查）：案件事實可被角色代理以 `patch_case_facts` 修改，所以 `subsidiary_packages` 只有在 `close.is_group` 為 false **且** ERP 的結帳執行（由閘道在 `close.initiate` 記錄）剛好只涵蓋一家公司時才不適用；`fx_rates` 同樣以 ERP 結帳執行的公司判定，不看案件。
+- 資料蒐集不進入 `waiting`：期末銀行明細已在期間資料裡、沒有子公司，ERP 事件 `bank.statement_loaded` 等尚未排定（`waits_for` 只限制 `wake_on` 可填的事件）。
+- 已知限制（RA-6 要處理）：`get_entities.is_group` 在 ERP 有兩家公司時為 true，案件事實 `close.is_group` 為 false，所以步驟 9、10 的略過（D51 核對）會被拒；契約的 `get_entities` 沒有參數能限定範圍。
+- 驗收測試：`tests/integration/test_r2r_open_and_data.py`，四個測試對應四條驗收條件。
+
 ## 垂直切片的順序
 
 需求方 2026-12-05 決定：垂直切片先做 O2C。出處：Jira XAIOS-14；`docs/decisions.md` 的 Q7 已同步改為已決定。
