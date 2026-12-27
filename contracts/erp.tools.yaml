@@ -151,23 +151,29 @@ tools:
 
   # ---- R2R reads
   get_entities:
-    subset: undeclared
+    subset: declared
     input: {}
-    output: {entities: array}
-    notes: Legal entities with ownership percentages and intercompany account pairs.
+    output: {entities: array, intercompany_pairs: array, is_group: boolean}
+    errors: [SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
+    notes: Legal entities with ownership percentages and intercompany account pairs; is_group is true when the ERP holds more than one entity.
   get_period:
-    subset: undeclared
+    subset: declared
     input: {period: string, entity_id: "string?"}
     output: {periods: array}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
     notes: Status per entity (open, closing, locked), close run id, lock time.
   get_close_checklist:
-    subset: undeclared
+    subset: declared
     input: {close_run_id: string}
     output: {items: array}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
+    notes: What the ERP holds for each close checklist item (obtained or not, with the reason) for the entities of the close run. Not-applicable items are decided by the gateway, not by this read.
   get_trial_balance:
-    subset: undeclared
+    subset: declared
     input: {period: string, entity_id: "string?", consolidated: "boolean?"}
     output: {lines: array, total_debit: number, total_credit: number, balanced: boolean}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
+    notes: Cumulative trial balance of one entity up to and including the period. The consolidated trial balance is refused until the consolidation step exists.
   get_account_balance:
     subset: undeclared
     input: {account_id: string, period: string, entity_id: string}

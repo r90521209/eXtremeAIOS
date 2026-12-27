@@ -9,6 +9,7 @@ output object or ``{"error": {...}}``; none raises and none writes. Connections 
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 from contextlib import closing
 from datetime import UTC, date, datetime, timedelta
@@ -29,19 +30,23 @@ __all__ = [
     "get_bank_receipts",
     "get_bank_statement_lines",
     "get_budget",
+    "get_close_checklist",
     "get_company_site",
     "get_credit_status",
     "get_customer",
     "get_document",
+    "get_entities",
     "get_events",
     "get_gl_entries",
     "get_material",
     "get_payment_applications",
+    "get_period",
     "get_price",
     "get_product",
     "get_requester",
     "get_stock",
     "get_supplier",
+    "get_trial_balance",
     "search_documents",
 ]
 
@@ -77,6 +82,8 @@ _DOC_COLUMNS = {
     "pay_date, status, authorized_by, authorized_role, authorized_at",
     "bank_payments": "id, case_id, proposal_id, amount_twd, bank_account, status, sent_at, confirmed_at",
     "payment_reconciliations": "id, case_id, po_id, status, difference_twd, bank_debit_twd, closed_at",
+    "close_runs": "id, case_id, period, entities, status, started_at",  # R2R (XAIOS-203)
+    "data_certificates": "id, case_id, close_run_id, items, completeness_pct, missing_items, certified_at",
 }
 _SUPPLIER_COLUMNS = "id, name, contact_name, contact_email, payment_terms, approved_for, status, purchasing_block"
 # get_supplier is read only by the gateway (contract: undeclared) and adds the vendor master's payment data.
@@ -113,7 +120,7 @@ def _document(row: sqlite3.Row) -> dict[str, Any]:
             del record[column]
     if "recipient" in record and record["customer_id"] is None:
         del record["customer_id"]
-    for column in ("lines", "supplier_ids", "attachment", "match_result"):
+    for column in ("lines", "supplier_ids", "attachment", "match_result", "entities", "items", "missing_items"):
         if record.get(column) is not None:
             try:
                 record[column] = json.loads(record[column])
@@ -657,3 +664,192 @@ def get_events(case_id: Any = None, since: Any = None, types: Any = None) -> dic
         # Compared as times, not as text; NULL or unparsable occurred_at never matches.
         rows = [r for r in rows if _at_or_after(r["occurred_at"], start)]
     return {"events": [_event(r) for r in rows]}
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# R2R reads (XAIOS-203): entities, period status, trial balance and the close checklist.
+# ---------------------------------------------------------------------------------------------------------------
+_PERIOD = re.compile(r"^[0-9]{4}-(0[1-9]|1[0-2])$")
+_CENT = Decimal("0.01")
+_SUBLEDGERS = ("receivables", "payables", "inventory", "fixed_assets")  # the subledgers an account may control
+
+
+def _period(value: Any) -> str:
+    text = common.check_str("period", value)
+    if not _PERIOD.match(text):
+        raise ToolError("SCHEMA_VIOLATION", f"period {common.shown(text)} must look like 2026-10")
+    return text
+
+
+def _period_end(period: str) -> date:
+    """The last calendar day of ``period`` (``YYYY-MM``)."""
+    year, month = int(period[:4]), int(period[5:])
+    first_of_next = date(year + (month == 12), month % 12 + 1, 1)
+    return first_of_next - timedelta(days=1)
+
+
+def _twd(value: Any) -> float:
+    return float(Decimal(str(value)).quantize(_CENT))
+
+
+@common.tool
+def get_entities() -> dict[str, Any]:
+    """Legal entities with ownership and the intercompany account pairs.
+
+    ``is_group`` is true when the ERP holds more than one entity (a consolidation is possible).
+    """
+    with closing(_connect()) as connection:
+        entities = [
+            dict(r)
+            for r in connection.execute(
+                "SELECT id, name, role, currency, owned_by, ownership_pct FROM main.entities ORDER BY id"
+            )
+        ]
+        pairs = [
+            dict(r)
+            for r in connection.execute(
+                "SELECT entity_a, entity_b, receivable_account, payable_account FROM main.intercompany_pairs "
+                "ORDER BY entity_a, entity_b"
+            )
+        ]
+    return {"entities": entities, "intercompany_pairs": pairs, "is_group": len(entities) > 1}
+
+
+@common.tool
+def get_period(period: Any, entity_id: Any = None) -> dict[str, Any]:
+    """Status of ``period`` per entity (open, closing, locked), the close run while closing, and the lock time."""
+    text = _period(period)
+    entity = common.check_optional_str("entity_id", entity_id)
+    clauses, values = "", [text]
+    if entity is not None:
+        clauses = " AND entity_id = ?"
+        values.append(entity)
+    sql = (
+        "SELECT period, entity_id, status, close_run_id, locked_at FROM main.periods "
+        f"WHERE period = ?{clauses} ORDER BY entity_id"
+    )
+    with closing(_connect()) as connection:
+        rows = [dict(r) for r in connection.execute(sql, values).fetchall()]
+    if not rows:
+        raise ToolError("NOT_FOUND", f"no period {common.shown(text)} found; check the period and the entity")
+    return {"periods": rows}
+
+
+@common.tool
+def get_trial_balance(period: Any, entity_id: Any = None, consolidated: Any = None) -> dict[str, Any]:
+    """Cumulative trial balance of one entity up to and including ``period``.
+
+    Every line carries the debits and credits posted so far and their difference as ``balance``; ``balanced`` says
+    whether the total debits equal the total credits. The consolidated trial balance (eliminations) comes with the
+    consolidation step and is refused until then.
+    """
+    text = _period(period)
+    entity = common.check_optional_str("entity_id", entity_id)
+    if consolidated is not None and not isinstance(consolidated, bool):
+        raise ToolError("SCHEMA_VIOLATION", f"consolidated must be a boolean, got {common.shown(consolidated)}")
+    if consolidated:
+        raise ToolError("SCHEMA_VIOLATION", "the consolidated trial balance is not available yet; give one entity_id")
+    if entity is None:
+        raise ToolError("SCHEMA_VIOLATION", "entity_id is required (the consolidated trial balance is not available yet)")
+    with closing(_connect()) as connection:
+        if connection.execute("SELECT 1 FROM main.entities WHERE id = ?", (entity,)).fetchone() is None:
+            raise ToolError("NOT_FOUND", f"entity {common.shown(entity)} not found")
+        rows = connection.execute(
+            "SELECT g.account_id AS account_id, a.name AS account_name, ROUND(SUM(g.debit), 2) AS debit, "
+            "ROUND(SUM(g.credit), 2) AS credit FROM main.gl_entries g "
+            "LEFT JOIN main.gl_accounts a ON a.id = g.account_id "
+            "WHERE g.entity_id = ? AND g.period <= ? GROUP BY g.account_id, a.name ORDER BY g.account_id",
+            (entity, text),
+        ).fetchall()
+    lines = [
+        {
+            "account_id": r["account_id"],
+            "account_name": r["account_name"],
+            "debit": _twd(r["debit"]),
+            "credit": _twd(r["credit"]),
+            "balance": _twd(Decimal(str(r["debit"])) - Decimal(str(r["credit"]))),
+        }
+        for r in rows
+    ]
+    total_debit = sum((Decimal(str(line["debit"])) for line in lines), Decimal(0))
+    total_credit = sum((Decimal(str(line["credit"])) for line in lines), Decimal(0))
+    return {
+        "lines": lines,
+        "total_debit": _twd(total_debit),
+        "total_credit": _twd(total_credit),
+        "balanced": total_debit == total_credit,
+    }
+
+
+def _checklist_items(connection: sqlite3.Connection, period: str, entities: list[str]) -> list[dict[str, Any]]:
+    """What the ERP holds for each close checklist item, for the entities in scope (``obtained`` and a reason)."""
+    marks = ", ".join("?" for _ in entities)
+    end = _period_end(period).isoformat()
+    roles = dict(connection.execute(f"SELECT id, role FROM main.entities WHERE id IN ({marks})", entities).fetchall())
+    currencies = {r[0] for r in connection.execute(f"SELECT currency FROM main.entities WHERE id IN ({marks})", entities)}
+
+    covered = {
+        r[0]
+        for r in connection.execute(
+            f"SELECT DISTINCT entity_id FROM main.bank_statement_lines WHERE date >= ? AND entity_id IN ({marks})",
+            (end, *entities),
+        )
+    }
+    uncovered = [e for e in entities if e not in covered]
+    controls = {
+        r[0] for r in connection.execute("SELECT control_for FROM main.gl_accounts WHERE is_active = 1 AND control_for IS NOT NULL")
+    }
+    no_control = [name for name in _SUBLEDGERS if name not in controls]
+    missing_bases = []
+    for template in connection.execute("SELECT id, basis_type, entities FROM main.journal_templates ORDER BY id"):
+        for entity in json.loads(template["entities"]):
+            if entity in entities and connection.execute(
+                "SELECT 1 FROM main.calculation_bases WHERE basis_type = ? AND period = ? AND entity_id = ?",
+                (template["basis_type"], period, entity),
+            ).fetchone() is None:
+                missing_bases.append(f"{template['id']}/{entity}")
+    subsidiaries = [e for e in entities if roles.get(e) == "subsidiary"]
+    return [
+        {
+            "item": "bank_statements_through_period_end",
+            "obtained": not uncovered,
+            "detail": f"no statement line on or after {end} for: {', '.join(uncovered)}" if uncovered else f"statements cover {end}",
+        },
+        {
+            "item": "subledger_summaries",
+            "obtained": not no_control,
+            "detail": f"no active control account for: {', '.join(no_control)}" if no_control else "every subledger has a control account",
+        },
+        {
+            "item": "calculation_bases",
+            "obtained": not missing_bases,
+            "detail": f"no calculation basis for: {', '.join(missing_bases)}" if missing_bases else "every recurring template has its basis",
+        },
+        {
+            "item": "fx_rates",
+            "obtained": currencies <= {"TWD"},
+            "detail": "no exchange rates are held; every entity in scope reports in TWD" if currencies <= {"TWD"}
+            else "no exchange rates are held for the foreign currencies in scope",
+        },
+        {
+            "item": "subsidiary_packages",
+            "obtained": not subsidiaries,
+            "detail": "no subsidiary in scope" if not subsidiaries else "no subsidiary reporting package is held yet",
+        },
+    ]
+
+
+@common.tool
+def get_close_checklist(close_run_id: Any) -> dict[str, Any]:
+    """What the ERP holds for each close checklist item, for the entities of a close run.
+
+    ``obtained`` is evidence only. Whether an item is not applicable is decided by the gateway, not here.
+    """
+    run_id = common.check_str("close_run_id", close_run_id)
+    with closing(_connect()) as connection:
+        run = connection.execute("SELECT id, period, entities FROM main.close_runs WHERE id = ?", (run_id,)).fetchone()
+        if run is None:
+            raise ToolError("NOT_FOUND", f"close run {common.shown(run_id)} not found")
+        entities = json.loads(run["entities"])
+        items = _checklist_items(connection, run["period"], entities)
+    return {"close_run_id": run["id"], "period": run["period"], "entities": entities, "items": items}

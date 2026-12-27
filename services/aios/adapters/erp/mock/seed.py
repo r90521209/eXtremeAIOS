@@ -16,7 +16,7 @@ import yaml
 
 from aios.adapters.erp.mock.db import database_path, seed_path
 
-__all__ = ["SeedError", "reset"]
+__all__ = ["SeedError", "reset", "seed_period"]
 
 _SCHEMA_FILE = Path(__file__).with_name("schema.sql")
 
@@ -99,6 +99,45 @@ def _rows(seed: dict[str, Any]) -> dict[str, list[dict[str, Any]]]:
             }
             for s in seed["suppliers"]
         ],
+        # R2R master data (XAIOS-203). The ledger, stock and bank lines of a period come with `seed_period`, not here.
+        "entities": [
+            {
+                "id": e["id"],
+                "name": e["name"],
+                "role": e["role"],
+                "currency": e["currency"],
+                "owned_by": e.get("owned_by"),
+                "ownership_pct": e.get("ownership_pct"),
+            }
+            for e in seed["entities"]
+        ],
+        "intercompany_pairs": [
+            {key: p[key] for key in ("entity_a", "entity_b", "receivable_account", "payable_account")}
+            for p in seed["intercompany_pairs"]
+        ],
+        "gl_accounts": [
+            {
+                "id": a["id"],
+                "name": a["name"],
+                "category": seed["gl_account_attributes"][a["id"]]["category"],
+                "control_for": seed["gl_account_attributes"][a["id"]].get("control_for"),
+                "is_active": 1,
+            }
+            for a in (*seed["gl_accounts"], *seed["gl_accounts_p2p"], *seed["gl_accounts_r2r"])
+        ],
+        "periods": [
+            {"period": p["period"], "entity_id": p["entity_id"], "status": p["status"]} for p in seed["periods"]
+        ],
+        "journal_templates": [
+            {
+                "id": t["id"],
+                "basis_type": t["basis_type"],
+                "debit_account": t["debit"],
+                "credit_account": t["credit"],
+                "entities": json.dumps(t["entities"]),
+            }
+            for t in seed["journal_templates"]
+        ],
     }
 
 
@@ -157,4 +196,83 @@ def reset(seed_file: Path | None = None) -> dict[str, int]:
             connection.close()  # an uncommitted transaction is rolled back
     except (OSError, sqlite3.Error) as exc:
         raise SeedError(f"cannot load seed data into {target}: {exc}") from exc
+    return {table: len(table_rows) for table, table_rows in rows.items()}
+
+
+def _period_rows(dataset: dict[str, Any], period: str) -> dict[str, list[dict[str, Any]]]:
+    """Table name to rows of the fixed period dataset (``period_dataset`` of the seed); every journal must balance."""
+    if dataset["period"] != period:
+        raise SeedError(f"the seed holds the dataset of period {dataset['period']}, not {period}")
+    entity = dataset["entity_id"]
+    ledger: list[dict[str, Any]] = []
+    for journal in dataset["journals"]:
+        lines = journal["lines"]
+        if sum(line.get("debit", 0) for line in lines) != sum(line.get("credit", 0) for line in lines):
+            raise SeedError(f"seed journal {journal['entry_no']} does not balance")
+        for line in lines:
+            ledger.append(
+                {
+                    "entry_no": journal["entry_no"],
+                    "case_id": None,
+                    "period": journal["period"],
+                    "account_id": line["account"],
+                    "debit": float(line.get("debit", 0)),
+                    "credit": float(line.get("credit", 0)),
+                    "reference_id": journal["reference_id"],
+                    "entity_id": entity,
+                }
+            )
+    return {
+        "gl_entries": ledger,
+        "bank_statement_lines": [{**line, "case_id": None, "entity_id": entity} for line in dataset["bank_statement_lines"]],
+        "stock_p2p": [
+            {"id": s["material_id"], "in_inspection": 0.0, "unrestricted": float(s["unrestricted"]), "blocked": 0.0}
+            for s in dataset["stock"]
+        ],
+        "fixed_assets": [{**asset, "entity_id": entity} for asset in dataset["fixed_assets"]],
+        "calculation_bases": [
+            {
+                "id": b["id"],
+                "basis_type": b["basis_type"],
+                "period": period,
+                "entity_id": entity,
+                "amount_twd": b["amount_twd"],
+                "lines": json.dumps(b["lines"], ensure_ascii=False),
+            }
+            for b in dataset["calculation_bases"]
+        ],
+    }
+
+
+def seed_period(period: str, seed_file: Path | None = None) -> dict[str, int]:
+    """Load the fixed dataset of ``period`` (opening balances, transactions, bases) into the reset database.
+
+    One transaction: all or nothing. Loading twice is a no-op (returns an empty dict): the dataset is recognised by
+    the entry number of its first journal. It is a demo tool, not a business write, like :func:`reset`.
+    """
+    source = seed_path() if seed_file is None else seed_file
+    try:
+        dataset = yaml.safe_load(source.read_text(encoding="utf-8"))["period_dataset"]
+        rows = _period_rows(dataset, period)
+        first = dataset["journals"][0]["entry_no"]
+    except (OSError, UnicodeError, yaml.YAMLError, KeyError, TypeError, IndexError) as exc:
+        raise SeedError(f"cannot read the period dataset from {source}: {exc!r}") from exc
+    try:
+        connection = sqlite3.connect(database_path(), isolation_level=None)
+        try:
+            connection.execute("PRAGMA foreign_keys = ON")
+            connection.execute("BEGIN IMMEDIATE")
+            if connection.execute("SELECT 1 FROM gl_entries WHERE entry_no = ?", (first,)).fetchone() is not None:
+                connection.execute("ROLLBACK")
+                return {}
+            for table, table_rows in rows.items():
+                for row in table_rows:
+                    columns = ", ".join(row)
+                    values = ", ".join(f":{column}" for column in row)
+                    connection.execute(f"INSERT INTO {table} ({columns}) VALUES ({values})", row)
+            connection.execute("COMMIT")
+        finally:
+            connection.close()  # an uncommitted transaction is rolled back
+    except (OSError, sqlite3.Error) as exc:
+        raise SeedError(f"cannot load the period dataset into {database_path()}: {exc}") from exc
     return {table: len(table_rows) for table, table_rows in rows.items()}

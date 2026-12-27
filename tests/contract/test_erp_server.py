@@ -38,6 +38,10 @@ SLICE_A = {
     "find_suppliers",  # P2P read published by XAIOS-181
     "get_ap_items",  # P2P reads published by XAIOS-185
     "get_bank_statement_lines",
+    "get_entities",  # R2R reads published by XAIOS-203
+    "get_period",
+    "get_trial_balance",
+    "get_close_checklist",
 }
 
 
