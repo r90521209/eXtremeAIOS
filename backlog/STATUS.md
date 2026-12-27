@@ -489,7 +489,7 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 | `services/aios/adapters/erp/mock/read_common.py`、`read_tools.py`（XAIOS-204） | 新增文件類型 `validation_report`、`subledger_close`；新增讀取工具 `get_journal_templates`、`get_calculation_basis`、`get_journal`、`search_journals`、`get_subledger_summary`，與只給閘道用的 `get_gl_account`（不在契約）；分錄內容雜湊 `journal_content_hash` | 閘道的衍生事實、不變條件與讀回驗證 |
 | `contracts/erp.tools.yaml`、`tests/contract/test_erp_server.py`（XAIOS-204） | 上述五個契約讀取工具由 `undeclared` 改為 `declared` 並補上 `errors` | D49 的作法 |
 | `services/aios/adapters/erp/mock/writes_r2r.py`、`gateway_erp.py`（XAIOS-204） | 新增四個寫入與四個補償及其分派、六個讀取轉接 | 閘道對 R2R 動作做預覽、執行與補償；O2C、P2P 的分派不變 |
-| `.claude/skills/r2r-playbook/SKILL.md`（XAIOS-204） | 分錄編製一節：手工分錄本切片不支援，開例外 | 原文說手工分錄會送人工核准，與實作不符 |
+| `.claude/skills/r2r-playbook/SKILL.md`、`.claude/agents/r2r-journals.md`（XAIOS-204） | 分錄編製的說明：手工分錄本切片不支援，開例外 | 原文說手工分錄會送人工核准，與實作不符 |
 | `docs/specs/mock-erp.md`（XAIOS-204） | 三張新表、五個讀取工具、四個寫入與補償 | 規格與實作一致 |
 
 ### XAIOS-203（RA-1 開帳與資料蒐集）
@@ -510,7 +510,7 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - 驗證規則的定義寫在 `gateway/actions/journal_batch_validate.py` 的模組說明；租戶規則裡有閘道不認得的代號時一律拒絕。
 - 職責分離沿用 `gateway/submission.py` 既有的檢查；驗收測試在行程內直接呼叫閘道服務，名冊刻意放寬，只剩職責分離能擋。
 - 分錄表沒有「編製者」欄位：編製與過帳的身分由閘道的動作紀錄佐證。事實 `journals.parked_batch_id` 在暫存時還沒有批次編號，填結帳執行編號。
-- 已知限制：取消結帳執行不會一併處理它的暫存分錄與子帳狀態，重開結帳前要先以補償刪除分錄。
+- 已知限制：取消結帳執行不會一併處理它的暫存分錄與子帳狀態，重開結帳前要先以補償刪除暫存分錄、重開子帳。過帳只接受由同一個結帳執行關閉的子帳，所以遺留的關帳狀態不會被沿用。
 - 驗收測試：`tests/integration/test_r2r_journals_posting.py`，四個測試對應四條驗收條件。
 
 ## 垂直切片的順序

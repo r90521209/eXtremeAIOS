@@ -136,7 +136,7 @@ XAIOS-204 的五個讀取工具（唯讀）：
 - `get_journal_templates(period, entity_id?)`：該期間到期的分錄範本（範本皆為每月）。
 - `get_calculation_basis(basis_type, period, entity_id)`：計算基礎的文件編號、金額與明細；沒有回 `NOT_FOUND`。
 - `get_journal(journal_id)`、`search_journals(period, entity_id?, status?, template_id?, account_id?, limit?)`：分錄含明細與 `content_hash`。
-- `get_subledger_summary(subledger, period, entity_id)`：子帳合計、統制科目與餘額、該期間未過帳單據數、狀態（open、closed）。
+- `get_subledger_summary(subledger, period, entity_id)`：子帳合計、統制科目與餘額、該期間未過帳單據數、狀態（open、closed）、關帳的結帳執行編號（未關帳為空）。
 
 另有只給閘道用、不在契約裡的 `get_gl_account(account_id)`（科目是否啟用、控制哪個子帳）。`get_document` 可讀 `validation_report` 與 `subledger_close`。
 

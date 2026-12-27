@@ -874,7 +874,6 @@ _JOURNAL_COLUMNS = (
     "supporting_document_id, batch_id"
 )
 _HASHED_COLUMNS = tuple(c for c in _JOURNAL_COLUMNS.split(", ") if c not in ("status", "batch_id"))
-_PARENT_ENTITY = "E-TW01"  # owns the rows of the tables without an entity column (as gl_entries defaults, XAIOS-203)
 # Documents of the parent's subledger dated in the period without their ledger posting (as close.initiate counts them).
 _UNPOSTED = {
     "receivables": "SELECT COUNT(*) FROM main.invoices i WHERE substr(i.issued_at, 1, 7) = ? AND NOT EXISTS "
@@ -896,9 +895,12 @@ def _journal(row: sqlite3.Row) -> dict[str, Any]:
     return record
 
 
-def _existing_entity(connection: sqlite3.Connection, entity: str) -> None:
-    if connection.execute("SELECT 1 FROM main.entities WHERE id = ?", (entity,)).fetchone() is None:
+def _is_parent(connection: sqlite3.Connection, entity: str) -> bool:
+    """Whether ``entity`` is the parent, which owns the rows of the tables without an entity column (XAIOS-203)."""
+    row = connection.execute("SELECT role FROM main.entities WHERE id = ?", (entity,)).fetchone()
+    if row is None:
         raise ToolError("NOT_FOUND", f"entity {common.shown(entity)} not found")
+    return row["role"] == "parent"
 
 
 @common.tool
@@ -961,10 +963,10 @@ def search_journals(
     return {"journals": [_journal(r) for r in rows]}
 
 
-def _subledger_total(connection: sqlite3.Connection, subledger: str, entity: str) -> Decimal:
+def _subledger_total(connection: sqlite3.Connection, subledger: str, entity: str, parent: bool) -> Decimal:
     if subledger == "fixed_assets":
         rows = connection.execute("SELECT cost_twd, 1 FROM main.fixed_assets WHERE entity_id = ?", (entity,))
-    elif entity != _PARENT_ENTITY:
+    elif not parent:
         return Decimal(0)
     elif subledger == "receivables":
         rows = connection.execute("SELECT open_twd, 1 FROM main.ar_items")
@@ -990,7 +992,7 @@ def get_subledger_summary(subledger: Any, period: Any, entity_id: Any) -> dict[s
     if name not in _SUBLEDGERS:
         raise ToolError("NOT_FOUND", f"subledger {common.shown(name)} not found; one of {', '.join(_SUBLEDGERS)}")
     with closing(_connect()) as connection:
-        _existing_entity(connection, entity)
+        parent = _is_parent(connection, entity)
         accounts = connection.execute(
             "SELECT id, category FROM main.gl_accounts WHERE control_for = ? AND is_active = 1", (name,)
         ).fetchall()
@@ -1004,12 +1006,12 @@ def get_subledger_summary(subledger: Any, period: Any, entity_id: Any) -> dict[s
         balance = Decimal(str(debit)) - Decimal(str(credit))
         if accounts[0]["category"] not in ("asset", "expense"):
             balance = -balance
-        total = _subledger_total(connection, name, entity)
+        total = _subledger_total(connection, name, entity, parent)
         unposted = 0
-        if entity == _PARENT_ENTITY and name in _UNPOSTED:
+        if parent and name in _UNPOSTED:
             unposted = connection.execute(_UNPOSTED[name], (text,)).fetchone()[0]
         row = connection.execute(
-            "SELECT status FROM main.subledger_status WHERE subledger = ? AND entity_id = ? AND period = ?",
+            "SELECT status, close_run_id FROM main.subledger_status WHERE subledger = ? AND entity_id = ? AND period = ?",
             (name, entity, text),
         ).fetchone()
     return {
@@ -1018,6 +1020,7 @@ def get_subledger_summary(subledger: Any, period: Any, entity_id: Any) -> dict[s
         "control_account_balance_twd": _twd(balance),
         "unposted_documents": unposted,
         "status": row["status"] if row else "open",
+        "close_run_id": row["close_run_id"] if row and row["status"] == "closed" else None,  # the run that closed it
     }
 
 

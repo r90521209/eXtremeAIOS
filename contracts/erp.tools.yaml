@@ -181,9 +181,9 @@ tools:
   get_subledger_summary:
     subset: declared
     input: {subledger: string, period: string, entity_id: string}
-    output: {total_twd: number, control_account_id: string, control_account_balance_twd: number, unposted_documents: integer, status: string}
+    output: {total_twd: number, control_account_id: string, control_account_balance_twd: number, unposted_documents: integer, status: string, close_run_id: "string?"}
     errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
-    notes: Subledger total, the control account balance up to the period (signed by account category), unposted documents of the period and whether the subledger is open or closed.
+    notes: Subledger total, the control account balance up to the period (signed by account category), unposted documents of the period, whether the subledger is open or closed, and the close run that closed it.
   get_journal_templates:
     subset: declared
     input: {period: string, entity_id: "string?"}

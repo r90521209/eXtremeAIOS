@@ -7,7 +7,8 @@ catalog and checked by the gateway at submit, not here.
   current content hash;
 - ``validation_current``: the report is of this run, active and without errors. Its warnings are accepted: a report
   exists only when ``journal_batch.validate`` passed its approval gate;
-- ``subledgers_closed``: every tenant subledger of every entity of the run is closed for the period;
+- ``subledgers_closed``: every tenant subledger of every entity of the run is closed for the period, by this run (a
+  close left behind by a cancelled run does not count);
 - ``period_closing``: the run is active, belongs to the requesting case, and every entity's period is closing under it;
 - ``atomic``: there is something to post and every journal balances; the ERP write posts the batch in one transaction
   and checks its integrity again.
@@ -69,13 +70,13 @@ def _open_subledgers(run: Mapping[str, Any], erp: Any, rules: Mapping[str, Any])
     subledgers = tenant_list(rules, "subledgers")
     if not subledgers:
         return "the tenant subledgers are not configured"
-    still_open = [
-        f"{entity}/{name}"
-        for entity in run["entities"]
-        for name in subledgers
-        if read(erp.get_subledger_summary(name, run["period"], entity), "status") != "closed"
-    ]
-    return f"these subledgers are not closed: {', '.join(still_open)}" if still_open else ""
+    still_open = []
+    for entity in run["entities"]:
+        for name in subledgers:
+            summary = erp.get_subledger_summary(name, run["period"], entity)
+            if read(summary, "status") != "closed" or summary["close_run_id"] != run["id"]:
+                still_open.append(f"{entity}/{name}")
+    return f"these subledgers are not closed under this run: {', '.join(still_open)}" if still_open else ""
 
 
 def check_invariants(
