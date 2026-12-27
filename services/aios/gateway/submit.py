@@ -136,8 +136,8 @@ def _revalidate(gateway: Gateway, record: Mapping[str, Any]) -> _Check:
     action = gateway.actions[action_type]
     payload = record["payload"]
     module = simulate._load_module(action_type)
-    derived_facts = simulate._derive(module, action, gateway, payload)
-    results = simulate._invariants(module, action, gateway, payload, derived_facts)
+    derived_facts = simulate._derive(module, action, gateway, payload, record["case_id"])
+    results = simulate._invariants(module, action, gateway, payload, derived_facts, record["case_id"])
     failed = [entry["id"] for entry in results if not entry["passed"]]
     if failed:
         return _Check(f"an invariant no longer holds at submit: {', '.join(failed)}", {}, [], derived_facts, results)
