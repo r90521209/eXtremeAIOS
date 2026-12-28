@@ -21,6 +21,7 @@ case:
     item_type: case
     process_id: r2r
   initial_facts_required: [close.period, close.entities, close.requested_by]
+  case_facts_fixed_at_creation: [close.period, close.entities, close.is_group]
   close_when:
     all_steps: [done, skipped]
   facts_schema: config/processes/r2r/facts.schema.yaml

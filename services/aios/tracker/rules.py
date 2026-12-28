@@ -139,6 +139,31 @@ def _deny(rule: str, code: str, message: str) -> NoReturn:
     raise Denied(rule, code, message)
 
 
+_MISSING = object()
+
+
+def _fact_at(facts: Any, path: str) -> Any:
+    node = facts
+    for part in path.split("."):
+        if not isinstance(node, Mapping) or part not in node:
+            return _MISSING
+        node = node[part]
+    return node
+
+
+def _check_fixed_facts(before: Any, after: Any, case_cfg: Mapping[str, Any]) -> None:
+    """D54: facts a process fixes at case creation cannot be changed, added or deleted by a patch."""
+    declared = case_cfg.get("case_facts_fixed_at_creation")
+    if declared is None:
+        return
+    if not isinstance(declared, list) or not all(isinstance(path, str) and path for path in declared):
+        _deny("facts_schema", "SCHEMA_VIOLATION", "the process declares malformed fixed case facts.")
+    for path in declared:
+        old, new = _fact_at(before, path), _fact_at(after, path)
+        if (old is _MISSING) != (new is _MISSING) or (old is not _MISSING and old != new):
+            _deny("fixed_facts", "FORBIDDEN_TYPE", f"case fact '{path}' is fixed when the case is opened and cannot be changed.")
+
+
 def _is_text(value: Any) -> bool:
     """A non-blank string that can be stored (no lone surrogates)."""
     if not isinstance(value, str) or not value.strip():
@@ -732,6 +757,7 @@ class TrackerRules:
             )
         except (RecursionError, TypeError, ValueError):
             _deny("facts_schema", "SCHEMA_VIOLATION", "the patch cannot be merged into the facts; fix it.")
+        _check_fixed_facts(case["facts"], facts, (process.get("proc") or {}).get("case") or {})
         if problems:
             _deny(
                 "facts_schema",

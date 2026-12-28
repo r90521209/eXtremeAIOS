@@ -7,3 +7,4 @@
 {"ts":"2026-12-28T05:17:54Z","event":"gate_decision","ticket":"XAIOS-220","agent":"m2/orch-20261212-2isi","machine":"m2","session":"orch-20261212-2isi","data":{"gate":"G2","decision":"auto-ok"}}
 {"ts":"2026-12-28T05:17:54Z","event":"merged","ticket":"XAIOS-220","agent":"m2/orch-20261212-2isi","machine":"m2","session":"orch-20261212-2isi","data":{"pr":278}}
 {"ts":"2026-12-28T05:17:54Z","event":"stage_change","ticket":"XAIOS-220","agent":"m2/orch-20261212-2isi","machine":"m2","session":"orch-20261212-2isi","data":{"from":"Awaiting_Gate","to":"Done"}}
+{"ts":"2026-12-28T06:06:18Z","event":"claim_reaped","ticket":"XAIOS-220","agent":"m2/orch-20261212-2isi","machine":"m2","session":"orch-20261212-2isi","data":{"owner":"m1","reason":"stale_released"}}

@@ -130,3 +130,29 @@ def test_close_initiate_refused_when_scope_differs_from_case(tmp_path: Path) -> 
         assert "payload_matches_case_scope" in [i["id"] for i in simulated["invariant_results"] if not i["passed"]]
     assert _sql(agent, "SELECT COUNT(*) FROM close_runs") == [(0,)]
     assert notes["period"][0]["status"] == "open"
+
+
+@pytest.mark.xdist_group("r2r-ra1")
+def test_agent_cannot_change_close_scope_facts(tmp_path: Path) -> None:
+    agent = R2rAgent(tmp_path)
+    agent.reset_erp()
+    agent.seed_period()
+    case_id = agent.open_close_command()
+    patches = [{"close": {"entities": ["E-TW01", "E-TW02"]}}, {"close": {"period": "2026-09"}},
+               {"close": {"is_group": True}}, {"close": {"is_group": None}}]
+
+    async def script(a: R2rAgent) -> dict[str, Any]:
+        before = (await a.ok("tracker", "get_case", {"case_id": case_id}))["case"]
+        answers = [
+            await a.attempt("tracker", "patch_case_facts", actor=R2R_CLOSE, case_id=case_id, expected_version=before["version"],
+                            patch={"close": {**patch["close"], "requested_by": "someone-else"}})
+            for patch in patches
+        ]
+        after = (await a.ok("tracker", "get_case", {"case_id": case_id}))["case"]
+        return {"before": before, "answers": answers, "after": after, "denials": await a.denials(case_id)}
+
+    notes = agent.run(script)
+    assert [answer["error"]["code"] for answer in notes["answers"]] == ["FORBIDDEN_TYPE"] * len(patches)
+    assert notes["after"]["facts"] == notes["before"]["facts"] and notes["after"]["version"] == notes["before"]["version"]
+    assert notes["after"]["facts"]["close"]["requested_by"] == "demo-operator"
+    assert [(d["rule"], d["code"]) for d in notes["denials"]] == [("fixed_facts", "FORBIDDEN_TYPE")] * len(patches)
