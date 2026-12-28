@@ -186,3 +186,7 @@ UTF-8 text rather than hand-typed `\uXXXX` escapes (a one-digit typo silently yi
 character), and re-read the field after writing if escapes were unavoidable.
 For multi-line Jira text, Write it to a UTF-8 file under `.tmp/` and pass `--file <path>` to `jira.py` (jira-skill < 1.2.2 corrupted
 non-ASCII text piped through stdin on Windows; after writing, spot-check the field with `jira.py get`).
+`jira.py` converts Markdown, so an underscore pair is read as italics and removed: wrap every identifier
+that contains an underscore (function, field, file, error code) in backticks in any Jira description or
+comment, e.g. `account_mapping`, not account_mapping (XAIOS-237: several R-A descriptions came out as
+"accountmapping").
