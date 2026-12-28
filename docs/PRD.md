@@ -5528,3 +5528,87 @@ Scenario: close.initiate 的範圍與案件不同時被拒
 
 ### 已知限制
 開案值若設錯，代理無法修正，只能開例外由人處理（D54 接受）。
+
+## XAIOS-236 lead inbox 納入 Backlog 票上的 worker 請求 (G1 approved 2026-12-28; implemented, PR #286)
+
+### 來源
+2026-12-28 m1 在 Backlog 狀態的 XAIOS-228 留下 worker 請求，lead inbox 因查詢排除 Backlog 而連續回報 clean，等了 61 分鐘並計為 lead 漏答一次。
+
+### 使用者故事
+身為 worker session，我在 Backlog 票上留下的請求（例如請 lead 回收認領）要和其他狀態一樣出現在 lead inbox，才不會因為票還在 Backlog 而沒人看到。
+
+### 範圍
+- `scripts/lead_inbox.py` 的未結票查詢不再排除 Backlog，updated 的時間範圍不變。
+- 查詢加 `--all` 跟隨分頁：jira.py 預設只回 20 筆，新查詢當天已超過 20 張。
+- 判讀規則、逾期門檻、記錄與強制都不變；只讓 inbox 看到更多票，不放寬對 lead 的監督（XAIOS-132）。lead session 不能改 inbox 機制，本票由 m1 開發。
+
+### 驗收條件
+- Given：一張 Backlog 狀態的票，有一則 worker 的請求留言，lead 尚未回覆。When：執行 lead inbox 掃描。Then：該留言以 worker_request 列入 inbox。
+
+### 已知限制
+- `--all` 沒有自動測試（測試以假 Jira 取代 JiraCli），由獨立測試以替身程式與 lead 的真實查詢確認。
+- Backlog 票上任何提到「ready for gate」的留言都會列入，這是原有的判讀方式，範圍變大而已。
+
+## XAIOS-237 SDLC 規則：Jira 文字中含底線的識別字用反引號 (G1 approved 2026-12-28; implemented, PR #285)
+
+### 來源
+jira.py 把描述與留言當 Markdown 轉換，含底線的識別字被當成斜體標記吃掉（例如 account_mapping 變成 accountmapping）。2026-12-28 lead 寫的多張 R-A 票描述與留言因此改壞，開發者照描述會找不到函式或檔案。
+
+### 使用者故事
+身為讀 Jira 票的開發者或審查者，我要票上的函式、欄位、檔名與錯誤碼保持原樣，才能照描述找到程式。
+
+### 範圍
+- `.claude/CLAUDE.md` 的 Language 一節加一條規則：寫入 Jira 的描述或留言中，任何含底線的識別字一律用反引號包起來（依該檔第 9 條，把一次性的教訓寫成持久規則）。
+- `lead.md`、`worker.md` 沒有談寫 Jira 留言的段落，不重複。
+
+### 驗收條件
+純文件變更，沒有測試（D45 不適用）；審查確認規則文字已在 `.claude/CLAUDE.md`。
+
+## XAIOS-238 [R-A] 閘道的手打金額偵測器與其資料集 (G1 approved 2026-12-28; blocked on XAIOS-234 Q2, PR #287 open)
+
+### 來源
+規格 `docs/specs/gateway.md`（第 158-166 行）要求財務報表與揭露的文字不可含代理手打的金額，偵測要偏向誤擋、不可漏放，並以獨立資料集驗證。XAIOS-228（財務報表）與 XAIOS-222（揭露）共用本票的偵測器。
+
+### 使用者故事
+身為結帳流程的控制者，我要閘道擋下代理在敘述中直接輸入的金額，讓報表上的數字只能來自 ERP 資料。
+
+### 範圍
+- `services/aios/gateway/actions/_typed_amounts.py` 的 `find_typed_amounts(text)`：回傳非空即表示有金額。本票不接到任何動作。
+- 設計為「預設擋下」（經四輪審查與一次高階模型診斷後重寫）：先完整正規化（全形、零寬與組合字元、各種空白破折號、非 ASCII 數字、大小寫），再以一次線性掃描切出數字段、中文數字段與英文數字詞，偵測前不刪任何文字。
+- 數字段符合任一條件就擋：含小數、分隔或指數；五位以上；兩側有幣別；後接倍數或單位。
+- 只有三種封閉的允許形狀：26 字元 ULID 編號、會計準則編號、中文條款編號，而且後面接數字或單位時不適用。
+- 輸入超過 20000 字直接視為有金額；內部例外也視為有金額。
+- `tests/data/typed_amounts.yaml` 的資料集展開為 23,000 多個案例，包含「允許文字＋金額」的串接組合與各輪審查的全部漏放輸入。
+
+### 驗收條件
+- `test_typed_amounts_data_set_is_classified_as_expected`：資料集中每個應擋的文字都偵測到金額，每個應放行的文字都沒有；失敗訊息列出每個分錯的展開字串；最壞情況的約 2 萬字輸入在 1 秒內完成。
+
+### 待決
+- 第四輪審查找到 21 種「四位以下數字、幣別寫法沒被認出」的漏放（例如 `500 US dollars`、`USD: 500`、`500新台幣`）。是否擋所有不在固定格式內的數字，由 XAIOS-234 Q2 決定；本票在答覆前為 Blocked。
+- 可接受的多擋：十月、萬一、2026.10、IAS 1.2.3。
+
+## XAIOS-208 [R-A] RA-6 腳本化假代理：R02 跑到結案、R15 停在發布前 (G1 approved 2026-12-28; blocked on prerequisites)
+
+### 來源
+Epic XAIOS-202（R-A 單一公司結帳）的端對端驗收；細化由 m1 完成（留言 11702），需求方問題合為 XAIOS-240。
+
+### 使用者故事
+身為需求方，我要不花模型費用就能看到 R02 從開帳跑到結案、R15 在簽核後補登分錄時停在發布前，確認整條 R2R 流程與控制都接得起來。
+
+### 範圍
+- 以腳本化假代理走真實的派工程式與四個 MCP server，只把 claude 換成假程式；每個角色用自己的身分，略過與結案由 r2r-orchestrator 做；共用程式目標零修改。
+- R5 不排除：測試框架在每次工具呼叫後執行未修改的 `posttool_trace.py`。
+- 驗證代理改為真的重新推導（步驟 6、8、11），取代寫死的 pass。
+- R15 的簽核後補登由人的示範指令 late-posting 寫入，代理碰不到。
+- R02 的核准：會計主管 4 次、財務長 1 次（前提是 XAIOS-214 選建議項）。
+
+### 驗收條件
+- `test_r02_closes_with_four_controller_and_one_cfo_approval`：案件結案、步驟 9、10 略過、期間鎖定，核准單恰好 5 張，人的操作只有開案與 5 次核准。
+- `test_r02_every_step_has_complete_evidence_and_the_chain_verifies`：15 步證據全部完整，R1 到 R7 不排除，證據鏈驗證通過，沒有 guard_denial。
+- `test_r15_late_posting_after_signoff_refuses_publication_and_keeps_period_unlocked`：沒有已發布的報告，期間仍是 closing，有未結的 verification_failed 例外，步驟 15 為 blocked。
+
+### 不做
+需求方自己執行的指令與報表列印（XAIOS-209）、兩家公司、真實代理、重新簽核或重新發布。
+
+### 依賴
+被 XAIOS-205、206、228、222、207、223 擋住；前置票的答覆若改變，依描述列出的段落重新核對。
