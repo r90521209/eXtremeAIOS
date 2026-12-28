@@ -5413,3 +5413,45 @@ Scenario: AC4 資料蒐集依政策自動通過且完整度 100%
 
 ### 規模
 約 1-2 開發日,不拆。開放問題:無。新增 4 個測試,每條 AC 一個(D45)。
+
+## XAIOS-217 [R-A] RA-1b close.initiate 期間與公司必須等於案件範圍 (G1 approved 2026-12-28; not yet implemented)
+
+來源:XAIOS-217 G1 審核報告(2026-12-28,auto,保留 10 分鐘)。來源為 [SPEC-PR] XAIOS-213：XAIOS-203 的獨立審查發現，代理可以只對集團中部分公司結帳，讓子公司報表包被判為不適用。規格文字已由 PR #269 合併到 main(7743033)。
+
+### 使用者故事
+作為會計主管，我要閘道確認發起結帳的期間與公司就是案件登記的範圍，讓代理無法只對部分公司結帳，繞過集團才有的檢查。
+
+### 範圍
+一個開發日內，不拆。
+1. config/processes/r2r/actions.yaml 的 close.initiate 不變條件清單，在 no_other_close_run 後加一行 payload_matches_case_scope：payload 的期間等於案件事實 close.period，且 payload 的公司與 close.entities 是同一個集合。
+2. services/aios/gateway/actions/close_initiate.py 的 check_invariants 新增 payload_matches_case_scope。從閘道提供的 context 讀取案件事實 close.period、close.entities；案件編號取自已檢查過的動作請求，不是代理可以指定的參數。下列任一情況都是不通過，模擬階段拒絕，ERP 不寫入：payload 的期間不等於 close.period；payload 的公司與 close.entities 不是同一個集合；案件事實缺少或讀不到。
+3. 規格文字已在 main，本票只確認 docs 與程式一致；backlog/STATUS.md 的 R-A 一節記一行。
+4. 執行 validate_config.py，必須 0 errors。
+
+### 驗收條件
+一條，一個測試(D45)。
+```gherkin
+Scenario: close.initiate 的範圍與案件不同時被拒
+  Given 由 r2r_demo open-close 開出的案件，範圍為 2026-10、[E-TW01]
+  When 代理以 period=2026-10、entities=[E-TW01, E-TW02] 要求 close.initiate
+  Then 模擬階段被不變條件 payload_matches_case_scope 拒絕
+  And ERP 沒有新的結帳執行，E-TW01 的 2026-10 期間仍為 open
+  When 以 period=2026-09、entities=[E-TW01] 要求
+  Then 同樣被 payload_matches_case_scope 拒絕
+```
+- 測試：tests/integration/test_r2r_open_and_data.py::test_close_initiate_refused_when_scope_differs_from_case（沿用 RA-1 的 r2r_agent 與 fixture）。
+- 回歸：RA-1 既有的驗收測試 test_close_initiate_passes_by_policy_and_period_is_closing（範圍相同）照常通過，證明正常路徑沒有被擋。
+
+### 已知限制
+- 角色代理仍可先以 patch_case_facts 修改 close.period、close.entities、close.is_group，再發起 close.initiate，因此本檢查不是完整保護。此決定待 XAIOS-218 處理。
+
+### 風險
+- 新不變條件宣告後，所有發起 close.initiate 的測試都必須在 context 中有案件事實。RA-1、RA-2 的測試都經由 r2r_demo 開案，應已具備；開發時跑全套確認。
+
+### 範圍外
+- 不改政策。
+- 不改 RA-1 的資料。
+- 不新增其他動作的範圍檢查。
+
+### 規模
+約 1 開發日,不拆。開放問題:無。新增 1 個測試,每條 AC 一個(D45)。
