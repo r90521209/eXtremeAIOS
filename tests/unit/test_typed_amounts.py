@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 import yaml
-from aios.gateway.actions._typed_amounts import find_typed_amounts
+from aios.gateway.actions._typed_amounts import (
+    MAX_SCAN_CHARS,
+    TOO_LONG,
+    find_typed_amounts,
+)
 
 DATA = Path(__file__).resolve().parents[1] / "data" / "typed_amounts.yaml"
 
@@ -18,3 +23,9 @@ def test_typed_amounts_data_set_is_classified_as_expected() -> None:
     assert not missed and not wrongly_blocked, (
         f"block entries not detected: {missed}; allow entries wrongly detected: {wrongly_blocked}"
     )
+    # Worst-case shapes at the length cap are scanned fast; longer text counts as containing an amount.
+    for worst in ("一" * MAX_SCAN_CHARS, "a-" * (MAX_SCAN_CHARS // 2 - 1) + "a萬", "S-" * 9999 + "S萬"):
+        start = time.perf_counter()
+        find_typed_amounts(worst)
+        assert time.perf_counter() - start < 1.0, f"slow scan of {worst[:6]!r}"
+    assert find_typed_amounts("a" * (MAX_SCAN_CHARS + 1)) == [TOO_LONG]

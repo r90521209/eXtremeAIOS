@@ -10,7 +10,11 @@ from __future__ import annotations
 import re
 import unicodedata
 
-__all__ = ["find_typed_amounts"]
+__all__ = ["MAX_SCAN_CHARS", "TOO_LONG", "find_typed_amounts"]
+
+# Longer text is not scanned (availability); it is reported as containing an amount, never as clean.
+MAX_SCAN_CHARS = 20000
+TOO_LONG = "<text too long>"
 
 _CN_NUM = "零〇一二三四五六七八九廿卅兩两壹貳贰參叁肆伍陸陆柒捌玖"
 _CN_MUL = "十百千拾佰仟"
@@ -21,20 +25,28 @@ _CN_ALL = _CN_DIGITS + _CN_BIG
 # Text that is explicitly not an amount: replaced by a space before scanning.
 _MONTH = r"(?:0?[1-9]|1[0-2])"
 _DAY = r"(?:0?[1-9]|[12]\d|3[01])"
+# An amount unit right after a masked shape means it was an amount after all: never mask then.
+_UNIT_AHEAD = (
+    r"(?!\s*(?:[元圓圆塊块萬万億亿%‰千百仟佰拾]|[kKmMbB](?![A-Za-z])"
+    r"|million|billion|thousand|dollars?|yuan|NT|TWD|USD|RMB|CNY|JPY|EUR))"
+)
+# Prefixes of the ids the system issues (mock ERP, tracker cases, accounts such as S-3003).
+_ID_PREFIX = (
+    r"(?:JE|JV|JB|R2R|CASE|SO|RS|SH|INV|AR|PA|RC|RR|OB|PR|PRC|BC|SE|RFQ|PO|GR|SI|AP|PP|BP|CR|DC|VR|SL|REV|S)"
+)
 _NOT_AMOUNT = re.compile(
     "|".join(
         [
             # 2026-10-31, 2026/10/31, 2026-10, 2026/10
-            rf"(?<![\d,.])\d{{4}}[-/]{_MONTH}(?:[-/]{_DAY})?(?![\d,.]|[萬万億亿])",
+            rf"(?<![\d,.])\d{{4}}[-/]{_MONTH}(?:[-/]{_DAY})?(?![\d,.]|[萬万億亿]){_UNIT_AHEAD}",
             # 2026年10月31日, 2026年10月, 2026年
             r"(?<![\d,.])\d{4}年(?:\d{1,2}月(?:\d{1,2}日)?)?",
             # clause numbers: 第5條, 第 12 項, 第三章
             rf"第\s*[\d{_CN_DIGITS}]+\s*[條条項项款章節节號号]",
-            # standards: IAS 1, IFRS 15, ASC 606, IAS 1.2
-            r"\b(?:IAS|IFRS|IFRIC|SIC|ASC|ISA|SAS)\s*\d+(?:\.\d+)?",
-            # document ids and system-issued codes with letters: JE-2026-10-0001, R2R-..., S-3003.
-            # Not masked when a big-unit follows ("S-3003萬"): that stays an amount.
-            r"(?<![A-Za-z0-9])[A-Za-z][A-Za-z0-9]*(?:-[A-Za-z0-9]+)+(?![A-Za-z0-9\-萬万億亿])(?!\s*[元圓圆塊块%])",
+            # standards: IAS 1, IFRS 15, ASC 606, IAS 1.2 (at most 3 digits, nothing numeric after)
+            rf"\b(?:IAS|IFRS|IFRIC|SIC|ASC|ISA|SAS)\s*\d{{1,3}}(?:\.\d)?(?!\d|[.,]\d|[ '’]\d){_UNIT_AHEAD}",
+            # system-issued ids: JE-2026-10-0001, R2R-2026-10-001, S-3003, JE-<ulid>
+            rf"(?<![A-Za-z0-9-]){_ID_PREFIX}(?:-[A-Za-z0-9]+)+(?![A-Za-z0-9-]){_UNIT_AHEAD}",
         ]
     ),
 )
@@ -50,7 +62,7 @@ _AMOUNT = re.compile(
     "|".join(
         [
             # currency symbol or code followed by a number
-            rf"(?<![A-Za-z]){_CURRENCY}\s*{_NUM}",
+            rf"(?<![A-Za-z]){_CURRENCY}\s*-?\s*{_NUM}",
             # number followed by a currency word, percent sign, or 萬/億
             rf"{_NUM}\s*{_UNIT_SUFFIX}",
             # thousands separators
@@ -63,14 +75,13 @@ _AMOUNT = re.compile(
             r"\d{5,}",
             # 百分之五, 百分之 12.5
             rf"百分之\s*[\d{_CN_ALL}.]+",
-            # two or more Chinese numeral characters followed by 元 圓 % 萬 億
-            rf"[{_CN_ALL}](?:\s*[{_CN_ALL}])+\s*(?:元|圓|圆|塊|块|%|萬|万|億|亿)",
-            # a single Chinese numeral followed by 萬 or 億 ("三億", "一萬")
+            # any Chinese numeral or multiplier followed by a currency word or percent: 十元, 萬元, 五%,
+            # 三萬五千元 (a run is caught at its last character)
+            rf"[{_CN_ALL}]\s*(?:元|圓|圆|塊|块|%|‰)",
+            # a Chinese numeral followed by 萬 or 億 ("三億", "一萬")
             rf"[{_CN_DIGITS}]\s*[萬万億亿]",
             # a numeral followed by a multiplier, with or without a unit: 三百, 伍仟, 肆拾, 五千
             rf"[{_CN_NUM}]\s*[{_CN_MUL}]",
-            # a single numeral followed by a currency word: 廿元, 一塊
-            rf"[{_CN_NUM}]\s*(?:元|圓|圆|塊|块)",
         ]
     ),
 )
@@ -78,7 +89,11 @@ _AMOUNT = re.compile(
 
 def find_typed_amounts(text: str) -> list[str]:
     """Return the fragments of ``text`` that look like directly typed amounts (empty: none found)."""
+    if len(text) > MAX_SCAN_CHARS:
+        return [TOO_LONG]
     # NFKC folds full-width digits, letters, signs and the full-width percent to half-width.
     folded = unicodedata.normalize("NFKC", text)
+    if len(folded) > MAX_SCAN_CHARS:
+        return [TOO_LONG]
     cleaned = _NOT_AMOUNT.sub(" ", folded)
     return [m.group(0).strip() for m in _AMOUNT.finditer(cleaned)]
