@@ -5414,7 +5414,7 @@ Scenario: AC4 資料蒐集依政策自動通過且完整度 100%
 ### 規模
 約 1-2 開發日,不拆。開放問題:無。新增 4 個測試,每條 AC 一個(D45)。
 
-## XAIOS-217 [R-A] RA-1b close.initiate 期間與公司必須等於案件範圍 (G1 approved 2026-12-28; not yet implemented)
+## XAIOS-217 [R-A] RA-1b close.initiate 期間與公司必須等於案件範圍 (G1 approved 2026-12-28; implemented)
 
 來源:XAIOS-217 G1 審核報告(2026-12-28,auto,保留 10 分鐘)。來源為 [SPEC-PR] XAIOS-213：XAIOS-203 的獨立審查發現，代理可以只對集團中部分公司結帳，讓子公司報表包被判為不適用。規格文字已由 PR #269 合併到 main(7743033)。
 
@@ -5455,3 +5455,18 @@ Scenario: close.initiate 的範圍與案件不同時被拒
 
 ### 規模
 約 1 開發日,不拆。開放問題:無。新增 1 個測試,每條 AC 一個(D45)。
+
+## XAIOS-219 Gateway submit.py 模組說明:重送已核准/待核准紀錄不會重新驗證 (G1 approved 2026-12-28; not yet implemented)
+
+來源:XAIOS-217 獨立審查的附帶發現(PR #274)。services/aios/gateway/submit.py 模組說明第 3 點寫明重送自動核准的紀錄會重新驗證,但程式(_submit → _complete)不會重新執行衍生事實與不變條件。docs/specs/gateway.md 第 3 節只要求重新檢查模擬請求;execute.py 會重新執行衍生事實與不變條件,因此沒有控制缺口,只是說明文字有誤。
+
+### 使用者故事
+作為維護閘道的開發者,我要 submit.py 的模組說明與程式行為一致,以免誤以為重送會重新檢查。
+
+### 範圍
+只改 services/aios/gateway/submit.py 模組說明的第 3 點。PR 不含任何程式行變更,也不改規格或其他檔案。
+
+### 驗收條件
+- 模組說明寫明:重送不會重新檢查衍生事實與不變條件,執行階段會重新檢查。
+- PR 的 diff 只含說明文字;完整測試套件不修改即通過,測試數量不變。
+- 不新增測試(沒有新行為)。

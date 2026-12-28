@@ -10,7 +10,9 @@ Derived facts (the approval gate reads ``unposted_subledger_documents``):
   candidates), ``None`` when they cannot be listed;
 - ``prior_period_locked``: the preceding period is locked for every entity in scope.
 
-The agent's payload is only the period and the entities; the close run is created by the ERP.
+The agent's payload is only the period and the entities; the close run is created by the ERP. Both must equal the case
+facts ``close.period`` and ``close.entities`` given in ``context`` (entities as a set, invariant
+``payload_matches_case_scope``); missing or malformed facts fail the invariant.
 """
 
 from __future__ import annotations
@@ -24,7 +26,7 @@ from aios.gateway.actions._common import read
 
 __all__ = ["NEEDS_CONTEXT", "PAYLOAD_SCHEMA", "check_invariants", "derive", "verify"]
 
-NEEDS_CONTEXT = True  # derive gets the tracker (open cases) through the ``context`` argument
+NEEDS_CONTEXT = True  # ``context``: derive reads the tracker (open cases), check_invariants the case facts (close scope)
 
 PAYLOAD_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -87,6 +89,24 @@ def _open_cases(context: Mapping[str, Any] | None) -> int | None:
     return sum(1 for case in cases if case.get("process_id") in _OPERATIONAL)
 
 
+def _scope_mismatch(payload: Mapping[str, Any], context: Mapping[str, Any] | None) -> str:
+    """Why the payload is not the scope of the case; empty when it is. Facts that cannot be read never match."""
+    facts = context.get("case_facts") if isinstance(context, Mapping) else None
+    close = facts.get("close") if isinstance(facts, Mapping) else None
+    period = close.get("period") if isinstance(close, Mapping) else None
+    entities = close.get("entities") if isinstance(close, Mapping) else None
+    if not isinstance(period, str) or not period or not isinstance(entities, list) or not entities \
+            or not all(isinstance(entity, str) and entity for entity in entities):
+        return "the case facts close.period and close.entities are missing or malformed"
+    differences = []
+    if payload["period"] != period:
+        differences.append(f"the payload period {payload['period']} is not the case period {period}")
+    if set(payload["entities"]) != set(entities):
+        differences.append(
+            f"the payload entities {', '.join(sorted(payload['entities']))} are not the case entities {', '.join(sorted(set(entities)))}")
+    return "; ".join(differences)
+
+
 def derive(
     payload: Mapping[str, Any], erp: Any, rules: Mapping[str, Any], *, context: Mapping[str, Any] | None = None
 ) -> dict[str, Any]:
@@ -115,11 +135,13 @@ def check_invariants(
         if set(run["entities"]) & set(entities)
     ]
     prior = derived.get("prior_period_locked") is True
+    mismatch = _scope_mismatch(payload, context)
     return [
         InvariantResult("period_exists_and_open", not not_open, f"the period {period} is not open for: {', '.join(not_open)}" if not_open else ""),
         InvariantResult("period_has_ended", ended, "" if ended else f"the period {period} ends on {_period_end(period)}, which is in the future"),
         InvariantResult("prior_period_locked", prior, "" if prior else f"the period {_previous(period)} is not locked for every entity in scope"),
         InvariantResult("no_other_close_run", not active, f"close run {', '.join(active)} is active for this period and entity" if active else ""),
+        InvariantResult("payload_matches_case_scope", not mismatch, mismatch),
     ]
 
 
