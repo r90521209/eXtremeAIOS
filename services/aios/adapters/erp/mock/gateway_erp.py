@@ -17,12 +17,14 @@ Any other declared compensation has no function here and is a fault like any unk
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Mapping
+from contextlib import closing
 from datetime import date
 from decimal import Decimal
 from typing import Any
 
-from aios.adapters.erp.mock import read_tools, sim_clock
+from aios.adapters.erp.mock import db, read_tools, sim_clock
 from aios.adapters.erp.mock.write_framework import (
     DatabaseFailure,
     ErpWriteError,
@@ -65,6 +67,21 @@ class MockGatewayErp:
         except DatabaseFailure as exc:
             raise ToolError("ERP_UNAVAILABLE", "ERP database cannot be used; retry later") from exc
         return {"document_type": result["document_type"], "document_id": result["document_id"]}
+
+    def recorded_write(self, erp_op: str, *, idempotency_key: str) -> bool:
+        """Whether ``erp_op`` is recorded under the key in the idempotency table; reads only."""
+        try:
+            with closing(db.connect_readonly()) as connection:
+                row = connection.execute(
+                    "SELECT operation FROM idempotency WHERE key = ?", (idempotency_key,)
+                ).fetchone()
+        except sqlite3.Error as exc:
+            raise ToolError("ERP_UNAVAILABLE", "ERP database cannot be used; retry later") from exc
+        if row is None:
+            return False
+        if row[0] != erp_op:
+            raise ValueError(f"the key {idempotency_key!r} is recorded for {row[0]}, not {erp_op}")
+        return True
 
     def _write(
         self, erp_op: str, payload: Mapping[str, Any], derived: Mapping[str, Any], case_id: str, key: str, *, preview: bool

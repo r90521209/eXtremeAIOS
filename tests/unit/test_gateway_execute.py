@@ -17,8 +17,8 @@ import pytest
 from aios.common import clock
 from aios.common.errors import ToolError
 from aios.evidence import chain
-from aios.gateway.actions import VerificationResult
-from test_gateway_simulate import MODULE, SALES
+from aios.gateway.actions import InvariantResult, VerificationResult
+from test_gateway_simulate import INVARIANTS, MODULE, SALES
 from test_gateway_submit_action import AGENT_RUN, S, env, sub  # noqa: F401 - fixtures
 from test_gateway_submit_action_human import needs_person
 
@@ -162,16 +162,20 @@ def test_ac7_executing_is_resumed_with_the_same_key(sub):
     _install(sub)  # the read-back double
     documents: dict[str, dict[str, Any]] = {}  # the ERP: one document per idempotency key
     keys: list[str] = []
-    interruptions: list[BaseException] = [_Killed(), ToolError("ERP_UNAVAILABLE", "down")]
+    before_write: list[BaseException] = []
+    interruptions: list[BaseException] = [_Killed(), ToolError("ERP_UNAVAILABLE", "down")]  # after the write
 
     def execute(erp_op: str, payload: Any, derived: Any, *, case_id: str, idempotency_key: str) -> dict[str, Any]:
         keys.append(idempotency_key)
+        if before_write:
+            raise before_write.pop(0)
         refs = documents.setdefault(idempotency_key, {"document_type": "quotation", "document_id": f"Q-{len(documents) + 1}"})
         if interruptions:
             raise interruptions.pop(0)
         return dict(refs)
 
     sub.erp.execute = execute  # type: ignore[attr-defined]
+    sub.erp.recorded_write = lambda erp_op, *, idempotency_key: idempotency_key in documents  # type: ignore[attr-defined]
     action_id = _ready(sub)
     _decide(sub)
     with pytest.raises(_Killed):
@@ -188,6 +192,44 @@ def test_ac7_executing_is_resumed_with_the_same_key(sub):
     assert sub.record(action_id)["execution"]["attempts"] == 2
     assert sub.history(action_id)[-3:] == [("approved", "executing"), ("executing", "executed"), ("executed", "verified")]
     assert len(sub.evidence("execution")) == 1 and chain.verify(sub.case_id).ok
+
+    # An error of a resumed write: a retryable one leaves it to resume again, any other one is final.
+    for name, error, state in (
+        ("timeout", ToolError("TIMEOUT", "slow"), "executing"),
+        ("refused", ToolError("SCHEMA_VIOLATION", "refused"), "failed"),
+    ):
+        _new_case(sub, name)
+        action_id = _ready(sub)
+        _decide(sub)
+        interruptions[:] = [_Killed(), error]
+        with pytest.raises(_Killed):
+            _call(sub, action_id)
+        if state == "executing":
+            with pytest.raises(ToolError) as caught:
+                _call(sub, action_id)
+            assert caught.value.code == "TIMEOUT" and sub.record(action_id)["state"] == state, name
+            assert _call(sub, action_id)["state"] == "verified", name
+        else:
+            assert _call(sub, action_id)["state"] == state == sub.record(action_id)["state"], name
+        assert action_id in documents and chain.verify(sub.case_id).ok, name
+
+    # Interrupted before the write: everything is checked again, and only then is it written.
+    blocked = [InvariantResult(name, name != INVARIANTS[0], "blocked since") for name in INVARIANTS]
+    for name, results, state in (("still valid", sub.double.results, "verified"), ("blocked", blocked, "failed")):
+        _new_case(sub, name)
+        action_id = _ready(sub)
+        _decide(sub)
+        before_write.append(_Killed())
+        with pytest.raises(_Killed):
+            _call(sub, action_id)
+        assert sub.record(action_id)["state"] == "executing" and action_id not in documents, name
+        sub.double.results, sent = results, len(keys)
+        result = _call(sub, action_id)
+        assert result["state"] == state == sub.record(action_id)["state"], name
+        assert (action_id in documents) == (state == "verified") == (len(keys) == sent + 1), name
+        assert chain.verify(sub.case_id).ok, name
+    (execution,) = sub.evidence("execution")
+    assert execution["data"]["state"] == "failed" and INVARIANTS[0] in execution["data"]["error"]
 
 
 def _new_case(sub: S, name: str) -> None:

@@ -19,12 +19,19 @@ Then, by the state of the record:
   with ``action_id`` as idempotency key, ``executed`` and an ``execution`` record with the document
   number, the module's ``verify`` read-back, and ``verified`` or ``failed`` with a ``verification``
   record.
-- ``executing`` (an earlier execution was interrupted; the stored approval is checked again): resumed
-  with the record's stored ``derived``, ``erp_op`` and payload. Nothing is derived or checked again,
-  the first write may have changed the ERP already. The write is sent with the same key (``action_id``),
-  so the ERP replays an earlier result, then it goes on as above. ``ERP_UNAVAILABLE`` and ``TIMEOUT``
-  of a resumed write are passed on and the record stays ``executing`` (the first write may have
-  succeeded unrecorded); any other error ends in ``failed``.
+- ``executing`` (an earlier execution was interrupted; the stored approval is checked again): the
+  ERP is asked, read-only, whether a write of the stored ``erp_op`` is recorded under the key
+  (``action_id``).
+  Recorded: nothing is derived or checked again (that write may have changed the ERP); it is sent with
+  the stored ``derived`` and payload and the same key, so the ERP replays its result.
+  Not recorded: the interruption came before the write, so the derived values and invariants are
+  computed again as for ``approved``. A block set in the meantime must stop the write (D52: some
+  checks, such as a payment block, exist only in the invariants). Unchanged and passing: the write.
+  Otherwise no write: ``executing -> failed`` with the reason in the ``execution`` record.
+  A retryable error (``ERP_UNAVAILABLE``, ``TIMEOUT``, ``TRACKER_UNAVAILABLE``) of the question or
+  the checks, or ``ERP_UNAVAILABLE`` or ``TIMEOUT`` of a resumed write, is passed on and the record
+  stays ``executing``. Another fault of the question or the checks writes nothing and leaves it
+  ``executing`` too (``INTERNAL_ERROR``); another error of the write ends in ``failed``.
 - ``verified``, ``failed``, ``compensated``: the stored result, no ERP call, no evidence.
   ``denied``: state ``denied``. ``expired``: ``EXPIRED``. Any other state (``simulated``, ``rejected``,
   ``executed``): ``NOT_APPROVED``; a request left in ``executed`` is not resumed (XAIOS-221).
@@ -34,6 +41,13 @@ A failed read-back (``executed -> failed``) of an action whose catalog entry dec
 ``<action_id>:compensation``. Success: ``compensated`` and a ``compensation`` record. Any error, also
 an adapter without that operation: the record stays ``failed`` with an ``exception`` record and it is
 never tried again. A failed ERP write (``executing -> failed``) is not compensated.
+
+Known limits, none of them retried: a crash or an evidence write error after ``failed`` is stored and
+before the compensation runs leaves the write uncompensated (a killed process writes no ``exception``
+record) and later calls return the stored ``failed``. A compensation done in the ERP but interrupted
+before ``compensated`` is stored leaves ``failed`` without a ``compensation`` record: a person must
+check the ERP before reversing by hand. ``execution.attempts`` does not count the resumes that stay
+``executing`` (the store has no ``executing -> executing``).
 
 ``ERP_UNAVAILABLE``, ``TIMEOUT`` and ``TRACKER_UNAVAILABLE`` before ``executing`` are passed on and
 leave the record as it was. An ERP failure of the first write after ``executing`` makes the record
@@ -291,9 +305,8 @@ def _check_stored_approval(gateway: Gateway, record: Mapping[str, Any], run_id: 
         )
 
 
-def _run(gateway: Gateway, record: dict[str, Any], run_id: str) -> dict[str, Any]:
-    action_id = record["action_id"]
-    _check_stored_approval(gateway, record, run_id)
+def _recheck(gateway: Gateway, record: Mapping[str, Any]) -> tuple[Any, dict[str, Any], str | None]:
+    """Derive and check again before a first write: the module, the derived values and why not to write (or None)."""
     action = gateway.actions[record["action_type"]]
     payload = record["payload"]
     module = simulate._load_module(record["action_type"])
@@ -305,6 +318,14 @@ def _run(gateway: Gateway, record: dict[str, Any], run_id: str) -> dict[str, Any
         reason = f"an invariant no longer holds at execution: {', '.join(failed)}"
     elif simulate._json_value(derived, "derived") != record["derived"]:
         reason = "the derived values changed since the simulation"
+    return module, derived, reason
+
+
+def _run(gateway: Gateway, record: dict[str, Any], run_id: str) -> dict[str, Any]:
+    action_id = record["action_id"]
+    _check_stored_approval(gateway, record, run_id)
+    action = gateway.actions[record["action_type"]]
+    module, derived, reason = _recheck(gateway, record)
     if reason is not None:
         _expire(gateway, record, reason, run_id)
     try:
@@ -348,10 +369,26 @@ def _expire(gateway: Gateway, record: Mapping[str, Any], reason: str, run_id: st
 
 
 def _resume(gateway: Gateway, record: dict[str, Any], run_id: str) -> dict[str, Any]:
-    """Send the write of an interrupted execution again, from what the record stores."""
+    """Go on with an interrupted execution; the ERP says whether its write already happened.
+
+    Nothing is written unless the answer is a plain yes (replay) or a plain no and the checks pass again (D52).
+    """
     _check_stored_approval(gateway, record, run_id)
-    module = simulate._load_module(record["action_type"])
-    return _write(gateway, record, module, record["derived"], run_id, resumed=True)
+    action_id = record["action_id"]
+    written = gateway.erp.recorded_write(record["execution"]["erp_op"], idempotency_key=action_id)
+    if written is True:
+        module = simulate._load_module(record["action_type"])
+        return _write(gateway, record, module, record["derived"], run_id, resumed=True)
+    if written is not False:
+        raise TypeError("recorded_write did not return a boolean")
+    module, derived, reason = _recheck(gateway, record)
+    if reason is None:
+        return _write(gateway, record, module, derived, run_id, resumed=True)
+    failed = gateway.store.transition(action_id, "executing", "failed", {"execution": record["execution"]})
+    _execution_evidence(
+        gateway, failed, run_id, "failed", {"error": f"not written on resume: {reason}"[:_SUMMARY_MAX]}
+    )
+    return _result(failed)
 
 
 def _write(
