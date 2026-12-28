@@ -18,17 +18,29 @@ Then, by the state of the record:
   compare-and-set ``approved -> executing`` (this is how an approval is consumed once), the ERP write
   with ``action_id`` as idempotency key, ``executed`` and an ``execution`` record with the document
   number, the module's ``verify`` read-back, and ``verified`` or ``failed`` with a ``verification``
-  record. A failed verification is not compensated here.
+  record.
+- ``executing`` (an earlier execution was interrupted; the stored approval is checked again): resumed
+  with the record's stored ``derived``, ``erp_op`` and payload. Nothing is derived or checked again,
+  the first write may have changed the ERP already. The write is sent with the same key (``action_id``),
+  so the ERP replays an earlier result, then it goes on as above. ``ERP_UNAVAILABLE`` and ``TIMEOUT``
+  of a resumed write are passed on and the record stays ``executing`` (the first write may have
+  succeeded unrecorded); any other error ends in ``failed``.
 - ``verified``, ``failed``, ``compensated``: the stored result, no ERP call, no evidence.
   ``denied``: state ``denied``. ``expired``: ``EXPIRED``. Any other state (``simulated``, ``rejected``,
-  ``executing``, ``executed``): ``NOT_APPROVED``; an interrupted execution is not resumed.
+  ``executed``): ``NOT_APPROVED``; a request left in ``executed`` is not resumed (XAIOS-221).
+
+A failed read-back (``executed -> failed``) of an action whose catalog entry declares a
+``compensation`` calls that ``erp_op`` once, with the references of the original write and the key
+``<action_id>:compensation``. Success: ``compensated`` and a ``compensation`` record. Any error, also
+an adapter without that operation: the record stays ``failed`` with an ``exception`` record and it is
+never tried again. A failed ERP write (``executing -> failed``) is not compensated.
 
 ``ERP_UNAVAILABLE``, ``TIMEOUT`` and ``TRACKER_UNAVAILABLE`` before ``executing`` are passed on and
-leave the record as it was. An ERP failure after ``executing`` makes the record ``failed``. Any other
-failure is ``INTERNAL_ERROR`` with a best effort ``exception`` record.
+leave the record as it was. An ERP failure of the first write after ``executing`` makes the record
+``failed``. Any other failure is ``INTERNAL_ERROR`` with a best effort ``exception`` record.
 
 Every state change is written first and its evidence second (D34). The engine knows no action: it is
-driven by the catalog's ``erp_op`` and the action module's ``verify``.
+driven by the catalog's ``erp_op`` and ``compensation`` and the action module's ``verify``.
 """
 
 from __future__ import annotations
@@ -54,6 +66,7 @@ __all__ = ["TOOL", "execute"]
 
 TOOL = "execute_action"
 _PASS_THROUGH = frozenset({"ERP_UNAVAILABLE", "TIMEOUT", "TRACKER_UNAVAILABLE"})
+_RESUME_AGAIN = frozenset({"ERP_UNAVAILABLE", "TIMEOUT"})  # a resumed write stays ``executing`` on these
 _GATEWAY = {"type": "service", "id": "gateway"}
 _LOCK_SECONDS = 10
 _SUMMARY_MAX = 400
@@ -166,6 +179,8 @@ def _execute(gateway: Gateway, record: dict[str, Any], run_id: str) -> dict[str,
         return _result(record)
     if state == "expired":
         _refuse(gateway, record, "state", "EXPIRED", "the request has expired; simulate again.", run_id, actor)
+    if state == "executing":
+        return _resume(gateway, record, run_id)
     if state == "pending_approval":
         record = _decide(gateway, record, run_id)
         if record["state"] != "approved":
@@ -332,9 +347,21 @@ def _expire(gateway: Gateway, record: Mapping[str, Any], reason: str, run_id: st
     raise _Final("EXPIRED", f"{reason}; the approval is void, simulate again.")
 
 
-def _write(gateway: Gateway, executing: dict[str, Any], module: Any, derived: Mapping[str, Any], run_id: str) -> dict[str, Any]:
+def _resume(gateway: Gateway, record: dict[str, Any], run_id: str) -> dict[str, Any]:
+    """Send the write of an interrupted execution again, from what the record stores."""
+    _check_stored_approval(gateway, record, run_id)
+    module = simulate._load_module(record["action_type"])
+    return _write(gateway, record, module, record["derived"], run_id, resumed=True)
+
+
+def _write(
+    gateway: Gateway, executing: dict[str, Any], module: Any, derived: Mapping[str, Any], run_id: str,
+    *, resumed: bool = False,
+) -> dict[str, Any]:
     action_id = executing["action_id"]
     execution = executing["execution"]
+    if resumed:  # the store has no executing -> executing: the count is written with the next state
+        execution = {**execution, "attempts": execution.get("attempts", 1) + 1}
     try:
         facts = copy.deepcopy(dict(derived))
         # An action that must record its approver (XAIOS-185) takes it from the stored action record only.
@@ -351,7 +378,9 @@ def _write(gateway: Gateway, executing: dict[str, Any], module: Any, derived: Ma
         refs = simulate._json_value(refs, "erp_refs")
         if not isinstance(refs, dict):
             raise TypeError("the ERP write did not return an object")
-    except Exception as exc:  # noqa: BLE001 - after "executing" every failure of the write ends in failed
+    except Exception as exc:  # after "executing" a failure of the write ends in failed
+        if resumed and isinstance(exc, ToolError) and exc.code in _RESUME_AGAIN:
+            raise
         code = exc.code if isinstance(exc, ToolError) else type(exc).__name__
         failed = gateway.store.transition(action_id, "executing", "failed", {"execution": execution})
         _execution_evidence(gateway, failed, run_id, "failed", {"error": f"{code}: {exc}"[:_SUMMARY_MAX]})
@@ -415,5 +444,50 @@ def _verify(
         step_id=submission._step_label(gateway, final),
         action_id=final["action_id"],
     )
+    if not passed:
+        final = _compensate(gateway, final, run_id)
     return _result(final)
+
+
+def _compensate(gateway: Gateway, failed: dict[str, Any], run_id: str) -> dict[str, Any]:
+    """Undo a write whose read-back failed, once, if the catalog declares how; return the record as it is then."""
+    operation = gateway.actions[failed["action_type"]].get("compensation")
+    if operation is None:
+        return failed
+    action_id = failed["action_id"]
+    key = f"{action_id}:compensation"  # for the ERP and the evidence only; ``execution`` keeps the write's key
+    refs = failed["execution"]["erp_refs"]
+    data = {
+        "action_type": failed["action_type"],
+        "erp_op": operation,
+        "idempotency_key": key,
+        "erp_refs": refs,
+        "run_id": run_id,
+    }
+    try:
+        gateway.erp.execute(operation, copy.deepcopy(refs), {}, case_id=failed["case_id"], idempotency_key=key)
+    except Exception as exc:  # noqa: BLE001 - whatever went wrong, the action stays failed and a person decides
+        code = exc.code if isinstance(exc, ToolError) else type(exc).__name__
+        print(f"compensation of {action_id} failed: {code}: {exc}", file=sys.stderr, flush=True)
+        chain.append(
+            failed["case_id"],
+            "exception",
+            _GATEWAY,
+            f"compensation of {failed['action_type']} FAILED"[:_SUMMARY_MAX],
+            data={**data, "tool": TOOL, "code": code, "error": f"{code}: {exc}"[:_SUMMARY_MAX]},
+            step_id=submission._step_label(gateway, failed),
+            action_id=action_id,
+        )
+        return failed
+    compensated = gateway.store.transition(action_id, "failed", "compensated")
+    chain.append(
+        compensated["case_id"],
+        "compensation",
+        _GATEWAY,
+        f"compensated {compensated['action_type']}: {operation}"[:_SUMMARY_MAX],
+        data=data,
+        step_id=submission._step_label(gateway, compensated),
+        action_id=action_id,
+    )
+    return compensated
 

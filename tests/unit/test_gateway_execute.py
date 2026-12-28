@@ -9,6 +9,8 @@ Everything lives in ``tmp_path``.
 from __future__ import annotations
 
 import sys
+from collections.abc import Callable
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -23,12 +25,23 @@ from test_gateway_submit_action_human import needs_person
 MANAGER = "human:sales.mgr"
 
 
-def _install(sub: S, passed: bool = True) -> list[dict[str, Any]]:
-    """ERP write and read-back doubles; returns the list of ERP writes."""
+def _install(
+    sub: S, passed: bool = True, compensation: Callable[[], None] | None = None
+) -> list[dict[str, Any]]:
+    """ERP write and read-back doubles; returns the list of ERP calls.
+
+    As in the real adapter an unknown operation is refused; ``cancel_quotation`` is known only with a ``compensation``.
+    """
     writes: list[dict[str, Any]] = []
 
     def execute(erp_op: str, payload: Any, derived: Any, *, case_id: str, idempotency_key: str) -> dict[str, Any]:
         writes.append({"erp_op": erp_op, "key": idempotency_key, "case_id": case_id})
+        if erp_op == "cancel_quotation" and compensation is not None:
+            writes[-1]["payload"] = payload
+            compensation()
+            return dict(payload)
+        if erp_op != "create_quotation":
+            raise ValueError(f"the mock ERP has no write for {erp_op}")
         return {"document_type": "quotation", "document_id": f"Q-{len(writes)}"}
 
     sub.erp.execute = execute  # type: ignore[attr-defined]
@@ -120,3 +133,95 @@ def test_ac5_a_read_back_mismatch_fails_the_action(sub):
     record = sub.record(action_id)
     assert record["state"] == "failed" and record["verification"]["passed"] is False
     assert sub.evidence("verification")[0]["data"]["passed"] is False
+
+
+def test_ac6_failed_read_back_is_compensated(sub):
+    writes = _install(sub, passed=False, compensation=lambda: None)
+    action_id = _ready(sub)
+    _decide(sub)
+    result = _call(sub, action_id)
+    assert result["state"] == "compensated" and result["verification"]["passed"] is False
+    assert sub.record(action_id)["state"] == "compensated"
+    assert sub.record(action_id)["execution"]["idempotency_key"] == action_id
+    assert writes[1:] == [{
+        "erp_op": "cancel_quotation", "key": f"{action_id}:compensation", "case_id": sub.case_id,
+        "payload": {"document_type": "quotation", "document_id": "Q-1"}}]
+    assert sub.history(action_id)[-2:] == [("executed", "failed"), ("failed", "compensated")]
+    assert len(sub.evidence("execution")) == 1
+    assert sub.evidence("verification")[0]["data"]["passed"] is False
+    (compensation,) = sub.evidence("compensation")
+    assert compensation["data"]["idempotency_key"] == f"{action_id}:compensation"
+    assert chain.verify(sub.case_id).ok
+
+
+class _Killed(BaseException):
+    """The gateway process dies: not an ``Exception``, so nothing records the outcome of the write."""
+
+
+def test_ac7_executing_is_resumed_with_the_same_key(sub):
+    _install(sub)  # the read-back double
+    documents: dict[str, dict[str, Any]] = {}  # the ERP: one document per idempotency key
+    keys: list[str] = []
+    interruptions: list[BaseException] = [_Killed(), ToolError("ERP_UNAVAILABLE", "down")]
+
+    def execute(erp_op: str, payload: Any, derived: Any, *, case_id: str, idempotency_key: str) -> dict[str, Any]:
+        keys.append(idempotency_key)
+        refs = documents.setdefault(idempotency_key, {"document_type": "quotation", "document_id": f"Q-{len(documents) + 1}"})
+        if interruptions:
+            raise interruptions.pop(0)
+        return dict(refs)
+
+    sub.erp.execute = execute  # type: ignore[attr-defined]
+    action_id = _ready(sub)
+    _decide(sub)
+    with pytest.raises(_Killed):
+        _call(sub, action_id)
+    assert sub.record(action_id)["state"] == "executing" and len(documents) == 1
+    sub.double.calls.clear()
+    with pytest.raises(ToolError) as caught:
+        _call(sub, action_id)
+    assert caught.value.code == "ERP_UNAVAILABLE" and sub.record(action_id)["state"] == "executing"
+    result = _call(sub, action_id)
+    assert result["state"] == "verified" and result["erp_refs"] == {"document_type": "quotation", "document_id": "Q-1"}
+    assert keys == [action_id] * 3 and len(documents) == 1
+    assert sub.double.calls == []  # neither derived nor checked again
+    assert sub.record(action_id)["execution"]["attempts"] == 2
+    assert sub.history(action_id)[-3:] == [("approved", "executing"), ("executing", "executed"), ("executed", "verified")]
+    assert len(sub.evidence("execution")) == 1 and chain.verify(sub.case_id).ok
+
+
+def _new_case(sub: S, name: str) -> None:
+    """A further case with its own claimed step, so one test can run a second action."""
+    case_id = sub.adapter.create("case", {"process_id": "o2c", "title": name}, name).item["id"]
+    held = sub.adapter.get(sub.step_id)
+    lease = {"holder": SALES, "run_id": "run-claim", "expires_at": (clock.now() + timedelta(minutes=20)).isoformat()}
+    step_id = sub.adapter.create(
+        "step",
+        {"case_id": case_id, "process_id": held["process_id"], "step_id": held["step_id"], "role": held["role"],
+         "status": "in_progress", "lease": lease},
+        f"step-{name}",
+    ).item["id"]
+    sub.case_id = sub.base.case_id = case_id
+    sub.step_id = sub.base.step_id = step_id
+
+
+def test_ac8_failed_compensation_stays_failed(sub):
+    def refuse() -> None:
+        raise ToolError("ERP_UNAVAILABLE", "down")
+
+    for name, compensation in (("raises", refuse), ("no adapter function", None)):
+        _new_case(sub, name)
+        writes = _install(sub, passed=False, compensation=compensation)
+        action_id = _ready(sub)
+        _decide(sub)
+        first = _call(sub, action_id)
+        assert first["state"] == "failed" and sub.record(action_id)["state"] == "failed", name
+        assert [w["erp_op"] for w in writes] == ["create_quotation", "cancel_quotation"], name
+        assert sub.evidence("compensation") == [], name
+        (exception,) = sub.evidence("exception")
+        assert exception["action_id"] == action_id, name
+        assert exception["data"]["idempotency_key"] == f"{action_id}:compensation", name
+        evidence = sub.evidence()
+        assert _call(sub, action_id) == first, name
+        assert len(writes) == 2 and sub.evidence() == evidence, name
+        assert chain.verify(sub.case_id).ok, name

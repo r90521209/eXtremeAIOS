@@ -9,6 +9,10 @@ preview is never recorded.
 gateway answers ``INTERNAL_ERROR``. An ERP that refuses the data (:class:`IntegrityRejected`)
 becomes :class:`~aios.gateway.simulate.PreviewRejected`; a database that cannot be used becomes
 ``ERP_UNAVAILABLE``.
+
+The wired compensations (XAIOS-220: the six R2R ones at the end of :meth:`MockGatewayErp._write`) get the
+references of the original write as their payload; its ``document_id`` is the id each of them undoes.
+Any other declared compensation has no function here and is a fault like any unknown ``erp_op``.
 """
 
 from __future__ import annotations
@@ -370,27 +374,27 @@ class MockGatewayErp:
             )
         if erp_op == "delete_parked_journal":  # compensation of park_journal
             return self._writer.delete_parked_journal(  # type: ignore[attr-defined]
-                key, journal_id=payload.get("journal_id"), **extra
+                key, journal_id=payload.get("document_id"), **extra
             )
         if erp_op == "discard_validation_report":  # compensation of record_validation_report
             return self._writer.discard_validation_report(  # type: ignore[attr-defined]
-                key, report_id=payload.get("report_id"), **extra
+                key, report_id=payload.get("document_id"), **extra
             )
         if erp_op == "reopen_subledger":  # compensation of close_subledger
             return self._writer.reopen_subledger(  # type: ignore[attr-defined]
-                key, subledger_close_id=payload.get("subledger_close_id"), **extra
+                key, subledger_close_id=payload.get("document_id"), **extra
             )
         if erp_op == "reverse_journal_batch":  # compensation of post_journal_batch
             return self._writer.reverse_journal_batch(  # type: ignore[attr-defined]
-                key, batch_id=payload.get("batch_id"), **extra
+                key, batch_id=payload.get("document_id"), **extra
             )
         if erp_op == "cancel_close_run":  # compensation of start_close_run
             return self._writer.cancel_close_run(  # type: ignore[attr-defined]
-                key, close_run_id=payload.get("close_run_id"), **extra
+                key, close_run_id=payload.get("document_id"), **extra
             )
         if erp_op == "revoke_data_certificate":  # compensation of record_data_certificate
             return self._writer.revoke_data_certificate(  # type: ignore[attr-defined]
-                key, certificate_id=payload.get("certificate_id"), **extra
+                key, certificate_id=payload.get("document_id"), **extra
             )
         if erp_op == "outbox_send" and "to_supplier_id" in payload:  # supplier_message.send
             return self._writer.outbox_send_supplier(
