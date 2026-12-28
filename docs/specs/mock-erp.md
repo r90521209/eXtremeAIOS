@@ -101,6 +101,8 @@ ERP 沒有遷移機制：後續切片新增資料表時，以 `demo reset` 重�
 
 `account_mapping`、`entities` 的持股資料、`periods` 的重開，都沒有寫入函式。
 
+`account_mapping` 的資料放在租戶的 `seed.yaml`，由示範重置載入。報表行與科目如下：現金 1101；應收 1191、1180；存貨 1210；其他流動資產 1268、1410；固定資產淨額 1600、1609；應付 2171、2179、2180；稅款與應計 2201、2204、2130；股本 3100；保留盈餘 3350；營收 4101；成本 5101；營業費用 6100、6200、6300。勾稽需要權益變動表與現金流量表，所以四張報表都產生。
+
 **XAIOS-203（R-A 第一刀）實作的部分**：`entities`、`intercompany_pairs`、`gl_accounts`（欄位：id、名稱、類別 asset／liability／equity／revenue／expense、`control_for`＝所控制的子帳 receivables／payables／inventory／fixed_assets 或空、是否啟用）、`periods`（期間 × 公司，主鍵為兩者；`close_run_id`、`locked_at`）、`close_runs`（id、案件、期間、公司範圍、狀態 active／cancelled／completed、開始時間）、`data_certificates`（結帳執行、逐項狀態、完整度、缺漏項目、時間）、`journal_templates`、`calculation_bases`（每個基礎類型、期間、公司唯一）、`fixed_assets`（固定資產登記簿）。其餘表由需要它們的後續票建立。`gl_entries` 與 `bank_statement_lines` 新增 `entity_id`（預設 `E-TW01`，母公司）：O2C、P2P 的既有寫入不指定公司，行為不變，其分錄屬於母公司。
 
 **XAIOS-204（RA-2）實作的部分**：
@@ -142,7 +144,7 @@ XAIOS-204 的五個讀取工具（唯讀）：
 
 R2R 四個讀取工具（唯讀）：
 
-- `get_entities()`：公司（id、名稱、角色 parent／subsidiary、幣別、母公司、持股比例）、關係人科目對、`is_group`（ERP 內的公司多於一家時為 true）。
+- `get_entities(close_run_id?)`：公司（id、名稱、角色 parent／subsidiary、幣別、母公司、持股比例）、關係人科目對、`is_group`。不給 `close_run_id` 時，`is_group` 為 ERP 內的公司多於一家時為 true（行為不變）。給了 `close_run_id`（案件事實 `cutoff.close_run_id`）時，只看該結帳執行的公司範圍：回傳的公司只含範圍內的公司，`is_group` 為範圍內公司多於一家時為 true。讀取時一併核對該結帳執行屬於呼叫端所指的案件（`close_runs` 的案件欄位）；結帳執行不存在或不屬於該案件，回 `NOT_FOUND`，略過因此被拒（D51）。
 - `get_period(period, entity_id?)`：每家公司該期間的狀態（open、closing、locked）、結帳執行 id、鎖定時間；沒有符合的期間回 `NOT_FOUND`。
 - `get_trial_balance(period, entity_id?, consolidated?)`：單一公司截至該期間（含）的累計試算表，每個科目一行（借方、貸方、餘額），加上借貸合計與 `balanced`。合併試算表待合併步驟實作，之前要求 `consolidated` 或不給 `entity_id` 一律回 `SCHEMA_VIOLATION`。
 - `get_close_checklist(close_run_id)`：結帳執行範圍內各公司，ERP 對五個檢查項目（銀行對帳單至期末、子帳彙總、計算基礎、匯率、子公司報表包）持有與否（`obtained`）與原因。這只是證據；「不適用」由閘道依固定規則判定（見 `docs/specs/gateway.md`），不在此讀取。ERP 沒有匯率表與子公司報表包表：範圍內全為 TWD 或沒有子公司時視為不需要而取得，否則回未取得。
@@ -209,7 +211,7 @@ R2R 的連帶效果：
 | `delete_parked_journal`、`discard_validation_report`、`reopen_subledger`、`reverse_journal_batch` | 上面四個的補償：刪除暫存分錄、報告改為 discarded、子帳改回 open、寫入反向分錄並把分錄改為 reversed（XAIOS-204） |
 | `post_adjusting_journal` | 過帳；應計類型另建立一張下期首日的迴轉分錄（狀態 parked，下期自動納入批次） |
 | `run_consolidation` | 依關係人科目對與持股資料產生沖銷分錄與合併試算表 |
-| `generate_financial_statements` | 依科目對應產生四張報表、勾稽結果、與比較期間的差異，並為每個數字產生參照代號 |
+| `generate_financial_statements` | 依科目對應產生四張報表（資產負債表、損益表、權益變動表、現金流量表）、勾稽結果，並為每個數字產生參照代號；比較期間為選用，有給才計算與比較期間的差異，示範不給（沒有重大差異） |
 | `publish_financial_report` | 報告狀態改為已發布；不可逆 |
 | `lock_period` | 範圍內各公司的期間狀態改為 locked；之後任何寫入該期間的操作皆被拒 |
 
