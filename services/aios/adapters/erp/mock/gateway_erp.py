@@ -327,6 +327,63 @@ class MockGatewayErp:
                 missing_items=derived["missing_items"],
                 **extra,
             )
+        if erp_op == "park_journal":
+            # The amount is the gateway's derived fact; the writer builds the lines from the template and the basis.
+            return self._writer.park_journal(  # type: ignore[attr-defined]
+                key,
+                case_id=case_id,
+                close_run_id=payload.get("close_run_id"),
+                entity_id=payload.get("entity_id"),
+                template_id=payload.get("template_id"),
+                basis_document_id=payload.get("basis_document_id"),
+                amount_twd=derived["amount_twd"],
+                **extra,
+            )
+        if erp_op == "record_validation_report":
+            return self._writer.record_validation_report(  # type: ignore[attr-defined]
+                key,
+                case_id=case_id,
+                close_run_id=payload.get("close_run_id"),
+                journal_count=derived["journal_count"],
+                warnings=derived["warnings"],
+                **extra,
+            )
+        if erp_op == "close_subledger":
+            # Total and control balance are the gateway's derived facts, never the payload.
+            return self._writer.close_subledger(  # type: ignore[attr-defined]
+                key,
+                case_id=case_id,
+                close_run_id=payload.get("close_run_id"),
+                entity_id=payload.get("entity_id"),
+                subledger=payload.get("subledger"),
+                total_twd=derived["subledger_total_twd"],
+                control_account_balance_twd=derived["control_account_balance_twd"],
+                **extra,
+            )
+        if erp_op == "post_journal_batch":
+            return self._writer.post_journal_batch(  # type: ignore[attr-defined]
+                key,
+                case_id=case_id,
+                close_run_id=payload.get("close_run_id"),
+                validation_report_id=payload.get("validation_report_id"),
+                **extra,
+            )
+        if erp_op == "delete_parked_journal":  # compensation of park_journal
+            return self._writer.delete_parked_journal(  # type: ignore[attr-defined]
+                key, journal_id=payload.get("journal_id"), **extra
+            )
+        if erp_op == "discard_validation_report":  # compensation of record_validation_report
+            return self._writer.discard_validation_report(  # type: ignore[attr-defined]
+                key, report_id=payload.get("report_id"), **extra
+            )
+        if erp_op == "reopen_subledger":  # compensation of close_subledger
+            return self._writer.reopen_subledger(  # type: ignore[attr-defined]
+                key, subledger_close_id=payload.get("subledger_close_id"), **extra
+            )
+        if erp_op == "reverse_journal_batch":  # compensation of post_journal_batch
+            return self._writer.reverse_journal_batch(  # type: ignore[attr-defined]
+                key, batch_id=payload.get("batch_id"), **extra
+            )
         if erp_op == "cancel_close_run":  # compensation of start_close_run
             return self._writer.cancel_close_run(  # type: ignore[attr-defined]
                 key, close_run_id=payload.get("close_run_id"), **extra
@@ -419,6 +476,27 @@ class MockGatewayErp:
 
     def get_close_checklist(self, close_run_id: Any) -> dict[str, Any]:
         return read_tools.get_close_checklist(close_run_id)
+
+    def get_journal_templates(self, period: Any, entity_id: Any = None) -> dict[str, Any]:
+        return read_tools.get_journal_templates(period, entity_id)
+
+    def get_calculation_basis(self, basis_type: Any, period: Any, entity_id: Any) -> dict[str, Any]:
+        return read_tools.get_calculation_basis(basis_type, period, entity_id)
+
+    def get_journal(self, journal_id: Any) -> dict[str, Any]:
+        return read_tools.get_journal(journal_id)
+
+    def search_journals(
+        self, period: Any, entity_id: Any = None, status: Any = None, template_id: Any = None, account_id: Any = None,
+        limit: Any = None,
+    ) -> dict[str, Any]:
+        return read_tools.search_journals(period, entity_id, status, template_id, account_id, limit)
+
+    def get_subledger_summary(self, subledger: Any, period: Any, entity_id: Any) -> dict[str, Any]:
+        return read_tools.get_subledger_summary(subledger, period, entity_id)
+
+    def get_gl_account(self, account_id: Any) -> dict[str, Any]:
+        return read_tools.get_gl_account(account_id)
 
     def get_document(self, doc_type: Any, doc_id: Any) -> dict[str, Any]:
         return read_tools.get_document(doc_type, doc_id)
