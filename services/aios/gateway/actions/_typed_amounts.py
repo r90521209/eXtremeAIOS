@@ -34,6 +34,9 @@ _UNIT_AHEAD = (
 _ID_PREFIX = (
     r"(?:JE|JV|JB|R2R|CASE|SO|RS|SH|INV|AR|PA|RC|RR|OB|PR|PRC|BC|SE|RFQ|PO|GR|SI|AP|PP|BP|CR|DC|VR|SL|REV|S)"
 )
+# A part after the prefix: ULID-like (has a letter) or a short number (at most 4 digits, as in
+# S-3003 and JE-2026-10-0001). A purely numeric part of 5+ digits ("AR-12000") is an amount.
+_ID_PART = r"(?:-(?:(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]+|\d{1,4}))"
 _NOT_AMOUNT = re.compile(
     "|".join(
         [
@@ -46,7 +49,7 @@ _NOT_AMOUNT = re.compile(
             # standards: IAS 1, IFRS 15, ASC 606, IAS 1.2 (at most 3 digits, nothing numeric after)
             rf"\b(?:IAS|IFRS|IFRIC|SIC|ASC|ISA|SAS)\s*\d{{1,3}}(?:\.\d)?(?!\d|[.,]\d|[ '’]\d){_UNIT_AHEAD}",
             # system-issued ids: JE-2026-10-0001, R2R-2026-10-001, S-3003, JE-<ulid>
-            rf"(?<![A-Za-z0-9-]){_ID_PREFIX}(?:-[A-Za-z0-9]+)+(?![A-Za-z0-9-]){_UNIT_AHEAD}",
+            rf"(?<![A-Za-z0-9-]){_ID_PREFIX}{_ID_PART}+(?![A-Za-z0-9-]){_UNIT_AHEAD}",
         ]
     ),
 )
