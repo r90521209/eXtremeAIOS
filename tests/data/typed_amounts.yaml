@@ -85,6 +85,64 @@ block:
   - "10 EUR"
   - "HKD 500"
   - "SGD 500"
+  # Leaked in review round 3 (escalation list, all must block).
+  - "PO-1500.00"
+  - "AR-123.45"
+  - "AR-1,234,567"
+  - "第5000000號"
+  - "5 Million"
+  - "3 Billion"
+  - "10 Thousand"
+  - "1.5bn"
+  - "500 usd"
+  - "usd 500"
+  - "5 Dollars"
+  - "5 euros"
+  - "5 grand"
+  - "CHF 500"
+  - "AUD 5"
+  - "₩50"
+  - "₹50"
+  - "12 000"
+  - "99 999"
+  - "12.000"
+  - "12​000"
+  - "TotalUSD 500"
+  - "five thousand dollars"
+  - "ten million"
+  # More spellings of the same kinds.
+  - "a million"
+  - "three thousand"
+  - "twenty-five thousand"
+  - "five percent"
+  - "5 bps"
+  - "12 000"
+  - "12 000"
+  - "１２　０００"
+  - "٥٠٠٠٠"
+  - "१२३४५"
+  - "500usd"
+  - "500 Euro"
+  - "PO-ULID-like 01JH8ZQ4K7M2N3P4Q5R6S7T8V9 500"
+  - "PO-01JH8ZQ4K7M2N3P4Q5R6S7T8V9 500 萬"
+  - "PO-01JH8ZQ4K7M2N3P4Q5R6S7T8V9 5萬"
+  - "PO-01JH8ZQ4K7M2N3P4Q5R6S7T8V9500"
+  - "PO-01JH8ZQ4K7M2N3P4Q5R6S7T8V"
+  - "PO-12345678901234567890123456"
+  - "第五千條"
+  - "第3000000條"
+  - "第三章 5萬"
+  - "IAS 1 5萬"
+  - "IFRS 15 200 000"
+  - "IAS 1 USD"
+  - "JE-1234 元"
+  # Accepted over-blocking, kept explicit so nobody "fixes" it (escalation diagnosis).
+  - "十月"
+  - "十二月"
+  - "萬一"
+  - "2026.10"
+  - "2026 100"
+  - "IAS 1.2.3"
 allow:
   - "採購單 PO-01JH8ZQ4K7M2N3P4Q5R6S7T8V9 已建立"
   - "分錄 JE-1234 已過帳"
@@ -107,3 +165,27 @@ allow:
   - "本期無重大差異"
   - "全形日期２０２６－１０－３１的截止"
   - "依第三章規定辦理"
+  - "依第十二條規定辦理"
+  - "採購單 PO-01JH8ZQ4K7M2N3P4Q5R6S7T8V9。"
+  - "適用 IFRS 15 與 IAS 1"
+  - "S-3003 與 JE-1234 已核對"
+  - "期間 2026-10 至 2026/11"
+  - "三個未結項目與 three open items"
+  - "millions of users 與 grand total"
+# Generated expansion, deterministic, inside the single data-set test.
+# block family: numbers x wrappers x (currency symbols and codes | units | ids); every result must block.
+# transforms (full-width, UPPER, Title, ZWSP, NBSP and thin space before the last digit group) are
+# applied to every block entry; allow entries get the transforms that keep their meaning (full-width,
+# UPPER, ZWSP between digits). Concatenation: every allow entry + " " + every amount, and glued, must block.
+families:
+  numbers: ["5", "500", "1500.00", "12 000", "12.000", "1,234", "123456", "五千", "伍仟", "ten million"]
+  currencies: ["$", "¥", "€", "£", "₩", "₹", "NT$", "USD", "EUR", "HKD", "CHF", "usd", "RMB"]
+  units: ["元", "萬", "%", "k", "M", "million", "USD", "dollars", "euros", "bn", "千", "HKD"]
+  ids: ["PO", "AR", "S", "JE"]
+  wrappers:
+    - ["{n}{u}", "u"]
+    - ["{n} {u}", "u"]
+    - ["{c}{n}", "c"]
+    - ["{c} {n}", "c"]
+    - ["Total{c} {n}", "c"]
+    - ["{id}-{n}{u}", "u"]

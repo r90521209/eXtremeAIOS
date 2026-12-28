@@ -1,8 +1,12 @@
 """Detect amounts typed directly into free text (docs/specs/gateway.md, financial_statements.generate
 and disclosure_package.prepare). Not an action: shared by the actions that scan narrative text.
 
-The rule is biased toward false positives: anything that might be an amount is reported, so the agent
-must use a ``{{ref:...}}`` reference or a human approves. Never let a typed amount through.
+The rule fails closed (XAIOS-238): every number is an amount unless it is one of three exact, closed
+allowed shapes. Nothing is deleted from the text before detection; the text is normalised, split into
+number tokens in one linear pass, and each token is judged on its own and on its neighbours.
+
+Accepted over-blocking, kept as explicit ``block`` rows in tests/data/typed_amounts.yaml so nobody
+"fixes" them: 十月, 萬一, 2026.10, 2026 100, IAS 1.2.3, words that end in a currency code before a number.
 """
 
 from __future__ import annotations
@@ -16,90 +20,218 @@ __all__ = ["MAX_SCAN_CHARS", "TOO_LONG", "find_typed_amounts"]
 MAX_SCAN_CHARS = 20000
 TOO_LONG = "<text too long>"
 
+_MAX_RUN = 16  # longest letter run looked at next to a number
+_GAP = " -"  # at most three of these may sit between a number and its currency or unit
+
+# Chinese numerals. A run of them blocks when it holds a multiplier or a formal (daxie) numeral.
 _CN_NUM = "零〇一二三四五六七八九廿卅兩两壹貳贰參叁肆伍陸陆柒捌玖"
-_CN_MUL = "十百千拾佰仟"
-_CN_DIGITS = _CN_NUM + _CN_MUL
-_CN_BIG = "萬万億亿"
-_CN_ALL = _CN_DIGITS + _CN_BIG
+_CN_MUL = "十百千拾佰仟萬万億亿兆"
+# Formal numerals; 參 (參照) and 陸 (陸續) are everyday words, so alone they are not an amount signal.
+_CN_FORMAL = "壹貳贰叁肆伍柒捌玖"
+_CN_RUN_CHARS = _CN_NUM + _CN_MUL + "點"
+_CN_BLOCK = frozenset(_CN_MUL + _CN_FORMAL)
 
-# Text that is explicitly not an amount: replaced by a space before scanning.
-_MONTH = r"(?:0?[1-9]|1[0-2])"
-_DAY = r"(?:0?[1-9]|[12]\d|3[01])"
-# Currency codes, longest first (prefix and suffix positions and the "unit ahead" check).
-_CODES = r"(?:NT\$|US\$|HK\$|NTD|TWD|USD|RMB|CNY|JPY|EUR|HKD|GBP|SGD|NT)"
-# An amount unit right after a masked shape means it was an amount after all: never mask then.
-_UNIT_AHEAD = (
-    r"(?!\s*(?:[元圓圆塊块萬万億亿%‰千百仟佰拾]|[kKmMbB](?![A-Za-z])"
-    rf"|million|billion|thousand|dollars?|yuan|{_CODES}))"
+def _words(text: str) -> list[str]:
+    return text.split()
+
+
+_CJK_CURRENCY = frozenset("元圓圆塊块円")
+_CJK_MAGNITUDE = frozenset("萬万億亿兆千百仟佰拾")
+
+# ISO 4217 codes (lowercase) plus the informal NTD and RMB.
+_CODES = _words(
+    "aed afn all amd ang aoa ars aud awg azn bam bbd bdt bgn bhd bif bmd bnd bob brl bsd btn bwp byn bzd "
+    "cad cdf chf clp cny cop crc cup cve czk djf dkk dop dzd egp ern etb eur fjd fkp gbp gel ghs gip gmd "
+    "gnf gtq gyd hkd hnl htg huf idr ils inr iqd irr isk jmd jod jpy kes kgs khr kmf kpw krw kwd kyd kzt "
+    "lak lbp lkr lrd lsl lyd mad mdl mga mkd mmk mnt mop mru mur mvr mwk mxn myr mzn nad ngn nio nok npr "
+    "nzd omr pab pen pgk php pkr pln pyg qar ron rsd rub rwf sar sbd scr sdg sek sgd shp sle sll sos srd "
+    "ssp stn svc syp szl thb tjs tmt tnd top try ttd twd tzs uah ugx usd uyu uzs ves vnd vuv wst xaf xag "
+    "xau xcd xof xpf yer zar zmw zwl ntd rmb"
 )
-# Prefixes of the ids the system issues (mock ERP, tracker cases, accounts such as S-3003).
-_ID_PREFIX = (
-    r"(?:JE|JV|JB|R2R|CASE|SO|RS|SH|INV|AR|PA|RC|RR|OB|PR|PRC|BC|SE|RFQ|PO|GR|SI|AP|PP|BP|CR|DC|VR|SL|REV|S)"
+_CURRENCY_WORDS = (
+    "dollar", "buck", "euro", "yen", "yuan", "pound", "franc", "won", "rupee", "grand",
+)  # fmt: skip
+# Magnitude and unit words that, as a whole letter run next to a number, make it an amount.
+_UNIT_WORDS = frozenset(
+    _words(
+        "k m mm mn b bn mio mln tn thousand thousands million millions billion billions trillion trillions "
+        "hundred hundreds lakh lakhs crore crores percent pct bp bps"
+    )
 )
-# A part after the prefix: a ULID (20+ uppercase Crockford characters, at least one letter) or a
-# short number (at most 4 digits, as in S-3003 and JE-2026-10-0001). Anything else, such as
-# "AR-12000", "S-5k" or "PO-500USD", is an amount.
-_ID_PART = r"(?:-(?:(?=[0-9A-Z]*[A-Z])[0-9A-HJKMNP-TV-Z]{20,}|\d{1,4}))"
-_NOT_AMOUNT = re.compile(
+_LEFT_ENDS = (*sorted(_CODES), *_CURRENCY_WORDS, *(w + "s" for w in _CURRENCY_WORDS))
+_RIGHT_STARTS = (*sorted(_CODES), *_CURRENCY_WORDS)
+
+_NUM_WORDS = _words(
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
+    "seventeen eighteen nineteen twenty thirty forty fifty sixty seventy eighty ninety hundred thousand "
+    "million billion trillion grand"
+)
+_MAGNITUDE_WORDS = frozenset(_words("hundred thousand million billion trillion grand"))
+# Small numerals are whole words; magnitude words also match when something is glued to them
+# ("millionk", "milliondollars").
+_SMALL = "|".join(sorted((w for w in _NUM_WORDS if w not in _MAGNITUDE_WORDS), key=len, reverse=True))
+_NUMW = rf"(?:(?:{_SMALL})(?![a-z])|hundred|thousand|million|billion|trillion|grand)"
+
+# One linear pass over the normalised, casefolded text.
+_TOKEN = re.compile(
+    r"(?P<d>\d+(?:[.,]\d+|[ '’_]\d{3}(?!\d))*)"
+    rf"|(?P<c>[{_CN_RUN_CHARS}]+)"
+    r"|(?P<w>(?:an?[ -]{1,3}(?=(?:hundred|thousand|million|billion|trillion|grand)(?![a-z])))?"
+    rf"{_NUMW}(?:[ -]{{1,3}}{_NUMW})*)"
+)
+
+# The only exemptions. Each is bounded by the independently computed token characters and is refused
+# when a number, a separator and a number, or a unit follows (see _shape_is_clean).
+_TOKEN_CHARS = r"A-Za-z0-9./,'’_-"
+_SHAPES = re.compile(
     "|".join(
         [
-            # 2026-10-31, 2026/10/31, 2026-10, 2026/10
-            rf"(?<![\d,.])\d{{4}}[-/]{_MONTH}(?:[-/]{_DAY})?(?![\d,.]|[萬万億亿]){_UNIT_AHEAD}",
-            # 2026年10月31日, 2026年10月, 2026年
-            r"(?<![\d,.])\d{4}年(?:\d{1,2}月(?:\d{1,2}日)?)?",
-            # clause numbers: 第5條, 第 12 項, 第三章
-            rf"第\s*[\d{_CN_DIGITS}]+\s*[條条項项款章節节號号]",
-            # standards: IAS 1, IFRS 15, ASC 606, IAS 1.2 (at most 3 digits, nothing numeric after)
-            rf"\b(?:IAS|IFRS|IFRIC|SIC|ASC|ISA|SAS)\s*\d{{1,3}}(?:\.\d)?(?!\d|[.,]\d|[ '’]\d){_UNIT_AHEAD}",
-            # system-issued ids: JE-2026-10-0001, R2R-2026-10-001, S-3003, JE-<ulid>
-            rf"(?<![A-Za-z0-9-]){_ID_PREFIX}{_ID_PART}+(?![A-Za-z0-9-]){_UNIT_AHEAD}",
+            # (a) system-issued id: a prefix and a ULID of exactly 26 characters (with letters)
+            (
+                rf"(?<![{_TOKEN_CHARS}])[A-Z0-9]{{1,5}}-(?=(?:[0-9]*[A-Z]){{6}})[0-9A-HJKMNP-TV-Z]{{26}}"
+                rf"(?![{_TOKEN_CHARS}])"
+            ),
+            # (b) standard reference: IAS 1, IFRS 15, ASC 606, IAS 1.2
+            (
+                rf"(?<![{_TOKEN_CHARS}])(?:IAS|IFRS|IFRIC|SIC|ASC|ISA|SAS) \d{{1,3}}(?:\.\d{{1,2}})?"
+                rf"(?![{_TOKEN_CHARS}])"
+            ),
+            # (c) Chinese clause with Chinese numerals: 第三章, 第十二條
+            r"第[一二三四五六七八九十百]{1,4}[條条項项款章節节]",
         ]
-    ),
+    )
 )
+_FOLLOWED_BY_NUMBER = re.compile(r"\s{0,3}[.,'’_/-]?\s{0,3}\d")
 
-_NUM = r"\d+(?:,\d{3})*(?:\.\d+)?"
-_CURRENCY = rf"(?:{_CODES}|[$¥€£￥])"
-_UNIT_SUFFIX = (
-    rf"(?:元|圓|圆|塊|块|萬|万|億|亿|%|‰|百分點|{_CODES}|dollars?|yuan"
-    r"|[千百仟佰拾]|(?:[kKmMbB]|million|billion|thousand)(?![A-Za-z]))"
-)
 
-_AMOUNT = re.compile(
-    "|".join(
-        [
-            # currency symbol or code followed by a number
-            rf"(?<![A-Za-z]){_CURRENCY}\s*(?:-\s*)?{_NUM}",
-            # number followed by a currency word, percent sign, or 萬/億
-            rf"{_NUM}\s*{_UNIT_SUFFIX}",
-            # thousands separators
-            r"\d{1,3}(?:,\d{3})+(?:\.\d+)?",
-            # other grouping separators: "1 200 000", "1’200’000", "1.234.567"
-            r"(?<![\d.,])\d{1,3}(?:[ '’.]\d{3}){2,}(?![\d])",
-            # decimals that look like money
-            r"\d+\.\d{2}(?!\d)",
-            # five or more digits
-            r"\d{5,}",
-            # 百分之五, 百分之 12.5
-            rf"百分之\s*[\d{_CN_ALL}.]+",
-            # any Chinese numeral or multiplier followed by a currency word or percent: 十元, 萬元, 五%,
-            # 三萬五千元 (a run is caught at its last character)
-            rf"[{_CN_ALL}]\s*(?:元|圓|圆|塊|块|%|‰)",
-            # a Chinese numeral followed by 萬 or 億 ("三億", "一萬")
-            rf"[{_CN_DIGITS}]\s*[萬万億亿]",
-            # a numeral followed by a multiplier, with or without a unit: 三百, 伍仟, 肆拾, 五千
-            rf"[{_CN_NUM}]\s*[{_CN_MUL}]",
-        ]
-    ),
-)
+def _normalise(text: str) -> tuple[str, str]:
+    """Return (text, casefolded copy of the same length) with format, spacing, dash and digit variants folded."""
+    out: list[str] = []
+    low: list[str] = []
+    for ch in unicodedata.normalize("NFKC", _strip(text)):
+        cat = unicodedata.category(ch)
+        if cat in ("Cf", "Mn", "Me") or (cat == "Cc" and not ch.isspace()):
+            continue
+        if ch.isspace():
+            ch = " "
+        elif cat == "Pd" or ch == "−":
+            ch = "-"
+        elif cat == "Nd":
+            ch = str(unicodedata.decimal(ch))
+        out.append(ch)
+        folded = ch.casefold()
+        low.append(folded if len(folded) == 1 else ch.lower() if len(ch.lower()) == 1 else ch)
+    return "".join(out), "".join(low)
+
+
+def _strip(text: str) -> str:
+    return "".join(
+        ch
+        for ch in text
+        if unicodedata.category(ch) not in ("Cf", "Mn", "Me")
+        and not (unicodedata.category(ch) == "Cc" and not ch.isspace())
+    )
+
+
+def _left_context(s: str, lo: str, i: int) -> bool:
+    """A currency symbol, code or word just before position ``i`` (bounded gap)."""
+    j, gap = i, 0
+    while j > 0 and gap < 3 and s[j - 1] in _GAP:
+        j -= 1
+        gap += 1
+    if j == 0:
+        return False
+    ch = s[j - 1]
+    if unicodedata.category(ch) == "Sc":
+        return True
+    if not ch.isalpha():
+        return False
+    ascii_run = ch.isascii()
+    k = j - 1
+    while k > 0 and j - k < _MAX_RUN and s[k - 1].isalpha() and s[k - 1].isascii() == ascii_run:
+        k -= 1
+    word = lo[k:j]
+    if ascii_run:
+        return word.endswith(_LEFT_ENDS) or word == "nt"
+    return word[-1] in _CJK_CURRENCY
+
+
+def _right_context(s: str, lo: str, j: int) -> bool:
+    """A currency, magnitude, percent or unit just after position ``j`` (bounded gap)."""
+    k, gap, n = j, 0, len(s)
+    while k < n and gap < 3 and s[k] in _GAP:
+        k += 1
+        gap += 1
+    if k >= n:
+        return False
+    ch = s[k]
+    if ch in "%‰" or unicodedata.category(ch) == "Sc":
+        return True
+    if not ch.isalpha():
+        return False
+    if not ch.isascii():
+        return ch in _CJK_CURRENCY or ch in _CJK_MAGNITUDE
+    e = k + 1
+    while e < n and e - k < _MAX_RUN and s[e].isalpha() and s[e].isascii():
+        e += 1
+    word = lo[k:e]
+    return word in _UNIT_WORDS or word == "nt" or word.startswith(_RIGHT_STARTS)
+
+
+def _shape_is_clean(s: str, lo: str, start: int, end: int) -> bool:
+    return not (
+        _left_context(s, lo, start)
+        or _right_context(s, lo, end)
+        or _FOLLOWED_BY_NUMBER.match(s, end)
+    )
+
+
+def _scan(text: str) -> list[str]:
+    s, lo = _normalise(text)
+    if len(s) > MAX_SCAN_CHARS:
+        return [TOO_LONG]
+    exempt = bytearray(len(s))
+    for shape in _SHAPES.finditer(s):
+        if _shape_is_clean(s, lo, shape.start(), shape.end()):
+            exempt[shape.start() : shape.end()] = b"\x01" * (shape.end() - shape.start())
+    found: list[str] = []
+    for m in _TOKEN.finditer(lo):
+        i, j = m.span()
+        if exempt[i]:
+            continue
+        kind = m.lastgroup
+        tok = m.group()
+        if kind == "d":
+            blocked = (
+                not tok.isdigit()  # decimal or grouped (R1)
+                or len(tok) >= 5  # R2
+                or _left_context(s, lo, i)  # R3
+                or _right_context(s, lo, j)  # R3, R4
+            )
+        elif kind == "c":
+            blocked = (
+                len(tok) >= 5
+                or any(c in _CN_BLOCK for c in tok)
+                or _left_context(s, lo, i)
+                or _right_context(s, lo, j)
+            )
+        else:
+            words = tok.replace("-", " ").split()
+            blocked = (
+                (len(words) > 1 and any(w in _MAGNITUDE_WORDS for w in words))
+                or _left_context(s, lo, i)
+                or _right_context(s, lo, j)
+            )
+        if blocked:
+            found.append(s[i:j])
+    return found
 
 
 def find_typed_amounts(text: str) -> list[str]:
     """Return the fragments of ``text`` that look like directly typed amounts (empty: none found)."""
-    if len(text) > MAX_SCAN_CHARS:
+    try:
+        if len(text) > MAX_SCAN_CHARS:
+            return [TOO_LONG]
+        return _scan(text)
+    except Exception:  # noqa: BLE001 - fail closed: a scanner fault must never read as "no amount"
         return [TOO_LONG]
-    # NFKC folds full-width digits, letters, signs and the full-width percent to half-width.
-    folded = unicodedata.normalize("NFKC", text)
-    if len(folded) > MAX_SCAN_CHARS:
-        return [TOO_LONG]
-    cleaned = _NOT_AMOUNT.sub(" ", folded)
-    return [m.group(0).strip() for m in _AMOUNT.finditer(cleaned)]
