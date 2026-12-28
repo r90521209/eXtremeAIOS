@@ -5471,7 +5471,7 @@ Scenario: close.initiate 的範圍與案件不同時被拒
 - PR 的 diff 只含說明文字;完整測試套件不修改即通過,測試數量不變。
 - 不新增測試(沒有新行為)。
 
-## XAIOS-220 閘道 execute_action：續跑中斷的執行、補償讀回失敗的寫入 (G1 approved 2026-12-28; not yet implemented)
+## XAIOS-220 閘道 execute_action：續跑中斷的執行、補償讀回失敗的寫入 (G1 approved 2026-12-28; implemented, PR #278: resume asks the ERP whether the write happened and re-checks the invariants when it did not, D52)
 
 來源:XAIOS-219 審查中發現的 T06 缺口。services/aios/gateway/execute.py（XAIOS-62）明寫不補償、不接續；backlog/BACKLOG.md T06 的驗收列了這兩項，但沒做也沒列入延後。docs/specs/gateway.md 第 4 節第 4.7 點與第 5 點、第 8 節驗收寫明這兩條路徑。
 
