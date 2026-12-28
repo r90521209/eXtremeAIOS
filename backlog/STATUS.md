@@ -520,6 +520,13 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - 已知限制：角色代理可以用 `patch_case_facts` 改寫 `close.period`、`close.entities`，所以這個不變條件只擋下與案件不一致的要求，擋不住先改案件事實再送出的刻意繞過。這個缺口記在 XAIOS-218，等負責人決定，尚未關閉。
 - 驗收測試：`tests/integration/test_r2r_open_and_data.py::test_close_initiate_refused_when_scope_differs_from_case`。
 
+### XAIOS-220（閘道 `execute_action` 中斷續行與補償）
+
+- 續行：狀態停在 `executing` 的請求再次執行時，用紀錄保存的 `derived`、`erp_op`、payload 與同一個冪等鍵（`action_id`）重送寫入，不重算衍生事實與不變條件。續行的寫入遇到 `ERP_UNAVAILABLE`、`TIMEOUT` 時維持 `executing`，可再呼叫；其他錯誤轉為 `failed`。
+- 補償：讀回驗證失敗且動作目錄宣告 `compensation` 時，以冪等鍵 `<action_id>:compensation` 呼叫一次，成功轉為 `compensated` 並寫 `compensation` 證據。模擬 ERP 轉接器把原寫入的 `document_id` 對應到六個 R2R 補償各自的編號。ERP 寫入本身失敗不做補償。
+- 已知限制：自動降級尚未實作、停在 `executed` 的請求不會續行（XAIOS-221）；目錄宣告了補償但轉接器沒有對應 ERP 函式，或補償失敗時，動作維持 `failed` 並寫 `exception` 紀錄，不自動重試；狀態已變更但證據寫入前當機仍是 D34 的已知限制。
+- 驗收測試：`tests/unit/test_gateway_execute.py` 的 `test_ac6`、`test_ac7`、`test_ac8`。
+
 ## 垂直切片的順序
 
 需求方 2026-12-05 決定：垂直切片先做 O2C。出處：Jira XAIOS-14；`docs/decisions.md` 的 Q7 已同步改為已決定。
