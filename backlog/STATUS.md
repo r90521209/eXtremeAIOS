@@ -517,7 +517,7 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 ### XAIOS-217（RA-1b 結帳範圍等於案件範圍）
 
 - `close.initiate` 的不變條件 `payload_matches_case_scope`：期間不同、公司不是同一組，或案件事實缺漏、格式不對時不通過。模擬、送出、執行三個階段都會檢查。
-- 已知限制：角色代理可以用 `patch_case_facts` 改寫 `close.period`、`close.entities`，所以這個不變條件只擋下與案件不一致的要求，擋不住先改案件事實再送出的刻意繞過。這個缺口記在 XAIOS-218，等負責人決定，尚未關閉。
+- 已知限制：角色代理可以用 `patch_case_facts` 改寫 `close.period`、`close.entities`，所以這個不變條件只擋下與案件不一致的要求，擋不住先改案件事實再送出的刻意繞過。這個缺口記在 XAIOS-218，已由 XAIOS-224（D54）關閉：`process.yaml` 的 `case_facts_fixed_at_creation` 列出 `close.period`、`close.entities`、`close.is_group`，tracker 的 `patch_case_facts` 對這三個欄位的任何新增、變更、刪除一律以 FORBIDDEN_TYPE 拒絕（規則名 `fixed_facts`）。
 - 驗收測試：`tests/integration/test_r2r_open_and_data.py::test_close_initiate_refused_when_scope_differs_from_case`。
 
 ### XAIOS-220（閘道 `execute_action` 中斷續行與補償）
