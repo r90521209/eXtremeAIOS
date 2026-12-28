@@ -20,6 +20,8 @@ O2C 與 P2P 的案件是一筆交易，由外部或內部的需求觸發，同�
 
 這個差異由框架既有的機制承接，沒有另做一套：案件事實記錄期間與公司範圍；步驟本來就可以有多個動作請求；派工設定新增了「依行事曆開案」（`case_schedules`），由派工程式在期間結束後以服務身分建立案件。
 
+開案時設定的 `close.period`、`close.entities`、`close.is_group` 是案件的範圍，流程定義以 `case_facts_fixed_at_creation` 宣告它們為「開案固定事實」：開案後角色代理不能新增、變更或刪除，tracker 以 `FORBIDDEN_TYPE` 拒絕整個 patch 並寫入 `guard_denial` 證據（D54）。否則代理可先縮小範圍再送出同範圍的 close.initiate，繞過 XAIOS-213 的控制。
+
 ## 2. 依賴圖
 
 子帳處理與分錄準備是平行的；關係人對帳與科目對帳、應計調整是平行的：
@@ -151,7 +153,7 @@ R2R 的風險不在單筆交易，而在整體數字被做錯或被刻意做成�
 
 | 動作 | 不變條件 | 防的是什麼 |
 |---|---|---|
-| close.initiate | 上一期已鎖定；期間已結束；期間與公司必須等於案件的 close.period、close.entities | 跳期結帳、提前結帳、只對集團中部分公司結帳 |
+| close.initiate | 上一期已鎖定；期間已結束；期間與公司必須等於案件的 close.period、close.entities（這些事實開案後代理不能改，D54） | 跳期結帳、提前結帳、只對集團中部分公司結帳 |
 | journal.park | 同一範本、公司、期間只能有一張 | 重複入帳 |
 | journal_batch.validate | 批次必須包含本次結帳的所有暫存分錄 | 挑著驗證 |
 | journal_batch.post | 批次自驗證後未變動；整批成功或失敗 | 驗證後調包、部分過帳 |
