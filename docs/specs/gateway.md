@@ -158,7 +158,8 @@ R2R 的實作要點：
 | financial_statements.generate | 比較期間（`comparison_period`）為選用；示範不帶，因此沒有重大差異。差異說明中的文字要掃描是否含直接輸入的金額；每個說明必須引用至少一個存在的分錄、單據或案件 |
 | disclosure_package.prepare | 解析敘述中的每個 `{{ref:…}}`；無法解析的參照與直接輸入的金額皆不通過。金額的判定方式：連續數字（含千分位）搭配貨幣或百分比符號，或五位以上的數字；日期、期間、單據編號、條文編號不算。中文數字：先把全形字元轉為半形；連續兩個以上的中文數字字元（零一二三四五六七八九十百千萬億兩等），後面接「元」「圓」「％」「萬」「億」，視為金額 |
 | financial_statements.sign_off | 內容雜湊涵蓋報表版本與揭露資料；不變條件包含：財務報表步驟的獨立驗證通過、案件無未解決例外、無未說明的重大差異 |
-| financial_report.publish | 比對內容雜湊等於簽核紀錄；檢查簽核後無新過帳 |
+| audit_package.assemble | 證據索引涵蓋步驟 1 至 13 的每一步（含略過的步驟 9、10，依規則 R7 判定：要有引用案件事實的決定紀錄），逐步驟呼叫 `check_step`；`evidence_completeness_pct` = 完整的步驟數 ÷ 13 × 100。步驟 14（本動作自己）與步驟 15 不在範圍內，由案件結案時的既有檢查 `every_step_evidence_complete` 負責。完整度未達 100% 依政策送會計主管 |
+| financial_report.publish | 比對內容雜湊等於簽核紀錄；衍生事實 `late_postings_since_signoff`（簽核後新增的過帳，基準見 mock-erp.md「簽核時的總帳位置」），不變條件 `nothing_posted_since_signoff`，與 period.lock 同名同義。不通過時模擬階段拒絕，開 `verification_failed` 例外（見 14-r2r-process.md 第 8 節），不產生已發布的報告 |
 | period.lock | 之後閘道對該期間的所有寫入動作在模擬階段即回絕 |
 
 「直接輸入的金額」的判定規則會有誤判。規格要求偏向誤擋（寧可把非金額當成金額擋下，由代理改用參照或由人核准），不可漏放。判定規則要有獨立的測試資料集，含中文數字寫法與全形數字。測試資料集放在資料檔，由一個驗收測試逐筆檢查。

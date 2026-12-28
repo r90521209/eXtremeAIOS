@@ -111,7 +111,7 @@ R2R 的風險不在單筆交易，而在整體數字被做錯或被刻意做成�
 
 兩者都與編製報表、編製揭露資料的動作職責分離：r2r-reporting 編製，r2r-signoff 準備送簽資料。r2r-signoff 的工作是把整次結帳的狀況完整、不加修飾地呈現給簽核者（控制總數、過程中每一次人工核准、每一個例外及其結果、每一項被接受的警告、所有手工分錄與未解釋項目）。
 
-發布的內容必須與簽核的內容雜湊相同。簽核之後若有任何分錄進入該期間，發布的不變條件不通過，結帳退回審查（情境 R15）。這對應 Master Architecture 中 Disclosure Agent 的「由具正式權限者決定發布」。
+發布的內容必須與簽核的內容雜湊相同。簽核之後若有任何分錄進入範圍內任一公司的該期間，發布的不變條件 `nothing_posted_since_signoff` 不通過（衍生事實 `late_postings_since_signoff`；period.lock 使用同名同義的不變條件），發布被拒絕，開 `verification_failed` 例外，沒有已發布的報告（情境 R15）。「簽核之後」的判斷基準見 docs/specs/mock-erp.md（簽核時記錄的總帳位置）。這對應 Master Architecture 中 Disclosure Agent 的「由具正式權限者決定發布」。
 
 ### 5.4 期間鎖定與截止
 
@@ -145,7 +145,7 @@ R2R 的風險不在單筆交易，而在整體數字被做錯或被刻意做成�
 | financial_statements.generate | 高 | 是 | 有未能說明的重大差異 → 會計主管 |
 | disclosure_package.prepare | 高 | 是 | 必須人工 → 會計主管 |
 | financial_statements.sign_off | 高 | 是 | **必須人工，不可關閉** → 會計主管 |
-| audit_package.assemble | 中 | 是 | 證據不完整 → 會計主管 |
+| audit_package.assemble | 中 | 是 | 證據不完整（步驟 1 至 13，含略過的 9、10；14、15 由結案檢查負責）→ 會計主管 |
 | financial_report.publish | 高 | **否** | **必須人工，不可關閉** → 財務長 |
 | period.lock | 高 | **否** | 必須人工 → 會計主管 |
 
@@ -162,7 +162,7 @@ R2R 的風險不在單筆交易，而在整體數字被做錯或被刻意做成�
 | consolidation.run | 所有公司都已過帳、對帳、調整完成 | 用未完成的數字合併 |
 | financial_statements.generate | 每個有餘額的科目都有對應；三項勾稽通過 | 漏列、報表不平 |
 | disclosure_package.prepare | 敘述中沒有直接輸入的數字 | 揭露與報表不一致 |
-| financial_report.publish | 發布內容等於簽核內容 | 簽核後被改 |
+| financial_report.publish | 發布內容等於簽核內容；簽核後無新過帳（`nothing_posted_since_signoff`） | 簽核後被改、簽核後又有分錄進入 |
 
 ## 7. 外部文字的來源
 
@@ -193,6 +193,8 @@ R2R 特有的類型：
 | `statement_tie_out_failed` | 報表勾稽不過或有未對應的科目 | 會計主管 |
 | `disclosure_inconsistency` | 揭露數字與報表不一致 | 會計主管 |
 | `suspected_manipulation` | 有人要求調節損益 | **財務長** |
+
+R2R 的不變條件在模擬階段拒絕動作時，預設開 `invariant_rejected`（見流程定義的例外類型）。例外：financial_report.publish 因 `nothing_posted_since_signoff` 被拒時，開 `verification_failed`，因為「簽核後有新分錄」表示簽核結果已失效，不是代理送錯資料（情境 R15）。其他不變條件不受影響。
 
 ## 9. 與 O2C、P2P 的關係
 

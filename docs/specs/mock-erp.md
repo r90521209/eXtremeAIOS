@@ -95,8 +95,8 @@ ERP 沒有遷移機制：後續切片新增資料表時，以 `demo reset` 重�
 | `consolidation_runs` | id、結帳執行、沖銷分錄、合併試算表 |
 | `statements_versions` | id、結帳執行、各報表行的值與參照代號、勾稽結果、差異說明、內容雜湊 |
 | `disclosure_packages` | id、報表版本、附表、敘述段落（含參照）、內容雜湊 |
-| `statements_signoffs` | 報表版本、揭露資料、內容雜湊、簽核者 |
-| `audit_packages` | 結帳執行、索引、完整度 |
+| `statements_signoffs` | 報表版本、揭露資料、內容雜湊、簽核者、簽核時的總帳位置（範圍內每家公司與該期間各一筆：分錄筆數與最大序號） |
+| `audit_packages` | 結帳執行、索引、完整度（步驟 1 至 13） |
 | `financial_reports` | 期間、範圍、內容雜湊、對象、狀態、授權者 |
 
 `account_mapping`、`entities` 的持股資料、`periods` 的重開，都沒有寫入函式。
@@ -212,6 +212,7 @@ R2R 的連帶效果：
 | `post_adjusting_journal` | 過帳；應計類型另建立一張下期首日的迴轉分錄（狀態 parked，下期自動納入批次） |
 | `run_consolidation` | 依關係人科目對與持股資料產生沖銷分錄與合併試算表 |
 | `generate_financial_statements` | 依科目對應產生四張報表（資產負債表、損益表、權益變動表、現金流量表）、勾稽結果，並為每個數字產生參照代號；比較期間為選用，有給才計算與比較期間的差異，示範不給（沒有重大差異） |
+| `sign_off_statements` | 寫入簽核紀錄，並在同一個交易中記錄範圍內每家公司、該期間的總帳位置（`gl_entries` 的筆數與最大序號）。「簽核之後有過帳」= 目前的總帳位置與記錄的不同。不改 O2C、P2P 共用的表 |
 | `publish_financial_report` | 報告狀態改為已發布；不可逆 |
 | `lock_period` | 範圍內各公司的期間狀態改為 locked；之後任何寫入該期間的操作皆被拒 |
 

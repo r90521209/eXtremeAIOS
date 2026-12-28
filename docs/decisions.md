@@ -461,6 +461,14 @@
 
 ---
 
+## D55 R2R 簽核、稽核證據包、發布與鎖帳的五項規格決定
+
+- **決定**：(1) financial_report.publish 與 period.lock 一樣有衍生事實 `late_postings_since_signoff` 與不變條件 `nothing_posted_since_signoff`。(2) 簽核時 ERP 記錄範圍內各公司、該期間的總帳位置（分錄筆數與最大序號）；「簽核後有過帳」= 目前位置與記錄不同；不改 `gl_entries`。(3) 稽核證據包的逐步驟證據檢查範圍是步驟 1 至 13（含略過的 9、10，依 R7）；14、15 由 `every_step_evidence_complete` 負責。(4) 「鎖帳後所有寫入在模擬階段被拒」保留在規格中，R-A 不實作，記在 STATUS。(5) `nothing_posted_since_signoff` 拒絕發布時開 `verification_failed`（符合情境 R15），不是預設的 `invariant_rejected`；情境預期不放寬。
+- **原因**：發布不能等成功後才由鎖帳補擋（情境 R15 要求沒有已發布的報告）；步驟 14 組包時自己尚未完成；簽核後有新分錄是簽核結果失效，不是代理送錯資料。
+- **來源**：需求方 Boris Lin 2026-12-28 於 XAIOS-216 的決定（留言 11623），問題出自 XAIOS-207。
+
+---
+
 ## 待需求方決定的事項
 
 以下問題在本次規劃中以預設值處理，正式導入前應由需求方確認：
