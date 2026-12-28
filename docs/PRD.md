@@ -5456,7 +5456,7 @@ Scenario: close.initiate 的範圍與案件不同時被拒
 ### 規模
 約 1 開發日,不拆。開放問題:無。新增 1 個測試,每條 AC 一個(D45)。
 
-## XAIOS-219 Gateway submit.py 模組說明:重送已核准/待核准紀錄不會重新驗證 (G1 approved 2026-12-28; not yet implemented)
+## XAIOS-219 Gateway submit.py 模組說明:重送已核准/待核准紀錄不會重新驗證 (G1 approved 2026-12-28; implemented)
 
 來源:XAIOS-217 獨立審查的附帶發現(PR #274)。services/aios/gateway/submit.py 模組說明第 3 點寫明重送自動核准的紀錄會重新驗證,但程式(_submit → _complete)不會重新執行衍生事實與不變條件。docs/specs/gateway.md 第 3 節只要求重新檢查模擬請求;execute.py 會重新執行衍生事實與不變條件,因此沒有控制缺口,只是說明文字有誤。
 
@@ -5470,3 +5470,39 @@ Scenario: close.initiate 的範圍與案件不同時被拒
 - 模組說明寫明:重送不會重新檢查衍生事實與不變條件,執行階段會重新檢查。
 - PR 的 diff 只含說明文字;完整測試套件不修改即通過,測試數量不變。
 - 不新增測試(沒有新行為)。
+
+## XAIOS-220 閘道 execute_action：續跑中斷的執行、補償讀回失敗的寫入 (G1 approved 2026-12-28; not yet implemented)
+
+來源:XAIOS-219 審查中發現的 T06 缺口。services/aios/gateway/execute.py（XAIOS-62）明寫不補償、不接續；backlog/BACKLOG.md T06 的驗收列了這兩項，但沒做也沒列入延後。docs/specs/gateway.md 第 4 節第 4.7 點與第 5 點、第 8 節驗收寫明這兩條路徑。
+
+### 使用者故事
+身為閘道的維運者，我要執行中斷的動作能續跑、讀回失敗的寫入能被補償，讓 ERP 不會留下永遠卡住或未驗證的單據。
+
+### 範圍
+- 續跑 executing:在既有的每個動作檔案鎖內，沿用紀錄中已存的衍生事實與 erp_op，以 action_id 為冪等鍵重試寫入，再接續 executed、讀回、verified 或 failed。不重跑不變條件。
+- 補償:讀回驗證不通過且動作宣告了補償時，以原寫入回傳的單據編號（execution.erp_refs）呼叫 ERP 轉接器的補償操作，冪等鍵為 `<action_id>:compensation`，記在 compensation 證據。成功則轉 compensated；補償失敗或轉接器沒有該函式，則停在 failed 並寫 exception 證據，不自動重試。
+- ERP 寫入本身失敗而轉的 failed，寫入沒有發生，照規格不補償，維持原樣。
+- execute.py 模組說明改成與新行為一致。
+
+### 驗收條件
+每條一個測試（D45，tests/unit/test_gateway_execute.py）。control-critical：驗收 1、2 要有刻意破壞的確認（拿掉補償或續跑，測試必須失敗）。
+
+1. test_ac6_failed_read_back_is_compensated
+   - Given：動作宣告了補償，ERP 寫入成功，讀回驗證不通過。
+   - When：呼叫 execute_action。
+   - Then：請求最後為 compensated；補償以 `<action_id>:compensation` 為鍵、以原寫入的單據編號呼叫一次；證據有 execution、verification（失敗）、compensation 三筆，證據鏈驗證通過。
+2. test_ac7_executing_is_resumed_with_the_same_key
+   - Given：請求停在 executing，ERP 已以 action_id 為鍵寫入一筆。
+   - When：再次呼叫 execute_action。
+   - Then：以相同冪等鍵重試，ERP 只有一筆寫入；不重跑不變條件；請求經 executed 到 verified。
+   - G1 議定的補充：續跑時若遇到可重試錯誤（ERP_UNAVAILABLE、TIMEOUT），請求留在 executing 並回傳該錯誤，讓之後的呼叫可以再續跑；其他錯誤仍轉為 failed。
+3. test_ac8_failed_compensation_stays_failed
+   - Given：補償丟出錯誤，或動作宣告了補償但轉接器沒有該函式。
+   - When：呼叫 execute_action。
+   - Then：請求停在 failed，沒有 compensation 證據，有 exception 證據；再次呼叫回傳 failed 的既有結果，不再呼叫補償。
+
+### 不做
+- 自動降級（XAIOS-221）。
+- executed 狀態的續跑（XAIOS-221）。
+- 缺少的補償函式（XAIOS-221）：其餘宣告了但無法執行的補償共 34 個：O2C 11 個（10 個沒有函式，cancel_quotation 有函式但閘道沒有分派）、P2P 15 個、R2R 8 個，缺少的函式共 33 個，交由 XAIOS-221 決定是否開票。
+- 補償成功但寫證據前中斷的情況（沿用 D34「先寫狀態、再寫證據」的既有限制）。
