@@ -73,6 +73,15 @@ class ErpAdapter(Protocol):
         """
         ...
 
+    def recorded_write(self, erp_op: str, *, idempotency_key: str) -> bool:
+        """Whether a write of ``erp_op`` is recorded under ``idempotency_key``; reads only (gateway.md section 4.5).
+
+        ``False`` allows the gateway to write, so it must be certain: nothing is recorded under the key
+        and no write under it is still under way. A key recorded for another operation raises. Raises
+        ``ToolError`` ``ERP_UNAVAILABLE`` or ``TIMEOUT`` when the ERP cannot be asked.
+        """
+        ...
+
     # Read-only access for the action modules (shapes of the ERP read tools: ``{"customer": ...}``,
     # ``{"unit_price": ...}``, ``{"document": ...}``, ``{"documents": [...]}`` or ``{"error": {...}}``).
     def get_customer(self, customer_id: Any) -> Mapping[str, Any]: ...
