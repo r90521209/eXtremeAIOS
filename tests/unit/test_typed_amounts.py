@@ -24,7 +24,14 @@ def test_typed_amounts_data_set_is_classified_as_expected() -> None:
         f"block entries not detected: {missed}; allow entries wrongly detected: {wrongly_blocked}"
     )
     # Worst-case shapes at the length cap are scanned fast; longer text counts as containing an amount.
-    for worst in ("一" * MAX_SCAN_CHARS, "a-" * (MAX_SCAN_CHARS // 2 - 1) + "a萬", "S-" * 9999 + "S萬"):
+    worst_cases = (
+        "一" * MAX_SCAN_CHARS,
+        "a-" * (MAX_SCAN_CHARS // 2 - 1) + "a萬",
+        "S-" * 9999 + "S萬",
+        "$" + " " * 19998 + "x",
+        "¥" + " " * 19998 + "x",
+    )
+    for worst in worst_cases:
         start = time.perf_counter()
         find_typed_amounts(worst)
         assert time.perf_counter() - start < 1.0, f"slow scan of {worst[:6]!r}"

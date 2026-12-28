@@ -25,18 +25,21 @@ _CN_ALL = _CN_DIGITS + _CN_BIG
 # Text that is explicitly not an amount: replaced by a space before scanning.
 _MONTH = r"(?:0?[1-9]|1[0-2])"
 _DAY = r"(?:0?[1-9]|[12]\d|3[01])"
+# Currency codes, longest first (prefix and suffix positions and the "unit ahead" check).
+_CODES = r"(?:NT\$|US\$|HK\$|NTD|TWD|USD|RMB|CNY|JPY|EUR|HKD|GBP|SGD|NT)"
 # An amount unit right after a masked shape means it was an amount after all: never mask then.
 _UNIT_AHEAD = (
     r"(?!\s*(?:[元圓圆塊块萬万億亿%‰千百仟佰拾]|[kKmMbB](?![A-Za-z])"
-    r"|million|billion|thousand|dollars?|yuan|NT|TWD|USD|RMB|CNY|JPY|EUR))"
+    rf"|million|billion|thousand|dollars?|yuan|{_CODES}))"
 )
 # Prefixes of the ids the system issues (mock ERP, tracker cases, accounts such as S-3003).
 _ID_PREFIX = (
     r"(?:JE|JV|JB|R2R|CASE|SO|RS|SH|INV|AR|PA|RC|RR|OB|PR|PRC|BC|SE|RFQ|PO|GR|SI|AP|PP|BP|CR|DC|VR|SL|REV|S)"
 )
-# A part after the prefix: ULID-like (has a letter) or a short number (at most 4 digits, as in
-# S-3003 and JE-2026-10-0001). A purely numeric part of 5+ digits ("AR-12000") is an amount.
-_ID_PART = r"(?:-(?:(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]+|\d{1,4}))"
+# A part after the prefix: a ULID (20+ uppercase Crockford characters, at least one letter) or a
+# short number (at most 4 digits, as in S-3003 and JE-2026-10-0001). Anything else, such as
+# "AR-12000", "S-5k" or "PO-500USD", is an amount.
+_ID_PART = r"(?:-(?:(?=[0-9A-Z]*[A-Z])[0-9A-HJKMNP-TV-Z]{20,}|\d{1,4}))"
 _NOT_AMOUNT = re.compile(
     "|".join(
         [
@@ -55,9 +58,9 @@ _NOT_AMOUNT = re.compile(
 )
 
 _NUM = r"\d+(?:,\d{3})*(?:\.\d+)?"
-_CURRENCY = r"(?:NT\$|US\$|HK\$|NTD|TWD|USD|RMB|CNY|JPY|EUR|HKD|GBP|NT|[$¥€£￥])"
+_CURRENCY = rf"(?:{_CODES}|[$¥€£￥])"
 _UNIT_SUFFIX = (
-    r"(?:元|圓|圆|塊|块|萬|万|億|亿|%|‰|百分點|NT\$|NTD|NT|TWD|USD|RMB|CNY|JPY|EUR|dollars?|yuan"
+    rf"(?:元|圓|圆|塊|块|萬|万|億|亿|%|‰|百分點|{_CODES}|dollars?|yuan"
     r"|[千百仟佰拾]|(?:[kKmMbB]|million|billion|thousand)(?![A-Za-z]))"
 )
 
@@ -65,7 +68,7 @@ _AMOUNT = re.compile(
     "|".join(
         [
             # currency symbol or code followed by a number
-            rf"(?<![A-Za-z]){_CURRENCY}\s*-?\s*{_NUM}",
+            rf"(?<![A-Za-z]){_CURRENCY}\s*(?:-\s*)?{_NUM}",
             # number followed by a currency word, percent sign, or 萬/億
             rf"{_NUM}\s*{_UNIT_SUFFIX}",
             # thousands separators
