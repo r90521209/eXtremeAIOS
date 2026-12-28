@@ -21,8 +21,9 @@ unchanged), then:
    of the store lets one transition win; the other returns the current state and writes no
    evidence.
 3. **Idempotent resubmit**: the same actor submitting a record that is ``approved`` with
-   ``approval.decision == auto_by_policy`` re-validates and changes nothing; it links the step if
-   that is missing and writes the ``approval`` evidence if that is missing, then returns approved.
+   ``approval.decision == auto_by_policy`` does not re-validate and does not change the record; it links
+   the step if that is missing and writes the ``approval`` evidence if that is missing, then returns
+   approved. The derived values and the invariants are checked again when the action is executed.
 4. **Needs a person** (recomputed ``approval_required`` is true; XAIOS-117), after re-validation:
    the effect preview is fetched again (read only; nothing stores it), a ``PreviewRejected`` counts as a
    change (``expire_request``, ``SIMULATION_EXPIRED``). Then, under a per-action lock, in this order, every
