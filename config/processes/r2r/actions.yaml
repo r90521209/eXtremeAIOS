@@ -22,6 +22,7 @@ actions:
       - {id: period_has_ended, rule: period end date is not in the future}
       - {id: prior_period_locked, rule: the preceding period is locked for every entity}
       - {id: no_other_close_run, rule: no active close run exists for the same period and entity}
+      - {id: payload_matches_case_scope, rule: payload period equals case fact close.period and payload entities equal case fact close.entities (same set)}
     compensation: cancel_close_run
     verify: {read: get_period, expect: period status is closing for every entity and a close run exists}
 
