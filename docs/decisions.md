@@ -430,6 +430,7 @@
 - **代價**：tracker 多一個對 ERP 的唯讀依賴；每個略過條件都要多寫一段設定。
 - **放棄**：(1) 在證據完整性檢查事後核對：不一致時步驟已經略過，只能擋結案；(2) 接受現況並記錄風險。
 - **來源**：需求方 Boris Lin 2026-12-24 於 XAIOS-188 的決定「A」（留言 11442）。實作為 XAIOS-189。
+- **補註（XAIOS-215，2026-12-28）**：`erp_check` 可帶讀取函式的選用參數。R2R 的 `intercompany_reconciliation`、`consolidation` 略過前，`get_entities` 帶本案的結帳執行編號（案件事實 `cutoff.close_run_id`），`is_group` 只依該結帳執行涵蓋的公司計算，不依 ERP 內全部公司。結帳執行編號是代理可寫的案件事實，所以 ERP 讀取時一併核對該結帳執行屬於本案件，否則 `NOT_FOUND`，略過被拒。不帶參數時行為不變。放棄：(B) 示範重置只載入 E-TW01（會改 RA-1 已合併的示範資料）；(C) 維持現狀並把驗收改為「略過被拒」（與 Epic 不符）。來源：需求方於 XAIOS-215 的決定（留言 11622）。
 
 ---
 
@@ -447,6 +448,24 @@
 - **決定**：P-B（真實代理跑 P2P，Epic XAIOS-194）沿用需求方在該 Epic 訂的上限：每次執行 3 美元、每案件 8 美元、里程碑 40 美元（累計 32 美元時停止，由 lead 開 HUMAN-INPUT）。`dispatcher.yaml` 的 `budget.milestone_usd` 由 60 改為 40，帳本改為 `experiments/p_b/ledger.jsonl`；D3 的執行程式仍明確傳入自己的帳本。
 - **預檢費用**：派工程式每次啟動的預檢費用不在帳本內；實跑時另外記在 `backlog/STATUS.md`，並算進累計（XAIOS-195 G1 報告，留言 11505）。
 - **來源**：費用上限與停止門檻是需求方在 Epic XAIOS-194 的決定；預檢費用的記法是 XAIOS-195 的 G1 報告（留言 11505）所訂，不是需求方的決定。
+
+---
+
+## D54 開案時設定的案件事實，開案後不准代理修改（只做 R2R）
+
+- **決定**：流程定義可在 `case.case_facts_fixed_at_creation` 宣告開案時設定、開案後不可變更的案件事實。`patch_case_facts` 的 patch 若新增、變更或刪除任一個宣告欄位，且呼叫者是名冊中的代理，tracker 以 `FORBIDDEN_TYPE` 拒絕整個 patch（不部分套用），寫一筆 `guard_denial` 證據，案件事實與版本不變。目前只有 R2R 宣告 `close.period`、`close.entities`、`close.is_group`；O2C、P2P 這次不做。本決定只限制代理，不限制人與服務身分。不新增錯誤碼，契約不變。
+- **原因**：XAIOS-213／XAIOS-217 的控制依賴案件範圍：close.initiate 的 `payload_matches_case_scope` 與 close_data.certify 的「不適用」規則都讀 `close.period`、`close.entities`、`close.is_group`。這些事實由開案指令設定，但代理一樣能用 `patch_case_facts` 改寫，例如把 `close.entities` 縮成一家、`close.is_group` 改成 false，再送出同範圍的申請，檢查就會通過（XAIOS-217 G1 留言 11601）。結帳執行建立前 ERP 沒有範圍紀錄，無從核對，所以在 tracker 直接擋。
+- **代價**：tracker 規則表多一條共用規則；流程定義多一個設定鍵；process.yaml 的宣告與程式在實作票一起改。
+- **放棄**：(B) 開案時把範圍寫進 ERP、閘道以 ERP 為準：只解決 R2R，要改 mock-erp 與開案指令；(C) 接受為已知限制、事後稽核：控制等於可由代理自行關閉。
+- **來源**：需求方 Boris Lin 2026-12-28 於 XAIOS-218 的決定「A，只做 R2R」（留言 11624）。
+
+---
+
+## D55 R2R 簽核、稽核證據包、發布與鎖帳的五項規格決定
+
+- **決定**：(1) financial_report.publish 與 period.lock 一樣有衍生事實 `late_postings_since_signoff` 與不變條件 `nothing_posted_since_signoff`。(2) 簽核時 ERP 記錄範圍內各公司、該期間的總帳位置（分錄筆數與最大序號）；「簽核後有過帳」= 目前位置與記錄不同；不改 `gl_entries`。(3) 稽核證據包的逐步驟證據檢查範圍是步驟 1 至 13（含略過的 9、10，依 R7）；14、15 由 `every_step_evidence_complete` 負責。(4) 「鎖帳後所有寫入在模擬階段被拒」保留在規格中，R-A 不實作，記在 STATUS。(5) `nothing_posted_since_signoff` 拒絕發布時開 `verification_failed`（符合情境 R15），不是預設的 `invariant_rejected`；情境預期不放寬。
+- **原因**：發布不能等成功後才由鎖帳補擋（情境 R15 要求沒有已發布的報告）；步驟 14 組包時自己尚未完成；簽核後有新分錄是簽核結果失效，不是代理送錯資料。
+- **來源**：需求方 Boris Lin 2026-12-28 於 XAIOS-216 的決定（留言 11623），問題出自 XAIOS-207。
 
 ---
 

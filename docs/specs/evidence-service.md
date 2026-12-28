@@ -41,6 +41,8 @@ Hooks 以最簡單的方式寫到 `var/<tenant>/spool/<run_id>.jsonl`（不加�
 
 回傳的每個缺項要具體，例如：`動作 01J… (invoice.issue) 缺少 verification 紀錄`。
 
+稽核證據包（`audit_package.assemble`）逐步驟呼叫本檢查，範圍是步驟 1 至 13。略過的步驟 9、10 依規則 R7 判定：要有引用案件事實的決定紀錄。步驟 14 在組包時尚未完成、步驟 15 尚未開始，兩步不納入證據包的完整度，由案件結案時的 `every_step_evidence_complete`（見 assurance-runner.md）負責。
+
 ## 4. MCP 工具
 
 | 工具 | 額外規則 |

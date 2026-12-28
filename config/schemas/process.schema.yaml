@@ -44,6 +44,7 @@ properties:
       key_prefix: {type: string}
       trigger: {type: object}
       initial_facts_required: {type: array, items: {type: string}}
+      case_facts_fixed_at_creation: {type: array, items: {type: string}}
       close_when: {type: object}
       facts_schema: {type: string}
   events:
