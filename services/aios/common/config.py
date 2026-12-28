@@ -233,6 +233,11 @@ def validate_processes(ck: _Check, platform: dict):
             name: set((tool.get("input") or {}) if isinstance(tool, dict) else ())
             for name, tool in ((load(ck, ck.root / "contracts" / "erp.tools.yaml") or {}).get("tools") or {}).items()
         }
+        for fixed in proc["case"].get("case_facts_fixed_at_creation") or []:
+            fparts = fixed.split(".")
+            fprops = ((facts_schema.get("properties") or {}).get(fparts[0]) or {}).get("properties") or {}
+            if len(fparts) != 2 or fparts[1] not in fprops:
+                ck.err(f"{pid}: case_facts_fixed_at_creation path '{fixed}' is not in the facts schema")
         for s in proc["steps"]:
             for d in s["depends_on"]:
                 if d not in steps:
