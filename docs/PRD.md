@@ -5506,3 +5506,25 @@ Scenario: close.initiate 的範圍與案件不同時被拒
 - executed 狀態的續跑（XAIOS-221）。
 - 缺少的補償函式（XAIOS-221）：其餘宣告了但無法執行的補償共 34 個：O2C 11 個（10 個沒有函式，cancel_quotation 有函式但閘道沒有分派）、P2P 15 個、R2R 8 個，缺少的函式共 33 個，交由 XAIOS-221 決定是否開票。
 - 補償成功但寫證據前中斷的情況（沿用 D34「先寫狀態、再寫證據」的既有限制）。
+
+## XAIOS-224 [R-A] RA-1c tracker 拒絕代理修改 R2R 案件範圍事實 (G1 approved 2026-12-28; implemented, PR #283)
+
+### 來源
+需求方於 XAIOS-218 決定 A、只做 R2R（留言 11624）；規格為 D54（PR #281）。XAIOS-217 的範圍檢查以案件事實 close.period、close.entities 為準，但代理原本可以用 patch_case_facts 先改這些事實，再送出同範圍的申請。
+
+### 使用者故事
+身為結帳流程的控制者，我要開案時設定的結帳範圍在開案後不能被代理修改，讓結帳範圍檢查不會被代理繞過。
+
+### 範圍
+- 流程定義以 case.case_facts_fixed_at_creation 宣告 R2R 的 close.period、close.entities、close.is_group；設定檢查要求每個宣告的路徑存在於事實結構。
+- tracker 的 patch_case_facts 比較合併前後的宣告欄位：新增、變更、刪除（含把 close 設為 null 或非物件）都以 FORBIDDEN_TYPE 拒絕整個 patch，不部分套用，案件事實與版本不變，寫一筆 guard_denial 證據（規則 fixed_facts）。值相同的重複寫入放行。
+- O2C、P2P 不宣告；契約不變。
+
+### 驗收條件
+- test_agent_cannot_change_close_scope_facts
+  - Given：由 r2r_demo open-close 開立的案件（2026-10、[E-TW01]）。
+  - When：角色代理以 patch_case_facts 修改 close.entities、close.period 或 close.is_group（含刪除），同一個 patch 另帶其他欄位。
+  - Then：以 FORBIDDEN_TYPE 拒絕；事實與版本不變，其他欄位沒有套用；案件留下 guard_denial 證據。
+
+### 已知限制
+開案值若設錯，代理無法修正，只能開例外由人處理（D54 接受）。
