@@ -22,6 +22,7 @@ MCP 工具 ──> rules.py（規則層，與產品無關） ──> 轉接器�
 | 步驟存在 | `step_id` 在流程定義中 | `UNKNOWN_STEP` |
 | 依賴 | 建立步驟時，所有 `depends_on` 為 `done`，或為 `cancelled` 且 `outcome=skipped` | `DEPENDENCIES_NOT_MET` |
 | 建立者 | 只有該流程的主代理能建立步驟 | `FORBIDDEN_TYPE` |
+| 開案固定事實 | 流程定義的 `case.case_facts_fixed_at_creation` 宣告的欄位，開案後不准代理修改：`patch_case_facts` 的 patch 新增、變更或刪除任一個宣告欄位（值相同的重複寫入不算變更），且 `actor` 是名冊中的代理，就整個 patch 拒絕，不部分套用。不檢查人與服務身分（D54） | `FORBIDDEN_TYPE` |
 | 認領 | 步驟為 `ready`，或為 `in_progress` 且沒有租約或租約已過期；`actor` 的角色等於步驟的角色 | `INVALID_STATUS`、`ALREADY_CLAIMED`、`ROLE_MISMATCH` |
 | 轉移 | 在契約的 `transitions` 表內 | `INVALID_TRANSITION` |
 | 轉移者 | 角色代理只能轉移自己持有租約的步驟；例外：`waiting → in_progress` 與 `awaiting_approval → in_progress` 由角色與流程相符的代理執行，不需租約。主代理只能做兩種轉移：`ready → cancelled`（略過，見下）與 `blocked → ready`（其例外單已解決）。任何代理都不能用 `transition_item` 把步驟轉為 `awaiting_approval`，只有閘道的內部函式 `await_approval()` 能做（D42） | `FORBIDDEN_TYPE` |
@@ -32,7 +33,7 @@ MCP 工具 ──> rules.py（規則層，與產品無關） ──> 轉接器�
 | 事實結構 | 合併後的案件事實符合流程的事實結構 | `SCHEMA_VIOLATION` |
 | 結案 | 所有步驟為完成或略過，且沒有待決的核准與未解決的例外 | `OPEN_ITEMS_REMAIN` |
 
-步驟離開 `in_progress` 時清除租約。恢復為 `in_progress` 後沒有租約，須以 `claim_item` 取得（D35）。`patch_case_facts` 是 JSON merge patch，但有一項不同：事實結構允許 `null` 的欄位，patch 給 `null` 時存成 `null` 值而不是刪除；其他欄位的 `null` 仍代表刪除（D35）。
+步驟離開 `in_progress` 時清除租約。恢復為 `in_progress` 後沒有租約，須以 `claim_item` 取得（D35）。`patch_case_facts` 是 JSON merge patch，但有一項不同：事實結構允許 `null` 的欄位，patch 給 `null` 時存成 `null` 值而不是刪除；其他欄位的 `null` 仍代表刪除（D35）。開案固定事實的拒絕寫一筆 `guard_denial` 證據（規則名 `fixed_facts`），案件事實與版本都不變（D54）。
 
 核准單只能由閘道建立。閘道在同一個程序空間內直接呼叫規則層的內部函式 `create_approval()`，該函式不對外暴露為 MCP 工具。
 

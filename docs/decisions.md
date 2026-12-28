@@ -451,6 +451,16 @@
 
 ---
 
+## D54 開案時設定的案件事實，開案後不准代理修改（只做 R2R）
+
+- **決定**：流程定義可在 `case.case_facts_fixed_at_creation` 宣告開案時設定、開案後不可變更的案件事實。`patch_case_facts` 的 patch 若新增、變更或刪除任一個宣告欄位，且呼叫者是名冊中的代理，tracker 以 `FORBIDDEN_TYPE` 拒絕整個 patch（不部分套用），寫一筆 `guard_denial` 證據，案件事實與版本不變。目前只有 R2R 宣告 `close.period`、`close.entities`、`close.is_group`；O2C、P2P 這次不做。本決定只限制代理，不限制人與服務身分。不新增錯誤碼，契約不變。
+- **原因**：XAIOS-213／XAIOS-217 的控制依賴案件範圍：close.initiate 的 `payload_matches_case_scope` 與 close_data.certify 的「不適用」規則都讀 `close.period`、`close.entities`、`close.is_group`。這些事實由開案指令設定，但代理一樣能用 `patch_case_facts` 改寫，例如把 `close.entities` 縮成一家、`close.is_group` 改成 false，再送出同範圍的申請，檢查就會通過（XAIOS-217 G1 留言 11601）。結帳執行建立前 ERP 沒有範圍紀錄，無從核對，所以在 tracker 直接擋。
+- **代價**：tracker 規則表多一條共用規則；流程定義多一個設定鍵；process.yaml 的宣告與程式在實作票一起改。
+- **放棄**：(B) 開案時把範圍寫進 ERP、閘道以 ERP 為準：只解決 R2R，要改 mock-erp 與開案指令；(C) 接受為已知限制、事後稽核：控制等於可由代理自行關閉。
+- **來源**：需求方 Boris Lin 2026-12-28 於 XAIOS-218 的決定「A，只做 R2R」（留言 11624）。
+
+---
+
 ## 待需求方決定的事項
 
 以下問題在本次規劃中以預設值處理，正式導入前應由需求方確認：
