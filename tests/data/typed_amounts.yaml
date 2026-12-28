@@ -136,6 +136,10 @@ block:
   - "IFRS 15 200 000"
   - "IAS 1 USD"
   - "JE-1234 元"
+  # Scientific notation counts as a decimal form.
+  - "5e6"
+  - "1.2E+07"
+  - "3e-2"
   # Accepted over-blocking, kept explicit so nobody "fixes" it (escalation diagnosis).
   - "十月"
   - "十二月"

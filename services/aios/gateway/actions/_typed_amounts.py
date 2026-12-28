@@ -74,7 +74,7 @@ _NUMW = rf"(?:(?:{_SMALL})(?![a-z])|hundred|thousand|million|billion|trillion|gr
 
 # One linear pass over the normalised, casefolded text.
 _TOKEN = re.compile(
-    r"(?P<d>\d+(?:[.,]\d+|[ '’_]\d{3}(?!\d))*)"
+    r"(?P<d>\d+(?:[.,]\d+|[ '’_]\d{3}(?!\d))*(?:e[+-]?\d+)?)"
     rf"|(?P<c>[{_CN_RUN_CHARS}]+)"
     r"|(?P<w>(?:an?[ -]{1,3}(?=(?:hundred|thousand|million|billion|trillion|grand)(?![a-z])))?"
     rf"{_NUMW}(?:[ -]{{1,3}}{_NUMW})*)"
