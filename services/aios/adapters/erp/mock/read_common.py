@@ -107,7 +107,7 @@ FILTER_KEYS: dict[str, tuple[str, ...]] = {
     "revenue_report": ("case_id", "period", "status"),
     "contract": ("case_id", "quote_id", "status"),  # XAIOS-248
     "production_order": ("case_id", "order_id", "status"),
-    "purchase_requisition":("case_id", "requester_id", "cost_center", "status"),
+    "purchase_requisition": ("case_id", "requester_id", "cost_center", "status"),
     "budget_commitment": ("case_id", "cost_center", "requisition_id", "status"),
     "sourcing_event": ("case_id", "requisition_id"),
     "rfq": ("case_id", "sourcing_event_id", "status"),
