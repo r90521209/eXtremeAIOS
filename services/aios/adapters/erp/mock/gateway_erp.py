@@ -5,7 +5,7 @@ server imports it. A preview runs the real operation inside a transaction that i
 the database, including its idempotency table, is left exactly as it was. The idempotency key of a
 preview is never recorded.
 
-``create_quotation``, ``create_sales_order``, ``set_order_credit_status``, ``reserve_stock``, ``release_shipment``, ``issue_invoice``, ``apply_payment``, ``close_reconciliation``, ``post_revenue_journal``, ``publish_revenue_report`` and ``outbox_send`` are wired, and the P2P writes ``create_purchase_requisition``, ``create_budget_commitment``, ``create_sourcing_event``, ``issue_rfq``, ``award_quote``, ``issue_purchase_order``, ``post_goods_receipt``, ``record_inspection_result``, ``register_supplier_invoice``, ``release_invoice_match``, ``post_supplier_invoice``, ``create_payment_proposal``, ``authorize_payment_proposal``, ``send_bank_payment``, ``close_payment_reconciliation`` and ``outbox_send`` to a supplier; any other ``erp_op`` is a fault (``ValueError``) and the
+``create_quotation``, ``create_sales_order``, ``set_order_credit_status``, ``reserve_stock``, ``release_shipment``, ``issue_invoice``, ``apply_payment``, ``close_reconciliation``, ``post_revenue_journal``, ``publish_revenue_report`` and ``outbox_send`` are wired, and the P2P writes ``create_purchase_requisition``, ``create_budget_commitment``, ``create_sourcing_event``, ``issue_rfq``, ``award_quote``, ``issue_purchase_order``, ``create_purchase_contract``, ``post_goods_receipt``, ``record_inspection_result``, ``register_supplier_invoice``, ``release_invoice_match``, ``post_supplier_invoice``, ``create_payment_proposal``, ``authorize_payment_proposal``, ``send_bank_payment``, ``close_payment_reconciliation`` and ``outbox_send`` to a supplier; any other ``erp_op`` is a fault (``ValueError``) and the
 gateway answers ``INTERNAL_ERROR``. An ERP that refuses the data (:class:`IntegrityRejected`)
 becomes :class:`~aios.gateway.simulate.PreviewRejected`; a database that cannot be used becomes
 ``ERP_UNAVAILABLE``.
@@ -238,6 +238,14 @@ class MockGatewayErp:
                 rfq_id=payload.get("rfq_id"),  # type: ignore[arg-type]
                 quote_id=payload.get("quote_id"),  # type: ignore[arg-type]
                 delivery_site_id=payload.get("delivery_address"),  # type: ignore[arg-type]
+                **extra,
+            )
+        if erp_op == "create_purchase_contract":
+            # payload["terms"] is only checked by the action; the contract's terms are the order's.
+            return self._writer.create_purchase_contract(
+                key,
+                case_id=case_id,
+                po_id=payload.get("po_id"),  # type: ignore[arg-type]
                 **extra,
             )
         if erp_op == "post_goods_receipt":

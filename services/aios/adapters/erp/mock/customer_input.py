@@ -33,6 +33,10 @@ that can only wait again. Until then the result has ``seq`` null.
 ``po_confirmation`` (XAIOS-182, P2P): the supplier confirms the case's issued purchase order (``fields.case_id``,
 ``po_id``). The order becomes ``confirmed`` and the event ``supplier.po_confirmed`` is written, in one transaction.
 
+``contract_signature`` (XAIOS-249, P2P): the supplier returns the signed purchase contract (``fields.case_id``,
+``contract_id``). The case's contract must be ``sent_for_signature``; it becomes ``signed`` with ``signed_at`` (ERP
+time) and the event ``supplier.contract_signed`` is written, in one transaction.
+
 ``goods_delivery`` (XAIOS-183, P2P): the supplier delivers the case's confirmed purchase order in full (``fields.case_id``,
 ``po_id``): a delivery note with the order's quantities and the event ``supplier.goods_delivered``. ``inspection_result``
 (XAIOS-183): the inspection of the case's posted goods receipt passed (``fields.case_id``, ``receipt_id``): an inspection
@@ -81,6 +85,7 @@ INPUT_EVENT_TYPES: dict[str, str] = {
     "requisition": "requisition.submitted",  # P2P (XAIOS-180): an employee's purchase request opens a P2P case
     "supplier_quote": "supplier.quote_received",  # P2P (XAIOS-181): written once, when every supplier replied
     "po_confirmation": "supplier.po_confirmed",  # P2P (XAIOS-182): the supplier confirms an issued purchase order
+    "contract_signature": "supplier.contract_signed",  # P2P (XAIOS-249): the supplier signs the purchase contract
     "goods_delivery": "supplier.goods_delivered",  # P2P (XAIOS-183): the supplier delivers a confirmed order in full
     "inspection_result": "quality.inspection_completed",  # P2P (XAIOS-183): the inspection of a receipt passed
     "supplier_invoice": "supplier.invoice_received",  # P2P (XAIOS-184): the supplier invoices an accepted receipt
@@ -93,6 +98,7 @@ _REQUIRED: dict[str, tuple[str, ...]] = {
     "requisition": ("requester_id", "text", "channel"),
     "supplier_quote": ("case_id", "supplier_id", "unit_price"),
     "po_confirmation": ("case_id", "po_id"),
+    "contract_signature": ("case_id", "contract_id"),
     "goods_delivery": ("case_id", "po_id"),
     "inspection_result": ("case_id", "receipt_id"),
     "supplier_invoice": ("case_id", "po_id", "tax_rate_pct"),
@@ -173,7 +179,8 @@ def _validate(input_type: Any, fields: Any, source: Any) -> None:
             if name in fields and not isinstance(fields[name], str):
                 raise ToolError("SCHEMA_VIOLATION", f"fields.{name} must be a string when given")
     if input_type in (
-        "supplier_quote", "po_confirmation", "goods_delivery", "inspection_result", "supplier_invoice", "bank_confirmation",
+        "supplier_quote", "po_confirmation", "contract_signature", "goods_delivery", "inspection_result",
+        "supplier_invoice", "bank_confirmation",
     ):
         if not _is_case_name(fields["case_id"]):
             raise ToolError("SCHEMA_VIOLATION", "fields.case_id must be a valid case id")
@@ -299,6 +306,8 @@ def _document_id(req: _Request) -> str | None:
         return req.quote_id
     if req.type == "po_confirmation":
         return str(req.fields["po_id"])
+    if req.type == "contract_signature":
+        return str(req.fields["contract_id"])
     if req.type == "goods_delivery":
         return req.delivery_note_id
     if req.type == "inspection_result":
@@ -358,6 +367,17 @@ def _load_purchase_order(con: sqlite3.Connection, req: _Request) -> None:
         raise ToolError("NOT_FOUND", f"case {case_id!r} has no purchase order {po_id!r}")
     if row[1] != "issued":
         raise ToolError("INVALID_STATUS", f"purchase order {po_id!r} is {row[1]!r}, not issued")
+    req.case_id = case_id
+
+
+def _load_sent_contract(con: sqlite3.Connection, req: _Request) -> None:
+    """The case's purchase contract must be sent for signature and not signed or cancelled."""
+    case_id, contract_id = req.fields["case_id"], req.fields["contract_id"]
+    row = con.execute("SELECT case_id, status FROM main.purchase_contracts WHERE id = ?", (contract_id,)).fetchone()
+    if row is None or row[0] != case_id:
+        raise ToolError("NOT_FOUND", f"case {case_id!r} has no purchase contract {contract_id!r}")
+    if row[1] != "sent_for_signature":
+        raise ToolError("INVALID_STATUS", f"purchase contract {contract_id!r} is {row[1]!r}, not sent_for_signature")
     req.case_id = case_id
 
 
@@ -620,6 +640,12 @@ def _insert_event(con: sqlite3.Connection, req: _Request) -> None:
         ).lastrowid
     if req.type == "po_confirmation":
         con.execute("UPDATE main.purchase_orders SET status = 'confirmed' WHERE id = ?", (quotation_id,))
+    if req.type == "contract_signature":
+        clock_row = con.execute("SELECT sim_time FROM main.clock WHERE id = 1").fetchone()
+        signed_at = clock_row[0] if clock_row is not None else req.entered_at["simulated"]
+        con.execute(
+            "UPDATE main.purchase_contracts SET status = 'signed', signed_at = ? WHERE id = ?", (signed_at, quotation_id)
+        )
     if req.type == "goods_delivery":
         clock_row = con.execute("SELECT sim_time FROM main.clock WHERE id = 1").fetchone()
         delivered_at = clock_row[0] if clock_row is not None else req.entered_at["simulated"]
@@ -721,6 +747,8 @@ def _apply(con: sqlite3.Connection, req: _Request) -> dict[str, Any]:
         _load_rfq(con, req)
     elif req.type == "po_confirmation":
         _load_purchase_order(con, req)
+    elif req.type == "contract_signature":
+        _load_sent_contract(con, req)
     elif req.type == "goods_delivery":
         _load_confirmed_order(con, req)
     elif req.type == "inspection_result":
