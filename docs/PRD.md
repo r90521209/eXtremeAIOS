@@ -6279,3 +6279,59 @@ Scenario: 偏離採購單或採購單未確認的合約被擋下
 
 ## XAIOS-269 P2P compensation cancel_purchase_contract (S2 of XAIOS-249) (G1 approved 2026-12-29; not yet implemented)
 描述見 Jira XAIOS-269（m1 精煉，自 XAIOS-248／XAIOS-249 拆出）。
+
+## XAIOS-256 GRNI accrual (1215): the next close posts the parked reversal (S1, XAIOS-214 Q4 B; after R-A) (G1 approved 2026-12-29; not yet implemented)
+（m1/orch-20261212-ce4z 精煉，2026-12-29；原票拆成三張，本票為 S1；依 XAIOS-214 Q4 B（留言 11778）與 D59。排在 R-A（XAIOS-202）之後。以下為讀程式與文件所得，未實際執行。）
+使用者故事
+身為會計主管，我要上期暫估的迴轉分錄在下期結帳時自動納入批次並過帳，讓 1215 與 2179 的暫估不會永遠掛在帳上。
+背景
+已經有的：
+- post_adjusting_journal 在同一交易過帳暫估（借 1215、貸 2179），並建立下期的暫存迴轉分錄。迴轉分錄期間是下期，close_run_id 仍是本期的結帳執行，reverses_journal_id 指向原分錄（services/aios/adapters/erp/mock/writes_r2r.py:774-791）。
+- 迴轉日為下期首日（services/aios/gateway/actions/adjusting_journal_post.py:94）；讀回時核對下期恰有一張暫存迴轉分錄（同檔 190-196 行）。
+- 規格要求「下期自動納入批次」（docs/specs/mock-erp.md 第 229 行）。
+缺少或不成立的：
+- 批次只取本結帳執行建立的暫存分錄：ERP 端 writes_r2r.py:97-101，閘道端 services/aios/gateway/actions/_r2r.py:46-51。下期撈不到迴轉分錄。
+- 今天無法結第二個期間。種子只有 2026-09（已鎖）與 2026-10（開啟）（config/tenants/demo-tw-mfg/master-data/seed.yaml:182-186）；seed-period 只有 2026-10 的資料（services/aios/adapters/erp/mock/seed.py:238-239）；close.initiate 要求前期已鎖（services/aios/gateway/actions/close_initiate.py:137,142）且期末不在未來（131、141 行）；lock_period 尚未實作（writes_r2r.py:54-60，XAIOS-223）。
+- 測試代理的期間寫死為 2026-10（tests/integration/r2r_agent.py:23），對帳時會選取科目的所有未結項目（208 行）。未結項目只要日期不晚於期末就一直列出（services/aios/adapters/erp/mock/read_tools.py:1063-1067）。
+R-A 完成（含發布與鎖帳）後，第二個期間可以用正常動作走到，不需要直接改資料庫。
+要做的事
+- 第二期間資料：seed.yaml 新增期間 2026-11（E-TW01、open）與 2026-11 的期間資料，demo seed-period --period 2026-11 可載入。
+- 一組平衡的本期交易與對應銀行明細，最後一筆日期為 2026-11-30；2026-10-31 期初餘額明細 1,981,100。
+- 四個計算基礎：折舊 18,750、攤銷 6,250、薪資 32,480、已收貨未到票 20,500（50 kg × 410）。
+- 2179 未結項目 CB-2611-GRNI，金額 −20,500。
+- 不重複載入庫存與固定資產。
+- 在 docs/specs/mock-erp.md 第 1 節補實作說明。
+- 批次納入迴轉分錄：期間等於本結帳執行期間、公司在範圍內的暫存迴轉分錄（reverses_journal_id 有值），不論由哪個結帳執行建立，都屬於本期批次。閘道與 ERP 寫入兩端一致。其他結帳執行遺留的範本分錄仍不納入。
+- 既有政策照舊：迴轉分錄沒有範本，會觸發警告 manual_journal、reverses_prior_period_adjustment（journal_batch_validate.py:120-133）與 contains_manual，所以下期的批次驗證與過帳都要會計主管核准（policy/approvals.yaml:253-274）。不改政策。
+- 批次過帳的補償 reverse_journal_batch 不可讓迴轉分錄消失：沖銷分錄寫入後，迴轉分錄回到 parked（它無法由 journal.park 重建）。
+- 稽核證據包的 journals_have_trail（XAIOS-253）：迴轉分錄要同時具備原分錄的 verified adjusting_journal.post，以及本次過帳的 verified journal_batch.post，缺任一即算缺軌跡。
+- r2r_agent.py：期間可指定；處理批次的人工核准；調節項目只選本期日期的項目。
+驗收條件
+AC1（測試 tests/integration/test_r2r_period_reversal.py::test_ac1_next_close_posts_the_parked_reversal）
+Scenario: 下期結帳批次過帳上期的迴轉分錄
+- Given 2026-10 結帳已完成並鎖帳，暫估 41,000 的迴轉分錄在 2026-11 為 parked，時鐘已過 2026-11-30，已載入 2026-11 期間資料
+- When 腳本代理開 2026-11 的案件，執行步驟 1 至 7，會計主管核准批次驗證與過帳
+- Then 迴轉分錄在本期批次內且狀態為 posted，分錄為借 2179、貸 1215 各 41,000
+- And 步驟 7 時 1215 與 2179 的總帳餘額皆為 0，1210 仍為 632,000
+- And 批次過帳在核准前停在 pending_approval
+AC2（測試 tests/integration/test_r2r_period_reversal.py::test_ac2_posted_reversal_has_an_evidence_trail）
+Scenario: 迴轉分錄不會擋住下期的稽核證據包
+- Given AC1 的 2026-11 案件，步驟 8 已過帳本期暫估 20,500，步驟 9 至 13 依正常流程完成
+- When 模擬 audit_package.assemble
+- Then journals_without_trail 為 0，journals_have_trail 通過
+刻意破壞
+本機暫改後，對應測試必須失敗，改回再送 PR：
+- 批次恢復只取本結帳執行的分錄：AC1 失敗。
+- journals_have_trail 對迴轉分錄仍要求 journal.park：AC2 失敗。
+範圍外
+- 1215 列入對帳清單（S2）；收貨、發票與避免重複暫估（S3）。
+- 未結項目的沖銷或結清（舊項目會一直列出，寫入 backlog/STATUS.md 已知限制）。
+- period.lock 後拒絕寫入（D55 第 4 點）；E-TW02 與合併；任何政策、核准點、流程順序變更。
+- 某期沒有未到票收貨時，步驟 8 沒有任何動作的處理（D58、XAIOS-252）。本票的 2026-11 基礎刻意不為 0。
+依賴
+- R-A（Epic XAIOS-202）之後開發，特別是 XAIOS-208（腳本代理全流程）、XAIOS-223（發布與鎖帳）、XAIOS-253（證據包）。
+- XAIOS-255、XAIOS-205 已完成。
+開放問題
+無。
+大小
+約 1 個開發日（估計）。
