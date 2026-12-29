@@ -7,13 +7,17 @@ One method per ``erp_op`` of config/processes/r2r/actions.yaml. So far:
 - XAIOS-204: :meth:`R2rErpWriter.park_journal` (``journal.park``; lines and amount come from the calculation basis),
   :meth:`R2rErpWriter.record_validation_report`, :meth:`R2rErpWriter.close_subledger` and
   :meth:`R2rErpWriter.post_journal_batch` (all journals of the batch or none, in one transaction).
+- XAIOS-205: :meth:`R2rErpWriter.record_reconciliation_certificate` and :meth:`R2rErpWriter.post_adjusting_journal`
+  (the posted journal and its parked reversal in the next period, in one transaction).
 
 Every method takes an idempotency key and ``preview`` and runs through
 :func:`aios.adapters.erp.mock.write_framework.execute` like the O2C and P2P writes.
 
 The compensations of the catalog are ``cancel_close_run`` (the run is cancelled, its periods return to open),
 ``revoke_data_certificate`` (marked revoked), ``delete_parked_journal``, ``discard_validation_report`` (marked
-discarded), ``reopen_subledger`` and ``reverse_journal_batch`` (mirrored ledger entries, journals marked reversed).
+discarded), ``reopen_subledger``, ``reverse_journal_batch`` (mirrored ledger entries, journals marked reversed),
+``revoke_reconciliation_certificate`` (marked revoked) and ``reverse_adjusting_journal`` (mirrored ledger entries,
+journal marked reversed, parked reversal removed).
 
 Only data integrity is checked here (references, states, the basis amount, the validated content); the close rules
 (the preceding period is locked, the tenant accounting rules, ...) belong to the gateway's invariants.
@@ -51,6 +55,8 @@ R2R_OPERATIONS = (
     "start_close_run", "record_data_certificate", "cancel_close_run", "revoke_data_certificate",
     "park_journal", "record_validation_report", "close_subledger", "post_journal_batch",
     "delete_parked_journal", "discard_validation_report", "reopen_subledger", "reverse_journal_batch",
+    "record_reconciliation_certificate", "post_adjusting_journal", "revoke_reconciliation_certificate",
+    "reverse_adjusting_journal",
 )
 
 _PERIOD = re.compile(r"^[0-9]{4}-(0[1-9]|1[0-2])$")
@@ -83,11 +89,28 @@ def _closing(connection: sqlite3.Connection, period: str, entity: str, close_run
 
 
 def _parked(connection: sqlite3.Connection, close_run_id: str) -> list[dict[str, Any]]:
-    """The parked journals of the run, lines parsed, ordered by id."""
+    """The parked journals of the run's period, lines parsed, ordered by id.
+
+    A parked reversal of an adjusting journal carries the run that created it but belongs to the next period, so it
+    is not part of this run's batch (XAIOS-205).
+    """
     ids = connection.execute(
-        "SELECT id FROM journals WHERE close_run_id = ? AND status = 'parked' ORDER BY id", (close_run_id,)
+        "SELECT j.id FROM journals j JOIN close_runs r ON r.id = j.close_run_id "
+        "WHERE j.close_run_id = ? AND j.status = 'parked' AND j.period = r.period ORDER BY j.id",
+        (close_run_id,),
     ).fetchall()
     return [_row(connection, "journals", r[0]) for r in ids]
+
+
+def _first_day_after(period: str) -> str:
+    year, month = int(period[:4]), int(period[5:])
+    return f"{year + (month == 12)}-{month % 12 + 1:02d}-01"
+
+
+def _locked_period(connection: sqlite3.Connection, period: str, entity: str) -> bool:
+    return connection.execute(
+        "SELECT 1 FROM periods WHERE period = ? AND entity_id = ? AND status = 'locked'", (period, entity)
+    ).fetchone() is not None
 
 
 def _check_journal(connection: sqlite3.Connection, journal: Mapping[str, Any]) -> None:
@@ -609,4 +632,231 @@ class R2rErpWriter(P2pErpWriter):
 
         return execute(
             "reverse_journal_batch", idempotency_key, {"batch_id": batch_id}, apply, preview=preview, faults=self._faults
+        )
+
+    # --- XAIOS-205: account reconciliation and adjusting journals --------------------------------------------------
+
+    def record_reconciliation_certificate(
+        self,
+        idempotency_key: str,
+        *,
+        case_id: str,
+        close_run_id: str,
+        entity_id: str,
+        account_id: str,
+        reconciling_item_ids: list[str],
+        gl_balance_twd: Any,
+        supporting_balance_twd: Any,
+        reconciling_items_twd: Any,
+        unexplained_difference_twd: Any,
+        oldest_item_days: int,
+        preview: bool = False,
+    ) -> dict[str, Any]:
+        """Record the reconciliation of one account and entity; the balances are the gateway's derived facts."""
+        amounts = {
+            "gl_balance_twd": str(gl_balance_twd),
+            "supporting_balance_twd": str(supporting_balance_twd),
+            "reconciling_items_twd": str(reconciling_items_twd),
+            "unexplained_difference_twd": str(unexplained_difference_twd),
+        }
+        request = {
+            "case_id": case_id, "close_run_id": close_run_id, "entity_id": entity_id, "account_id": account_id,
+            "reconciling_item_ids": reconciling_item_ids, "oldest_item_days": oldest_item_days, **amounts,
+        }
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            period, entities = _active_run(connection, close_run_id, case_id)
+            if entity_id not in entities:
+                raise IntegrityRejected("reference", f"entity {entity_id!r} is not in the close run")
+            _closing(connection, period, entity_id, close_run_id)
+            account = connection.execute(
+                "SELECT is_active FROM gl_accounts WHERE id = ?", (_text("account_id", account_id),)
+            ).fetchone()
+            if account is None or account[0] != 1:
+                raise IntegrityRejected("reference", f"account {account_id!r} is not active")
+            if not isinstance(reconciling_item_ids, list) or len(set(reconciling_item_ids)) != len(reconciling_item_ids):
+                raise IntegrityRejected("input", "reconciling items must be a list without repetitions")
+            total = Decimal(0)
+            for item_id in reconciling_item_ids:
+                item = connection.execute(
+                    "SELECT amount_twd FROM open_items WHERE id = ? AND account_id = ? AND entity_id = ?",
+                    (_text("reconciling_item_id", item_id), account_id, entity_id),
+                ).fetchone()
+                if item is None:
+                    raise IntegrityRejected("reference", f"{item_id!r} is not an open item of {account_id} and {entity_id}")
+                total += Decimal(str(item[0]))
+            values = {name: Decimal(text) for name, text in amounts.items()}
+            difference = values["gl_balance_twd"] - values["supporting_balance_twd"] - total
+            if values["reconciling_items_twd"] != total or values["unexplained_difference_twd"] != difference:
+                raise IntegrityRejected("balance", "the balances of the certificate do not add up")
+            certificate_id = PREVIEW_ID if preview else f"RC-{new_ulid()}"
+            connection.execute(
+                "INSERT INTO reconciliation_certificates (id, case_id, close_run_id, entity_id, account_id, "
+                "gl_balance_twd, supporting_balance_twd, reconciling_items, reconciling_items_twd, "
+                "unexplained_difference_twd, oldest_item_days, status, certified_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)",
+                (certificate_id, case_id, close_run_id, entity_id, account_id, float(values["gl_balance_twd"]),
+                 float(values["supporting_balance_twd"]), json.dumps(reconciling_item_ids), float(total),
+                 float(difference), oldest_item_days, _erp_now(connection)),
+            )
+            record = _row(connection, "reconciliation_certificates", certificate_id)
+            return {
+                "document_type": "reconciliation_certificate",
+                "document_id": certificate_id,
+                "changes": [{"table": "reconciliation_certificates", "action": "insert", "row": record}],
+            }
+
+        return execute(
+            "record_reconciliation_certificate", idempotency_key, request, apply, preview=preview, faults=self._faults
+        )
+
+    def post_adjusting_journal(
+        self,
+        idempotency_key: str,
+        *,
+        case_id: str,
+        close_run_id: str,
+        entity_id: str,
+        adjustment_type: str,
+        basis_document_id: str,
+        amount_twd: Any,
+        auto_reversal_date: str,
+        debit_account: str,
+        credit_account: str,
+        preview: bool = False,
+    ) -> dict[str, Any]:
+        """Post an adjusting journal and park its reversal on the first day of the next period, both or neither.
+
+        The accounts and the amount come from the gateway; control accounts, unbalanced lines and inactive accounts
+        are refused here too.
+        """
+        request = {
+            "case_id": case_id, "close_run_id": close_run_id, "entity_id": entity_id,
+            "adjustment_type": adjustment_type, "basis_document_id": basis_document_id, "amount_twd": str(amount_twd),
+            "auto_reversal_date": auto_reversal_date, "debit_account": debit_account, "credit_account": credit_account,
+        }
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            period, entities = _active_run(connection, close_run_id, case_id)
+            if entity_id not in entities:
+                raise IntegrityRejected("reference", f"entity {entity_id!r} is not in the close run")
+            _closing(connection, period, entity_id, close_run_id)
+            basis = connection.execute(
+                "SELECT amount_twd FROM calculation_bases WHERE id = ? AND basis_type = ? AND period = ? AND entity_id = ?",
+                (_text("basis_document_id", basis_document_id), _text("adjustment_type", adjustment_type), period,
+                 entity_id),
+            ).fetchone()
+            if basis is None:
+                raise IntegrityRejected("reference", f"{basis_document_id!r} is not the calculation basis of the adjustment")
+            amount = Decimal(str(basis[0]))
+            if amount <= 0 or Decimal(str(amount_twd)) != amount:
+                raise IntegrityRejected("state", "the journal amount differs from the calculation basis")
+            if debit_account == credit_account:
+                raise IntegrityRejected("input", "debit and credit account are the same")
+            for account_id in (debit_account, credit_account):
+                account = connection.execute(
+                    "SELECT control_for, is_active FROM gl_accounts WHERE id = ?", (_text("account_id", account_id),)
+                ).fetchone()
+                if account is None or account[1] != 1:
+                    raise IntegrityRejected("reference", f"account {account_id!r} is not active")
+                if account[0] is not None:
+                    raise IntegrityRejected("state", f"account {account_id!r} controls a subledger")
+            reversal_date = _first_day_after(period)
+            if auto_reversal_date != reversal_date:
+                raise IntegrityRejected("input", f"the reversal date must be {reversal_date}")
+            if connection.execute(
+                "SELECT 1 FROM journals WHERE adjustment_type = ? AND basis_document_id = ? AND entity_id = ? "
+                "AND period = ? AND status IN ('parked', 'posted')",
+                (adjustment_type, basis_document_id, entity_id, period),
+            ).fetchone():
+                raise IntegrityRejected("state", f"an adjusting journal of {basis_document_id} exists for {period}")
+
+            journal_id = PREVIEW_ID if preview else f"JV-{new_ulid()}"
+            reversal_id = f"{PREVIEW_ID}-R" if preview else f"JV-{new_ulid()}"
+            lines = [
+                {"account_id": debit_account, "debit": float(amount), "credit": 0.0},
+                {"account_id": credit_account, "debit": 0.0, "credit": float(amount)},
+            ]
+            mirrored = [{**line, "debit": line["credit"], "credit": line["debit"]} for line in lines]
+            insert = (
+                "INSERT INTO journals (id, case_id, close_run_id, entity_id, period, lines, amount_twd, status, "
+                "basis_document_id, adjustment_type, auto_reversal_date, reverses_journal_id) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            )
+            connection.execute(insert, (
+                journal_id, case_id, close_run_id, entity_id, period, json.dumps(lines), float(amount), "posted",
+                basis_document_id, adjustment_type, reversal_date, None))
+            connection.execute(insert, (
+                reversal_id, case_id, close_run_id, entity_id, reversal_date[:7], json.dumps(mirrored), float(amount),
+                "parked", basis_document_id, None, None, journal_id))
+            journal = _row(connection, "journals", journal_id)
+            _check_journal(connection, journal)
+            changes = _ledger(connection, journal_id, case_id, journal)
+            for created in (journal_id, reversal_id):
+                changes.append({"table": "journals", "action": "insert", "row": _row(connection, "journals", created)})
+            return {"document_type": "journal", "document_id": journal_id, "changes": changes}
+
+        return execute("post_adjusting_journal", idempotency_key, request, apply, preview=preview, faults=self._faults)
+
+    def revoke_reconciliation_certificate(
+        self, idempotency_key: str, *, certificate_id: str, preview: bool = False
+    ) -> dict[str, Any]:
+        """Compensation of ``record_reconciliation_certificate``: marked revoked (a revoked one is a no-op)."""
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            _text("certificate_id", certificate_id)
+            row = connection.execute(
+                "SELECT status FROM reconciliation_certificates WHERE id = ?", (certificate_id,)
+            ).fetchone()
+            result = {"document_type": "reconciliation_certificate", "document_id": certificate_id}
+            if row is None:
+                raise IntegrityRejected("reference", f"reconciliation certificate {certificate_id!r} does not exist")
+            if row[0] == "revoked":
+                return {**result, "changes": []}
+            connection.execute("UPDATE reconciliation_certificates SET status = 'revoked' WHERE id = ?", (certificate_id,))
+            record = _row(connection, "reconciliation_certificates", certificate_id)
+            return {**result, "changes": [{"table": "reconciliation_certificates", "action": "update", "row": record}]}
+
+        return execute(
+            "revoke_reconciliation_certificate", idempotency_key, {"certificate_id": certificate_id}, apply,
+            preview=preview, faults=self._faults,
+        )
+
+    def reverse_adjusting_journal(
+        self, idempotency_key: str, *, journal_id: str, preview: bool = False
+    ) -> dict[str, Any]:
+        """Compensation of ``post_adjusting_journal``: mirrored ledger entries, the journal becomes reversed and its
+        parked reversal is removed. Refused when the period is locked or the reversal is posted (a person decides);
+        a reversed journal is a no-op."""
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            _text("journal_id", journal_id)
+            if connection.execute(
+                "SELECT 1 FROM journals WHERE id = ? AND adjustment_type IS NOT NULL", (journal_id,)
+            ).fetchone() is None:
+                raise IntegrityRejected("reference", f"adjusting journal {journal_id!r} does not exist")
+            journal = _row(connection, "journals", journal_id)
+            result = {"document_type": "journal", "document_id": journal_id}
+            if journal["status"] == "reversed":
+                return {**result, "changes": []}
+            if _locked_period(connection, journal["period"], journal["entity_id"]):
+                raise IntegrityRejected("state", f"period {journal['period']} of the journal is locked")
+            reversals = connection.execute(
+                "SELECT id, status FROM journals WHERE reverses_journal_id = ?", (journal_id,)
+            ).fetchall()
+            if any(status == "posted" for _, status in reversals):
+                raise IntegrityRejected("state", f"the reversal of {journal_id!r} is posted already")
+            changes = _ledger(connection, f"REV-{journal_id}", journal["case_id"], journal, reverse=True)
+            connection.execute("UPDATE journals SET status = 'reversed' WHERE id = ?", (journal_id,))
+            changes.append({"table": "journals", "action": "update", "row": _row(connection, "journals", journal_id)})
+            for reversal_id, status in reversals:
+                if status == "parked":
+                    record = _row(connection, "journals", reversal_id)
+                    connection.execute("DELETE FROM journals WHERE id = ?", (reversal_id,))
+                    changes.append({"table": "journals", "action": "delete", "row": record})
+            return {**result, "changes": changes}
+
+        return execute(
+            "reverse_adjusting_journal", idempotency_key, {"journal_id": journal_id}, apply,
+            preview=preview, faults=self._faults,
         )
