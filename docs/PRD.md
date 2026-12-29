@@ -5847,7 +5847,7 @@ Scenario: 停在 executed 的請求只重跑讀回
 ### 規模
 半個開發日內。與 XAIOS-229 沒有順序限制，229 先做較好（接續路徑最後也會觸發降級評估）。
 
-## XAIOS-205 [R-A] RA-3 科目對帳與調整分錄 (G1 approved 2026-12-29; not yet implemented)
+## XAIOS-205 [R-A] RA-3 科目對帳與調整分錄 (G1 approved 2026-12-29; implemented, PR #306)
 
 （m1/orch-20261212-ce4z 精煉，2026-12-29。規格以 main 上的 D59 為準，PR #302。已併入留言 11651、11706、11722 的範圍補充。）
 使用者故事
@@ -6060,3 +6060,43 @@ XAIOS-207（簽核與兩個共用函式）；205（步驟 8 獨立驗證、`adju
 
 ### 大小
 約 1 個開發日（估計，沒有實跑；若超過，以「匯入加完整度」與「`journals_without_trail` 加索引」為界再拆）。
+
+## XAIOS-206 [R-A] RA-4a-1 略過關係人對帳與合併（以結帳執行範圍向 ERP 核對） (G1 approved 2026-12-29; not yet implemented)
+
+### 範圍（RA-4a-1，依需求整理拆出；XAIOS-215 決定，規格 PR #280 已在 main）
+步驟「關係人對帳」「合併報表」依規則略過，略過前以本案件的結帳執行範圍向 ERP 核對。財務報表移到 RA-4a-2（XAIOS-228）。
+
+### 要做的事
+- ERP 唯讀 get_entities(close_run_id?)（docs/specs/mock-erp.md 第 145-147 行，D51 補註）：
+- 不給參數：行為不變。
+- 給了：只回該結帳執行範圍內的公司，is_group 依範圍內公司數判定。
+- 結帳執行不存在或不屬於呼叫端的案件：回 NOT_FOUND，略過因此被拒。
+- 「呼叫端的案件」：get_entities 另有選用參數 case_id，由 tracker 在略過時自行帶入被略過項目的案件 id。它不來自案件事實，代理改不到。
+- 沒帶 case_id 的 MCP 呼叫不做擁有權核對：這是唯讀的公司範圍資料，略過控制在 tracker，而 tracker 一律帶 case_id。
+- contracts/erp.tools.yaml：get_entities 的 input 加 close_run_id、case_id（選用），errors 加 NOT_FOUND，notes 更新。
+- config/processes/r2r/process.yaml 第 149、168 行的 erp_check：args 為 {close_run_id: {fact: case.cutoff.close_run_id}}；tracker 傳入 case_id。改完 validate_config.py 必須 0 錯誤。
+- services/aios/tracker/rules.py 的 erp_check 呼叫帶 case_id；services/aios/adapters/erp/mock/read_tools.py 的 get_entities。
+- tests/integration/r2r_agent.py：加略過兩步的步驟方法。略過前，r2r-orchestrator 先以 `append_decision` 記錄引用案件事實（`close.is_group`、`cutoff.close_run_id`）的略過理由，否則證據完整度的 R2、R7 不通過（留言 11721；XAIOS-208、XAIOS-253 沿用）。
+- backlog/STATUS.md：RA-6 相關的已知限制改為已解除。
+
+### 驗收條件（一個測試，D45）
+- tests/integration/test_r2r_skip_scope.py::test_single_entity_close_skips_intercompany_and_consolidation_after_erp_scope_check
+- Given：ERP 有 E-TW01 與 E-TW02，本案件只結 E-TW01（close.is_group=false），結帳執行 R 屬於本案件，步驟 1 至 8 已完成。
+- When：r2r-orchestrator 以 outcome=skipped 取消 intercompany_reconciliation、consolidation。
+- Then：兩個略過都被接受，略過前 tracker 以 get_entities(close_run_id=R) 讀回 is_group=false；兩步各有一筆引用案件事實的 decision 紀錄，`check_step_completeness` 對兩步都沒有 R2、R7 缺項。
+- 同一個測試內：把 cutoff.close_run_id 改成另一個案件的結帳執行 id（或不存在的 id）時，略過被拒（NOT_FOUND 路徑）。
+前置：RA-3（XAIOS-205）。步驟 7、8 的閘道模組尚未實作，依賴鏈要求 7、8 完成才能走到步驟 9；不可為了測試讓代理直接補事實關閉 7、8。
+共同規則：每條驗收條件恰好一個測試(D45);不放寬控制的規定見 Epic;技術做法由開發 session 依規格決定。
+刻意破壞（各自必須讓測試失敗；只在本機做，不提交）：tracker 不帶 case_id；get_entities 忽略 close_run_id；略過前不寫 decision 紀錄。
+
+### 範圍外
+- 財務報表（XAIOS-228）、揭露（XAIOS-222）、簽核（XAIOS-207）。
+- 多公司合併的實際執行（示範只結一家公司）。
+- 修改政策、名冊。
+
+### 開放問題
+無。
+
+### 大小
+約 0.5 個開發日，不拆。
+（m2/orch-20261229-pley 2026-12-29 補上留言 11704、11721 的範圍與 G1 需要的段落；XAIOS-205 已合併。）
