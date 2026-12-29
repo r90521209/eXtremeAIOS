@@ -1,0 +1,3 @@
+{"ts":"2026-12-29T03:28:07Z","event":"stage_transition","ticket":"XAIOS-233","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"from":"Refining","to":"Awaiting Gate"}}
+{"ts":"2026-12-29T03:38:41Z","event":"gate_review","ticket":"XAIOS-233","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"gate":"G1","decision":"auto-ok"}}
+{"ts":"2026-12-29T03:38:42Z","event":"blocked","ticket":"XAIOS-233","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"reason":"scheduled-after-prereqs"}}
