@@ -119,9 +119,9 @@ async def order_step(a: FakeAgent, contract_step: dict[str, Any], case_id: str, 
 
 
 async def simulate_order(a: FakeAgent, case_id: str, step: dict[str, Any], quote: dict[str, Any],
-                         source_id: str) -> dict[str, Any]:
+                         source_id: str, **changes: Any) -> dict[str, Any]:
     payload = {"customer_id": "C-1001", "source_document_id": source_id, "lines": quote["lines"],
-               "payment_terms": quote["payment_terms"], "requested_date": None}
+               "payment_terms": quote["payment_terms"], "requested_date": None, **changes}
     return await a.write("gateway", "simulate_action", SALES, case_id=case_id, step_item_id=step["id"],
                          action_type="sales_order.create", payload=payload)
 
@@ -137,13 +137,13 @@ async def place_order(a: FakeAgent, simulated: dict[str, Any]) -> dict[str, Any]
     return await a.order_of(executed["erp_refs"]["document_id"])
 
 
-def erp_refusal(a: FakeAgent, case_id: str, quote: dict[str, Any], source_id: str) -> str:
+def erp_refusal(a: FakeAgent, case_id: str, quote: dict[str, Any], source_id: str, customer_id: str = "C-1001") -> str:
     """The rule by which the ERP write itself, behind the gateway, refuses an order from ``source_id``."""
     from aios.adapters.erp.mock.writes import IntegrityRejected, MockErpWriter
 
     with a.in_context(), pytest.raises(IntegrityRejected) as refused:
         MockErpWriter().create_sales_order(
-            "probe", case_id=case_id, customer_id="C-1001", source_document_id=source_id, lines=quote["lines"],
+            "probe", case_id=case_id, customer_id=customer_id, source_document_id=source_id, lines=quote["lines"],
             payment_terms=quote["payment_terms"], preview=True)
     return refused.value.check
 
@@ -162,12 +162,22 @@ def test_ac2_signed_contract_is_a_source_once(tmp_path: Path) -> None:
         assert erp_refusal(a, case_id, quote, contract_id) == "state"
 
         assert sign(a, case_id, contract_id, "sign-1").returncode == 0
+        # A contract is compared with its quotation: another price, other terms or another customer are noticed.
+        cheaper = [{**quote["lines"][0], "unit_price": 10.4}]
+        for changes in ({"lines": cheaper}, {"payment_terms": "prepaid"}):
+            changed = await simulate_order(a, case_id, step, quote, contract_id, **changes)
+            assert changed["derived"]["deviates_from_quote"] is True, changes
+        stranger = await simulate_order(a, case_id, step, quote, contract_id, customer_id="C-1002")
+        assert stranger["state"] == "rejected", stranger
+        assert passed(stranger) == {"source_document_valid": False, "no_duplicate_order": True}
+        assert erp_refusal(a, case_id, quote, contract_id, "C-1002") == "reference"
         simulated = await simulate_order(a, case_id, step, quote, contract_id)
         assert passed(simulated) == {"source_document_valid": True, "no_duplicate_order": True}
         assert simulated["derived"]["deviates_from_quote"] is False
         order = await place_order(a, simulated)
         assert (order["credit_status"], order["source_document_id"]) == ("credit_hold", contract_id)
         from_quote = await simulate_order(a, case_id, step, quote, quote["id"])
+        assert from_quote["state"] == "rejected", from_quote
         assert passed(from_quote) == {"source_document_valid": True, "no_duplicate_order": False}
         assert erp_refusal(a, case_id, quote, quote["id"]) == "state"
 
