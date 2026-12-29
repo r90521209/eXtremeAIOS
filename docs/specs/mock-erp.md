@@ -147,7 +147,7 @@ O2C 主線用到的讀取工具全數為 `subset: declared`，由 erp MCP 伺服
 XAIOS-205 的讀取（唯讀）：
 
 - `get_account_balance(account_id, period, entity_id)`：`balance` 是截至該期間的累計餘額，方向依科目類別（同 `get_subledger_summary`）；`open_items` 是該科目該公司、日期不晚於期末的未結項目。科目或公司不存在回 `NOT_FOUND`。
-- `get_reconciliation_support(source, period, entity_id)`：只給閘道用（契約 `undeclared`），回傳一個佐證來源的 `balance_twd`。查詢成功、沒有資料列時為 0；未知來源、資料表讀不到、或該公司銀行有明細卻沒有日期為期初前一天的期初餘額明細時回錯誤。銀行佐證 = 期初餘額 + 本期起日至期末的明細。
+- `get_reconciliation_support(source, period, entity_id)`：只給閘道用（契約 `undeclared`），回傳一個佐證來源的 `balance_twd`。合約負債明細表查詢成功、沒有資料列時為 0（D59）。以下回錯誤，不視為 0：未知來源、資料表讀不到、銀行沒有日期為期初前一天的期初餘額明細（含完全沒有對帳單）、該期間沒有已收貨未到票報表（沒有這類收貨的期間，報表金額為 0）。銀行佐證 = 期初餘額 + 本期起日至期末的明細。
 
 XAIOS-204 的五個讀取工具（唯讀）：
 

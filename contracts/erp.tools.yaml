@@ -185,7 +185,7 @@ tools:
     input: {source: string, period: string, entity_id: string}
     output: {balance_twd: number}
     errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
-    notes: Balance of one supporting source of the tenant reconciliation list, read only by the gateway. A successful query without rows is 0; an unknown or unreadable source is an error.
+    notes: Balance of one supporting source of the tenant reconciliation list, read only by the gateway. An empty contract liability schedule is 0; an unknown, unreadable or missing source is an error.
   get_subledger_summary:
     subset: declared
     input: {subledger: string, period: string, entity_id: string}

@@ -1014,7 +1014,7 @@ def get_subledger_summary(subledger: Any, period: Any, entity_id: Any) -> dict[s
         if len(accounts) != 1:
             raise ToolError("NOT_FOUND", f"subledger {name} has no single active control account")
         balance = _balance(connection, accounts[0]["id"], accounts[0]["category"], entity, text)
-        total =_subledger_total(connection, name, entity, parent)
+        total = _subledger_total(connection, name, entity, parent)
         unposted = 0
         if parent and name in _UNPOSTED:
             unposted = connection.execute(_UNPOSTED[name], (text,)).fetchone()[0]
@@ -1068,8 +1068,8 @@ _SUBLEDGER_SOURCES = {
 def _bank_balance(connection: sqlite3.Connection, period: str, entity: str) -> Decimal:
     """Opening balance dated the day before the period, plus the transactions of the period up to its end.
 
-    An entity without any statement line has a balance of 0; one with lines but no such opening balance cannot be
-    computed and raises NOT_FOUND.
+    Without such an opening balance (also when there is no statement at all) the balance cannot be computed and
+    NOT_FOUND is raised: a missing statement is not evidence of 0.
     """
     first = date(int(period[:4]), int(period[5:]), 1)
     opening_date = (first - timedelta(days=1)).isoformat()
@@ -1077,8 +1077,8 @@ def _bank_balance(connection: sqlite3.Connection, period: str, entity: str) -> D
         "SELECT direction, amount_twd, date, line_type FROM main.bank_statement_lines WHERE entity_id = ?", (entity,)
     ).fetchall()
     openings = [r for r in lines if r["line_type"] == "opening_balance" and r["date"] == opening_date]
-    if lines and not openings:
-        raise ToolError("NOT_FOUND", f"the bank statement has no opening balance dated {opening_date}")
+    if not openings:
+        raise ToolError("NOT_FOUND", f"there is no bank statement opening balance dated {opening_date}")
     end = _period_end(period).isoformat()
     moves = [r for r in lines if r["line_type"] == "transaction" and first.isoformat() <= r["date"][:10] <= end]
     return sum(
@@ -1091,7 +1091,8 @@ def _bank_balance(connection: sqlite3.Connection, period: str, entity: str) -> D
 def get_reconciliation_support(source: Any, period: Any, entity_id: Any) -> dict[str, Any]:
     """Balance of one supporting source of the reconciliation list, outside the general ledger (gateway only).
 
-    A query that succeeds without rows is 0; an unknown source or a source that cannot be read is an error.
+    A contract liability schedule without rows is 0 (D59); an unknown source, a source that cannot be read, a
+    missing bank statement and a missing goods-received-not-invoiced report are errors.
     """
     name = common.check_str("source", source)
     text = _period(period)
@@ -1108,6 +1109,8 @@ def get_reconciliation_support(source: Any, period: Any, entity_id: Any) -> dict
                 "WHERE basis_type = 'goods_received_not_invoiced' AND period = ? AND entity_id = ?",
                 (text, entity),
             ).fetchall()
+            if not rows:  # a period without such goods has a report of 0; a missing report proves nothing
+                raise ToolError("NOT_FOUND", f"there is no goods-received-not-invoiced report for {text} of {entity}")
             balance = sum((Decimal(str(r[0])) for r in rows), Decimal(0))
         elif name == "contract_liability_schedule":
             rows = connection.execute(
