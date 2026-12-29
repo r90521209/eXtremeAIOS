@@ -58,10 +58,11 @@ def tool(env: dict[str, str], module: str, *args: str) -> subprocess.CompletedPr
     )
 
 
-def quote_payload(price: float, customer: str = CUSTOMER, qty: int = QTY, terms: str = TERMS) -> dict[str, Any]:
+def quote_payload(price: float, customer: str = CUSTOMER, qty: int = QTY, terms: str = TERMS,
+                  product: str = PRODUCT) -> dict[str, Any]:
     return {
         "customer_id": customer,
-        "lines": [{"product_id": PRODUCT, "qty": qty, "unit_price": price}],
+        "lines": [{"product_id": product, "qty": qty, "unit_price": price}],
         "payment_terms": terms,
         "valid_until": (clock.now() + timedelta(days=14)).date().isoformat(),
     }
@@ -96,6 +97,8 @@ class FakeAgent:
     # complete evidence (S01, P01) switch it on.
     trace_tools = False
     traced_case = "_platform"
+    # The product of the scripted quote; a class attribute, so agents built without ``__init__`` have it too.
+    product = PRODUCT
 
     def __init__(self, tmp_path: Path, gateway_command: list[str] | None = None) -> None:
         self.tmp_path = tmp_path
@@ -271,25 +274,26 @@ class FakeAgent:
         await self.ok("tracker", "get_case", {"case_id": case_id})
         step = await self.claim(step)
         customer = (await self.ok("erp", "get_customer", {"customer_id": self.customer}))["customer"]
-        product = (await self.ok("erp", "get_product", {"product_id": PRODUCT}))["product"]
+        product = (await self.ok("erp", "get_product", {"product_id": self.product}))["product"]
         await self.decide(case_id, "inquiry", f"Customer {customer['id']} is active and product {product['id']} exists; "
                           f"the inquiry for {self.qty} pcs is complete, so no message to the customer is needed.")
         await self.patch_facts(case_id, {"inquiry": {
-            "customer_id": self.customer, "items": [{"product_id": PRODUCT, "qty": self.qty}],
+            "customer_id": self.customer, "items": [{"product_id": self.product, "qty": self.qty}],
             "requested_date": None, "is_complete": True}})
-        await self.finish(step, "done", f"customer {self.customer}, product {PRODUCT}, qty {self.qty}")
+        await self.finish(step, "done", f"customer {self.customer}, product {self.product}, qty {self.qty}")
 
     async def submit_quote(self, case_id: str, price: float) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
         """quote step up to ``submit_action``; return the claimed step, the simulation and the submission."""
         step = await self.claim(await self.open_step(case_id, "quote"))
-        listed = await self.ok("erp", "get_price", {"product_id": PRODUCT, "qty": self.qty, "customer_id": self.customer})
-        await self.decide(case_id, "quote", f"ERP list price for {self.qty} pcs of {PRODUCT} is {listed['unit_price']}; "
+        listed = await self.ok("erp", "get_price", {"product_id": self.product, "qty": self.qty, "customer_id": self.customer})
+        await self.decide(case_id, "quote", f"ERP list price for {self.qty} pcs of {self.product} is {listed['unit_price']}; "
                           f"quoting {price} to {self.customer} on {self.terms}.")
         simulated = await self.write("gateway", "simulate_action", SALES, case_id=case_id, step_item_id=step["id"],
-                                     action_type="quote.issue", payload=quote_payload(price, self.customer, self.qty, self.terms))
+                                     action_type="quote.issue",
+                                     payload=quote_payload(price, self.customer, self.qty, self.terms, self.product))
         assert simulated["state"] == "simulated", simulated
         submitted = await self.write("gateway", "submit_action", SALES, action_id=simulated["action_id"],
-                                     rationale=f"Quote {self.qty} pcs {PRODUCT} to {self.customer} at {price} "
+                                     rationale=f"Quote {self.qty} pcs {self.product} to {self.customer} at {price} "
                                                f"(list {listed['unit_price']}), payment terms {self.terms}.")
         return step, simulated, submitted
 

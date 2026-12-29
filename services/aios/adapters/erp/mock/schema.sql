@@ -102,6 +102,28 @@ CREATE TABLE sales_orders (
     requested_date     TEXT   -- nullable
 ) STRICT;
 
+-- contract.finalize (XAIOS-248): the terms are those of the quotation, so none are stored here.
+CREATE TABLE contracts (
+    id        TEXT PRIMARY KEY NOT NULL,
+    case_id   TEXT,
+    quote_id  TEXT NOT NULL REFERENCES quotations (id),
+    status    TEXT NOT NULL CHECK (status IN ('sent_for_signature', 'signed', 'cancelled')),
+    signed_at TEXT
+) STRICT;
+
+-- One live contract per quotation.
+CREATE UNIQUE INDEX one_contract_per_quote ON contracts (quote_id) WHERE status <> 'cancelled';
+
+-- production_order.create (XAIOS-248): one released order per sales order and product (checked inside the write).
+CREATE TABLE production_orders (
+    id       TEXT PRIMARY KEY NOT NULL,
+    case_id  TEXT,
+    order_id TEXT NOT NULL REFERENCES sales_orders (id),
+    lines    TEXT NOT NULL,  -- JSON
+    due_date TEXT NOT NULL,
+    status   TEXT NOT NULL CHECK (status IN ('released', 'completed', 'cancelled'))
+) STRICT;
+
 -- One row per journal line; the lines of one entry_no must balance (write_framework self-check).
 -- entity_id (R2R, XAIOS-203): the legal entity whose ledger the line belongs to. The O2C and P2P writes do not
 -- name an entity, so their lines belong to the default entity E-TW01 (the parent, which runs the operations).
