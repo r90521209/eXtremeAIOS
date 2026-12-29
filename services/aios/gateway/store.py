@@ -23,7 +23,8 @@ Rules, all enforced here so that no caller can get around them:
 - The merged record may not contradict itself (XAIOS-114): ``verified`` needs ``verification.passed``
   true, ``executed -> failed`` needs it false, ``executing -> failed`` carries no ``verification``;
   ``execution.idempotency_key``, when present, equals the ``action_id`` (gateway.md 4.3), and
-  ``approved -> executing`` needs it. ``gate``, ``approval``, ``execution`` and ``verification``
+  ``approved -> executing`` needs it; a finished verification (``verified``, ``executed ->
+  failed``) needs ``verification.at`` (XAIOS-229). ``gate``, ``approval``, ``execution`` and ``verification``
   are closed objects in the schema: a key outside its list is refused.
   A refused transition changes neither the record nor the history (XAIOS-94).
 - ``tenant_id`` must be the tenant of the run context; there is no tenant parameter.
@@ -352,6 +353,9 @@ class ActionStore:
             raise InvalidRecord("verified needs verification.passed true")
         if (from_state, to_state) == ("executed", "failed") and passed is not False:
             raise InvalidRecord("executed -> failed needs verification.passed false")
+        finished = to_state == "verified" or (from_state, to_state) == ("executed", "failed")
+        if finished and not verification.get("at"):  # the schema checks that it is a time with a timezone
+            raise InvalidRecord("a finished verification needs verification.at")
         if (from_state, to_state) == ("executing", "failed") and verification is not None:
             raise InvalidRecord("executing -> failed cannot carry verification")
         if to_state in EXECUTION_TO:
@@ -374,6 +378,15 @@ class ActionStore:
                 (action_id,),
             ).fetchall()
         return [{"from_state": f, "to_state": t, "at": at} for f, t, at in rows]
+
+    def list_all(self) -> list[dict[str, Any]]:
+        """Every request, in any state (autonomy downgrade counts, XAIOS-229); read-only, oldest first."""
+        db = sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True, timeout=_BUSY_TIMEOUT_SECONDS)
+        try:
+            rows = db.execute("SELECT record FROM action_requests ORDER BY rowid").fetchall()
+        finally:
+            db.close()
+        return [json.loads(row[0]) for row in rows]
 
     def list_for_case(self, case_id: str, action_types: Collection[str]) -> list[dict[str, Any]]:
         """Every request of ``case_id`` whose action type is in ``action_types``, in any state.
