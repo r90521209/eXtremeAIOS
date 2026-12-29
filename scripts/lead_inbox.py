@@ -43,7 +43,7 @@ sys.path.insert(0, HERE)
 import miniyaml  # noqa: E402
 
 # ---- technical constants: the one place -------------------------------------------------------------------------
-OVERDUE_MINUTES = 10          # an unanswered item is overdue after this many minutes (spec: user decision 2026-12-10)
+OVERDUE_MINUTES = 20          # an unanswered item is overdue after this many minutes (owner decision 2026-12-29, XAIOS-245; was 10, user decision 2026-12-10)
 FREEZE_THRESHOLD = 3          # lead_miss events in one session that freeze the lead
 CACHE_TTL_SECONDS = 60        # the hooks reuse a scan result this long (a failed scan too: a "negative cache", so a slow Jira stalls once, not per call)
 SCAN_DEADLINE_SECONDS = 40    # the whole scan (claims + every Jira call) must end before this; the hook timeout is 60 s
@@ -130,7 +130,7 @@ class JiraCli:
             raise CheckFailed("jira.py %s: output is not JSON" % args[0])
 
     def search(self, jql):
-        d = self._run("search", jql)
+        d = self._run("search", jql, "--all")   # jira.py returns only 20 rows without it, and a dropped ticket is a missed item
         return d if isinstance(d, list) else d.get("issues", [])
 
     def get(self, key):
@@ -390,7 +390,7 @@ def scan_inner(res, failures, jira, claims_fn, ai, done, now, first_seen, lead_a
         since = float(started) if isinstance(started, (int, float)) and started > 0 else (first_seen(lead_id, now) if first_seen else None)
         res["lead"]["since"] = since
     try:
-        open_t = within_deadline(jira.search, 'project = XAIOS AND statusCategory != Done AND status != Backlog AND updated >= -%dd' % (LOOKBACK_HOURS // 24))
+        open_t = within_deadline(jira.search, 'project = XAIOS AND statusCategory != Done AND updated >= -%dd' % (LOOKBACK_HOURS // 24))
         human_t = within_deadline(jira.search, "project = XAIOS AND labels in (human-input, spec-pr) AND statusCategory != Done")
     except CheckFailed as exc:
         open_t, human_t = [], []

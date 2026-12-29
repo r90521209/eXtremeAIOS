@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -15,6 +16,7 @@ REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / ".claude" / "hooks"))
 sys.path.insert(0, str(REPO / "scripts"))
 
+import lead_inbox as inbox  # noqa: E402
 import lead_inbox_hook as hook  # noqa: E402
 import lead_inbox_shell as sh  # noqa: E402
 
@@ -62,6 +64,28 @@ class LeadInboxFalsePositives(unittest.TestCase):
             self.assertIsNone(sh.protect_denial(cmd, project, project, freeze, True), cmd)
         for cmd in denied:
             self.assertEqual(sh.protect_denial(cmd, project, project, freeze, True), "record", cmd)
+
+    def test_backlog_ticket_worker_request_is_listed(self) -> None:
+        ticket = {"status": "Backlog", "labels": [], "comments": [
+            {"id": "1", "authorId": "acc-1", "author": "worker", "created": "2033-05-18T03:00:00+0000",
+             "text": "[m1/s1] lead, please reap the stale claim"}]}
+
+        class Jira:
+            def search(self, jql):
+                # honours the status and label conditions of the JQL, as Jira would
+                if ticket["status"] in re.findall(r"\bstatus\s*!=\s*(\w+)", jql) or ("labels in" in jql and not ticket["labels"]):
+                    return []
+                return [{"key": "XAIOS-1", "status": ticket["status"]}]
+
+            def get(self, key):
+                return dict(ticket, key=key)
+
+        def claims():
+            return {"ok": True, "lead": {"machine": "m2", "session": "s2", "started": 1.0}, "claims": []}
+
+        res = inbox.scan(Jira(), claims, {"acc-1"}, {"Done"}, 2000000000.0)
+        self.assertIsNone(res["check_failed"])
+        self.assertEqual([(i["ticket"], i["kind"]) for i in res["items"]], [("XAIOS-1", "worker_request")])
 
 
 if __name__ == "__main__":

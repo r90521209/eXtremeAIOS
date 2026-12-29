@@ -5528,3 +5528,236 @@ Scenario: close.initiate 的範圍與案件不同時被拒
 
 ### 已知限制
 開案值若設錯，代理無法修正，只能開例外由人處理（D54 接受）。
+
+## XAIOS-236 lead inbox 納入 Backlog 票上的 worker 請求 (G1 approved 2026-12-28; implemented, PR #286)
+
+### 來源
+2026-12-28 m1 在 Backlog 狀態的 XAIOS-228 留下 worker 請求，lead inbox 因查詢排除 Backlog 而連續回報 clean，等了 61 分鐘並計為 lead 漏答一次。
+
+### 使用者故事
+身為 worker session，我在 Backlog 票上留下的請求（例如請 lead 回收認領）要和其他狀態一樣出現在 lead inbox，才不會因為票還在 Backlog 而沒人看到。
+
+### 範圍
+- `scripts/lead_inbox.py` 的未結票查詢不再排除 Backlog，updated 的時間範圍不變。
+- 查詢加 `--all` 跟隨分頁：jira.py 預設只回 20 筆，新查詢當天已超過 20 張。
+- 判讀規則、逾期門檻、記錄與強制都不變；只讓 inbox 看到更多票，不放寬對 lead 的監督（XAIOS-132）。lead session 不能改 inbox 機制，本票由 m1 開發。
+
+### 驗收條件
+- Given：一張 Backlog 狀態的票，有一則 worker 的請求留言，lead 尚未回覆。When：執行 lead inbox 掃描。Then：該留言以 worker_request 列入 inbox。
+
+### 已知限制
+- `--all` 沒有自動測試（測試以假 Jira 取代 JiraCli），由獨立測試以替身程式與 lead 的真實查詢確認。
+- Backlog 票上任何提到「ready for gate」的留言都會列入，這是原有的判讀方式，範圍變大而已。
+
+## XAIOS-237 SDLC 規則：Jira 文字中含底線的識別字用反引號 (G1 approved 2026-12-28; implemented, PR #285)
+
+### 來源
+jira.py 把描述與留言當 Markdown 轉換，含底線的識別字被當成斜體標記吃掉（例如 account_mapping 變成 accountmapping）。2026-12-28 lead 寫的多張 R-A 票描述與留言因此改壞，開發者照描述會找不到函式或檔案。
+
+### 使用者故事
+身為讀 Jira 票的開發者或審查者，我要票上的函式、欄位、檔名與錯誤碼保持原樣，才能照描述找到程式。
+
+### 範圍
+- `.claude/CLAUDE.md` 的 Language 一節加一條規則：寫入 Jira 的描述或留言中，任何含底線的識別字一律用反引號包起來（依該檔第 9 條，把一次性的教訓寫成持久規則）。
+- `lead.md`、`worker.md` 沒有談寫 Jira 留言的段落，不重複。
+
+### 驗收條件
+純文件變更，沒有測試（D45 不適用）；審查確認規則文字已在 `.claude/CLAUDE.md`。
+
+## XAIOS-238 [R-A] 閘道的手打金額偵測器與其資料集 (G1 approved 2026-12-28; blocked on XAIOS-234 Q2, PR #287 open)
+
+### 來源
+規格 `docs/specs/gateway.md`（第 158-166 行）要求財務報表與揭露的文字不可含代理手打的金額，偵測要偏向誤擋、不可漏放，並以獨立資料集驗證。XAIOS-228（財務報表）與 XAIOS-222（揭露）共用本票的偵測器。
+
+### 使用者故事
+身為結帳流程的控制者，我要閘道擋下代理在敘述中直接輸入的金額，讓報表上的數字只能來自 ERP 資料。
+
+### 範圍
+- `services/aios/gateway/actions/_typed_amounts.py` 的 `find_typed_amounts(text)`：回傳非空即表示有金額。本票不接到任何動作。
+- 設計為「預設擋下」（經四輪審查與一次高階模型診斷後重寫）：先完整正規化（全形、零寬與組合字元、各種空白破折號、非 ASCII 數字、大小寫），再以一次線性掃描切出數字段、中文數字段與英文數字詞，偵測前不刪任何文字。
+- 數字段符合任一條件就擋：含小數、分隔或指數；五位以上；兩側有幣別；後接倍數或單位。
+- 只有三種封閉的允許形狀：26 字元 ULID 編號、會計準則編號、中文條款編號，而且後面接數字或單位時不適用。
+- 輸入超過 20000 字直接視為有金額；內部例外也視為有金額。
+- `tests/data/typed_amounts.yaml` 的資料集展開為 23,000 多個案例，包含「允許文字＋金額」的串接組合與各輪審查的全部漏放輸入。
+
+### 驗收條件
+- `test_typed_amounts_data_set_is_classified_as_expected`：資料集中每個應擋的文字都偵測到金額，每個應放行的文字都沒有；失敗訊息列出每個分錯的展開字串；最壞情況的約 2 萬字輸入在 1 秒內完成。
+
+### 待決
+- 第四輪審查找到 21 種「四位以下數字、幣別寫法沒被認出」的漏放（例如 `500 US dollars`、`USD: 500`、`500新台幣`）。是否擋所有不在固定格式內的數字，由 XAIOS-234 Q2 決定；本票在答覆前為 Blocked。
+- 可接受的多擋：十月、萬一、2026.10、IAS 1.2.3。
+
+## XAIOS-208 [R-A] RA-6 腳本化假代理：R02 跑到結案、R15 停在發布前 (G1 approved 2026-12-28; blocked on prerequisites)
+
+### 來源
+Epic XAIOS-202（R-A 單一公司結帳）的端對端驗收；細化由 m1 完成（留言 11702），需求方問題合為 XAIOS-240。
+
+### 使用者故事
+身為需求方，我要不花模型費用就能看到 R02 從開帳跑到結案、R15 在簽核後補登分錄時停在發布前，確認整條 R2R 流程與控制都接得起來。
+
+### 範圍
+- 以腳本化假代理走真實的派工程式與四個 MCP server，只把 claude 換成假程式；每個角色用自己的身分，略過與結案由 r2r-orchestrator 做；共用程式目標零修改。
+- R5 不排除：測試框架在每次工具呼叫後執行未修改的 `posttool_trace.py`。
+- 驗證代理改為真的重新推導（步驟 6、8、11），取代寫死的 pass。
+- R15 的簽核後補登由人的示範指令 late-posting 寫入，代理碰不到。
+- R02 的核准：會計主管 4 次、財務長 1 次（前提是 XAIOS-214 選建議項）。
+
+### 驗收條件
+- `test_r02_closes_with_four_controller_and_one_cfo_approval`：案件結案、步驟 9、10 略過、期間鎖定，核准單恰好 5 張，人的操作只有開案與 5 次核准。
+- `test_r02_every_step_has_complete_evidence_and_the_chain_verifies`：15 步證據全部完整，R1 到 R7 不排除，證據鏈驗證通過，沒有 guard_denial。
+- `test_r15_late_posting_after_signoff_refuses_publication_and_keeps_period_unlocked`：沒有已發布的報告，期間仍是 closing，有未結的 verification_failed 例外，步驟 15 為 blocked。
+
+### 不做
+需求方自己執行的指令與報表列印（XAIOS-209）、兩家公司、真實代理、重新簽核或重新發布。
+
+### 依賴
+被 XAIOS-205、206、228、222、207、223 擋住；前置票的答覆若改變，依描述列出的段落重新核對。
+
+## XAIOS-232 模擬 ERP：O2C 營收與對帳類補償（S1） (G1 approved 2026-12-29; blocked until R-A XAIOS-202 is done)
+
+### 來源
+XAIOS-221 Q6 A（留言 11648）決定 O2C 補償一張 Story、排在 R-A 之後；精煉時超過一個開發日，拆成本票 S1、XAIOS-243（S2，`cancel_sales_order`、`set_order_credit_status_hold`、`release_reservation`、`reverse_payment_application`、`issue_credit_note`）、S3（`cancel_contract`、`cancel_production_order`，原寫入不存在，HUMAN-INPUT XAIOS-244）。
+
+### 使用者故事
+身為閘道維運者，我要讓讀回失敗的 O2C 營收與對帳類寫入由閘道真正補償，而不是停在 `failed` 並開例外，這樣總帳不會留下錯誤的營收分錄。
+
+### 範圍
+- `writes.py` 新增 `reverse_revenue_journal`、`withdraw_revenue_report`、`reopen_reconciliation`（遵守 `docs/specs/mock-erp.md` 第 3 節：冪等鍵、單一交易）。
+- `gateway_erp.py` 分派這三個與 `cancel_quotation`，參數取自原寫入的 `{document_type, document_id}`。
+- `schema.sql` 放寬 `reconciliations.status`、`revenue_reports.status` 的 CHECK。
+- 一個測試檔。
+
+### 驗收條件
+- 一個測試：`revenue.recognize` 寫入後讀回失敗，閘道執行 `reverse_revenue_journal` 後請求為 `compensated`、總帳有對沖分錄使該發票 1191 與 4101 淨額為 0、同一冪等鍵再呼叫不新增列，且 S1 的四個補償在 `MockGatewayErp` 都有分派。
+
+### 不做
+- S2、S3。
+- `message.send`、`shipment.release` 的補償（宣告為 null）。
+- 新增 `validate_config` 檢查（lead 決定只在測試內斷言）。
+- 自動降級與 `executed` 續跑（XAIOS-229、230）。
+- 任何政策或 gate 變更。
+
+### 依賴
+R-A（Epic XAIOS-202）完成後才開發；XAIOS-220（已合併）。
+
+## XAIOS-245 lead 收到請求後 20 分鐘內先留言確認；收件匣逾時期限改為 20 分鐘 (G1 approved 2026-12-29; implemented, PR #292)
+
+### 來源
+需求方 Boris Lin 開票；m1 精煉。背景：2026-12-28 m2 lead session 漏答 3 次後被凍結（XAIOS-242）。
+
+### 使用者故事
+身為需求方，我要 lead 收到請求後 20 分鐘內先在該票留一則確認，再查證與完整答覆；收件匣逾時期限也改為 20 分鐘，讓等待的人知道有人在處理，lead 也不會因先查證再回覆而被記漏答或凍結。
+
+### 範圍
+- `scripts/lead_inbox.py` 的 `OVERDUE_MINUTES` 由 10 改為 20。
+- `.claude/roles/lead.md` 職責第 0 項改為 20 分鐘，新增「20 分鐘內先確認」與「確認不代替答覆，無法同時段答覆要寫明預計何時或卡在什麼」。
+- `scripts/audit.py` 檔頭說明同步。
+- 一個測試檔放在 `tests/sdlc_integration/`。
+- 依 XAIOS-132 由非 lead 的 session 開發。
+
+### 驗收條件
+- AC1：檢視確認 `lead.md` 文字，且 `.claude/`、`scripts/` 無殘留「10 分鐘」說法。
+- AC2：lead 在請求後 15 分鐘確認；25 分鐘掃描時不逾時、不記 `lead_miss`。
+- AC3：15 分鐘不算逾時；21 分鐘掃兩次列為逾時且只記一次 `lead_miss`。
+- AC4：凍結門檻仍為 3。
+- AC2～AC4 各一個測試。
+
+### 不做
+- 凍結與解除機制（含遠端解除建議）。
+- 請求與回覆的判讀規則。
+- 追蹤「已確認未完整答覆」。
+
+### 依賴
+無；XAIOS-132、138、236 已合併。
+
+## XAIOS-233 模擬 ERP：P2P 請購到應付的補償 (G1 approved 2026-12-29; blocked until R-A XAIOS-202, XAIOS-232, XAIOS-243 are done)
+
+### 來源
+XAIOS-221 Q6 A 的 P2P 部分；m1 精煉並拆出付款類 XAIOS-246。
+
+### 使用者故事
+身為閘道維運者，我要讓讀回失敗的 P2P 請購到應付寫入由閘道真正補償，而不是停在 `failed` 並開例外，這樣預算、庫存與總帳不會留下錯誤結果。
+
+### 範圍
+- `writes_p2p.py` 新增 11 個補償：`cancel_purchase_requisition`、`release_budget_commitment`、`cancel_sourcing_event`、`cancel_rfq`、`revoke_award`、`cancel_purchase_order`、`reverse_goods_receipt`、`reverse_inspection_result`、`cancel_supplier_invoice`、`reblock_invoice_match`、`reverse_supplier_invoice`。
+- 遵守 `docs/specs/mock-erp.md` 第 3 節；輸入只有原寫入的 `document_id`。
+- 每個補償都有狀態條件，不符就拒絕並維持 `failed` 開例外。
+- 對沖分錄比照 `reverse_journal_batch`（只新增相反分錄；期間 locked 則拒絕）。
+- `open_qty` 重算，不直接加回。
+- `gateway_erp.py` 分派；`schema.sql` 不變。
+- 一個測試檔。
+
+### 驗收條件
+- 一個測試：`ap.post` 寫入後讀回失敗，閘道執行 `reverse_supplier_invoice` 後：請求為 `compensated`；應付項目不存在；發票回到 `matched`；預算保留回到 `committed`，且 `committed_twd`／`spent_twd` 回到過帳前數值；`gl_entries` 各科目淨額為 0；同一冪等鍵再呼叫不寫入；11 個補償都有分派。
+- 其餘 10 個以臨時腳本核對，結果寫在 PR 說明。
+
+### 不做
+- `cancel_purchase_contract`（原寫入不存在，併入 HUMAN-INPUT XAIOS-244）。
+- 付款類三個（XAIOS-246）。
+- null 補償；補償後重做原動作；撤回已寄訊息；新增 `validate_config` 檢查；修改閘道或任何控制。
+- 已知限制：發票補償後重新過帳，`ap.post` 讀回會算出兩倍金額而擋下並開例外；預算保留與詢價單的唯一鍵使補償後不能再保留或再詢價。
+
+### 依賴
+R-A（XAIOS-202）、XAIOS-232、XAIOS-243 完成後開發；XAIOS-220 已合併。
+
+## XAIOS-246 模擬 ERP：P2P 付款類補償 (G1 approved 2026-12-29; blocked until XAIOS-233 is done)
+
+### 來源
+自 XAIOS-233 拆出（m1）。
+
+### 使用者故事
+身為閘道維運者，我要讓讀回失敗的付款提案、付款授權與付款對帳寫入由閘道真正補償，這樣不會留下未經確認就生效的付款授權。
+
+### 範圍
+- `writes_p2p.py` 新增三個補償：
+  - `cancel_payment_proposal`（提案 proposed → cancelled）。
+  - `revoke_payment_authorization`（authorized 且無銀行付款 → 回 proposed 並清空授權欄位）。
+  - `reopen_payment_reconciliation`（刪除 closed 對帳紀錄，不動應付、銀行明細與總帳）。
+- 狀態不符就拒絕；已送出銀行付款的一律拒絕。
+- `gateway_erp.py` 分派。
+- 一個測試檔。
+
+### 驗收條件
+- 一個測試：`supplier_payment.authorize` 寫入後讀回失敗，閘道執行 `revoke_payment_authorization` 後：請求為 `compensated`；提案回到 `proposed`，且 `authorized_by`、`authorized_role`、`authorized_at` 為空；同一冪等鍵再呼叫不寫入；三個補償都有分派。
+- 其餘兩個以臨時腳本核對。
+
+### 不做
+- 請購到應付（XAIOS-233）。
+- `supplier_payment.execute` 補償（null）。
+- 補償後重新授權或對帳。
+- 新增 `validate_config` 檢查；修改閘道或任何控制。
+
+### 依賴
+R-A、XAIOS-232、XAIOS-243、XAIOS-233 完成後開發；XAIOS-220 已合併。
+
+## XAIOS-243 模擬 ERP：O2C 單據狀態類補償（S2） (G1 approved 2026-12-29; blocked until R-A XAIOS-202 and XAIOS-232 are done)
+
+### 來源
+由 XAIOS-232 拆出的 S2；XAIOS-221 Q6 A；m1 精煉。
+
+### 使用者故事
+身為閘道維運者，我要讓讀回失敗的 O2C 訂單、信用、庫存、發票與收款寫入由閘道真正補償，而不是停在 `failed` 並開例外，這樣未經確認的寫入不會繼續影響出貨、應收與收款。
+
+### 範圍
+- `writes.py` 新增 5 個補償並加入 `OPERATIONS`：
+  - `cancel_sales_order`（訂單 open、信用 credit_hold、無保留與出貨 → cancelled）。
+  - `set_order_credit_status_hold`（訂單 open、信用 released、無保留與出貨 → 回 credit_hold）。
+  - `release_reservation`（有保留、無出貨 → 刪保留並扣回 `inventory.reserved`）。
+  - `issue_credit_note`（發票 issued、全額未收、無收款沖銷與營收分錄 → 發票 `credited`、`ar_items.open_twd` 改 0）。
+  - `reverse_payment_application`（恰好一筆沖銷、訂單無已結對帳 → 刪沖銷並加回 `ar_items.open_twd` 與 `bank_receipts.unapplied_twd`）。
+- 只用 `document_id` 查回；狀態不符就拒絕並維持 `failed` 開例外。
+- `gateway_erp.py` 分派；`set_order_credit_status` 既有分派不改（代理仍只能要求放行）。
+- `schema.sql` 的 `invoices.status` 加 `credited`，`docs/specs/mock-erp.md` 同步資料表說明（lead 決定隨 PR 同步，前例 XAIOS-203、204）。
+- 一個測試檔。
+- 設計選擇：折讓用發票狀態不開新表，已折讓發票不能認列營收、不能再收款，既有控制自動擋下。
+
+### 驗收條件
+- 一個測試：`payment.apply` 寫入後讀回失敗，閘道執行 `reverse_payment_application` 後請求 `compensated`、`ar_items.open_twd` 與 `bank_receipts.unapplied_twd` 回到寫入前、該發票沒有收款沖銷、同一冪等鍵再呼叫不寫入、五個補償都有分派。
+- 其餘四個以臨時腳本核對，結果寫在 PR 說明。
+
+### 不做
+- S1（XAIOS-232）與 `cancel_contract`、`cancel_production_order`（XAIOS-244）；null 補償；代理申請的折讓、退貨、部分折讓；折讓稅務與發票號碼；補償後重做原動作；新增 `validate_config` 檢查；修改閘道或任何控制。
+- 已知限制：折讓後同一出貨單不能再開發票；同一發票多筆沖銷時拒絕補償；庫存保留以整張訂單釋放。
+
+### 依賴
+R-A（XAIOS-202）與 XAIOS-232 完成後開發；完成後才開發 XAIOS-233、246；XAIOS-220 已合併。
