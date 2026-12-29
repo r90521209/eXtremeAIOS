@@ -6100,3 +6100,182 @@ XAIOS-207（簽核與兩個共用函式）；205（步驟 8 獨立驗證、`adju
 ### 大小
 約 0.5 個開發日，不拆。
 （m2/orch-20261229-pley 2026-12-29 補上留言 11704、11721 的範圍與 G1 需要的段落；XAIOS-205 已合併。）
+
+## XAIOS-265 [XAIOS-251-A] Scripted S01 and P01 write tool_call and independent review evidence (G1 approved 2026-12-29; implemented, PR #311)
+
+### 使用者故事
+身為平台負責人，我要腳本化的 O2C S01 與 P2P P01 示範留下完整的證據（含 `tool_call` 與獨立驗證紀錄），這樣 tracker 結案強制檢查證據完整度（XAIOS-251）上線後，示範仍能結案，而且不必在測試中豁免任何規則。
+
+### 範圍
+XAIOS-251 拆出的前置票（251-A）。只改測試用的腳本化代理與其測試，不改 tracker、證據服務或規則。
+
+### 要做的事
+1. `tests/integration/fake_agent.py`（S01）與 `tests/integration/p2p_agent.py`（P01）：每個經代理執行的步驟寫入 `tool_call` 紀錄，格式與執行期 hook（`posttool_trace.py`）寫入暫存的格式相同（沿用 hook 的寫入函式，不另造格式），讓 R5 通過。
+2. 流程定義標示需要獨立驗證的步驟（各 `process.yaml` 的 independent 設定）：以名冊中的獨立驗證身分呼叫 `append_review`，讓 R6 通過。
+3. `test_fake_agent_s01.py`、`test_p2p_flows.py` 拿掉排除 R5、R6 的寫法，改為斷言每個步驟沒有任何缺項。
+4. `run_d2_demo.py`、`run_p2p_demo.py` 仍能跑完。
+
+### 驗收條件（D45：一條一個測試，沿用既有測試，不新增）
+```gherkin
+Scenario: AC1 S01 每個步驟證據完整
+  # tests/integration/test_fake_agent_s01.py（既有測試，改斷言）
+  Given 腳本化代理跑完 O2C S01
+  When 對每個步驟呼叫 check_step_completeness
+  Then 沒有任何缺項（含 R5、R6）
+
+Scenario: AC2 P01 每個步驟證據完整
+  # tests/integration/test_p2p_flows.py（既有測試，改斷言）
+  Given 腳本化代理跑完 P2P P01
+  When 對每個步驟呼叫 check_step_completeness
+  Then 沒有任何缺項（含 R5、R6）
+```
+刻意破壞（本機，不提交）：拿掉 S01 某步驟的 `tool_call` 寫入，AC1 失敗；拿掉 P01 一次 `append_review`，AC2 失敗。
+
+### 範圍外
+tracker 結案檢查（XAIOS-251）；`test_fake_agent_s04.py`、`test_p2p_purchase_order.py` 的排除寫法（不結案，維持）；R2R 腳本（不結案）；證據規則本身。
+
+### 開放問題
+無。
+
+### 大小
+約 0.5 至 1 個開發日。
+
+## XAIOS-248 Mock ERP: O2C contract.finalize and production_order.create, tables, writes and gateway actions (S1, XAIOS-244 A; after R-A) (G1 approved 2026-12-29; not yet implemented)
+（m1/orch-20261212-ce4z 精煉，2026-12-29；原票拆成四張，本票為 S1；依 XAIOS-244 決定 A，留言 11765。排在 R-A（XAIOS-202）之後。）
+使用者故事
+身為示範主線的操作者，我要讓代理能經閘道建立合約與生產工單並讀回驗證，讓超過合約門檻或缺貨的 O2C 案件不再停在「無法執行」。
+背景
+- config/processes/o2c/actions.yaml:43-53、:91-101 宣告了兩個動作（create_contract、create_production_order，補償 cancel_contract、cancel_production_order）。
+- 兩個動作模組只是失敗即關閉的樁：services/aios/gateway/actions/contract_finalize.py:7-11、production_order_create.py:7-11。模擬時回 NOT_IMPLEMENTED。
+- services/aios/adapters/erp/mock/schema.sql 沒有 contracts、production_orders 表。writes.py:52 的 OPERATIONS 沒有兩個寫入。gateway_erp.py:463-464 對未知 erp_op 丟 ValueError。
+- read_common.py:67-94 的 DOC_TABLES 沒有 contract、production_order，read_tools.py:459-461 因此回 NOT_FOUND。兩個類型已在 contracts/erp.tools.yaml:19。
+- docs/specs/mock-erp.md:17 contracts：id、報價、狀態（sent_for_signature、signed、cancelled）、簽署時間。:19 production_orders：id、訂單、明細、到期日、狀態（released、completed、cancelled）。
+- 觸發條件：報價金額大於 200,000 才有合約步驟（process.yaml:71-76、business-rules.yaml:23）。缺料大於 0 才有履約步驟（process.yaml:127-132）。
+- 核准：contract.finalize 一律由 sales_manager 核准（approvals.yaml:45-47）。production_order.create 在 estimated_cost_twd 大於 500,000 時由 operations_manager 核准（:68-73）。
+- 情境：assurance/scenarios.yaml:22-33 S01_happy_path（20,000 × 10.5 = 210,000，需要合約）；:42-49 S03_stock_shortage_triggers_production（P-SW-1201 在庫 0，seed.yaml:49；81,000，略過合約；估計成本 42,000，自動放行）。
+要做的事
+- schema.sql：
+- contracts（id、case_id、quote_id 外鍵、status CHECK 三個值、signed_at 可空）。
+- production_orders（id、case_id、order_id 外鍵、lines、due_date、status CHECK 三個值）。
+- writes.py：create_contract、create_production_order，加入 OPERATIONS，遵守 mock-erp.md 第 3 節（冪等鍵、單一交易、preview）。
+- create_contract：報價存在、同一客戶、已接受；同一報價沒有未取消的合約。建立為 sent_for_signature。
+- create_production_order：訂單為 open 且已放行；同一訂單同一品項沒有 released 工單。建立為 released。不改庫存。
+- gateway_erp.py：分派兩個寫入，更新檔頭註解。
+- 兩個動作模組取代樁（含 PAYLOAD_SCHEMA）：
+- 合約：terms = {payment_terms, lines:[{product_id, qty, unit_price}]}。quote_accepted 查報價已接受且客戶相同；terms_match_quote 逐行比對品項、數量、單價與付款條件。deviates_from_quote 由閘道計算。
+- 生產：每個品項缺料 = 訂購量 − 已為該訂單保留量（與 D51 同一算法）。quantity_equals_shortage 逐品項相等；no_duplicate_production 查同訂單同品項沒有 released 工單。estimated_cost_twd = 數量 × std_cost_twd。
+- verify：合約讀回為 sent_for_signature 且 quote_id 相符；工單讀回為 released 且明細相符。
+- 讀取：read_common.py（DOC_TABLES、FILTER_KEYS）與 read_tools.py（_DOC_COLUMNS）加兩個文件類型。
+- writes.py:727-735 的 outbox_send 相關單據查詢加上合約（經報價取客戶），讓合約步驟的 message.send 不被拒。
+- tests/unit/test_gateway_stubs.py：刪除 ac1、ac2 兩個已不適用的測試，保留 ac3。_stub.py 沒有其他使用者就一併刪除。
+- mock-erp.md、gateway.md 第 6 節補實作說明（只補充，不改既有敘述）。
+驗收條件
+Scenario: AC1 已接受的報價經核准後建立送簽合約
+- Given 報價已接受，金額 210,000
+- When o2c-sales 模擬並送出 contract.finalize，sales_manager 核准後執行
+- Then 請求為 verified，合約讀回為 sent_for_signature 且指向該報價
+- And 核准前執行不寫 ERP
+- And 報價未接受時 quote_accepted 不通過，單價或付款條件不同時 terms_match_quote 不通過
+- 測試：tests/integration/test_o2c_contract_and_production.py::test_ac1_contract_is_finalized_from_an_accepted_quote
+Scenario: AC2 缺料的訂單建立等量生產工單
+- Given 已放行的訂單，P-SW-1201 30,000 pcs，保留量 0
+- When o2c-fulfillment 模擬、送出並執行 production_order.create
+- Then 自動放行，請求為 verified，工單為 released、數量 30,000
+- And 庫存不變
+- And 數量不等於缺料時 quantity_equals_shortage 不通過；建立後再模擬另一張時 no_duplicate_production 不通過
+- 測試：tests/integration/test_o2c_contract_and_production.py::test_ac2_production_order_equals_the_shortage
+刻意破壞（只在本機做，不提交）
+- terms_match_quote 恆回通過 → AC1 失敗。
+- contracts 初始狀態改為 signed → AC1 失敗。
+- 缺料改用訂購量而不扣保留量，或拿掉 quantity_equals_shortage → AC2 失敗（AC2 的違反案例須含部分保留的訂單）。
+- 拿掉 no_duplicate_production → AC2 失敗（斷言該不變條件本身未通過，不只看請求被拒）。
+範圍外
+補償（S2）；合約簽回與以合約建單（S3）；生產完工（S4）；get_atp 納入在製量（mock-erp.md:171 不含）；P2P 採購合約（XAIOS-249）；政策、門檻、自主等級、assurance/ 的修改。
+依賴
+開發排在 R-A（Epic XAIOS-202）之後。與 XAIOS-243 改同一批檔案，避免同時開發。
+開放問題
+無。
+大小
+約 1 個開發日。
+
+## XAIOS-249 P2P purchase contract: table, write, gateway action, signature input and scenario P02 (S1, XAIOS-244 A; after R-A) (G1 approved 2026-12-29; not yet implemented)
+（m1/orch-20261212-ce4z 精煉，2026-12-29；原票拆成兩張，本票為 S1；依 XAIOS-244 決定 A，留言 11765。排在 R-A（XAIOS-202）之後。）
+使用者故事
+身為採購主管，我要超過合約門檻的採購案能由閘道建立採購合約、經我核准並記錄供應商簽回，這樣大額採購案能走完整個流程，而且合約內容不會偏離採購單。
+背景
+依 XAIOS-244 決定 A（留言 11765）。原票超過一個開發日，拆成本票（S1）與補償（S2）。以下為讀程式所得，未實際執行。
+已經有的：
+- 動作目錄 config/processes/p2p/actions.yaml:106-116：erp_op 為 create_purchase_contract、payload 為 po_id 與 terms、衍生事實 deviates_from_po、不變條件 po_confirmed 與 terms_match_po、補償 cancel_purchase_contract、讀回預期狀態 sent_for_signature。
+- 步驟 contract（config/processes/p2p/process.yaml:107-124）：金額不超過門檻才可略過，等待 supplier.contract_signed。goods_receipt（130 行）與 invoice_matching（158 行）都依賴它。
+- 核准點為必須人工、procurement_manager（policy/approvals.yaml:161-163）；自主等級 2（policy/autonomy.yaml:48）；p2p-sourcing 已獲授權（config/agents/roster.yaml:66）。
+- 契約已列文件類型 purchase_contract（contracts/erp.tools.yaml:20）；規格列出 purchase_contracts 表（docs/specs/mock-erp.md:57）與「送簽後收到 supplier.contract_signed、狀態改為已簽署」（同檔 253 行）。
+缺少的：
+- 沒有 services/aios/gateway/actions/purchase_contract_finalize.py。模擬時會在 services/aios/gateway/simulate.py:119 失敗，回 INTERNAL_ERROR。
+- schema.sql 沒有 purchase_contracts 表；writes_p2p.py 沒有 create_purchase_contract；gateway_erp.py 沒有分派（463-464 行對未知操作丟錯）。
+- read_common.py:67-94 的 DOC_TABLES 沒有 purchase_contract，所以無法讀回。
+- customer_input.py:76-88 沒有供應商簽回的輸入類型，supplier.contract_signed 目前沒有任何來源。
+- 腳本代理只會略過合約（tests/integration/p2p_agent.py:287-299、p2p_flows.py:73-75）；請購數量寫死 300（p2p_agent.py:130-131）；gateway_action 只接受政策自動核准（114 行）。
+情境 P02_large_order_needs_contract_and_po_approval（assurance/scenarios.p2p.yaml:36-42）用現有種子資料即可觸發，不需改資料或政策：
+- 請購 1,200 kg，估計 498,000（最近採購價 415），超過請購人權限 200,000，需 budget_owner 核准。
+- 成本中心剩餘 1,200,000，不超支。
+- 三家合格供應商；得標單價 410 時採購單 492,000，超過採購單核准門檻與合約門檻（都是 300,000），低於 rfq.award 的 500,000。
+- 發票含稅 516,600，低於各項 1,000,000 門檻。
+現在會停在步驟 contract：金額超過門檻不能略過，動作模組又不存在。腳本代理另外會更早停在 budget.commit（尚未處理人工核准）。
+purchase_order.issue 不檢查合約（actions.yaml:98-102）。合約步驟排在採購單之後，下單當時還沒有合約，本票不改採購單動作。
+要做的事
+- schema.sql：新增 purchase_contracts（id、case_id、po_id、status、signed_at）。狀態為 sent_for_signature、signed、cancelled（比照 O2C contracts）。同一採購單只能有一張未取消的合約（唯一索引）。
+- writes_p2p.py：create_purchase_contract，加入 P2P_OPERATIONS。遵守 docs/specs/mock-erp.md 第 3 節（冪等鍵、單一交易、預覽回滾）。寫入時重查：採購單屬於本案件、狀態 confirmed、沒有未取消的合約。
+- 動作模組 purchase_contract_finalize.py：
+- terms 為嚴格物件 {payment_terms, lines: [{material_id, qty, unit_price}]}，不接受其他欄位，也不接受自由文字條款。做法同 rfq.issue：代理陳述、閘道逐項比對。
+- ERP 寫入只用 po_id，合約內容以採購單為準，不採用 payload 的數字。
+- deviates_from_po：付款條件、品項、數量、單價任一不同為真；讀不到時為空值。
+- 讀回：合約存在、po_id 相同、狀態 sent_for_signature。
+- gateway_erp.py 分派；read_common.py、read_tools.py 加入文件類型 purchase_contract（可依 case_id、po_id、status 查詢）。
+- customer_input.py 新增輸入類型 contract_signature（fields.case_id、contract_id）：同一交易把本案件 sent_for_signature 的合約改為 signed、記 signed_at、寫事件 supplier.contract_signed 與 external_input 證據。其他狀態或他案一律拒絕。p2p_demo.py 加指令 contract-signature。
+- 腳本代理：支援「送出後等人核准、核准後執行」，請購數量與需求日可指定，加上合約步驟（建立、等待簽回、完成並寫 contract.id、contract.signed_at）與 run_p02。P01、P12 行為不變。
+- 同一 PR 在 docs/specs/mock-erp.md 第 4 節補一段簽回輸入的實作說明（比照 XAIOS-182）。這是記錄實作，不改規格要求，不需要 [SPEC-PR]。
+驗收條件
+AC1（測試 tests/integration/test_p2p_contract.py::test_ac1_p02_large_order_runs_to_closed_with_contract）
+Scenario: 超過合約門檻的採購案走完全程
+- Given 示範租戶的種子資料與政策，請購人 E-2001 請購 M-CU-01 1,200 kg
+- When 腳本代理跑完整個流程，三位核准者依序核准，人工指令代供應商回覆（含合約簽回）與銀行確認
+- Then 案件狀態為 closed，步驟 contract 為 done，合約狀態為 signed
+- And 核准單恰為 budget.commit、purchase_order.issue、purchase_contract.finalize、supplier_payment.authorize 四張
+- And 步驟 contract 沒有任何證據缺項（含 R5；腳本寫 tool_call 的做法由 XAIOS-265 提供），證據鏈驗證通過
+AC2（測試 tests/integration/test_p2p_contract.py::test_ac2_contract_with_other_terms_or_unconfirmed_order_is_rejected）
+Scenario: 偏離採購單或採購單未確認的合約被擋下
+- Given 一張狀態為 issued、尚未確認的採購單
+- When 代理模擬 purchase_contract.finalize
+- Then 請求為 rejected，po_confirmed 未通過
+- And 供應商確認後，以不同單價的 terms 模擬，請求為 rejected，terms_match_po 未通過且 deviates_from_po 為真
+- And purchase_contracts 沒有任何列
+刻意破壞
+本機暫改後，對應測試必須失敗，改回再送 PR：
+- 讓 terms_match_po 永遠通過：AC2 失敗。
+- 讓 po_confirmed 永遠通過：AC2 失敗。
+- 拿掉 gateway_erp.py 的 create_purchase_contract 分派：AC1 失敗。
+- 讓 contract_signature 不寫事件 supplier.contract_signed：AC1 失敗。
+範圍外
+- 補償 cancel_purchase_contract（S2）。S2 完成前，讀回失敗時停在 failed 並開例外（docs/specs/mock-erp.md 第 3 節允許）。
+- 合約自由文字條款、合約版本與修改、合約金額與採購單不同。
+- 供應商拒簽、逾期未簽的處理；自動排定簽回（world.py）。
+- 寄給供應商的合約訊息範本。
+- O2C 合約與生產單（XAIOS-248）；真實代理跑 P02；保證情境執行器；run_p2p_demo.py 加 P02。
+- 任何政策、門檻、核准點、動作目錄或流程定義變更。
+依賴
+- 排程：R-A（Epic XAIOS-202）完成之後才開發。G1 可先過。
+- XAIOS-265（腳本代理寫 tool_call 證據）先合併。
+- 補償票（S2）依賴本票。
+開放問題
+無。
+大小
+約 1 個開發日。
+
+## XAIOS-266 O2C compensation cancel_contract and cancel_production_order (S2 of XAIOS-248) (G1 approved 2026-12-29; not yet implemented)
+描述見 Jira XAIOS-266（m1 精煉，自 XAIOS-248／XAIOS-249 拆出）。
+
+## XAIOS-267 O2C customer contract signature input and order from signed contract (S3 of XAIOS-248) (G1 approved 2026-12-29; not yet implemented)
+描述見 Jira XAIOS-267（m1 精煉，自 XAIOS-248／XAIOS-249 拆出）。
+
+## XAIOS-269 P2P compensation cancel_purchase_contract (S2 of XAIOS-249) (G1 approved 2026-12-29; not yet implemented)
+描述見 Jira XAIOS-269（m1 精煉，自 XAIOS-248／XAIOS-249 拆出）。
