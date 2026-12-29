@@ -358,7 +358,8 @@ def _evaluate_action(
 def evaluate(gateway: Gateway) -> None:
     """Complete earlier downgrades, then lower every action type whose records meet a trigger.
 
-    Every action type is tried; raises ``RuntimeError`` at the end if one could not be lowered.
+    Every action type is tried; raises ``RuntimeError`` at the end if one could not be evaluated
+    or lowered. A failed notification alone does not raise.
     """
     directory = get_context().data_dir / "gateway"
     state_path, log_path = directory / policy.AUTONOMY_STATE_NAME, directory / LOG_NAME

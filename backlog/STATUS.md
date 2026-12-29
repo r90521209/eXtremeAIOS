@@ -527,7 +527,7 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
   - 未寫入：中斷發生在寫入之前，比照 `approved` 重算衍生事實與不變條件；全部相同且通過才寫入，否則不寫入，轉為 `failed`，`execution` 證據記原因。理由是 D52：付款凍結等檢查只在不變條件裡，中斷期間被凍結的付款不可送出。
   - 查詢或重算遇到 `ERP_UNAVAILABLE`、`TIMEOUT`、`TRACKER_UNAVAILABLE`，或續行的寫入遇到 `ERP_UNAVAILABLE`、`TIMEOUT` 時維持 `executing`，可再呼叫。查詢或重算的其他故障也不寫入、維持 `executing`；寫入的其他錯誤轉為 `failed`。
 - 補償：讀回驗證失敗且動作目錄宣告 `compensation` 時，以冪等鍵 `<action_id>:compensation` 呼叫一次，成功轉為 `compensated` 並寫 `compensation` 證據。模擬 ERP 轉接器把原寫入的 `document_id` 對應到六個 R2R 補償各自的編號。ERP 寫入本身失敗不做補償。
-- 自動降級已由 XAIOS-229（D56）實作（`services/aios/gateway/downgrade.py`）；「證據鏈斷裂」觸發仍不自動評估（XAIOS-250）。
+- 自動降級已由 XAIOS-229（D56）實作（`services/aios/gateway/downgrade.py`）；「證據鏈斷裂」觸發仍不自動評估（XAIOS-250）。已知限制：不變條件拒絕只在閘道啟動與執行之後計數，不在模擬當下；降級開的例外單在人處理前會擋住該案件結案；證據寫入失敗而例外單已開、同時另一案件較晚寫入的請求也計入時，重試可能多開一張例外單，等級不受影響。
 - 已知限制：停在 `executed` 的請求不會續行（XAIOS-221）；目錄宣告了補償但轉接器沒有對應 ERP 函式，或補償失敗時，動作維持 `failed` 並寫 `exception` 紀錄，不自動重試。
 - 已知限制（中斷）：`failed` 已寫入、補償執行前當機或證據寫入失敗時，該寫入永遠不會被補償，行程被終止時也不會留下 `exception` 紀錄，之後的呼叫只回傳保存的 `failed`。補償已在 ERP 完成、但寫入 `compensated` 前中斷時，紀錄停在 `failed` 且沒有 `compensation` 證據，人工沖銷前必須先查 ERP。維持在 `executing` 的續行次數不計入 `attempts`。
 - 驗收測試：`tests/unit/test_gateway_execute.py` 的 `test_ac6`、`test_ac7`、`test_ac8`。
