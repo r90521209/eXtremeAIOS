@@ -143,9 +143,17 @@ def _execute_with_failed_read_back(
 
 
 def test_ac1_failed_read_back_cancels_the_document(gateway: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Live documents of another case; a compensation must leave them alone.
+    _sql("INSERT INTO quotations (id, case_id, customer_id, status) VALUES ('Q-OTHER', 'CASE-OTHER', 'C-1001', 'accepted')")
+    _sql("INSERT INTO sales_orders (id, case_id, customer_id, status) VALUES ('SO-OTHER', 'CASE-OTHER', 'C-1001', 'open')")
+    _sql("INSERT INTO contracts (id, case_id, quote_id, status) "
+         "VALUES ('OTHER', 'CASE-OTHER', 'Q-OTHER', 'sent_for_signature')")
+    _sql("INSERT INTO production_orders (id, case_id, order_id, lines, due_date, status) "
+         "VALUES ('OTHER', 'CASE-OTHER', 'SO-OTHER', '[]', '2026-01-15', 'released')")
     for action_type, (*_, operation) in ACTIONS.items():
         stock = _sql("SELECT * FROM inventory ORDER BY product_id")
-        done = _execute_with_failed_read_back(gateway, monkeypatch, action_type)
+        other = _row(ACTIONS[action_type][3], "OTHER")
+        done =_execute_with_failed_read_back(gateway, monkeypatch, action_type)
         action_id, table = done["action_id"], done["table"]
         refs = done["result"]["erp_refs"]
         assert done["result"]["state"] == "compensated", action_type
@@ -153,6 +161,7 @@ def test_ac1_failed_read_back_cancels_the_document(gateway: Any, monkeypatch: py
         (evidence,) = chain.read(done["case_id"], kinds=["compensation"])
         assert (evidence["data"]["erp_op"], evidence["action_id"]) == (operation, action_id)
         assert _status(table, refs["document_id"]) == "cancelled"
+        assert _row(table, "OTHER") == other
         assert _sql("SELECT * FROM inventory ORDER BY product_id") == stock
 
         tables = (table, "inventory", "idempotency")
