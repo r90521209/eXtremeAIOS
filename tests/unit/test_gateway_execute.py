@@ -8,6 +8,7 @@ Everything lives in ``tmp_path``.
 # ruff: noqa: F811  (the fixtures `sub` and `env` are imported and used as arguments)
 from __future__ import annotations
 
+import json
 import sys
 from collections.abc import Callable
 from datetime import timedelta
@@ -17,8 +18,9 @@ import pytest
 from aios.common import clock
 from aios.common.errors import ToolError
 from aios.evidence import chain
+from aios.gateway import engine
 from aios.gateway.actions import InvariantResult, VerificationResult
-from test_gateway_simulate import INVARIANTS, MODULE, SALES
+from test_gateway_simulate import ACTION, INVARIANTS, MODULE, SALES
 from test_gateway_submit_action import AGENT_RUN, S, env, sub  # noqa: F401 - fixtures
 from test_gateway_submit_action_human import needs_person
 
@@ -268,3 +270,31 @@ def test_ac8_failed_compensation_stays_failed(sub):
         assert _call(sub, action_id) == first, name
         assert len(writes) == 2 and sub.evidence() == evidence, name
         assert chain.verify(sub.case_id).ok, name
+
+
+def test_a_read_back_failure_lowers_autonomy_and_a_restored_level_stays(sub):
+    """XAIOS-229: the downgrade after execute, then a person deletes the entry and it is counted again."""
+    sub.tracker.open_gateway_exception = sub.tracker.rules.open_gateway_exception  # type: ignore[attr-defined]
+    assert sub.gateway.autonomy["grants"][ACTION]["level"] == 3
+    _install(sub, passed=False, compensation=lambda: None)
+    action_id = _ready(sub)
+    _decide(sub)
+    assert _call(sub, action_id)["state"] == "compensated"
+
+    state_path = sub.data_dir / "gateway" / "autonomy_state.json"
+
+    def downgrade_evidence() -> list[dict[str, Any]]:
+        return [e for e in sub.evidence("exception") if e["data"].get("exception_type") == "autonomy_downgrade"]
+
+    assert json.loads(state_path.read_text(encoding="utf-8")) == {ACTION: 2}
+    assert len(downgrade_evidence()) == 1
+    (item,) = sub.adapter.search(type="exception")
+    assert item["status"] == "open" and item["case_id"] == sub.case_id
+
+    state_path.write_text("{}", encoding="utf-8")  # the person restores the level
+    sub.base.clock.advance(timedelta(hours=1))  # the failure stays inside the 7 day window
+    engine.start(erp=sub.erp, tracker=sub.tracker.rules)  # a gateway start evaluates again
+
+    assert json.loads(state_path.read_text(encoding="utf-8")) == {}
+    assert len(downgrade_evidence()) == 1
+    assert [i["id"] for i in sub.adapter.search(type="exception")] == [item["id"]]
