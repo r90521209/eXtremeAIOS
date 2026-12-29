@@ -136,6 +136,26 @@ block:
   - "IFRS 15 200 000"
   - "IAS 1 USD"
   - "JE-1234 元"
+  # Leaked in review round 4: currency words, punctuation between number and currency, Arabic separators.
+  - "500 US dollars"
+  - "500 U.S. dollars"
+  - "500 Taiwan dollars"
+  - "500 pesos"
+  - "500 cents"
+  - "500 mil"
+  - "5 Mrd"
+  - "USD: 500"
+  - "USD=500"
+  - "Amount (USD) 500"
+  - "500 (USD)"
+  - "500, USD"
+  - "500新台幣"
+  - "人民幣500"
+  - "500日幣"
+  - "500美金"
+  - "美金500"
+  - "12٬345٬678"
+  - "3٫14"
   # Scientific notation counts as a decimal form.
   - "5e6"
   - "1.2E+07"
@@ -176,6 +196,8 @@ allow:
   - "期間 2026-10 至 2026/11"
   - "三個未結項目與 three open items"
   - "millions of users 與 grand total"
+  - "1234 5678" # known limitation, XAIOS-234 Q2 A
+  - "12 3456" # known limitation, XAIOS-234 Q2 A
 # Generated expansion, deterministic, inside the single data-set test.
 # block family: numbers x wrappers x (currency symbols and codes | units | ids); every result must block.
 # transforms (full-width, UPPER, Title, ZWSP, NBSP and thin space before the last digit group) are

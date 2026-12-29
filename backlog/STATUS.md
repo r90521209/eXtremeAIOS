@@ -529,6 +529,7 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - 補償：讀回驗證失敗且動作目錄宣告 `compensation` 時，以冪等鍵 `<action_id>:compensation` 呼叫一次，成功轉為 `compensated` 並寫 `compensation` 證據。模擬 ERP 轉接器把原寫入的 `document_id` 對應到六個 R2R 補償各自的編號。ERP 寫入本身失敗不做補償。
 - 已知限制：自動降級尚未實作、停在 `executed` 的請求不會續行（XAIOS-221）；目錄宣告了補償但轉接器沒有對應 ERP 函式，或補償失敗時，動作維持 `failed` 並寫 `exception` 紀錄，不自動重試。
 - 已知限制（中斷）：`failed` 已寫入、補償執行前當機或證據寫入失敗時，該寫入永遠不會被補償，行程被終止時也不會留下 `exception` 紀錄，之後的呼叫只回傳保存的 `failed`。補償已在 ERP 完成、但寫入 `compensated` 前中斷時，紀錄停在 `failed` 且沒有 `compensation` 證據，人工沖銷前必須先查 ERP。維持在 `executing` 的續行次數不計入 `attempts`。
+- 已知限制（直接輸入金額掃描，XAIOS-238）：掃描器不擋沒有任何貨幣標記、也沒有分隔符號的四位數以下裸數字（例如「營收 5000」、`1234 5678`）；核准時控制人看得到完整文字（XAIOS-234 Q2 A，Eric 2026-12-29）。
 - 驗收測試：`tests/unit/test_gateway_execute.py` 的 `test_ac6`、`test_ac7`、`test_ac8`。
 
 ## 垂直切片的順序

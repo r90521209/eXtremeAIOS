@@ -21,7 +21,19 @@ MAX_SCAN_CHARS = 20000
 TOO_LONG = "<text too long>"
 
 _MAX_RUN = 16  # longest letter run looked at next to a number
-_GAP = " -"  # at most three of these may sit between a number and its currency or unit
+# At most three of these (spaces, dash, punctuation, brackets, colon, equals, comma) may sit between a
+# number and its currency or unit: "USD: 500", "Amount (USD) 500", "500 (USD)", "500, USD".
+_GAP = " -:=()[]{},;"
+# Qualifier words that may sit between a number and a currency word: "500 US dollars", "500 Taiwan dollars".
+_QUALIFIERS = re.compile(
+    r"(?:(?:u\.s\.?|us|taiwan|new taiwan|hong kong|hk|canadian|australian|singapore|nt)[ -]{1,3})+"
+)
+# Multi-character CJK currency names (a single 元 圓 塊 幣 is already a currency character).
+_CJK_CURRENCY_WORDS = (
+    "新台幣", "新臺幣", "台幣", "臺幣", "人民幣", "日幣", "港幣", "美金", "美元", "歐元", "日圓", "韓元",
+)  # fmt: skip
+# Arabic separators folded to the ASCII ones so "12٬345٬678" is one separated number.
+_SEPARATORS = {"٬": ",", "٫": ".", "،": ","}
 
 # Chinese numerals. A run of them blocks when it holds a multiplier or a formal (daxie) numeral.
 _CN_NUM = "零〇一二三四五六七八九廿卅兩两壹貳贰參叁肆伍陸陆柒捌玖"
@@ -35,7 +47,7 @@ def _words(text: str) -> list[str]:
     return text.split()
 
 
-_CJK_CURRENCY = frozenset("元圓圆塊块円")
+_CJK_CURRENCY = frozenset("元圓圆塊块円幣币鎊")
 _CJK_MAGNITUDE = frozenset("萬万億亿兆千百仟佰拾")
 
 # ISO 4217 codes (lowercase) plus the informal NTD and RMB.
@@ -49,13 +61,13 @@ _CODES = _words(
     "xau xcd xof xpf yer zar zmw zwl ntd rmb"
 )
 _CURRENCY_WORDS = (
-    "dollar", "buck", "euro", "yen", "yuan", "pound", "franc", "won", "rupee", "grand",
+    "dollar", "buck", "euro", "yen", "yuan", "pound", "franc", "won", "rupee", "grand", "peso",
 )  # fmt: skip
 # Magnitude and unit words that, as a whole letter run next to a number, make it an amount.
 _UNIT_WORDS = frozenset(
     _words(
         "k m mm mn b bn mio mln tn thousand thousands million millions billion billions trillion trillions "
-        "hundred hundreds lakh lakhs crore crores percent pct bp bps"
+        "hundred hundreds lakh lakhs crore crores percent pct bp bps mil mrd cent cents"
     )
 )
 _LEFT_ENDS = (*sorted(_CODES), *_CURRENCY_WORDS, *(w + "s" for w in _CURRENCY_WORDS))
@@ -93,7 +105,7 @@ _SHAPES = re.compile(
             ),
             # (b) standard reference: IAS 1, IFRS 15, ASC 606, IAS 1.2
             (
-                rf"(?<![{_TOKEN_CHARS}])(?:IAS|IFRS|IFRIC|SIC|ASC|ISA|SAS) \d{{1,3}}(?:\.\d{{1,2}})?"
+                rf"(?<![{_TOKEN_CHARS}])(?:IAS|IFRS|IFRIC|SIC|ASC|ISA|SAS) \d{{1,3}}(?:\.\d)?"
                 rf"(?![{_TOKEN_CHARS}])"
             ),
             # (c) Chinese clause with Chinese numerals: 第三章, 第十二條
@@ -112,7 +124,9 @@ def _normalise(text: str) -> tuple[str, str]:
         cat = unicodedata.category(ch)
         if cat in ("Cf", "Mn", "Me") or (cat == "Cc" and not ch.isspace()):
             continue
-        if ch.isspace():
+        if ch in _SEPARATORS:
+            ch = _SEPARATORS[ch]
+        elif ch.isspace():
             ch = " "
         elif cat == "Pd" or ch == "−":
             ch = "-"
@@ -153,7 +167,7 @@ def _left_context(s: str, lo: str, i: int) -> bool:
     word = lo[k:j]
     if ascii_run:
         return word.endswith(_LEFT_ENDS) or word == "nt"
-    return word[-1] in _CJK_CURRENCY
+    return word[-1] in _CJK_CURRENCY or word.endswith(_CJK_CURRENCY_WORDS)
 
 
 def _right_context(s: str, lo: str, j: int) -> bool:
@@ -164,13 +178,18 @@ def _right_context(s: str, lo: str, j: int) -> bool:
         gap += 1
     if k >= n:
         return False
+    qualifier = _QUALIFIERS.match(lo, k)
+    if qualifier:
+        k = qualifier.end()
+        if k >= n:
+            return False
     ch = s[k]
     if ch in "%‰" or unicodedata.category(ch) == "Sc":
         return True
     if not ch.isalpha():
         return False
     if not ch.isascii():
-        return ch in _CJK_CURRENCY or ch in _CJK_MAGNITUDE
+        return ch in _CJK_CURRENCY or ch in _CJK_MAGNITUDE or s.startswith(_CJK_CURRENCY_WORDS, k)
     e = k + 1
     while e < n and e - k < _MAX_RUN and s[e].isalpha() and s[e].isascii():
         e += 1
