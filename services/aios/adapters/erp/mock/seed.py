@@ -264,6 +264,10 @@ def _period_rows(dataset: dict[str, Any], period: str) -> dict[str, list[dict[st
             for s in dataset["stock"]
         ],
         "fixed_assets": [{**asset, "entity_id": entity} for asset in dataset["fixed_assets"]],
+        "open_items": [{**item, "entity_id": entity} for item in dataset["open_items"]],
+        "contract_liability_schedule": [
+            {**row, "period": period, "entity_id": entity} for row in dataset["contract_liability_schedule"]
+        ],
         "calculation_bases": [
             {
                 "id": b["id"],

@@ -47,6 +47,7 @@ SLICE_A = {
     "get_journal",
     "search_journals",
     "get_subledger_summary",
+    "get_account_balance",  # published by XAIOS-205
 }
 
 

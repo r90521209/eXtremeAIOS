@@ -140,6 +140,7 @@ intercompany_pairs:
 
 gl_accounts_r2r:
   - {id: "1180", name: 應收關係人款}
+  - {id: "1215", name: 暫估存貨－未開票收貨}   # GRNI inventory accrual (D59); not a control account
   - {id: "1410", name: 預付費用}
   - {id: "1600", name: 不動產廠房及設備}
   - {id: "1609", name: 累計折舊}
@@ -159,6 +160,7 @@ gl_account_attributes:
   "1180": {category: asset}
   "1191": {category: asset, control_for: receivables}
   "1210": {category: asset, control_for: inventory}
+  "1215": {category: asset}
   "1268": {category: asset}
   "1410": {category: asset}
   "1600": {category: asset, control_for: fixed_assets}
@@ -246,8 +248,12 @@ period_dataset:
         - {account: "2171", debit: 129150}
         - {account: "1101", credit: 129150}
   bank_statement_lines:                        # the last line is dated on the period end, so the statement covers it
+    - {id: BSL-R2R-2610-00, direction: credit, amount_twd: 2000000, counterparty_account: "-", reference: OPENING-2026-09-30, date: "2026-09-30", line_type: opening_balance}
     - {id: BSL-R2R-2610-01, direction: credit, amount_twd: 110250, counterparty_account: "0000-2222-0001", reference: R2R-2610-SALE, date: "2026-10-20"}
     - {id: BSL-R2R-2610-02, direction: debit, amount_twd: 129150, counterparty_account: "0000-1111-0001", reference: R2R-2610-PURCHASE, date: "2026-10-31"}
+  open_items:                                  # explains 2179: in the GRNI report, not yet in the ledger (D59)
+    - {id: CB-2610-GRNI, account_id: "2179", amount_twd: -41000, date: "2026-10-28", source_document_id: CB-2610-GRNI}
+  contract_liability_schedule: []              # no contract liability in this period: the supporting balance is 0
   stock:                                       # raw materials at the end of 2026-10; value = quantity x standard cost
     - {material_id: M-CU-01, unrestricted: 600}
     - {material_id: M-LCP-01, unrestricted: 380}
