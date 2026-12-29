@@ -333,3 +333,37 @@ def test_a_read_back_failure_lowers_autonomy_and_a_restored_level_stays(sub):
     assert json.loads(state_path.read_text(encoding="utf-8")) == {}
     assert len(downgrade_evidence()) == 1
     assert [i["id"] for i in sub.adapter.search(type="exception")] == [item["id"]]
+
+
+# --- D62 (XAIOS-259): an approval given by policy is evaluated again at execute -------------------------
+def test_d62_auto_approved_request_expires_after_downgrade(sub):
+    writes = _install(sub)
+    action_id = sub.simulate()
+    sub.submit(action_id)
+    assert sub.record(action_id)["approval"]["decision"] == "auto_by_policy"
+    sub.downgrade(2)
+    before = len(sub.evidence("guard_denial"))
+    with pytest.raises(ToolError) as caught:
+        _call(sub, action_id)
+    assert caught.value.code == "EXPIRED"
+    assert sub.record(action_id)["state"] == "expired" and writes == []
+    denials = sub.evidence("guard_denial")
+    assert len(denials) == before + 1 and denials[-1]["data"]["rule"] == "autonomy"
+    assert chain.verify(sub.case_id).ok
+
+
+def test_d62_auto_approved_request_executes_without_downgrade(sub):
+    writes = _install(sub)
+    action_id = sub.simulate()
+    sub.submit(action_id)
+    assert _call(sub, action_id)["state"] == "verified"
+    assert len(writes) == 1
+
+
+def test_d62_human_approved_request_is_not_reevaluated(sub):
+    writes = _install(sub)
+    action_id = _ready(sub)
+    _decide(sub)
+    sub.downgrade(2)
+    assert _call(sub, action_id)["state"] == "verified"
+    assert len(writes) == 1

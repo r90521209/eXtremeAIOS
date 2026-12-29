@@ -13,7 +13,9 @@ Then, by the state of the record:
   ``action_id`` must be the record's, and ``decided_by``, ``decided_at`` and the decision must be there
   and consistent. Pass: ``approved`` and an ``approval`` record; fail: ``NOT_APPROVED`` and a
   ``guard_denial``. The call then goes on as ``approved``.
-- ``approved`` (the stored approval is checked again, the status alone is not trusted): the derived
+- ``approved`` (the stored approval is checked again, the status alone is not trusted; an approval
+  ``auto_by_policy`` is void if the approval gate, evaluated with the level that applies now, asks for a
+  person: the request expires, no ERP call, ``guard_denial`` rule ``autonomy``, D62): the derived
   values and the invariants are computed again; a change expires the request (``EXPIRED``). Then the
   compare-and-set ``approved -> executing`` (this is how an approval is consumed once), the ERP write
   with ``action_id`` as idempotency key, ``executed`` and an ``execution`` record with the document
@@ -354,6 +356,7 @@ def _recheck(gateway: Gateway, record: Mapping[str, Any]) -> tuple[Any, dict[str
 def _run(gateway: Gateway, record: dict[str, Any], run_id: str) -> dict[str, Any]:
     action_id = record["action_id"]
     _check_stored_approval(gateway, record, run_id)
+    _recheck_autonomy(gateway, record, run_id)
     action = gateway.actions[record["action_type"]]
     module, derived, reason = _recheck(gateway, record)
     if reason is not None:
@@ -373,6 +376,32 @@ def _run(gateway: Gateway, record: dict[str, Any], run_id: str) -> dict[str, Any
             gateway, current, "state", "NOT_APPROVED", "the approval has been used already.", run_id, record["actor"]
         )
     return _write(gateway, executing, module, derived, run_id)
+
+
+def _recheck_autonomy(gateway: Gateway, record: Mapping[str, Any], run_id: str) -> None:
+    """D62: an approval given by policy is void if the level that applies now asks for a person.
+
+    Human approvals are not looked at again. A gate that cannot be evaluated (for example an unreadable
+    ``autonomy_state.json``) raises, so nothing is written (the call ends as ``INTERNAL_ERROR``).
+    """
+    if (record.get("approval") or {}).get("decision") != "auto_by_policy":
+        return
+    action_type, payload = record["action_type"], record["payload"]
+    module = simulate._load_module(action_type)
+    derived = simulate._derive(module, gateway.actions[action_type], gateway, payload, record["case_id"])
+    case = simulate._case_facts(gateway, record["case_id"])
+    decision = gateway.evaluate_gate(action_type, payload=payload, derived=derived, case=case)
+    if not decision.approval_required:
+        return
+    try:
+        gateway.store.transition(record["action_id"], "approved", "expired")
+    except IllegalTransition:
+        pass  # another call moved it; the answer is the same
+    _refuse(
+        gateway, record, "autonomy", "EXPIRED",
+        "the autonomy level was lowered since the approval; the request has expired, simulate again.",
+        run_id, record["actor"],
+    )
 
 
 def _expire(gateway: Gateway, record: Mapping[str, Any], reason: str, run_id: str) -> NoReturn:
