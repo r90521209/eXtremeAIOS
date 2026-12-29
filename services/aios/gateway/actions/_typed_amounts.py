@@ -21,17 +21,21 @@ MAX_SCAN_CHARS = 20000
 TOO_LONG = "<text too long>"
 
 _MAX_RUN = 16  # longest letter run looked at next to a number
-# At most three of these (spaces, dash, punctuation, brackets, colon, equals, comma) may sit between a
-# number and its currency or unit: "USD: 500", "Amount (USD) 500", "500 (USD)", "500, USD".
-_GAP = " -:=()[]{},;"
-# Qualifier words that may sit between a number and a currency word: "500 US dollars", "500 Taiwan dollars".
-_QUALIFIERS = re.compile(
-    r"(?:(?:u\.s\.?|us|taiwan|new taiwan|hong kong|hk|canadian|australian|singapore|nt)[ -]{1,3})+"
-)
-# Multi-character CJK currency names (a single 元 圓 塊 幣 is already a currency character).
-_CJK_CURRENCY_WORDS = (
-    "新台幣", "新臺幣", "台幣", "臺幣", "人民幣", "日幣", "港幣", "美金", "美元", "歐元", "日圓", "韓元",
-)  # fmt: skip
+# At most five of these (spaces, dash, punctuation, brackets, colon, equals, comma, approx signs, slash,
+# full stop) may sit between a number and its currency or unit: "USD: 500", "Amount (USD) : 500",
+# "USD ≈ 500", "USD/500", "USD. 500", "500 (USD)", "500, USD".
+_GAP = " -:=()[]{},;≈~/."
+_GAP_MAX = 5
+# Modifier words that may also sit between a currency and the number (left side only, at most two):
+# "新台幣約500", "美金共500", "人民幣計500", "USD approx. 500", "USD about 500", "USD ca. 500".
+_MODIFIERS = ("approx", "about", "合計", "約", "共", "計", "為", "逾", "達", "ca")
+_MAX_QUALIFIERS = 3  # words in front of a currency name: "South African rand", "New Taiwan dollars"
+_MAX_QUALIFIER_LEN = 12
+# Dotted qualifiers that a plain letter run cannot match: "500 U.S. dollars".
+_QUALIFIERS = re.compile(r"(?:u\.s\.?[ -]{1,3})+")
+# CJK currency words that do not end in a currency character (everything ending in 元 圓 幣 銖 ... is
+# caught by its last character). 分 is only a currency when it follows a currency name.
+_CJK_CURRENCY_WORDS = ("美金", "美分", "歐分", "港分", "日分", "台分", "臺分")
 # Arabic separators folded to the ASCII ones so "12٬345٬678" is one separated number.
 _SEPARATORS = {"٬": ",", "٫": ".", "،": ","}
 
@@ -47,7 +51,8 @@ def _words(text: str) -> list[str]:
     return text.split()
 
 
-_CJK_CURRENCY = frozenset("元圓圆塊块円幣币鎊")
+_CJK_CURRENCY = frozenset("元圓圆塊块円幣币鎊銖角")
+_MAX_CJK_RUN = 4  # a CJK run of this many characters after a number may end in a currency character
 _CJK_MAGNITUDE = frozenset("萬万億亿兆千百仟佰拾")
 
 # ISO 4217 codes (lowercase) plus the informal NTD and RMB.
@@ -60,9 +65,36 @@ _CODES = _words(
     "ssp stn svc syp szl thb tjs tmt tnd top try ttd twd tzs uah ugx usd uyu uzs ves vnd vuv wst xaf xag "
     "xau xcd xof xpf yer zar zmw zwl ntd rmb"
 )
-_CURRENCY_WORDS = (
-    "dollar", "buck", "euro", "yen", "yuan", "pound", "franc", "won", "rupee", "grand", "peso",
-)  # fmt: skip
+# Currency unit words from the ISO 4217 English currency names (the unit word of each name), plus
+# sub-units and slang. Closed list; plurals are derived below, irregular ones are listed.
+_CURRENCY_NAME_BASES = _words(
+    "afghani ariary baht balboa birr bitcoin boliviano bolivar buck bucks centavo centavos centime "
+    "centimes cedi colon cordoba dalasi denar dinar dirham dobra dollar dong dram drachma ecu escudo "
+    "euro fils florin forint franc gourde grand guarani guilder hryvnia kina kip koruna krona krone "
+    "kuna kwacha kwanza kyat lari lek lempira leone leu lev lilangeni lira loti manat mark markka "
+    "metical naira nakfa ngultrum ouguiya pa'anga paanga pataca paisa peseta peso pound pula punt "
+    "quetzal quid rand real renminbi riel ringgit rial riyal rubles ruble rouble rufiyaa rupee rupiah "
+    "schilling shekel sheqel shilling sol som somoni sterling taka tala tenge tugrik vatu won yen yuan "
+    "zloty cent fen jiao mao sen satang agora halala kopek kopeck piastre penny"
+)
+_CURRENCY_NAME_IRREGULAR = _words(
+    "reais kronor kronur kroner kronen lei leva lire soles zlote zlotys pence pennies pa'anga lats "
+    "litas markkaa"
+)
+_CURRENCY_NAMES = frozenset(
+    (
+        *_CURRENCY_NAME_BASES,
+        *(w + "s" for w in _CURRENCY_NAME_BASES),
+        *(w + "es" for w in _CURRENCY_NAME_BASES),
+        *_CURRENCY_NAME_IRREGULAR,
+    )
+)
+# Names also matched when glued to other letters ("Eurozone" is not a name, "TotalDollars" ends in one):
+# the long names, plus the short names the earlier rounds already matched this way.
+_OLD_WORDS = ("dollar", "buck", "euro", "yen", "yuan", "pound", "franc", "won", "rupee", "grand", "peso")
+_GLUED_NAMES = frozenset(
+    (*_OLD_WORDS, *(w + "s" for w in _OLD_WORDS), *(n for n in _CURRENCY_NAMES if len(n) >= 5))
+)
 # Magnitude and unit words that, as a whole letter run next to a number, make it an amount.
 _UNIT_WORDS = frozenset(
     _words(
@@ -70,8 +102,9 @@ _UNIT_WORDS = frozenset(
         "hundred hundreds lakh lakhs crore crores percent pct bp bps mil mrd cent cents"
     )
 )
-_LEFT_ENDS = (*sorted(_CODES), *_CURRENCY_WORDS, *(w + "s" for w in _CURRENCY_WORDS))
-_RIGHT_STARTS = (*sorted(_CODES), *_CURRENCY_WORDS)
+_CODE_SET = frozenset(_CODES)
+# A letter run ends (left side) or starts (right side) with one of these: lookups by length, not a scan.
+_AFFIXES = _CODE_SET | _GLUED_NAMES
 
 _NUM_WORDS = _words(
     "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
@@ -149,10 +182,16 @@ def _strip(text: str) -> str:
 
 def _left_context(s: str, lo: str, i: int) -> bool:
     """A currency symbol, code or word just before position ``i`` (bounded gap)."""
-    j, gap = i, 0
-    while j > 0 and gap < 3 and s[j - 1] in _GAP:
-        j -= 1
-        gap += 1
+    j, gap, mods = i, 0, 0
+    while j > 0:
+        if gap < _GAP_MAX and s[j - 1] in _GAP:
+            j -= 1
+            gap += 1
+        elif mods < 2 and (m := _modifier_before(lo, j)):
+            j -= m
+            mods += 1
+        else:
+            break
     if j == 0:
         return False
     ch = s[j - 1]
@@ -166,14 +205,35 @@ def _left_context(s: str, lo: str, i: int) -> bool:
         k -= 1
     word = lo[k:j]
     if ascii_run:
-        return word.endswith(_LEFT_ENDS) or word == "nt"
+        return word == "nt" or word in _CURRENCY_NAMES or _has_affix(word, suffix=True)
     return word[-1] in _CJK_CURRENCY or word.endswith(_CJK_CURRENCY_WORDS)
+
+
+def _modifier_before(lo: str, j: int) -> int:
+    """Length of a modifier word that ends at ``j`` (0 if none); Latin ones must start a word."""
+    for m in _MODIFIERS:
+        if lo.endswith(m, 0, j):
+            start = j - len(m)
+            if not m.isascii() or start == 0 or not (lo[start - 1].isalpha() and lo[start - 1].isascii()):
+                return len(m)
+    return 0
+
+
+def _has_affix(word: str, *, suffix: bool) -> bool:
+    """``word`` ends (suffix) or starts with a currency code or long currency name: set lookups, no scan."""
+    return any(
+        (word[-n:] if suffix else word[:n]) in _AFFIXES for n in range(3, min(len(word), _MAX_RUN) + 1)
+    )
+
+
+def _is_currency_word(word: str) -> bool:
+    return word in _CURRENCY_NAMES or word in _CODE_SET or _has_affix(word, suffix=False)
 
 
 def _right_context(s: str, lo: str, j: int) -> bool:
     """A currency, magnitude, percent or unit just after position ``j`` (bounded gap)."""
     k, gap, n = j, 0, len(s)
-    while k < n and gap < 3 and s[k] in _GAP:
+    while k < n and gap < _GAP_MAX and s[k] in _GAP:
         k += 1
         gap += 1
     if k >= n:
@@ -189,12 +249,40 @@ def _right_context(s: str, lo: str, j: int) -> bool:
     if not ch.isalpha():
         return False
     if not ch.isascii():
-        return ch in _CJK_CURRENCY or ch in _CJK_MAGNITUDE or s.startswith(_CJK_CURRENCY_WORDS, k)
-    e = k + 1
-    while e < n and e - k < _MAX_RUN and s[e].isalpha() and s[e].isascii():
+        return _cjk_run_is_currency(s, k)
+    for first in (True, *(False,) * (_MAX_QUALIFIERS - 1)):
+        e = k + 1
+        while e < n and e - k < _MAX_RUN and s[e].isalpha() and s[e].isascii():
+            e += 1
+        word = lo[k:e]
+        if first and (word in _UNIT_WORDS or word == "nt" or _has_affix(word, suffix=False)):
+            return True
+        if not first and _is_currency_word(word):
+            return True
+        if first and word in _CURRENCY_NAMES:
+            return True
+        # A short letter run glued to a currency symbol: "500 US$", "500 HK$".
+        if len(word) <= 4 and e < n and unicodedata.category(s[e]) == "Sc":
+            return True
+        # Any single word (a qualifier such as Swiss, Japanese, Korean) may precede the currency name.
+        if len(word) > _MAX_QUALIFIER_LEN or e + 1 >= n or s[e] not in " -":
+            return False
+        k = e + 1
+        if not (s[k].isalpha() and s[k].isascii()):
+            return False
+    return False
+
+
+def _cjk_run_is_currency(s: str, k: int) -> bool:
+    """A magnitude character, or a CJK run of up to four characters ending in a currency character."""
+    if s[k] in _CJK_MAGNITUDE:
+        return True
+    n, e = len(s), k
+    while e < n and e - k < _MAX_CJK_RUN and s[e].isalpha() and not s[e].isascii():
+        if s[e] in _CJK_CURRENCY or s.endswith(_CJK_CURRENCY_WORDS, k, e + 1):
+            return True
         e += 1
-    word = lo[k:e]
-    return word in _UNIT_WORDS or word == "nt" or word.startswith(_RIGHT_STARTS)
+    return False
 
 
 def _shape_is_clean(s: str, lo: str, start: int, end: int) -> bool:
