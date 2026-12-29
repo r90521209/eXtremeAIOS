@@ -5640,7 +5640,7 @@ XAIOS-221 Q6 A（留言 11648）決定 O2C 補償一張 Story、排在 R-A 之�
 ### 依賴
 R-A（Epic XAIOS-202）完成後才開發；XAIOS-220（已合併）。
 
-## XAIOS-245 lead 收到請求後 20 分鐘內先留言確認；收件匣逾時期限改為 20 分鐘 (G1 approved 2026-12-29)
+## XAIOS-245 lead 收到請求後 20 分鐘內先留言確認；收件匣逾時期限改為 20 分鐘 (G1 approved 2026-12-29; implemented, PR #292)
 
 ### 來源
 需求方 Boris Lin 開票；m1 精煉。背景：2026-12-28 m2 lead session 漏答 3 次後被凍結（XAIOS-242）。
@@ -5729,3 +5729,35 @@ R-A（XAIOS-202）、XAIOS-232、XAIOS-243 完成後開發；XAIOS-220 已合併
 
 ### 依賴
 R-A、XAIOS-232、XAIOS-243、XAIOS-233 完成後開發；XAIOS-220 已合併。
+
+## XAIOS-243 模擬 ERP：O2C 單據狀態類補償（S2） (G1 approved 2026-12-29; blocked until R-A XAIOS-202 and XAIOS-232 are done)
+
+### 來源
+由 XAIOS-232 拆出的 S2；XAIOS-221 Q6 A；m1 精煉。
+
+### 使用者故事
+身為閘道維運者，我要讓讀回失敗的 O2C 訂單、信用、庫存、發票與收款寫入由閘道真正補償，而不是停在 `failed` 並開例外，這樣未經確認的寫入不會繼續影響出貨、應收與收款。
+
+### 範圍
+- `writes.py` 新增 5 個補償並加入 `OPERATIONS`：
+  - `cancel_sales_order`（訂單 open、信用 credit_hold、無保留與出貨 → cancelled）。
+  - `set_order_credit_status_hold`（訂單 open、信用 released、無保留與出貨 → 回 credit_hold）。
+  - `release_reservation`（有保留、無出貨 → 刪保留並扣回 `inventory.reserved`）。
+  - `issue_credit_note`（發票 issued、全額未收、無收款沖銷與營收分錄 → 發票 `credited`、`ar_items.open_twd` 改 0）。
+  - `reverse_payment_application`（恰好一筆沖銷、訂單無已結對帳 → 刪沖銷並加回 `ar_items.open_twd` 與 `bank_receipts.unapplied_twd`）。
+- 只用 `document_id` 查回；狀態不符就拒絕並維持 `failed` 開例外。
+- `gateway_erp.py` 分派；`set_order_credit_status` 既有分派不改（代理仍只能要求放行）。
+- `schema.sql` 的 `invoices.status` 加 `credited`，`docs/specs/mock-erp.md` 同步資料表說明（lead 決定隨 PR 同步，前例 XAIOS-203、204）。
+- 一個測試檔。
+- 設計選擇：折讓用發票狀態不開新表，已折讓發票不能認列營收、不能再收款，既有控制自動擋下。
+
+### 驗收條件
+- 一個測試：`payment.apply` 寫入後讀回失敗，閘道執行 `reverse_payment_application` 後請求 `compensated`、`ar_items.open_twd` 與 `bank_receipts.unapplied_twd` 回到寫入前、該發票沒有收款沖銷、同一冪等鍵再呼叫不寫入、五個補償都有分派。
+- 其餘四個以臨時腳本核對，結果寫在 PR 說明。
+
+### 不做
+- S1（XAIOS-232）與 `cancel_contract`、`cancel_production_order`（XAIOS-244）；null 補償；代理申請的折讓、退貨、部分折讓；折讓稅務與發票號碼；補償後重做原動作；新增 `validate_config` 檢查；修改閘道或任何控制。
+- 已知限制：折讓後同一出貨單不能再開發票；同一發票多筆沖銷時拒絕補償；庫存保留以整張訂單釋放。
+
+### 依賴
+R-A（XAIOS-202）與 XAIOS-232 完成後開發；完成後才開發 XAIOS-233、246；XAIOS-220 已合併。
