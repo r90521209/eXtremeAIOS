@@ -263,7 +263,10 @@ def test_ac8_failed_compensation_stays_failed(sub):
         assert [w["erp_op"] for w in writes] == ["create_quotation", "cancel_quotation"], name
         assert sub.evidence("compensation") == [], name
         # The failed read-back also lowers the autonomy level (XAIOS-229), which has its own exception records.
-        (exception,) = [e for e in sub.evidence("exception") if "idempotency_key" in e["data"]]
+        # Only that record is left out: this tracker double opens no work item, so there is no other one.
+        (exception,) = [
+            e for e in sub.evidence("exception") if e["data"].get("exception_type") != "autonomy_downgrade"
+        ]
         assert exception["action_id"] == action_id, name
         assert exception["data"]["idempotency_key"] == f"{action_id}:compensation", name
         evidence = sub.evidence()

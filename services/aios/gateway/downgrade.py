@@ -20,6 +20,13 @@ Order: the log, then ``autonomy_state.json`` (each a temporary file and ``os.rep
 the most recent counted request, then an exception work item. A failure of the last two does not
 undo the downgrade. Each later evaluation completes them from the log and the records; while the
 evidence is missing, a level that is not lowered (a crash between the two files) is lowered again.
+The evidence counts as written if the chain of the case of any counted request holds it, because a
+request stamped before the downgrade can be committed after it.
+
+A failure for one action type does not stop the others; if a level could not be lowered,
+:func:`evaluate` raises after all of them, so a gateway start fails. After an execution the
+caller only reports it: a lock timeout or another failure then leaves the level as it is until
+the next evaluation, which counts from the records again.
 
 One evaluation at a time (its own file lock). The lock is taken while no action lock or chain lock
 is held, and inside it only chain locks are taken, so it cannot deadlock with them.
@@ -192,17 +199,33 @@ def _counted(
     return sorted(found, key=lambda event: event[:2])
 
 
-def _recorded(case_id: str, action_type: str, at: str) -> bool:
-    try:
-        records = chain.read(case_id, kinds=["exception"])
-    except chain.ChainBroken as exc:  # unknown counts as missing: the level is then lowered again
-        _warn(f"cannot read the chain of {case_id}: {exc}")
-        return False
+def _recorded(
+    events: list[tuple[datetime, str, dict[str, Any]]], action_type: str, at: str
+) -> dict[str, Any] | None:
+    """The request named by the downgrade's evidence, looked up on the chain of every counted case.
+
+    ``None``: no chain holds the record. An unreadable chain counts as not holding it (the level is
+    then lowered again); another failure to read is raised if no other chain holds the record.
+    """
     wanted = (_EXCEPTION_TYPE, action_type, at)
-    return any(
-        (data.get("exception_type"), data.get("action_type"), data.get("at")) == wanted
-        for data in (record.get("data") or {} for record in records)
-    )
+    failure: Exception | None = None
+    for case_id in dict.fromkeys(event[2]["case_id"] for event in reversed(events)):
+        try:
+            records = chain.read(case_id, kinds=["exception"])
+        except (chain.ChainBroken, OSError) as exc:
+            _warn(f"cannot read the chain of {case_id}: {exc}")
+            continue
+        except Exception as exc:  # noqa: BLE001 - another chain may still hold the record
+            failure = exc
+            continue
+        for data in (record.get("data") or {} for record in records):
+            if (data.get("exception_type"), data.get("action_type"), data.get("at")) != wanted:
+                continue
+            in_case = [event[2] for event in reversed(events) if event[2]["case_id"] == case_id]
+            return next((r for r in in_case if r["action_id"] == data.get("action_id")), in_case[0])
+    if failure is not None:
+        raise failure
+    return None
 
 
 def _notify(
@@ -210,7 +233,7 @@ def _notify(
     record: Mapping[str, Any],
     trigger: Trigger,
     at: str,
-    old_level: int,
+    old_level: int | None,
     new_level: int,
     *,
     recorded: bool,
@@ -233,6 +256,7 @@ def _notify(
                     "new_level": new_level,
                     "action_id": record["action_id"],
                     "at": at,
+                    **({} if old_level is not None else {"old_level_note": "the earlier level was not kept"}),
                 },
                 action_id=record["action_id"],  # no step_id: this is about the action type, not the step
             )
@@ -263,27 +287,79 @@ def _complete(
 ) -> None:
     """Finish an earlier downgrade whose evidence or work item may be missing (from the log and the records)."""
     trigger = next((t for t in triggers if t.id == entry["trigger"]), None)
-    if action_type not in gateway.actions or trigger is None:
+    if trigger is None:
+        _warn(f"the log entry of {action_type} names trigger '{entry['trigger']}', which is not configured")
+        return
+    if action_type not in gateway.actions:
         return
     at = datetime.fromisoformat(entry["at"])
     events = [event for event in _counted(records, action_type, trigger, at) if event[0] <= at]
     if not events:
         _warn(f"no request explains the downgrade of {action_type} at {entry['at']}; nothing more is written")
         return
-    record = events[-1][2]
-    recorded = _recorded(record["case_id"], action_type, entry["at"])
     configured = gateway.autonomy["grants"][action_type]["level"]
     state = policy.read_autonomy_state(state_path, gateway.actions)
     current = policy.effective_level(configured, state.get(action_type))
-    old_level = configured  # what it was before is not logged
-    if not recorded and current > trigger.set_level:  # interrupted between the log and the state
+    try:
+        named = _recorded(events, action_type, entry["at"])
+    except Exception as exc:
+        if current > trigger.set_level:  # cannot tell whether to lower: a failure of the evaluation
+            raise
+        _warn(f"cannot complete the notification of {action_type}: {type(exc).__name__}: {exc}")
+        return
+    old_level = None  # what it was before is not logged
+    if named is None and current > trigger.set_level:  # interrupted between the log and the state
         _lower(state_path, gateway, action_type, trigger.set_level)
         old_level, current = current, trigger.set_level
-    _notify(gateway, record, trigger, entry["at"], old_level, min(current, trigger.set_level), recorded=recorded)
+    _notify(
+        gateway,
+        named or events[-1][2],
+        trigger,
+        entry["at"],
+        old_level,
+        min(current, trigger.set_level),
+        recorded=named is not None,
+    )
+
+
+def _evaluate_action(
+    gateway: Gateway,
+    state_path: Path,
+    log_path: Path,
+    action_type: str,
+    log: dict[str, dict[str, str]],
+    triggers: list[Trigger],
+    records: list[dict[str, Any]],
+    now: datetime,
+) -> None:
+    """Lower one action type if its records meet a trigger."""
+    configured = gateway.autonomy["grants"][action_type]["level"]
+    state = policy.read_autonomy_state(state_path, gateway.actions)
+    current = policy.effective_level(configured, state.get(action_type))
+    since = datetime.fromisoformat(log[action_type]["at"]) if action_type in log else None
+    met: list[tuple[Trigger, dict[str, Any]]] = []
+    for trigger in triggers:
+        events = [
+            event for event in _counted(records, action_type, trigger, now)
+            if since is None or event[0] > since
+        ]
+        if trigger.set_level < current and _OPERATORS[trigger.op](len(events), trigger.value):
+            met.append((trigger, events[-1][2]))
+    if not met:
+        return
+    trigger, record = min(met, key=lambda pair: pair[0].set_level)
+    at = now.isoformat()
+    log[action_type] = {"at": at, "trigger": trigger.id}
+    _write_json(log_path, log)
+    _lower(state_path, gateway, action_type, trigger.set_level)
+    _notify(gateway, record, trigger, at, current, trigger.set_level, recorded=False)
 
 
 def evaluate(gateway: Gateway) -> None:
-    """Complete earlier downgrades, then lower every action type whose records meet a trigger."""
+    """Complete earlier downgrades, then lower every action type whose records meet a trigger.
+
+    Every action type is tried; raises ``RuntimeError`` at the end if one could not be lowered.
+    """
     directory = get_context().data_dir / "gateway"
     state_path, log_path = directory / policy.AUTONOMY_STATE_NAME, directory / LOG_NAME
     triggers = read_triggers(gateway.autonomy)
@@ -293,29 +369,18 @@ def evaluate(gateway: Gateway) -> None:
         log = _read_log(log_path)
         records = gateway.store.list_all()
         now = clock.now()
-        for action_type, entry in log.items():
+        failed: list[str] = []
+        for action_type, entry in list(log.items()):
             try:
                 _complete(gateway, state_path, action_type, entry, triggers, records)
             except Exception as exc:  # noqa: BLE001 - one action must not stop the evaluation of the others
                 _warn(f"cannot complete the downgrade of {action_type}: {type(exc).__name__}: {exc}")
+                failed.append(action_type)
         for action_type in gateway.actions:
-            configured = gateway.autonomy["grants"][action_type]["level"]
-            state = policy.read_autonomy_state(state_path, gateway.actions)
-            current = policy.effective_level(configured, state.get(action_type))
-            since = datetime.fromisoformat(log[action_type]["at"]) if action_type in log else None
-            met: list[tuple[Trigger, dict[str, Any]]] = []
-            for trigger in triggers:
-                events = [
-                    event for event in _counted(records, action_type, trigger, now)
-                    if since is None or event[0] > since
-                ]
-                if trigger.set_level < current and _OPERATORS[trigger.op](len(events), trigger.value):
-                    met.append((trigger, events[-1][2]))
-            if not met:
-                continue
-            trigger, record = min(met, key=lambda pair: pair[0].set_level)
-            at = now.isoformat()
-            log[action_type] = {"at": at, "trigger": trigger.id}
-            _write_json(log_path, log)
-            _lower(state_path, gateway, action_type, trigger.set_level)
-            _notify(gateway, record, trigger, at, current, trigger.set_level, recorded=False)
+            try:
+                _evaluate_action(gateway, state_path, log_path, action_type, log, triggers, records, now)
+            except Exception as exc:  # noqa: BLE001
+                _warn(f"cannot downgrade {action_type}: {type(exc).__name__}: {exc}")
+                failed.append(action_type)
+    if failed:
+        raise RuntimeError(f"autonomy downgrade not completed for: {', '.join(dict.fromkeys(failed))}")
