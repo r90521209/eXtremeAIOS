@@ -560,6 +560,13 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - 已知限制（中斷）：`failed` 已寫入、補償執行前當機或證據寫入失敗時，該寫入永遠不會被補償，行程被終止時也不會留下 `exception` 紀錄，之後的呼叫只回傳保存的 `failed`。補償已在 ERP 完成、但寫入 `compensated` 前中斷時，紀錄停在 `failed` 且沒有 `compensation` 證據，人工沖銷前必須先查 ERP。維持在 `executing` 的續行次數不計入 `attempts`。
 - 驗收測試：`tests/unit/test_gateway_execute.py` 的 `test_ac6`、`test_ac7`、`test_ac8`。
 
+### 結案強制檢查證據完整度（XAIOS-251，D64）
+
+- tracker 的 `set_case_status` 轉為 `closed` 時，在原有三項檢查之後，逐步驟（含略過的步驟）呼叫 `completeness.check_step`（CHAIN、R1 至 R7）；檢查前先併入目前 `run_id` 的暫存（`final=False`）。缺項回 `OPEN_ITEMS_REMAIN`，訊息列出步驟與規則；來源未接上、讀不到、證據鏈斷裂一律拒絕。
+- 步驟與動作來源由 `TrackerRules(evidence_sources=(StepSource, ActionSource))` 注入（比照 D51）；`servers/tracker.py` 與 `dispatcher/run.py` 兩處建構都已接上。`StepSource`、`ActionSource` 搬到 `services/aios/evidence/sources.py`，證據伺服器改為匯入。
+- 已知限制已解除：XAIOS-240 補註（D55）所記「tracker 結案不檢查證據完整度」。證據規則 R1 至 R7 本身未改。
+- 驗收測試：`tests/unit/test_tracker_close_evidence.py`；O2C、P2P 的回歸為 `test_fake_agent_s01`、`test_p2p_flows`。
+
 ## 垂直切片的順序
 
 需求方 2026-12-05 決定：垂直切片先做 O2C。出處：Jira XAIOS-14；`docs/decisions.md` 的 Q7 已同步改為已決定。
