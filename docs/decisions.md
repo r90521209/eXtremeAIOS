@@ -466,6 +466,7 @@
 - **決定**：(1) financial_report.publish 與 period.lock 一樣有衍生事實 `late_postings_since_signoff` 與不變條件 `nothing_posted_since_signoff`。(2) 簽核時 ERP 記錄範圍內各公司、該期間的總帳位置（分錄筆數與最大序號）；「簽核後有過帳」= 目前位置與記錄不同；不改 `gl_entries`。(3) 稽核證據包的逐步驟證據檢查範圍是步驟 1 至 13（含略過的 9、10，依 R7）；14、15 由 `every_step_evidence_complete` 負責。(4) 「鎖帳後所有寫入在模擬階段被拒」保留在規格中，R-A 不實作，記在 STATUS。(5) `nothing_posted_since_signoff` 拒絕發布時開 `verification_failed`（符合情境 R15），不是預設的 `invariant_rejected`；情境預期不放寬。
 - **原因**：發布不能等成功後才由鎖帳補擋（情境 R15 要求沒有已發布的報告）；步驟 14 組包時自己尚未完成；簽核後有新分錄是簽核結果失效，不是代理送錯資料。
 - **來源**：需求方 Boris Lin 2026-12-28 於 XAIOS-216 的決定（留言 11623），問題出自 XAIOS-207。
+- **補註（XAIOS-240，2026-12-29）**：第 (3) 點的說法不正確。tracker 結案只檢查步驟都完成或略過、沒有待決的核准、沒有未解決的例外，不檢查證據完整度；`every_step_evidence_complete` 是保證情境執行器的檢查，執行器尚未實作。本版維持現狀：由 RA-6 的測試檢查全部 15 步，記為已知限制。之後由 XAIOS-251 讓 tracker 結案時強制檢查證據完整度（O2C、P2P 也受影響）。來源：需求方 Boris Lin 於 XAIOS-240 的決定 Q2「先 A 後 B」（留言 11762）。
 
 
 ---
@@ -477,6 +478,27 @@
 - **代價**：閘道多一個寫入端；`verification` 多一個欄位；證據鏈斷裂仍無自動評估；O2C、P2P 在補償 Story 完成前，讀回失敗只停在 `failed` 並開例外；示範中被略過的 intercompany.certify、consolidation.run 的補償（`revoke_intercompany_certificate`、`discard_consolidation_run`）不做，記在 STATUS 的延後項目。
 - **放棄**：另設監控元件、另設計數檔、新增證據種類（需改契約）、人恢復時手動清除紀錄。
 - **來源**：需求方 Boris Lin 2026-12-28 於 XAIOS-221 的決定（留言 11648）；證據鏈斷裂觸發延後為 2026-12-29 於 XAIOS-231 的決定（留言 11764）。
+
+---
+
+## D57 財務報表的比較期間由租戶政策決定；報表產生後的補登為已知限制
+
+- **決定**：(1) 租戶政策 `close.comparison` 決定要不要比較、比較哪一期（`none`、`prior_period`、`prior_year_same_period`）。`financial_statements.generate` 的不變條件 `comparison_matches_policy` 要求 payload 的 `comparison_period` 與政策一致：政策為 `none` 時不得帶，其他值時必須等於閘道依 `close.period` 算出的期間；不一致時在模擬階段拒絕。示範政策為 `none`，行為不變。(2) 報表產生後又有補登分錄時，無法重新產生報表，記為已知限制：補登時開例外，由人處理（例如重新開案）。
+- **原因**：比較期間原本由代理在 payload 填寫。不帶就沒有重大差異，動作依政策自動通過（L3），代理因此可以自行避開會計主管審核（XAIOS-239）。限制的成因是步驟一旦完成就不能再轉移；D39 的重複模擬沒有實作（XAIOS-93 依 D45 撤回）。
+- **代價**：政策多一個鍵，閘道要計算期間，動作模組多一條不變條件。
+- **放棄**：維持選用並記為已知限制（等於由代理自行關閉控制）；允許代理以「重新產生」旗標繞過。
+- **來源**：需求方 Boris Lin 2026-12-29 於 XAIOS-239 的決定 Q1 B、Q2 A（留言 11761）。取代 XAIOS-215 Q2 A「示範不帶、欄位為選用」中「選用」的部分。
+
+---
+
+## D58 稽核證據包對缺少軌跡的分錄與沒有動作的步驟從嚴；同一會計主管的多重核准為已知限制
+
+- **決定**：(1) `audit_package.assemble` 只要有一張 ERP `journals` 表中的本期已過帳分錄缺少證據軌跡（`journals_without_trail` > 0）就拒絕組包，不能由人核准放行，案件停在步驟 14 等人處理；直接寫入總帳 `gl_entries` 的分錄不計入，記為已知限制。(2) 計算完整度時，未略過、卻沒有至少一個 verified 動作的步驟算不完整（只有被拒、被否決或逾期請求的步驟也算）；tracker 允許這種步驟完成的問題由 XAIOS-252 修正。(3) 同一位會計主管可以核准調整分錄、揭露資料並簽核，記為已知限制。(4)「簽核前不能發布」由 RA-5b（XAIOS-223）驗收。
+- **原因**：流程定義第 14 步的完成條件要求本期每張已過帳分錄都有完整的證據軌跡，但動作目錄與核准政策都沒有使用 `journals_without_trail`；沒有動作的步驟會被證據完整度判為完整（`services/aios/evidence/completeness.py` 只檢查步驟上已有的動作，且略過 rejected、denied、expired 的請求）；ERP journals 沒有編製者欄位（`docs/specs/mock-erp.md`），編製者的身分只能由 `journal.park` 的動作紀錄佐證。
+- **代價**：動作模組多一條不變條件；缺少軌跡時案件會停住；人的這一端沒有四眼原則。
+- **放棄**：缺軌跡時送會計主管核准（可被人放行）；只記錄數字；本票一併修 tracker；簽核的人不得是核准過揭露或調整分錄的人（示範需要第二位會計主管）。
+- **來源**：需求方 Boris Lin 2026-12-29 於 XAIOS-241 的決定 Q1 A、Q2 A、Q3 A、Q4 A（留言 11763）。
+
 ---
 
 ## 待需求方決定的事項

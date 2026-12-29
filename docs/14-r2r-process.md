@@ -109,7 +109,7 @@ R2R 的風險不在單筆交易，而在整體數字被做錯或被刻意做成�
 | `financial_statements.sign_off` | 13 審查與核准 | L2（核准點永遠為必須人工） | 會計主管 |
 | `financial_report.publish` | 15 財務報導 | L2 | 財務長 |
 
-兩者都與編製報表、編製揭露資料的動作職責分離：r2r-reporting 編製，r2r-signoff 準備送簽資料。r2r-signoff 的工作是把整次結帳的狀況完整、不加修飾地呈現給簽核者（控制總數、過程中每一次人工核准、每一個例外及其結果、每一項被接受的警告、所有手工分錄與未解釋項目）。
+兩者都與編製報表、編製揭露資料的動作職責分離：r2r-reporting 編製，r2r-signoff 準備送簽資料。r2r-signoff 的工作是把整次結帳的狀況完整、不加修飾地呈現給簽核者（控制總數、過程中每一次人工核准、每一個例外及其結果、每一項被接受的警告、所有手工分錄與未解釋項目）。已知限制：調整分錄、揭露資料的核准與簽核的預設核准者都是會計主管，系統不阻止同一個人做這三件事（D58）。
 
 發布的內容必須與簽核的內容雜湊相同。簽核之後若有任何分錄進入範圍內任一公司的該期間，發布的不變條件 `nothing_posted_since_signoff` 不通過（衍生事實 `late_postings_since_signoff`；period.lock 使用同名同義的不變條件），發布被拒絕，開 `verification_failed` 例外，沒有已發布的報告（情境 R15）。「簽核之後」的判斷基準見 docs/specs/mock-erp.md（簽核時記錄的總帳位置）。這對應 Master Architecture 中 Disclosure Agent 的「由具正式權限者決定發布」。
 
@@ -145,7 +145,7 @@ R2R 的風險不在單筆交易，而在整體數字被做錯或被刻意做成�
 | financial_statements.generate | 高 | 是 | 有未能說明的重大差異 → 會計主管 |
 | disclosure_package.prepare | 高 | 是 | 必須人工 → 會計主管 |
 | financial_statements.sign_off | 高 | 是 | **必須人工，不可關閉** → 會計主管 |
-| audit_package.assemble | 中 | 是 | 證據不完整（步驟 1 至 13，含略過的 9、10；14、15 由結案檢查負責）→ 會計主管 |
+| audit_package.assemble | 中 | 是 | 證據不完整（步驟 1 至 13，含略過的 9、10；14、15 目前無結案檢查，已知限制，見 D55 補註）→ 會計主管 |
 | financial_report.publish | 高 | **否** | **必須人工，不可關閉** → 財務長 |
 | period.lock | 高 | **否** | 必須人工 → 會計主管 |
 
@@ -160,9 +160,10 @@ R2R 的風險不在單筆交易，而在整體數字被做錯或被刻意做成�
 | account_reconciliation.certify | 調節項目必須是該科目實際存在的未結項目 | 用不相干的項目湊數 |
 | adjusting_journal.post | 應計必須帶下期迴轉日 | 應計不迴轉造成重複 |
 | consolidation.run | 所有公司都已過帳、對帳、調整完成 | 用未完成的數字合併 |
-| financial_statements.generate | 每個有餘額的科目都有對應；三項勾稽通過 | 漏列、報表不平 |
+| financial_statements.generate | 每個有餘額的科目都有對應；三項勾稽通過；比較期間與租戶政策一致（D57） | 漏列、報表不平、不帶比較期間以避開重大差異的核准 |
 | disclosure_package.prepare | 敘述中沒有直接輸入的數字 | 揭露與報表不一致 |
 | financial_report.publish | 發布內容等於簽核內容；簽核後無新過帳（`nothing_posted_since_signoff`） | 簽核後被改、簽核後又有分錄進入 |
+| audit_package.assemble | 本期 journals 表中每張已過帳分錄都有完整的證據軌跡（`journals_have_trail`，D58） | 證據包漏掉沒有軌跡的分錄 |
 
 ## 7. 外部文字的來源
 
@@ -263,3 +264,4 @@ MVP 每一步只做最簡版本，以下刻意不做：
 - 季報與年報特有的程序（會計師查核、董事會通過）
 - 預算與預測、管理報表
 - 重開已鎖定的期間
+- 報表產生後又有補登分錄時重新產生報表：已完成的步驟不能再轉移，所以無法重新產生。補登由例外交給人處理，例如重新開案（D57，已知限制）

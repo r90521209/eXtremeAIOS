@@ -211,7 +211,7 @@ R2R 的連帶效果：
 | `delete_parked_journal`、`discard_validation_report`、`reopen_subledger`、`reverse_journal_batch` | 上面四個的補償：刪除暫存分錄、報告改為 discarded、子帳改回 open、寫入反向分錄並把分錄改為 reversed（XAIOS-204） |
 | `post_adjusting_journal` | 過帳；應計類型另建立一張下期首日的迴轉分錄（狀態 parked，下期自動納入批次） |
 | `run_consolidation` | 依關係人科目對與持股資料產生沖銷分錄與合併試算表 |
-| `generate_financial_statements` | 依科目對應產生四張報表（資產負債表、損益表、權益變動表、現金流量表）、勾稽結果，並為每個數字產生參照代號；比較期間為選用，有給才計算與比較期間的差異，示範不給（沒有重大差異） |
+| `generate_financial_statements` | 依科目對應產生四張報表（資產負債表、損益表、權益變動表、現金流量表）、勾稽結果，並為每個數字產生參照代號；比較期間有給才計算與比較期間的差異；要不要給由租戶政策決定、由閘道核對（D57），示範政策為不比較（沒有重大差異） |
 | `sign_off_statements` | 寫入簽核紀錄，並在同一個交易中記錄範圍內每家公司、該期間的總帳位置（`gl_entries` 的筆數與最大序號）。「簽核之後有過帳」= 目前的總帳位置與記錄的不同。不改 O2C、P2P 共用的表 |
 | `publish_financial_report` | 報告狀態改為已發布；不可逆 |
 | `lock_period` | 範圍內各公司的期間狀態改為 locked；之後任何寫入該期間的操作皆被拒 |
