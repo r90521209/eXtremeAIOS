@@ -79,5 +79,6 @@ def test_single_entity_close_skips_intercompany_and_consolidation_after_erp_scop
         decisions = [r for r in done["records"] if r["kind"] == "decision" and r.get("step_id") == step_id]
         assert decisions, step_id
         missing = done["completeness"][step_id]["missing"]
-        assert not [m for m in missing if "R2" in str(m) or "R7" in str(m)], (step_id, missing)
+        # Compare the rule field only: the message holds a random record id, which can contain "R2" or "R7".
+        assert not [m for m in missing if m["rule"] in ("R2", "R7")], (step_id, missing)
     assert run_id.startswith("CR-")
