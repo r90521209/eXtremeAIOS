@@ -33,8 +33,12 @@ Then, by the state of the record:
   stays ``executing``. Another fault of the question or the checks writes nothing and leaves it
   ``executing`` too (``INTERNAL_ERROR``); another error of the write ends in ``failed``.
 - ``verified``, ``failed``, ``compensated``: the stored result, no ERP call, no evidence.
-  ``denied``: state ``denied``. ``expired``: ``EXPIRED``. Any other state (``simulated``, ``rejected``,
-  ``executed``): ``NOT_APPROVED``; a request left in ``executed`` is not resumed (XAIOS-221).
+  ``denied``: state ``denied``. ``expired``: ``EXPIRED``. Any other state (``simulated``, ``rejected``):
+  ``NOT_APPROVED``.
+- ``executed`` (written, not yet read back): the stored approval is checked, then only the read-back
+  and what follows it run, with the stored ``execution.erp_refs`` and ``derived`` (D56): no ERP write,
+  no new derivation, no invariants. ``ERP_UNAVAILABLE`` or ``TIMEOUT`` of the read-back is passed on and
+  the record stays ``executed``.
 
 A failed read-back (``executed -> failed``) of an action whose catalog entry declares a
 ``compensation`` calls that ``erp_op`` once, with the references of the original write and the key
@@ -195,6 +199,11 @@ def _execute(gateway: Gateway, record: dict[str, Any], run_id: str) -> dict[str,
         _refuse(gateway, record, "state", "EXPIRED", "the request has expired; simulate again.", run_id, actor)
     if state == "executing":
         return _resume(gateway, record, run_id)
+    if state == "executed":
+        # written, not yet read back: no ERP write, no new derivation; only the read-back (steps 5 to 7)
+        _check_stored_approval(gateway, record, run_id)
+        module = simulate._load_module(record["action_type"])
+        return _verify(gateway, record, module, record["derived"], run_id)
     if state == "pending_approval":
         record = _decide(gateway, record, run_id)
         if record["state"] != "approved":
