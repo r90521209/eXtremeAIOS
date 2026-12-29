@@ -78,7 +78,7 @@ def test_ac1_approved_action_is_executed_and_verified(sub):
         "action_id": action_id, "state": "verified",
         "erp_refs": {"document_type": "quotation", "document_id": "Q-1"},
         "verification": {"passed": True, "detail": "", "at": clock.now().isoformat()}}
-    assert writes ==[{"erp_op": "create_quotation", "key": action_id, "case_id": sub.case_id}]
+    assert writes == [{"erp_op": "create_quotation", "key": action_id, "case_id": sub.case_id}]
     assert sub.history(action_id)[-4:] == [
         ("pending_approval", "approved"), ("approved", "executing"), ("executing", "executed"), ("executed", "verified")]
     (execution,) = sub.evidence("execution")
