@@ -9,9 +9,11 @@ account reconciliation and the accrual with its human approval and independent r
 
 from __future__ import annotations
 
+import sqlite3
+from contextlib import closing
 from typing import Any
 
-from fake_agent import RUN_ID, FakeAgent, tool
+from fake_agent import RUN_ID, TENANT, FakeAgent, tool
 
 R2R_BOSS, R2R_CLOSE = "r2r-orchestrator", "r2r-close"
 R2R_JOURNALS, R2R_LEDGER = "r2r-journals", "r2r-ledger"
@@ -263,3 +265,45 @@ class R2rAgent(FakeAgent):
             "types": ["goods_received_not_invoiced"]}}, f"accrual {journal_id}", R2R_JOURNALS)
         return {**done, "basis": basis, "before": before, "early": early, "pending": pending, "approval": approval,
                 "executed": executed, "after": after, "step": await self.step_of(case_id, "accruals_adjustments")}
+
+    def seed_foreign_close_run(self, run_id: str, case_id: str, entity: str = ENTITY) -> None:
+        """Test setup, not an action: a close run of another case, written straight into the ERP database."""
+        database = self.data_root / TENANT / "erp.sqlite"
+        with closing(sqlite3.connect(database)) as con:
+            con.execute("INSERT INTO close_runs (id, case_id, period, entities, status, started_at) "
+                        "VALUES (?, ?, ?, ?, 'completed', '2026-11-01T00:00:00Z')",
+                        (run_id, case_id, PERIOD, f'["{entity}"]'))
+            con.commit()
+
+    async def open_r2r_step(self, case_id: str, step_id: str) -> dict[str, Any]:
+        """The R2R orchestrator opens a step and leaves it ready (no role claims it)."""
+        opened = await self.write("tracker", "create_item", R2R_BOSS, type="step", case_id=case_id,
+                                  fields={"step_id": step_id}, idempotency_key=f"{case_id}:{step_id}")
+        assert opened["item"]["status"] == "ready", opened
+        return opened["item"]
+
+    async def skip_when_single_entity(self, case_id: str, step: dict[str, Any], *, decide: bool = True) -> dict[str, Any]:
+        """RA-4a-1: the orchestrator cancels the open ``step`` with outcome=skipped, after recording why.
+
+        The decision cites the case facts the skip rests on (``close.is_group`` and ``cutoff.close_run_id``); without
+        it the evidence of a skipped step is incomplete (R2, R7). Returns the raw answer of the transition, because a
+        refusal is data for the caller.
+        """
+        step_id = step["step_id"]
+        if decide:
+            await self.decision_for(
+                case_id, step_id, R2R_BOSS,
+                "The close covers one entity (close.is_group is false) in the close run of cutoff.close_run_id; "
+                "there is nothing to reconcile between entities or to consolidate.",
+                ["case.close.is_group", "case.cutoff.close_run_id"])
+        current = await self.step_of(case_id, step_id)
+        return await self.call("tracker", "transition_item", {
+            "actor": R2R_BOSS, "run_id": RUN_ID, "item_id": step["id"], "to_status": "cancelled",
+            "expected_version": current["version"], "outcome": "skipped",
+            "note": f"{step_id}: single-entity close, skipped"})
+
+    async def set_close_run_fact(self, case_id: str, close_run_id: str) -> None:
+        """The close role overwrites ``cutoff.close_run_id`` (a writable case fact)."""
+        case = (await self.ok("tracker", "get_case", {"case_id": case_id}))["case"]
+        await self.write("tracker", "patch_case_facts", R2R_CLOSE, case_id=case_id,
+                         patch={"cutoff": {"close_run_id": close_run_id}}, expected_version=case["version"])
