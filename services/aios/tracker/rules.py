@@ -78,10 +78,10 @@ from jsonschema import Draft202012Validator, FormatChecker
 
 from aios.adapters.tracker.base import CaseNotOpen, TrackerAdapter
 from aios.common import clock, conditions
-from aios.common.context import REPO_ROOT
+from aios.common.context import REPO_ROOT, get_context
 from aios.common.errors import ToolError
 from aios.common.ids import idempotency_key as content_key
-from aios.evidence import chain
+from aios.evidence import chain, completeness, spool
 
 __all__ = ["SERVICE_IDENTITIES", "SERVICE_PREFIX", "Denied", "TrackerRules"]
 
@@ -293,11 +293,14 @@ class TrackerRules:
         business_rules: Mapping[str, Any] | None = None,
         action_state: Callable[[str], str] | None = None,
         erp_read: Callable[[str, Mapping[str, Any]], Mapping[str, Any]] | None = None,
+        evidence_sources: tuple[Any, Any] | None = None,
         root: Path | None = None,
         case_transitions: Mapping[str, list[str]] | None = None,
     ) -> None:
         self._adapter = adapter
         self._erp_read = erp_read  # D51: read-only, in-process; without it no step may be skipped (fail closed)
+        # D64: (completeness StepSource, ActionSource); without them no case may be closed (fail closed)
+        self._evidence_sources = evidence_sources
         self._roster = roster
         self._processes = processes
         self._business_rules = business_rules
@@ -878,6 +881,31 @@ class TrackerRules:
         open_items += [f"exception {item['id']} is open" for item in exceptions]
         if open_items:
             _deny("close", "OPEN_ITEMS_REMAIN", f"the case cannot be closed yet: {'; '.join(open_items)}.")
+        self._check_evidence_complete(case, process)
+
+    def _check_evidence_complete(self, case: Mapping[str, Any], process: Mapping[str, Any]) -> None:
+        """D64: every step, skipped ones included, must pass the completeness check (CHAIN, R1..R7).
+
+        The current run's spool is folded into the chains first so the last tool_call records count.
+        Sources that are not wired, cannot be read or a broken chain refuse the close (fail closed).
+        """
+        if self._evidence_sources is None:
+            _deny("close", "OPEN_ITEMS_REMAIN", "the case cannot be closed: its evidence completeness cannot be checked (no sources).")
+        step_source, action_source = self._evidence_sources
+        gaps: list[str] = []
+        try:
+            spool.ingest(get_context().run_id, final=False)
+            for step_id in process["steps"]:
+                result = completeness.check_step(
+                    case["id"], step_id, tracker=step_source, gateway=action_source, processes=self._processes
+                )
+                gaps += [f"step {step_id}: {rule} {message}" for rule, message in result.missing]
+                if not result.complete and not result.missing:
+                    gaps.append(f"step {step_id}: not complete")
+        except Exception as exc:  # noqa: BLE001 - any failure to check refuses the close
+            _deny("close", "OPEN_ITEMS_REMAIN", f"the case cannot be closed: its evidence completeness cannot be checked ({type(exc).__name__}: {exc}).")
+        if gaps:
+            _deny("close", "OPEN_ITEMS_REMAIN", f"the case cannot be closed yet, evidence is incomplete: {'; '.join(gaps)}.")
 
     # --- transition_item ---------------------------------------------------------------
     def transition_item(

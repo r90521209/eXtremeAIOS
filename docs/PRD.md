@@ -6335,3 +6335,118 @@ Scenario: 迴轉分錄不會擋住下期的稽核證據包
 無。
 大小
 約 1 個開發日（估計）。
+
+## XAIOS-259 Gateway: auto-approved requests expire at execute after a downgrade (D62) (G1 approved 2026-12-30; implemented, PR #316)
+### 使用者故事
+身為需求方的稽核者，我要在動作被降為 L2 後，已由政策自動核准但尚未執行的請求不再執行，讓降級對所有尚未寫入 ERP 的請求立即生效。
+
+### 範圍
+依 D62（`docs/specs/gateway.md` 第 4 節 `execute_action` 第 4 點第 1 步）。`execute_action` 處理狀態為 `approved`、且核准紀錄 `decision` 為 `auto_by_policy` 的請求時，寫入前以目前的有效等級重新評估核准點。
+
+### 要做的事
+1. `services/aios/gateway/execute.py` 的 `_run`：在 `_recheck` 之前，以目前的有效等級（`effective_level`，含 `autonomy_state.json`）重新評估核准點（`evaluate_gate`），事實用請求紀錄與目前的案件事實。
+2. 結果 `approval_required` 為真：不寫 ERP；請求轉為 `expired`（理由寫明自主等級已降低）；寫 `guard_denial`（`rule: autonomy`）；回 `EXPIRED`，訊息要求重新模擬。
+3. 結果仍為假：行為不變。人工核准的請求（`decision: approved`）不重新評估。
+4. 狀態已是 `executing`、`executed` 的請求不重新評估（D56(5)）。
+5. `backlog/STATUS.md` 記錄已解除的限制。
+
+### 驗收條件（D45：每條一個測試）
+```gherkin
+Scenario: AC1 降級後自動核准的請求不執行
+  # tests/unit/test_gateway_execute.py::test_d62_auto_approved_request_expires_after_downgrade
+  Given 動作 X 等級為 L3，請求已 auto_by_policy 核准、狀態 approved，之後 X 被降為 L2 且核准點變為需要人工
+  When 同一 actor 呼叫 execute_action
+  Then 回 EXPIRED，狀態為 expired，ERP 沒有寫入，證據鏈多一筆 guard_denial（rule: autonomy）
+
+Scenario: AC2 未降級時照常執行
+  # tests/unit/test_gateway_execute.py::test_d62_auto_approved_request_executes_without_downgrade
+  Given 請求已 auto_by_policy 核准，等級未變
+  When 呼叫 execute_action
+  Then 請求執行並進入 verified
+
+Scenario: AC3 降級不影響人工核准的請求
+  # tests/unit/test_gateway_execute.py::test_d62_human_approved_request_is_not_reevaluated
+  Given 請求經人工核准、狀態 approved，其動作之後被降為 L2
+  When 呼叫 execute_action
+  Then 請求照常執行並進入 verified
+```
+刻意破壞（本機，不提交）：拿掉重新評估，AC1 失敗；對人工核准也重新評估，AC3 失敗；重新評估改用設定檔等級（忽略 `autonomy_state.json`），AC1 失敗。
+
+### 範圍外
+狀態為 `executing`、`executed` 的請求；降級時掃描並逾期請求；人恢復等級的流程；證據鏈斷裂的暫停（XAIOS-250）。
+
+### 開放問題
+無（需求方決定 XAIOS-260 A'，規格 D62 已在 main）。
+
+### 大小
+約 0.5 個開發日。
+
+## XAIOS-252 Tracker: R2R steps cannot complete without a verified action (D63) (G1 approved 2026-12-30; not yet implemented)
+### 使用者故事
+身為稽核人員，我要 R2R 的步驟在沒有任何已驗證動作時無法被 tracker 轉為完成，讓步驟完成不能只靠代理自己寫的案件事實。
+
+### 範圍
+依 D63（`docs/specs/tracker-service.md` 表格「完成」列、`contracts/tracker.tools.yaml` 的 `transition_item` notes，已在 main）。只套用流程定義設定 `steps_require_verified_action: true` 的流程（目前只有 R2R）；O2C、P2P 不變。tracker 只檢查至少一個已驗證的動作，不檢查其類型。略過（`cancelled` + `skipped`）路徑不變。
+
+### 要做的事
+1. `config/schemas/process.schema.yaml`：新增流程層級選用欄位 `steps_require_verified_action`（布林，預設否）。
+2. `config/processes/r2r/process.yaml`：設為 true。`python3 scripts/validate_config.py` 必須 0 錯誤。
+3. `services/aios/tracker/rules.py` 的 `_check_completion`：所屬流程設定該欄位時，步驟轉 `done` 必須至少一個 `action_ids` 為 `verified`；`action_ids` 為空、只有 `rejected`、`denied`、`expired` 的動作、或閘道查不到，一律拒絕 `EXIT_CRITERIA_EVIDENCE_MISSING`。現行規則不變。
+4. 既有測試：`tests/unit/test_tracker_transitions.py` 中「沒有動作的步驟可以完成」的案例若用 R2R 流程，改用 O2C 或 P2P 流程保持原意，不放寬。R2R 的腳本與整合測試中每個完成的步驟都必須先有已驗證動作，不得放寬。
+
+### 驗收條件（D45：每條一個測試）
+```gherkin
+Scenario: AC1 R2R 步驟沒有已驗證動作不能完成
+  # tests/unit/test_tracker_transitions.py::test_d63_r2r_step_cannot_complete_without_a_verified_action
+  Given R2R 案件的一個步驟，持有租約，案件事實已填
+  When 它的 action_ids 為空、或只有 rejected/denied/expired 的動作時，代理轉為 done
+  Then 兩次都被拒 EXIT_CRITERIA_EVIDENCE_MISSING，步驟仍為 in_progress
+  And 加上一個 verified 動作後可轉為 done
+
+Scenario: AC2 O2C 步驟與略過路徑維持現行規則
+  # tests/unit/test_tracker_transitions.py::test_d63_other_processes_and_skip_are_unchanged
+  Given 一個沒有動作的 O2C 步驟，與一個 skip_when 成立的 R2R ready 步驟
+  When 前者轉 done、後者由 orchestrator 轉 cancelled+skipped
+  Then 兩者都成功
+```
+刻意破壞（本機，不提交）：拿掉新規則，AC1 失敗；把空 `action_ids` 當作通過，AC1 失敗；把 rejected/denied/expired 算成已驗證，AC1 失敗；新規則也套用到 O2C 或略過路徑，AC2 失敗。
+
+### 範圍外
+結案時的證據完整度檢查（XAIOS-251）；稽核證據包（XAIOS-207、253）；檢查動作類型是否屬於步驟宣告；已完成案件的回溯處理；O2C、P2P。
+
+### 開放問題
+無（需求方決定 XAIOS-261 A，規格 D63 已在 main）。
+
+### 大小
+約 0.5 個開發日。
+
+### 依賴
+XAIOS-253 的 AC2 依賴「目前允許沒有動作的步驟完成」，順序為 253 先、本票後（253 若尚未合併，開發時先確認其測試的準備方式）。
+
+## XAIOS-251 Tracker: case close requires complete step evidence (D64) (G1 approved 2026-12-30; implemented, PR #317)
+使用者故事
+身為平台負責人，我希望 tracker 在案件結案時強制檢查每個步驟的證據完整度，這樣代理沒有自己先查，系統也不會讓證據不全的案件結案。
+範圍
+（XAIOS-251-B；前置 XAIOS-265 為 251-A，規格見 [SPEC-PR] XAIOS-264，D64。）set_case_status 要結案（to_status=closed）時，O2C、P2P、R2R 所有步驟（含略過的步驟）都要通過 check_step（CHAIN、R1 至 R7）。不完整就拒絕，案件維持原狀。
+要做的事
+- _check_closable 在原有三項檢查通過後，逐步驟呼叫 completeness.check_step；步驟與動作來源以注入方式提供（比照 D51 的 erp_read）。servers/tracker.py 和 dispatcher/run.py 兩處建構都要接上。
+- 檢查前先 spool.ingest(run_id, final=False)，讓最後幾筆 tool_call 進入證據鏈。
+- 缺項以 OPEN_ITEMS_REMAIN 拒絕；訊息列出步驟與規則，例如 step invoice: R5 …。
+- 來源未接上、讀不到、證據鏈斷裂時一律拒絕（fail closed）。
+- 更新 contracts/tracker.tools.yaml 的 set_case_status notes；規格文字由 XAIOS-264 處理。
+驗收條件（D45：一條一個測試）
+- C1 test_close_refused_when_a_step_lacks_evidence：Given 所有步驟已完成、無待決核准與例外，但某步驟缺 R2；When 結案；Then OPEN_ITEMS_REMAIN，訊息含步驟與 R2，案件狀態不變。
+- C2 test_close_succeeds_when_all_steps_complete：Given 所有步驟證據完整；When 結案；Then 案件變為 closed。
+- C3 test_close_counts_unflushed_spool_tool_calls：Given 最後的 tool_call 還在目前 run 的暫存中；When 結案；Then 已併入並通過 R5。
+- C4 test_close_refused_when_skipped_step_has_no_fact_decision：Given 步驟略過但沒有引用 skip_when 事實的決定；When 結案；Then 拒絕，含 R7。
+- C5 test_close_fails_closed_when_check_cannot_run：Given 來源未接上或證據鏈斷裂；When 結案；Then 拒絕，案件狀態不變。
+- 既有 test_fake_agent_s01、test_p2p_flows 維持通過，作為 O2C、P2P 的回歸（XAIOS-265 已讓兩者證據完整）。
+刻意破壞（本機，不提交）
+移除 check_step 呼叫，C1 失敗；移除併入暫存，C3 失敗；略過「略過步驟」的檢查，C4 失敗；來源缺少時改為放行，C5 失敗。
+範圍外
+步驟沒有動作也能完成（XAIOS-252）；R2R 稽核證據包（XAIOS-253）；保證情境執行器的 every_step_evidence_complete；改動證據規則 R1 至 R7 本身。
+開放問題
+無（需求方決定見 XAIOS-240 留言 11762；規格待 XAIOS-264）。
+大小
+約 1 個開發日。
+

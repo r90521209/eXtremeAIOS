@@ -555,9 +555,17 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
   - 查詢或重算遇到 `ERP_UNAVAILABLE`、`TIMEOUT`、`TRACKER_UNAVAILABLE`，或續行的寫入遇到 `ERP_UNAVAILABLE`、`TIMEOUT` 時維持 `executing`，可再呼叫。查詢或重算的其他故障也不寫入、維持 `executing`；寫入的其他錯誤轉為 `failed`。
 - 補償：讀回驗證失敗且動作目錄宣告 `compensation` 時，以冪等鍵 `<action_id>:compensation` 呼叫一次，成功轉為 `compensated` 並寫 `compensation` 證據。模擬 ERP 轉接器把原寫入的 `document_id` 對應到六個 R2R 補償各自的編號。ERP 寫入本身失敗不做補償。
 - 自動降級已由 XAIOS-229（D56）實作（`services/aios/gateway/downgrade.py`）；「證據鏈斷裂」觸發仍不自動評估（XAIOS-250）。已知限制：不變條件拒絕只在閘道啟動與執行之後計數，不在模擬當下；降級開的例外單在人處理前會擋住該案件結案；證據寫入失敗而例外單已開、同時另一案件較晚寫入的請求也計入時，重試可能多開一張例外單，等級不受影響。
+- 已知限制（已由 XAIOS-259 解除，D62）：降級後，已由政策自動核准但尚未執行的請求在 `execute_action` 寫入前以目前的有效等級重新評估核准點；現在需要人工核准則轉為 `expired`、寫 `guard_denial`（`rule: autonomy`）、回 `EXPIRED`。人工核准的請求不重新評估。測試：`tests/unit/test_gateway_execute.py` 的 `test_d62_*`。
 - 已知限制：目錄宣告了補償但轉接器沒有對應 ERP 函式，或補償失敗時，動作維持 `failed` 並寫 `exception` 紀錄，不自動重試。停在 `executed` 的請求再次呼叫 `execute_action` 時只重跑讀回與補償，不再寫 ERP（XAIOS-230，已解除）。
 - 已知限制（中斷）：`failed` 已寫入、補償執行前當機或證據寫入失敗時，該寫入永遠不會被補償，行程被終止時也不會留下 `exception` 紀錄，之後的呼叫只回傳保存的 `failed`。補償已在 ERP 完成、但寫入 `compensated` 前中斷時，紀錄停在 `failed` 且沒有 `compensation` 證據，人工沖銷前必須先查 ERP。維持在 `executing` 的續行次數不計入 `attempts`。
 - 驗收測試：`tests/unit/test_gateway_execute.py` 的 `test_ac6`、`test_ac7`、`test_ac8`。
+
+### 結案強制檢查證據完整度（XAIOS-251，D64）
+
+- tracker 的 `set_case_status` 轉為 `closed` 時，在原有三項檢查之後，逐步驟（含略過的步驟）呼叫 `completeness.check_step`（CHAIN、R1 至 R7）；檢查前先併入目前 `run_id` 的暫存（`final=False`）。缺項回 `OPEN_ITEMS_REMAIN`，訊息列出步驟與規則；來源未接上、讀不到、證據鏈斷裂一律拒絕。
+- 步驟與動作來源由 `TrackerRules(evidence_sources=(StepSource, ActionSource))` 注入（比照 D51）；`servers/tracker.py` 與 `dispatcher/run.py` 兩處建構都已接上。`StepSource`、`ActionSource` 搬到 `services/aios/evidence/sources.py`，證據伺服器改為匯入。
+- 已知限制已解除：XAIOS-240 補註（D55）所記「tracker 結案不檢查證據完整度」。證據規則 R1 至 R7 本身未改。
+- 驗收測試：`tests/unit/test_tracker_close_evidence.py`；O2C、P2P 的回歸為 `test_fake_agent_s01`、`test_p2p_flows`。
 
 ## 垂直切片的順序
 
