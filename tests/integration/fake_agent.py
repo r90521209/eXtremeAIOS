@@ -97,6 +97,8 @@ class FakeAgent:
     # complete evidence (S01, P01) switch it on.
     trace_tools = False
     traced_case = "_platform"
+    # The product of the scripted quote; a class attribute, so agents built without ``__init__`` have it too.
+    product = PRODUCT
 
     def __init__(self, tmp_path: Path, gateway_command: list[str] | None = None) -> None:
         self.tmp_path = tmp_path
@@ -108,7 +110,6 @@ class FakeAgent:
         self.sessions: dict[str, ClientSession] = {}
         # The customer of the scripted order; ``for_customer`` changes it (default: the small C-1001 order).
         self.customer, self.qty, self.terms = CUSTOMER, QTY, TERMS
-        self.product = PRODUCT
 
     def for_customer(self, customer: str, qty: int, terms: str) -> FakeAgent:
         self.customer, self.qty, self.terms = customer, qty, terms
