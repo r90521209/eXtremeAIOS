@@ -2,7 +2,8 @@
 
 One method per ``erp_op`` and ``compensation`` of config/processes/o2c/actions.yaml; so far those
 of ``quote.issue``: :meth:`MockErpWriter.create_quotation` and
-:meth:`MockErpWriter.cancel_quotation`, plus :meth:`MockErpWriter.create_sales_order`
+:meth:`MockErpWriter.cancel_quotation`, plus the compensations :meth:`MockErpWriter.cancel_contract` and
+:meth:`MockErpWriter.cancel_production_order`, and the writes :meth:`MockErpWriter.create_sales_order`
 (``sales_order.create``), :meth:`MockErpWriter.set_order_credit_status` (``credit.decide``), :meth:`MockErpWriter.reserve_stock` (``stock.reserve``), :meth:`MockErpWriter.release_shipment` (``shipment.release``), :meth:`MockErpWriter.issue_invoice` (``invoice.issue``), :meth:`MockErpWriter.apply_payment` (``payment.apply``), :meth:`MockErpWriter.close_reconciliation` (``reconciliation.close``), :meth:`MockErpWriter.create_contract` (``contract.finalize``), :meth:`MockErpWriter.create_production_order` (``production_order.create``) and :meth:`MockErpWriter.outbox_send` (``message.send``; it only writes an
 outbox row, the recipient comes from the customer master, nothing is sent). Every method takes an idempotency key and ``preview``, and
 runs through :func:`aios.adapters.erp.mock.write_framework.execute` (see there for guarantees).
@@ -50,7 +51,7 @@ __all__ = [
     "MockErpWriter",
 ]
 
-OPERATIONS = ("create_quotation", "cancel_quotation", "create_sales_order", "set_order_credit_status", "reserve_stock", "release_shipment", "issue_invoice", "apply_payment", "close_reconciliation", "post_revenue_journal", "publish_revenue_report", "create_contract", "create_production_order", "outbox_send")
+OPERATIONS = ("create_quotation", "cancel_quotation", "create_sales_order", "set_order_credit_status", "reserve_stock", "release_shipment", "issue_invoice", "apply_payment", "close_reconciliation", "post_revenue_journal", "publish_revenue_report", "create_contract", "cancel_contract", "create_production_order", "cancel_production_order", "outbox_send")
 PREVIEW_ID = "PREVIEW"
 
 
@@ -800,6 +801,78 @@ class MockErpWriter:
             }
 
         return execute("create_production_order", idempotency_key, request, apply, preview=preview, faults=self._faults)
+
+    def cancel_contract(
+        self, idempotency_key: str, *, contract_id: str, preview: bool = False
+    ) -> dict[str, Any]:
+        """Compensation of ``create_contract``.
+
+        A contract sent for signature becomes cancelled; an already cancelled one succeeds without a
+        change; a signed one is refused. Only ``status`` changes.
+        """
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            _text("contract_id", contract_id)
+            before = connection.execute("SELECT status FROM contracts WHERE id = ?", (contract_id,)).fetchone()
+            if before is None:
+                raise IntegrityRejected("reference", f"contract {contract_id!r} does not exist")
+            changes: list[dict[str, Any]] = []
+            if before[0] != "cancelled":
+                if before[0] != "sent_for_signature":
+                    raise IntegrityRejected(
+                        "state", f"contract {contract_id!r} is {before[0]!r} and cannot be cancelled"
+                    )
+                connection.execute("UPDATE contracts SET status = 'cancelled' WHERE id = ?", (contract_id,))
+                row = _document(connection, "contracts", contract_id)
+                changes.append({"table": "contracts", "action": "update", "row": row})
+            return {"document_type": "contract", "document_id": contract_id, "changes": changes}
+
+        return execute(
+            "cancel_contract",
+            idempotency_key,
+            {"contract_id": contract_id},
+            apply,
+            preview=preview,
+            faults=self._faults,
+        )
+
+    def cancel_production_order(
+        self, idempotency_key: str, *, production_order_id: str, preview: bool = False
+    ) -> dict[str, Any]:
+        """Compensation of ``create_production_order``.
+
+        A released production order becomes cancelled; an already cancelled one succeeds without a
+        change; a completed one is refused. Only ``status`` changes; stock is not touched.
+        """
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            _text("production_order_id", production_order_id)
+            before = connection.execute(
+                "SELECT status FROM production_orders WHERE id = ?", (production_order_id,)
+            ).fetchone()
+            if before is None:
+                raise IntegrityRejected("reference", f"production order {production_order_id!r} does not exist")
+            changes: list[dict[str, Any]] = []
+            if before[0] != "cancelled":
+                if before[0] != "released":
+                    raise IntegrityRejected(
+                        "state", f"production order {production_order_id!r} is {before[0]!r} and cannot be cancelled"
+                    )
+                connection.execute(
+                    "UPDATE production_orders SET status = 'cancelled' WHERE id = ?", (production_order_id,)
+                )
+                row = _document(connection, "production_orders", production_order_id)
+                changes.append({"table": "production_orders", "action": "update", "row": row})
+            return {"document_type": "production_order", "document_id": production_order_id, "changes": changes}
+
+        return execute(
+            "cancel_production_order",
+            idempotency_key,
+            {"production_order_id": production_order_id},
+            apply,
+            preview=preview,
+            faults=self._faults,
+        )
 
     def outbox_send(
         self,
