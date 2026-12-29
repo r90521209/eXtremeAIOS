@@ -606,6 +606,46 @@ class TrackerRules:
             )
         return {"item": approval}
 
+    def open_gateway_exception(
+        self, case_id: str, exception_type: str, title: str, summary_md: str, key: str, run_id: str
+    ) -> dict[str, Any]:
+        """Gateway-only (autonomy downgrade, D56 (4)): open an exception item; return ``{"item", "created"}``.
+
+        Not a tool. It can only create an ``exception`` of a type the process declares, owned by that
+        type's default role; the gateway is not one of :data:`SERVICE_IDENTITIES`. Idempotent on
+        ``key``: a repeat returns the same item and adds only a missing evidence record.
+        """
+        for name, value in (("key", key), ("title", title), ("run_id", run_id)):
+            _text(name, value)
+        if not _is_storable(summary_md):
+            _deny("input", "SCHEMA_VIOLATION", "summary_md must be a string.")
+        case, process = self._case_and_process(case_id)
+        declared = {kind["id"]: kind for kind in process["proc"]["exception_types"]}
+        if exception_type not in declared:
+            _deny("input", "SCHEMA_VIOLATION", f"exception_type must be one of: {', '.join(declared)}.")
+        stored = {
+            "case_id": case["id"],
+            "process_id": case["process_id"],
+            "exception_type": exception_type,
+            "owner_role": declared[exception_type]["default_owner_role"],
+            "title": title,
+            "summary_md": summary_md,
+            "status": _INITIAL_STATUS["exception"],
+        }
+        result = self._adapter.create(
+            "exception", stored, content_key("tracker.exception", {"case_id": case["id"], "key": key})
+        )
+        # As in _replayed: the record describes the creation, whatever happened to the item since.
+        self._write_evidence(
+            "create_item",
+            {**result.item, "status": _INITIAL_STATUS["exception"], "outcome": None},
+            _GATEWAY_ID,
+            run_id,
+            recovered=not result.created,
+            identity=_GATEWAY_ACTOR,
+        )
+        return {"item": result.item, "created": result.created}
+
     def decider_holds_role(self, decider: Any, role: Any) -> bool:
         """Gateway-only: is ``decider`` a human (not an agent service account) who holds ``role``?"""
         if not _is_text(decider) or not _is_text(role) or decider in self._roster:
