@@ -27,11 +27,11 @@ MCP 工具 ──> rules.py（規則層，與產品無關） ──> 轉接器�
 | 轉移 | 在契約的 `transitions` 表內 | `INVALID_TRANSITION` |
 | 轉移者 | 角色代理只能轉移自己持有租約的步驟；例外：`waiting → in_progress` 與 `awaiting_approval → in_progress` 由角色與流程相符的代理執行，不需租約。主代理只能做兩種轉移：`ready → cancelled`（略過，見下）與 `blocked → ready`（其例外單已解決）。任何代理都不能用 `transition_item` 把步驟轉為 `awaiting_approval`，只有閘道的內部函式 `await_approval()` 能做（D42） | `FORBIDDEN_TYPE` |
 | 略過 | `outcome=skipped` 時，由服務自己以案件事實重新求值 `skip_when`；不成立則拒絕。條件引用的事實不存在時視為不成立（不略過，D28）。求值前，條件引用的每個事實先和 ERP 核對：依流程定義在該條件宣告的 `erp_check`（ERP 讀取函式、指出單據的案件事實、欄位，另可帶讀取函式的選用參數，例如 `get_entities` 帶案件的 `cutoff.close_run_id`），由服務自己以唯讀方式向 ERP 讀回，值必須等於案件事實；不相等、讀不到或條件沒有宣告 `erp_check`，都拒絕略過（D51） | `INVALID_TRANSITION` |
-| 完成 | 轉為 `done` 時，步驟上的 `action_ids` 中，狀態不是 `rejected`、`denied`、`expired` 的每一個都為 `verified`；步驟有 `action_ids` 時至少一個為 `verified`（向閘道的儲存查詢；查不到的動作視為未驗證）（D37）；步驟宣告的 `produces_facts` 欄位已存在於案件事實（事實結構允許 `null` 的欄位，值為 `null` 也算存在） | `EXIT_CRITERIA_EVIDENCE_MISSING` |
+| 完成 | 轉為 `done` 時，步驟上的 `action_ids` 中，狀態不是 `rejected`、`denied`、`expired` 的每一個都為 `verified`；步驟有 `action_ids` 時至少一個為 `verified`（向閘道的儲存查詢；查不到的動作視為未驗證）（D37）；流程定義設定 `steps_require_verified_action: true` 的流程（目前只有 R2R），步驟即使沒有 `action_ids` 也必須至少一個為 `verified`，否則不能轉為 `done`；tracker 只檢查至少一個已驗證的動作，不檢查其類型是否屬於該步驟宣告（D63）；步驟宣告的 `produces_facts` 欄位已存在於案件事實（事實結構允許 `null` 的欄位，值為 `null` 也算存在） | `EXIT_CRITERIA_EVIDENCE_MISSING` |
 | 等待 | 轉為 `waiting` 時，`wake_on` 必須是流程為該步驟定義的事件的子集 | `INVALID_TRANSITION` |
 | 樂觀鎖 | `expected_version` 等於目前版本 | `CONFLICT` |
 | 事實結構 | 合併後的案件事實符合流程的事實結構 | `SCHEMA_VIOLATION` |
-| 結案 | 所有步驟為完成或略過，且沒有待決的核准與未解決的例外 | `OPEN_ITEMS_REMAIN` |
+| 結案 | 所有步驟為完成或略過，且沒有待決的核准與未解決的例外；每個步驟（含略過的步驟）都通過證據完整度檢查（`check_step`：CHAIN、R1 至 R7，見 evidence-service.md）。檢查前先併入目前 `run_id` 的暫存（`final=False`）。缺項時訊息列出步驟與規則；檢查無法執行（來源未接上、讀不到、證據鏈斷裂）一律拒絕（D64） | `OPEN_ITEMS_REMAIN` |
 
 步驟離開 `in_progress` 時清除租約。恢復為 `in_progress` 後沒有租約，須以 `claim_item` 取得（D35）。`patch_case_facts` 是 JSON merge patch，但有一項不同：事實結構允許 `null` 的欄位，patch 給 `null` 時存成 `null` 值而不是刪除；其他欄位的 `null` 仍代表刪除（D35）。開案固定事實的拒絕寫一筆 `guard_denial` 證據（規則名 `fixed_facts`），案件事實與版本都不變（D54）。
 

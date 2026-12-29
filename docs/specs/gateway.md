@@ -62,7 +62,7 @@ ERP 預覽被拒絕時（第 6 步），請求以 `rejected` 儲存，`invariant
    - 已核准 → 檢查決定者具備 `approver_role`、不是送出者使用的身分、核准單上的 `payload_hash` 與動作請求相同。通過則轉為 `approved` 並寫 `approval` 證據；不通過則寫 `guard_denial`，回傳 `NOT_APPROVED`。
 3. 狀態為 `verified` → 直接回傳既有結果（冪等）。
 4. 狀態為 `approved`：
-   1. 再跑一次不變條件。失敗則轉為 `expired` 並回傳。
+   1. 核准紀錄的 `decision` 為 `auto_by_policy` 時，先以目前的有效自主等級（含 `autonomy_state.json`）重新評估核准點；現在需要人工核准，則不寫 ERP，轉為 `expired`，寫 `guard_denial`（`rule: autonomy`），回傳 `EXPIRED`（要求重新模擬，重新送出時走人工核准）。人工核准的請求不重新評估（D62）。接著再跑一次不變條件。失敗則轉為 `expired` 並回傳。
    2. 轉為 `executing`。
    3. 以 `action_id` 為冪等鍵呼叫 ERP 轉接器的 `erp_op`。可重試的錯誤依政策重試。動作模組若匯出 `approval_facts(record)`（目前只有 `supplier_payment.authorize`），其回傳值併入本次寫入的衍生事實，用來讓 ERP 記錄核准的人；來源只有閘道自己的動作紀錄。
    4. 轉為 `executed`，寫 `execution` 證據（含 ERP 回傳的單據編號）。
