@@ -269,20 +269,29 @@ def test_ac8_failed_compensation_stays_failed(sub):
         assert chain.verify(sub.case_id).ok, name
 
 
-def test_ac9_executed_is_resumed_with_the_read_back_only(sub):
+def test_ac9_executed_is_resumed_with_the_read_back_only(sub, monkeypatch):
     writes = _install(sub)
     action_id = _ready(sub)
     _decide(sub)
-    verify = sys.modules[MODULE].verify
+    module = sys.modules[MODULE]
+    verify = module.verify
 
     def killed(payload: Any, derived: Any, refs: Any, erp: Any) -> VerificationResult:
         raise _Killed()
 
-    sys.modules[MODULE].verify = killed  # the process dies after the write, before the read-back is stored
+    def unavailable(payload: Any, derived: Any, refs: Any, erp: Any) -> VerificationResult:
+        raise ToolError("ERP_UNAVAILABLE", "down")
+
+    monkeypatch.setattr(module, "verify", killed)  # the process dies after the write, before the read-back is stored
     with pytest.raises(_Killed):
         _call(sub, action_id)
     assert sub.record(action_id)["state"] == "executed" and len(writes) == 1
-    sys.modules[MODULE].verify = verify
+    monkeypatch.setattr(module, "verify", unavailable)  # the ERP cannot be asked for the read-back
+    with pytest.raises(ToolError) as caught:
+        _call(sub, action_id)
+    assert caught.value.code == "ERP_UNAVAILABLE"
+    assert sub.record(action_id)["state"] == "executed" and len(writes) == 1
+    monkeypatch.setattr(module, "verify", verify)
     sub.double.calls.clear()
     result = _call(sub, action_id)
     assert result["state"] == "verified" and result["erp_refs"] == {"document_type": "quotation", "document_id": "Q-1"}
