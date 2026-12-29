@@ -94,6 +94,7 @@ class Dispatcher:
     ) -> None:
         from aios.adapters.tracker.local import LocalTrackerAdapter
         from aios.common.config import load_for_service
+        from aios.evidence.sources import ActionSource, StepSource
         from aios.gateway.store import read_action_state
         from aios.tracker.rules import TrackerRules
 
@@ -125,6 +126,7 @@ class Dispatcher:
             processes=loaded.processes,
             business_rules=loaded.tenant["business_rules"],
             action_state=read_action_state,
+            evidence_sources=(StepSource(self.adapter), ActionSource()),  # D64: case close checks step evidence
         )
         self.state = self._load_state()
 

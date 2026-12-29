@@ -49,6 +49,7 @@ from aios.common.config import REPO_ROOT, startup_or_exit
 from aios.common.context import ContextError, get_context
 from aios.common.errors import CONTRACTS_DIR, ToolError, error_envelope
 from aios.common.ids import new_ulid
+from aios.evidence.sources import ActionSource, StepSource
 from aios.gateway.store import read_action_state
 from aios.tracker.rules import SERVICE_PREFIX, TrackerRules
 
@@ -242,12 +243,14 @@ def main() -> None:
     config = startup_or_exit()
     try:
         load_tools(CONTRACT_PATH)  # a broken contract stops the server before any file is created
+        adapter = LocalTrackerAdapter()
         rules = TrackerRules(
-            LocalTrackerAdapter(),
+            adapter,
             roster=config.roster,
             processes=config.processes,
             business_rules=config.tenant["business_rules"],
             action_state=read_action_state,
+            evidence_sources=(StepSource(adapter), ActionSource()),  # D64: case close checks step evidence
             erp_read=call_read,  # D51: the skip check reads the ERP in this process; other servers pass none (fail closed)
         )
         published = load_tools(CONTRACT_PATH, rules)
