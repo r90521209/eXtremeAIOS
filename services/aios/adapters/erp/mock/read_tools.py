@@ -1102,6 +1102,8 @@ def get_reconciliation_support(source: Any, period: Any, entity_id: Any) -> dict
         if name == "bank_statement":
             balance = _bank_balance(connection, text, entity)
         elif name in _SUBLEDGER_SOURCES:
+            if not parent and name != "fixed_asset_register":  # these documents carry no entity: they are the parent's
+                raise ToolError("NOT_FOUND", f"there is no {name} of {common.shown(entity)}")
             balance = _subledger_total(connection, _SUBLEDGER_SOURCES[name], entity, parent)
         elif name == "goods_received_not_invoiced_report":
             rows = connection.execute(

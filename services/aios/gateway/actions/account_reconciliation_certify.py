@@ -22,6 +22,7 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
+from aios.common.errors import ToolError
 from aios.gateway.actions import InvariantResult, VerificationResult
 from aios.gateway.actions._common import money, number, read
 from aios.gateway.actions._r2r import (
@@ -74,13 +75,18 @@ def _ledger_balance(payload: Mapping[str, Any], erp: Any, period: str) -> Mappin
 def _supporting(
     payload: Mapping[str, Any], erp: Any, rules: Mapping[str, Any], period: str
 ) -> tuple[Decimal | None, str]:
-    """The supporting balance and why there is none. Any failed read counts as failed, never as 0."""
+    """The supporting balance and why there is none. Any failed read counts as failed, never as 0.
+
+    A temporary ERP error is raised instead, so that the engine keeps an approved request as it is.
+    """
     source = _source(rules, payload["account_id"])
     if source is None:
         return None, "the tenant reconciliation list names no source for this account"
     result = erp.get_reconciliation_support(source, period, payload["entity_id"])
     error = result.get("error")
     if error is not None:
+        if error.get("code") in ("ERP_UNAVAILABLE", "TIMEOUT"):
+            raise ToolError(error["code"], str(error.get("message") or "ERP read failed"))
         return None, f"the supporting source {source} cannot be read ({error.get('code')}): {error.get('message')}"
     return money(number(result["balance_twd"])), ""
 
@@ -89,6 +95,15 @@ def _selected(payload: Mapping[str, Any], balance: Mapping[str, Any]) -> list[Ma
     """The requested ids that are open items of the account and entity, each once."""
     wanted = set(payload["reconciling_item_ids"])
     return [item for item in balance["open_items"] if item["id"] in wanted]
+
+
+def _wrong_sign(items: list[Mapping[str, Any]], gap: Decimal) -> str:
+    """Why items cannot explain ``gap`` (ledger minus supporting balance): each must have its sign.
+
+    Items of opposite signs could otherwise cancel out to any difference. A gap of 0 needs no item.
+    """
+    wrong = [item["id"] for item in items if number(item["amount_twd"]) * money(gap) <= 0]
+    return f"the sign differs from ledger balance minus supporting balance: {', '.join(wrong)}" if wrong else ""
 
 
 def derive(
@@ -145,7 +160,7 @@ def check_invariants(
         balances = items = "the close run does not exist"
     else:
         balance = _ledger_balance(payload, erp, run["period"])
-        _, balances = _supporting(payload, erp, rules, run["period"])
+        supporting, balances = _supporting(payload, erp, rules, run["period"])
         if balance is None:
             balances = "the ledger balance of the account and entity cannot be read"
             items = "the open items of the account cannot be read"
@@ -158,6 +173,8 @@ def check_invariants(
                          f"{', '.join(unknown)}")
             elif len(set(wanted)) != len(wanted):
                 items = "a reconciling item is listed more than once"
+            elif supporting is not None:
+                items = _wrong_sign(_selected(payload, balance), number(balance["balance"]) - supporting)
     if not balances and (derived.get("gl_balance_twd") is None or derived.get("supporting_balance_twd") is None):
         balances = "the balances could not be computed"
 
