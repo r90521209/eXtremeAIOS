@@ -5,11 +5,13 @@ ports); the P2P roster identities and the P2P human command ``aios.tools.p2p_dem
 Later P-A stories add their steps to this class (PA-1: requisition and budget check; PA-2: supplier selection,
 RFQ, quote comparison and award; PA-3: purchase order, supplier confirmation and the skipped contract; PA-4: goods
 receipt and inspection; PA-5: supplier invoice intake, three-way match and accounts payable; PA-6: payment
-proposal, human authorization, execution, remittance advice and bank reconciliation).
+proposal, human authorization, execution, remittance advice and bank reconciliation). XAIOS-249 adds the purchase
+contract of a large order and the wait for a person's approval between submit and execute (``human_decides``).
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -26,6 +28,10 @@ P01_TEXT = "生產課需要銅合金帶料 M-CU-01 300 kg，12/10 前到廠。"
 
 class P2pAgent(FakeAgent):
     """P2P step protocol for the requisition and sourcing roles."""
+
+    # Stands for the person who decides a pending approval: (action type, approval item id). None means the run
+    # expects the policy to approve every action it takes through ``gateway_action``.
+    human_decides: Callable[[str, str], None] | None = None
 
     @classmethod
     def attach(cls, data_root: Path, tmp_path: Path) -> P2pAgent:
@@ -53,6 +59,13 @@ class P2pAgent(FakeAgent):
         """The human command standing in for the supplier confirming the order; returns what it printed."""
         done = tool(self.env, "p2p_demo", "po-confirmation", "--data-dir", str(self.data_root),
                     "--case", case_id, "--po", po_id)
+        assert done.returncode == 0, done.stderr
+        return done.stdout.strip()
+
+    def contract_signature_command(self, case_id: str, contract_id: str) -> str:
+        """The human command standing in for the supplier signing the contract; returns what it printed."""
+        done = tool(self.env, "p2p_demo", "contract-signature", "--data-dir", str(self.data_root),
+                    "--case", case_id, "--contract", contract_id)
         assert done.returncode == 0, done.stderr
         return done.stdout.strip()
 
@@ -103,7 +116,8 @@ class P2pAgent(FakeAgent):
 
     async def gateway_action(self, case_id: str, step: dict[str, Any], action_type: str, payload: dict[str, Any],
                              rationale: str, actor: str = P2P_REQUISITION) -> dict[str, Any]:
-        """decision, simulate, submit and (when approved by policy) execute; returns the three answers."""
+        """decision, simulate, submit and, once approved (by policy, or by a person when ``human_decides`` is set),
+        execute; returns the three answers."""
         await self.write("evidence", "append_decision", actor, case_id=case_id,
                          step_id=step["step_id"], summary=rationale)
         simulated = await self.write("gateway", "simulate_action", actor, case_id=case_id,
@@ -111,13 +125,17 @@ class P2pAgent(FakeAgent):
         assert simulated["state"] == "simulated", simulated
         submitted = await self.write("gateway", "submit_action", actor, action_id=simulated["action_id"],
                                      rationale=rationale)
-        assert submitted["state"] == "approved", submitted
+        if submitted["state"] == "pending_approval" and self.human_decides is not None:
+            self.human_decides(action_type, submitted["approval_item_id"])
+            await self.resume(case_id, step["step_id"], actor, "approval decided, resuming")
+        else:
+            assert submitted["state"] == "approved", submitted
         executed = await self.call("gateway", "execute_action", {"actor": actor, "run_id": RUN_ID,
                                                                  "action_id": simulated["action_id"]})
         assert executed.get("state") == "verified", executed
         return {"simulated": simulated, "submitted": submitted, "executed": executed}
 
-    async def requisition_and_budget(self, case_id: str) -> dict[str, Any]:
+    async def requisition_and_budget(self, case_id: str, qty: int = 300, needed_in_days: int = 24) -> dict[str, Any]:
         """PA-1: the requisition becomes structured (P01 defaults) and its budget is committed."""
         requester = (await self.ok("erp", "get_requester", {"requester_id": "E-2001"}))["requester"]
         material = (await self.ok("erp", "get_material", {"material_id": "M-CU-01"}))["material"]
@@ -125,19 +143,20 @@ class P2pAgent(FakeAgent):
         budget_before = await self.ok("erp", "get_budget", {"cost_center": cost_center})
         step = await self.p2p_step(case_id, "requisition")
         with self.in_context():  # 24 days after the ERP date: 2026-12-10 for the seed's start date, in any year
-            needed_by = (sim_clock.ErpClock().now().date() + timedelta(days=24)).isoformat()
+            needed_on = sim_clock.ErpClock().now().date() + timedelta(days=needed_in_days)
+        needed_by = needed_on.isoformat()
         payload = {"requester_id": requester["id"], "cost_center": cost_center, "needed_by": needed_by,
-                   "justification": "Production needs the copper alloy strip by 12/10.",
-                   "lines": [{"material_id": material["id"], "qty": 300}]}
+                   "justification": f"Production needs the copper alloy strip by {needed_on:%m/%d}.",
+                   "lines": [{"material_id": material["id"], "qty": qty}]}
         created = await self.gateway_action(
             case_id, step, "purchase_requisition.create", payload,
-            f"Map the request to {material['id']} x 300 {material['uom']} for {cost_center}, needed by {needed_by}.")
+            f"Map the request to {material['id']} x {qty} {material['uom']} for {cost_center}, needed by {needed_by}.")
         requisition_id = created["executed"]["erp_refs"]["document_id"]
         requisition = (await self.ok("erp", "get_document", {"doc_type": "purchase_requisition",
                                                               "doc_id": requisition_id}))["document"]
         estimate = float(created["simulated"]["derived"]["estimated_amount_twd"])
         await self.p2p_finish(case_id, step, {"requisition": {
-            "id": requisition_id, "items": [{"material_id": material["id"], "qty": 300}], "needed_by": needed_by,
+            "id": requisition_id, "items": [{"material_id": material["id"], "qty": qty}], "needed_by": needed_by,
             "cost_center": cost_center, "estimated_amount_twd": estimate}}, f"requisition {requisition_id} created")
         step = await self.p2p_step(case_id, "budget_check")
         committed = await self.gateway_action(
@@ -147,8 +166,10 @@ class P2pAgent(FakeAgent):
         case = await self.ok("tracker", "get_case", {"case_id": case_id})
         await self.p2p_finish(case_id, step, {"budget": {
             "commitment_id": committed["executed"]["erp_refs"]["document_id"],
-            "remaining_twd": float(budget_after["remaining_twd"]), "within_budget": True,
-            "within_requester_limit": True}}, "budget committed")
+            "remaining_twd": float(budget_after["remaining_twd"]),
+            "within_budget": not committed["simulated"]["derived"]["over_budget"],
+            "within_requester_limit": not committed["simulated"]["derived"]["requester_limit_exceeded"]}},
+            "budget committed")
         records, _ = await self.evidence(case_id)
         return {"requisition": requisition, "created": created, "committed": committed, "records": records,
                 "budget_before": budget_before, "budget_after": budget_after, "open_approvals": case["open_approvals"]}
@@ -297,6 +318,27 @@ class P2pAgent(FakeAgent):
                                    to_status="cancelled", expected_version=opened["item"]["version"],
                                    outcome="skipped", note="the order amount is within the contract skip threshold")
         return skipped["item"]
+
+    async def contract_and_wait(self, case_id: str) -> str:
+        """A large order: finalize the contract with the order's terms and wait for the supplier's signature."""
+        po_id = (await self.case_of(case_id))["facts"]["po"]["id"]
+        order = await self.document("purchase_order", po_id)
+        step = await self.p2p_step(case_id, "contract", P2P_SOURCING)
+        done = await self.gateway_action(
+            case_id, step, "purchase_contract.finalize",
+            {"po_id": po_id, "terms": {"payment_terms": order["payment_terms"], "lines": order["lines"]}},
+            f"Contract of {po_id} with the order's items, prices and payment terms.", P2P_SOURCING)
+        await self.p2p_move(case_id, step, "waiting", "waiting for the supplier to sign", P2P_SOURCING,
+                            wake_on=["supplier.contract_signed"])
+        return str(done["executed"]["erp_refs"]["document_id"])
+
+    async def contract_signed(self, case_id: str) -> None:
+        """Woken by supplier.contract_signed: the contract is signed, the step is finished."""
+        [contract] = await self.documents("purchase_contract", case_id=case_id)
+        assert contract["status"] == "signed", contract
+        step = await self.resume(case_id, "contract", P2P_SOURCING, "woken by supplier.contract_signed")
+        await self.p2p_finish(case_id, step, {"contract": {"id": contract["id"], "signed_at": contract["signed_at"]}},
+                              f"contract {contract['id']} signed", P2P_SOURCING)
 
     # --- goods receipt and inspection (PA-4) ----------------------------------------------------
 

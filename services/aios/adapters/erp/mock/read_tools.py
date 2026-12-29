@@ -80,6 +80,7 @@ _DOC_COLUMNS = {
     "supplier_quotes": "id, case_id, rfq_id, supplier_id, lines, delivery_date, payment_terms, valid_until, received_at, note",
     "purchase_orders": "id, case_id, requisition_id, rfq_id, quote_id, supplier_id, lines, amount_twd, payment_terms, "
     "delivery_address, promised_date, status, open_qty",
+    "purchase_contracts": "id, case_id, po_id, status, signed_at",  # P2P (XAIOS-249)
     "delivery_notes": "id, case_id, po_id, supplier_id, lines, delivered_at",
     "goods_receipts": "id, case_id, po_id, delivery_note_id, lines, status, received_at",
     "inspection_reports": "id, case_id, receipt_id, result, lines, accepted_qty, rejected_qty, recommendation, decision",

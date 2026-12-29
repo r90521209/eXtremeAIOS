@@ -336,6 +336,19 @@ CREATE TABLE purchase_orders (
     open_qty         REAL NOT NULL
 ) STRICT;
 
+-- purchase_contract.finalize (XAIOS-249): the terms are those of the order, so none are stored here.
+-- status becomes 'signed' only through record_customer_input (input type contract_signature).
+CREATE TABLE purchase_contracts (
+    id        TEXT PRIMARY KEY NOT NULL,
+    case_id   TEXT,
+    po_id     TEXT NOT NULL REFERENCES purchase_orders (id),
+    status    TEXT NOT NULL CHECK (status IN ('sent_for_signature', 'signed', 'cancelled')),
+    signed_at TEXT
+) STRICT;
+
+-- One live contract per purchase order.
+CREATE UNIQUE INDEX one_contract_per_po ON purchase_contracts (po_id) WHERE status <> 'cancelled';
+
 -- Goods receipt and inspection (XAIOS-183). A delivery note exists only through record_customer_input
 -- (input type goods_delivery), an inspection report only through input type inspection_result.
 CREATE TABLE delivery_notes (
