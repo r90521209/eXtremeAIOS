@@ -89,6 +89,12 @@ class TrackerRules(Protocol):
         """Move the pending approval of a cancelled action to ``expired`` (never to any other status)."""
         ...
 
+    def open_gateway_exception(
+        self, case_id: str, exception_type: str, title: str, summary_md: str, key: str, run_id: str
+    ) -> Mapping[str, Any]:
+        """Open one exception item per ``key`` on the case (autonomy downgrade, XAIOS-229, D56 (4))."""
+        ...
+
 
 def link_step(tracker: TrackerRules, step_item_id: str, action_id: str, run_id: str) -> Mapping[str, Any]:
     """The gateway's one way to call the tracker internals; they live behind this module on purpose.
