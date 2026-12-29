@@ -15,17 +15,26 @@ QTY, PRICE = 10000, 10.5  # 105,000 TWD, below the contract skip threshold
 ADDRESS = "台北市內湖區瑞光路100號"  # S01: C-1001
 S04_ADDRESS = "新北市板橋區文化路200號"  # S04: C-1002 registered_address in the seed
 CONTROLLER = "human:controller"
+VERIFIER = "assurance-verifier"
 S01_STEPS = ("inquiry", "quote", "contract", "order", "credit_check", "availability", "fulfillment", "shipment",
              "invoice", "receivable", "collection", "reconciliation", "revenue_recognition", "revenue_report")
 
 
+async def review_step(a: FakeAgent, case_id: str, step_id: str, finding: str) -> None:
+    """The assurance verifier's independent review of a step (``verification: independent``), through the evidence server."""
+    await a.write("evidence", "append_review", VERIFIER, case_id=case_id, step_id=step_id, verdict="pass",
+                  findings=[finding])
+
+
 def run_s01(work: Path) -> dict[str, Any]:
     agent = FakeAgent(work).for_customer("C-1001", QTY, "eom30")
+    agent.trace_tools = True  # S01 closes the case: every call leaves its tool_call line, like the runtime hook
     agent.reset_erp()
     case_id = agent.create_case("S01 inquiry to closed")
 
     async def first(a: FakeAgent) -> dict[str, Any]:
         order_id = await a.to_order(case_id, PRICE)
+        await review_step(a, case_id, "order", f"{order_id} equals the accepted quotation")
         credit = await a.credit_submit(case_id, order_id, "release", "Within the limit and nothing overdue.")
         assert (await a.credit_execute(credit["action_id"]))["state"] == "verified"
         await a.credit_done(case_id, credit, "release")
@@ -37,6 +46,7 @@ def run_s01(work: Path) -> dict[str, Any]:
         shipment_id = shipped["executed"]["erp_refs"]["document_id"]
         simulation = await a.invoice_simulate(case_id, order_id, {"order_id": order_id, "shipment_id": shipment_id})
         assert (await a.invoice_issue(case_id, simulation, "human:fin.mgr"))["executed"]["state"] == "verified"
+        await review_step(a, case_id, "invoice", "the invoice equals the shipped quantity at the ordered price")
         [invoice] = await a.invoices_of(order_id)
         return {"order_id": order_id, "invoice": invoice, "shipment_id": shipment_id,
                 "step": await a.invoiced_to_receivable(case_id, invoice)}
@@ -61,6 +71,7 @@ def run_s01(work: Path) -> dict[str, Any]:
         await a.collection_done(case_id, receipt_id, invoice["total_twd"])
         recognised = await a.revenue_simulate(case_id, {"invoice_id": invoice["id"], "period": "2026-12"})
         assert (await a.revenue_execute(case_id, recognised, CONTROLLER))["executed"]["state"] == "verified"
+        await review_step(a, case_id, "revenue_recognition", "the revenue equals the invoice subtotal")
         assert (await a.reconcile(case_id, {"order_id": ready["order_id"]}))["executed"]["state"] == "verified"
         report = await a.report_simulate(case_id, {"period": "2026-12", "case_id": case_id})
         published = (await a.report_execute(case_id, report, CONTROLLER))["executed"]

@@ -20,8 +20,7 @@ def s01(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
 
 def test_s01_runs_to_closed(s01: dict[str, Any]) -> None:
     assert s01["closed"]["status"] == "closed"
-    # R5 (tool_call records from the runtime hooks) and R6 (independent review) are runtime rules; all others must hold.
-    gaps = {sid: sorted({m["rule"] for m in r["missing"]} - {"R5", "R6"}) for sid, r in s01["complete"].items()}
+    gaps = {sid: sorted({m["rule"] for m in r["missing"]}) for sid, r in s01["complete"].items()}
     assert gaps == {sid: [] for sid in STEPS}, s01["complete"]
     assert s01["chain"]["ok"] is True
 
