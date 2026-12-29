@@ -17,7 +17,7 @@
 - 第 2 點的核准點模式檢查，閘道**一律執行**，不受租戶 `autonomy.enforce_ceiling` 影響；`validate_config` 的行為不變。比對的是設定檔等級；執行期降級使模式超出有效等級時仍可啟動，由第 5 節視為 `required`。
 - ERP 轉接器與 tracker 規則層是兩個注入點，缺任一個即拒絕啟動。本層不定義憑證機制。
 - 動作目錄、名冊、核准點、自主等級、業務規則任一檔案為空時拒絕啟動。
-- `autonomy_state.json` 是一個 JSON 物件，「動作類型 → 1 至 5 的整數」。檔案不存在代表沒有降級；內容讀不懂（不是合法 JSON、重複的鍵、等級超出範圍、目錄中不存在的動作類型）時拒絕啟動，啟動後的查詢則失敗，不退回設定檔等級。每次查詢重新讀取。
+- `autonomy_state.json` 是一個 JSON 物件，「動作類型 → 1 至 5 的整數」。檔案不存在代表沒有降級；內容讀不懂（不是合法 JSON、重複的鍵、等級超出範圍、目錄中不存在的動作類型）時拒絕啟動，啟動後的查詢則失敗，不退回設定檔等級。每次查詢重新讀取。檔案由閘道在降級時寫入（見 docs/05-assurance-autonomy.md 第 5 節），人只會刪除或調高項目；閘道不會調高。
 - 暫停旗標只看是否存在（空檔、損毀皆算），每次呼叫重新檢查；契約中不是 `access: read` 的工具一律受其限制。
 
 ## 2. `simulate_action`
@@ -68,8 +68,8 @@ ERP 預覽被拒絕時（第 6 步），請求以 `rejected` 儲存，`invariant
    4. 轉為 `executed`，寫 `execution` 證據（含 ERP 回傳的單據編號）。
    5. 呼叫動作模組的 `verify(payload, derived, erp_refs, erp)`：讀回比對。
    6. 通過 → `verified`，寫 `verification` 證據。
-   7. 不通過 → `failed`；若有補償操作則執行並轉為 `compensated`，寫 `compensation` 證據；更新降級計數。
-5. 狀態為 `executing`（前一次執行中斷）：以相同冪等鍵重試 `erp_op`，然後接續。
+   7. 不通過 → `failed`，`verification` 記錄含 `at`（UTC 時間）；若有補償操作則執行並轉為 `compensated`，寫 `compensation` 證據；然後依 docs/05-assurance-autonomy.md 第 5 節評估降級（失敗次數每次從動作紀錄重新數，沒有計數器）。
+5. 狀態為 `executing`（前一次執行中斷）：以相同冪等鍵重試 `erp_op`，然後接續。狀態為 `executed`（已寫入、尚未讀回）：不呼叫 ERP 寫入，只用請求中已存的 `execution.erp_refs` 重新執行第 4 點第 5 至 7 步的讀回、轉移與補償。
 
 ## 5. 核准點評估
 
@@ -201,7 +201,7 @@ SQLite `var/<tenant>/gateway/actions.sqlite`，一張表存動作請求（結構
   - 進入 `pending_approval`：`approval.item_id`（核准單編號）必填，`decision`、`decided_by`、`decided_at` 必須為空。
   - 進入 `approved`：`decided_by` 必須是非空字串，`decided_at` 必須是含時區的時間。自 `simulated` 進入者，`decision` 只能是 `auto_by_policy`、`item_id` 為空，且 `gate.approval_required` 為 `false`；自 `pending_approval` 進入者，`decision` 只能是 `approved`，且 `item_id` 與進入 `pending_approval` 時相同。
   - 進入 `denied`：`decision` 必須是 `rejected`，`decided_by`、`decided_at` 必須有值。
-- 執行與驗證紀錄必須和狀態一致（XAIOS-114）：進入 `executing` 時 `execution.idempotency_key` 必填；`execution.idempotency_key` 一旦有值就必須等於 `action_id`；進入 `verified` 時 `verification.passed` 必須為 `true`；自 `executed` 轉為 `failed` 時必須為 `false`；自 `executing` 轉為 `failed` 時不得帶 `verification`。
+- 執行與驗證紀錄必須和狀態一致（XAIOS-114）：進入 `executing` 時 `execution.idempotency_key` 必填；`execution.idempotency_key` 一旦有值就必須等於 `action_id`；進入 `verified` 時 `verification.passed` 必須為 `true`；自 `executed` 轉為 `failed` 時必須為 `false`；自 `executing` 轉為 `failed` 時不得帶 `verification`。驗證完成時 `verification.at` 必填（含時區的時間）。
 - 儲存層不寫證據：由執行各個轉移的操作（模擬、送出、執行、取消）在轉移後寫入，並負責涵蓋「每次狀態變更都有證據」。
 
 ## 8. 驗收
@@ -210,6 +210,7 @@ SQLite `var/<tenant>/gateway/actions.sqlite`，一張表存動作請求（結構
 - 以下各項各有一個整合測試證明被拒：未模擬就送出；未核准就執行；內容在核准後被改；自己核准自己；不具角色的人核准；冒用他人 `actor`；名冊外的動作；非自己持有的步驟；L1 動作送出；暫停期間送出。
 - 同一 `action_id` 併發執行兩次，ERP 只有一筆寫入。
 - 執行中斷後重試，結果與一次完成相同。
-- 驗證失敗會觸發補償與降級計數。
+- 驗證失敗會觸發補償（動作有宣告補償時），並使該動作降為 L2：`autonomy_state.json` 寫入、寫一筆 `exception` 證據、tracker 開一個例外工作項；降級後被人恢復的動作，不因降級之前的失敗再次降級。
+- 停在 `executed` 的請求，重新執行時只重跑讀回，ERP 不再有第二次寫入。
 - 所選流程的每個動作（O2C 13 個，P2P 17 個，R2R 16 個）各有：正常路徑測試、每條不變條件的違反測試。
 - `autonomy_cap`：等級超過上限時拒絕啟動。`separation_of_duties`：同一代理在同一案件執行兩邊動作時被拒（以直接呼叫服務的測試證明，不依賴名冊檢查）。

@@ -467,6 +467,16 @@
 - **原因**：發布不能等成功後才由鎖帳補擋（情境 R15 要求沒有已發布的報告）；步驟 14 組包時自己尚未完成；簽核後有新分錄是簽核結果失效，不是代理送錯資料。
 - **來源**：需求方 Boris Lin 2026-12-28 於 XAIOS-216 的決定（留言 11623），問題出自 XAIOS-207。
 
+
+---
+
+## D56 閘道自動降級、executed 接續與缺少的補償函式
+
+- **決定**：(1) 降級由閘道自己在每次啟動與每次執行後評估並寫入 `autonomy_state.json`。(2) 次數來自閘道動作紀錄：驗證失敗為 `verification.passed = false` 的請求（`failed` 或 `compensated`），時間為新增的 `verification.at`；不變條件拒絕為 `rejected` 請求。(3) 只計算最近一次降級之後的失敗；降級時間存於 `autonomy_downgrade_log.json`，人恢復等級後自動歸零。(4) 降級寫 `exception` 證據並在 tracker 開例外工作項給值班角色，不改契約。(5) 停在 `executed` 的請求接續，只重跑讀回，不重寫 ERP。(6) R2R 缺的補償函式隨 RA-3 至 RA-5 的動作 Story 做；O2C（11 個）與 P2P（15 個）各一張 Story，排在 R-A 之後。「證據鏈斷裂則暫停送出」的自動評估本版不做（XAIOS-250）。
+- **原因**：docs/05 第 5 節說閘道評估降級，但程式沒有寫入端，是 T06 驗收「降級」的缺口；每次從紀錄重數，可避免另設計數檔不一致；不記降級時間的話，恢復後會立刻再次降級。
+- **代價**：閘道多一個寫入端；`verification` 多一個欄位；證據鏈斷裂仍無自動評估；O2C、P2P 在補償 Story 完成前，讀回失敗只停在 `failed` 並開例外；示範中被略過的 intercompany.certify、consolidation.run 的補償（`revoke_intercompany_certificate`、`discard_consolidation_run`）不做，記在 STATUS 的延後項目。
+- **放棄**：另設監控元件、另設計數檔、新增證據種類（需改契約）、人恢復時手動清除紀錄。
+- **來源**：需求方 Boris Lin 2026-12-28 於 XAIOS-221 的決定（留言 11648）；證據鏈斷裂觸發延後為 2026-12-29 於 XAIOS-231 的決定（留言 11764）。
 ---
 
 ## 待需求方決定的事項
