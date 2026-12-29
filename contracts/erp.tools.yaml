@@ -175,9 +175,17 @@ tools:
     errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
     notes: Cumulative trial balance of one entity up to and including the period. The consolidated trial balance is refused until the consolidation step exists.
   get_account_balance:
-    subset: undeclared
+    subset: declared
     input: {account_id: string, period: string, entity_id: string}
     output: {balance: number, open_items: array}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
+    notes: Ledger balance of one account and entity up to the period (signed by account category), and the open items of that account and entity dated up to the period end.
+  get_reconciliation_support:
+    subset: undeclared
+    input: {source: string, period: string, entity_id: string}
+    output: {balance_twd: number}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
+    notes: Balance of one supporting source of the tenant reconciliation list, read only by the gateway. An empty contract liability schedule is 0; an unknown, unreadable or missing source is an error.
   get_subledger_summary:
     subset: declared
     input: {subledger: string, period: string, entity_id: string}

@@ -48,6 +48,7 @@ def _chain(payload: Mapping[str, Any], erp: Any) -> dict[str, Any]:
         line
         for payment in payments
         for line in read(erp.get_bank_statement_lines(payment_id=payment["id"], direction="debit"), "lines") or []
+        if line["line_type"] == "transaction"  # an opening balance is never a payment (XAIOS-205)
     ]
     return {"order": order, "receipts": receipts, "invoices": invoices, "items": items, "payments": payments,
             "lines": lines}

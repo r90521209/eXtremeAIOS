@@ -3,7 +3,8 @@
 Same plumbing as :class:`fake_agent.FakeAgent` (real MCP server subprocesses, temporary data directory, no fixed
 ports); the R2R roster identities and the R2R human command ``aios.tools.r2r_demo`` instead of the O2C ones. Later R-A
 stories add their steps to this class (RA-1: source transactions and data collection; RA-2, XAIOS-204: journal
-preparation, accounting rule validation, subledger close and posting with its independent review).
+preparation, accounting rule validation, subledger close and posting with its independent review; RA-3, XAIOS-205:
+account reconciliation and the accrual with its human approval and independent review).
 """
 
 from __future__ import annotations
@@ -14,9 +15,13 @@ from fake_agent import RUN_ID, FakeAgent, tool
 
 R2R_BOSS, R2R_CLOSE = "r2r-orchestrator", "r2r-close"
 R2R_JOURNALS, R2R_LEDGER = "r2r-journals", "r2r-ledger"
+R2R_RECONCILIATION = "r2r-reconciliation"
 VERIFIER = "assurance-verifier"
+CONTROLLER = "human:controller"
 PERIOD, ENTITY = "2026-10", "E-TW01"
+NEXT_PERIOD = "2026-11"
 SUBLEDGERS = ("receivables", "payables", "inventory", "fixed_assets")
+RECONCILIATION_ACCOUNTS = ("1101", "1191", "1210", "1600", "2171", "2179", "2130")  # the tenant reconciliation list
 
 
 class R2rAgent(FakeAgent):
@@ -50,9 +55,9 @@ class R2rAgent(FakeAgent):
         await self.write("tracker", "transition_item", actor, item_id=step["id"], to_status="done",
                          expected_version=current["version"], note=note)
 
-    async def gateway_action(self, case_id: str, step: dict[str, Any], action_type: str, payload: dict[str, Any],
+    async def gateway_submit(self, case_id: str, step: dict[str, Any], action_type: str, payload: dict[str, Any],
                              rationale: str, actor: str = R2R_CLOSE) -> dict[str, Any]:
-        """decision, simulate, submit and (when approved by policy) execute; returns the three answers."""
+        """decision, simulate and submit; the two answers. The request may be approved by policy or wait."""
         await self.write("evidence", "append_decision", actor, case_id=case_id,
                          step_id=step["step_id"], summary=rationale)
         simulated = await self.write("gateway", "simulate_action", actor, case_id=case_id,
@@ -60,11 +65,20 @@ class R2rAgent(FakeAgent):
         assert simulated["state"] == "simulated", simulated
         submitted = await self.write("gateway", "submit_action", actor, action_id=simulated["action_id"],
                                      rationale=rationale)
-        assert submitted["state"] == "approved", submitted
-        executed = await self.call("gateway", "execute_action", {"actor": actor, "run_id": RUN_ID,
-                                                                 "action_id": simulated["action_id"]})
+        return {"simulated": simulated, "submitted": submitted}
+
+    async def execute_as(self, actor: str, action_id: str) -> dict[str, Any]:
+        """Raw answer: a refusal such as NOT_APPROVED is data the caller looks at."""
+        return await self.call("gateway", "execute_action", {"actor": actor, "run_id": RUN_ID, "action_id": action_id})
+
+    async def gateway_action(self, case_id: str, step: dict[str, Any], action_type: str, payload: dict[str, Any],
+                             rationale: str, actor: str = R2R_CLOSE) -> dict[str, Any]:
+        """decision, simulate, submit and (when approved by policy) execute; returns the three answers."""
+        done = await self.gateway_submit(case_id, step, action_type, payload, rationale, actor)
+        assert done["submitted"]["state"] == "approved", done["submitted"]
+        executed = await self.execute_as(actor, done["simulated"]["action_id"])
         assert executed.get("state") == "verified", executed
-        return {"simulated": simulated, "submitted": submitted, "executed": executed}
+        return {**done, "executed": executed}
 
     async def source_transactions(self, case_id: str) -> dict[str, Any]:
         """RA-1, step 1: start the close run; the period of the entity becomes closing."""
@@ -176,3 +190,76 @@ class R2rAgent(FakeAgent):
                 "step": await self.step_of(case_id, "gl_posting"),
                 "evidence": await self.ok("evidence", "check_step_completeness",
                                           {"case_id": case_id, "step_id": "gl_posting"})}
+
+    async def account_reconciliation(self, case_id: str, run_id: str) -> dict[str, Any]:
+        """RA-3, step 7: every listed account, explained by its open items; the gateway reads every balance."""
+        step = await self.r2r_step(case_id, "account_reconciliation", R2R_RECONCILIATION)
+        certified: dict[str, dict[str, Any]] = {}
+        balances: dict[str, dict[str, Any]] = {}
+        certificates: dict[str, dict[str, Any]] = {}
+        for account_id in RECONCILIATION_ACCOUNTS:
+            balances[account_id] = await self.ok("erp", "get_account_balance", {
+                "account_id": account_id, "period": PERIOD, "entity_id": ENTITY})
+            certified[account_id] = await self.gateway_action(
+                case_id, step, "account_reconciliation.certify",
+                {"close_run_id": run_id, "entity_id": ENTITY, "account_id": account_id,
+                 "reconciling_item_ids": [item["id"] for item in balances[account_id]["open_items"]]},
+                f"Reconcile account {account_id} of {ENTITY} for {PERIOD} to its supporting source.",
+                R2R_RECONCILIATION)
+            document_id = certified[account_id]["executed"]["erp_refs"]["document_id"]
+            certificates[account_id] = (await self.ok("erp", "get_document", {
+                "doc_type": "reconciliation_certificate", "doc_id": document_id}))["document"]
+        case = await self.ok("tracker", "get_case", {"case_id": case_id})
+        await self.r2r_finish(case_id, step, {"recon": {
+            "accounts_total": len(RECONCILIATION_ACCOUNTS), "accounts_certified": len(certificates),
+            "unexplained_difference_twd": sum(abs(c["unexplained_difference_twd"]) for c in certificates.values())}},
+            f"{len(certificates)} accounts reconciled", R2R_RECONCILIATION)
+        return {"certified": certified, "balances": balances, "certificates": certificates,
+                "open_approvals": case["open_approvals"]}
+
+    async def accrual_state(self) -> dict[str, Any]:
+        """What the ERP holds of the accrual: the journals of this and the next period and the ledger of the period."""
+        return {"journals": await self.journals(),
+                "next_journals": (await self.ok("erp", "search_journals", {"period": NEXT_PERIOD}))["journals"],
+                "entries": (await self.ok("erp", "get_gl_entries", {"period": PERIOD}))["entries"],
+                "trial_balance": await self.ok("erp", "get_trial_balance", {"period": PERIOD, "entity_id": ENTITY})}
+
+    async def accruals_adjustments(self, case_id: str, run_id: str) -> dict[str, Any]:
+        """RA-3, step 8: the GRNI accrual waits for the controller, then executes; the verifier reviews the step.
+
+        ``early`` is the answer to an execute before the approval, ``pending`` what the ERP held at that moment.
+        """
+        step = await self.r2r_step(case_id, "accruals_adjustments", R2R_JOURNALS)
+        basis = await self.ok("erp", "get_calculation_basis", {
+            "basis_type": "goods_received_not_invoiced", "period": PERIOD, "entity_id": ENTITY})
+        basis_id = basis["basis_document_id"]
+        rationale = f"Accrue the goods received but not invoiced in {PERIOD}, from {basis_id}."
+        before = await self.accrual_state()
+        done = await self.gateway_submit(
+            case_id, step, "adjusting_journal.post",
+            {"close_run_id": run_id, "entity_id": ENTITY, "adjustment_type": "goods_received_not_invoiced",
+             "basis_document_id": basis_id, "reconciliation_certificate_id": None, "rationale": rationale},
+            rationale, R2R_JOURNALS)
+        assert done["submitted"]["state"] == "pending_approval", done["submitted"]
+        action_id = done["simulated"]["action_id"]
+        early = await self.execute_as(R2R_JOURNALS, action_id)
+        pending = await self.accrual_state()
+        approval = await self.approval_of(case_id)
+        self.approve(approval["id"], CONTROLLER)
+        await self.ok("gateway", "get_action", {"action_id": action_id})
+        current = await self.step_of(case_id, "accruals_adjustments")
+        await self.write("tracker", "transition_item", R2R_JOURNALS, item_id=step["id"], to_status="in_progress",
+                         expected_version=current["version"], note="approval granted, resuming")
+        await self.write("tracker", "claim_item", R2R_JOURNALS, item_id=step["id"], lease_minutes=20)
+        executed = await self.execute_as(R2R_JOURNALS, action_id)
+        assert executed.get("state") == "verified", executed
+        after = await self.accrual_state()
+        journal_id = executed["erp_refs"]["document_id"]
+        finding = f"{journal_id}: accrual from {basis_id}, {done['simulated']['derived']['amount_twd']}"
+        await self.write("evidence", "append_review", VERIFIER, case_id=case_id, step_id="accruals_adjustments",
+                         verdict="pass", findings=[finding])
+        await self.r2r_finish(case_id, step, {"adjustments": {
+            "posted_count": 1, "total_twd": float(done["simulated"]["derived"]["amount_twd"]),
+            "types": ["goods_received_not_invoiced"]}}, f"accrual {journal_id}", R2R_JOURNALS)
+        return {**done, "basis": basis, "before": before, "early": early, "pending": pending, "approval": approval,
+                "executed": executed, "after": after, "step": await self.step_of(case_id, "accruals_adjustments")}
