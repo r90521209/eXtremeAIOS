@@ -46,6 +46,11 @@ A failed read-back (``executed -> failed``) of an action whose catalog entry dec
 an adapter without that operation: the record stays ``failed`` with an ``exception`` record and it is
 never tried again. A failed ERP write (``executing -> failed``) is not compensated.
 
+``verification`` records its UTC time ``at``. A call that brought a request to ``verified``,
+``failed`` or ``compensated`` (also one that then failed on evidence) evaluates the autonomy
+downgrade after the action lock is released (XAIOS-229, :mod:`aios.gateway.downgrade`); a failure
+there is reported on stderr and does not change the answer.
+
 Known limits, none of them retried: a crash or an evidence write error after ``failed`` is stored and
 before the compensation runs leaves the write uncompensated (a killed process writes no ``exception``
 record) and later calls return the stored ``failed``. A compensation done in the ERP but interrupted
@@ -70,11 +75,12 @@ from contextlib import contextmanager
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, NoReturn
 
+from aios.common import clock
 from aios.common.context import get_context
 from aios.common.errors import ToolError
 from aios.common.filelock import FileLock
 from aios.evidence import chain
-from aios.gateway import prechecks, simulate, submission
+from aios.gateway import downgrade, prechecks, simulate, submission
 from aios.gateway.store import IllegalTransition, UnknownActionRequest
 
 if TYPE_CHECKING:
@@ -98,10 +104,13 @@ class _Final(ToolError):
 def execute(gateway: Gateway, actor: str, run_id: str, action_id: str) -> dict[str, Any]:
     """Execute one approved action (or advance a pending one) and verify it."""
     gateway.check_not_suspended(TOOL)
+    before = None
     try:
         _precheck(gateway, actor, run_id, action_id)
         with _locked(action_id):
-            return _execute(gateway, gateway.store.get(action_id), run_id)
+            record = gateway.store.get(action_id)
+            before = record["state"]
+            return _execute(gateway, record, run_id)
     except _Final:
         raise
     except ToolError as exc:
@@ -110,6 +119,9 @@ def execute(gateway: Gateway, actor: str, run_id: str, action_id: str) -> dict[s
         error: BaseException = exc
     except Exception as exc:  # noqa: BLE001
         error = exc
+    finally:
+        if before is not None and before not in _STORED_RESULT:
+            _evaluate_downgrade(gateway, action_id)
     print(f"{TOOL} failed: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
     submission._log_exception(gateway, error, actor, run_id, action_id)
     raise ToolError(
@@ -117,6 +129,15 @@ def execute(gateway: Gateway, actor: str, run_id: str, action_id: str) -> dict[s
         "The gateway could not execute this action; check its state before you call again. "
         "Open an exception work item.",
     ) from error
+
+
+def _evaluate_downgrade(gateway: Gateway, action_id: str) -> None:
+    """After a call that finished an action; never changes or hides the answer of that call."""
+    try:
+        if gateway.store.get(action_id)["state"] in _STORED_RESULT:
+            downgrade.evaluate(gateway)
+    except Exception as exc:  # noqa: BLE001 - the next evaluation counts from the records again
+        print(f"autonomy downgrade not evaluated: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
 
 
 def _text(value: Any) -> bool:
@@ -471,7 +492,7 @@ def _verify(
         passed, detail = getattr(outcome, "passed", None), getattr(outcome, "detail", "")
     if not isinstance(passed, bool):
         raise TypeError("verify did not return a result with a boolean passed")
-    verification = {"passed": passed, "detail": str(detail or "")[:_SUMMARY_MAX]}
+    verification = {"passed": passed, "detail": str(detail or "")[:_SUMMARY_MAX], "at": clock.now().isoformat()}
     final = gateway.store.transition(
         executed["action_id"], "executed", "verified" if passed else "failed", {"verification": verification}
     )
