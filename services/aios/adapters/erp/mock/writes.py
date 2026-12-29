@@ -215,7 +215,11 @@ class MockErpWriter:
         requested_date: str | None = None,
         preview: bool = False,
     ) -> dict[str, Any]:
-        """Create an open, credit-held sales order from an accepted quotation of the same customer."""
+        """Create an open, credit-held sales order from an accepted quotation or signed contract of the same customer.
+
+        A contract stands for its quotation (XAIOS-267): the quotation and all its contracts are one source, so only
+        one of them can have an open order. The order keeps the id it was given.
+        """
         request = {
             "case_id": case_id,
             "customer_id": customer_id,
@@ -235,27 +239,30 @@ class MockErpWriter:
                 raise IntegrityRejected("reference", f"customer {customer_id!r} does not exist")
             if row[0] != "active":
                 raise IntegrityRejected("state", f"customer {customer_id!r} is {row[0]!r}, not active")
-            source = _quotation(connection, source_document_id)
+            quote_id = source_document_id
+            contract = connection.execute(
+                "SELECT quote_id, status FROM contracts WHERE id = ?", (source_document_id,)
+            ).fetchone()
+            if contract is not None:
+                if contract[1] != "signed":
+                    raise IntegrityRejected("state", f"contract {source_document_id!r} is {contract[1]!r}, not signed")
+                quote_id = contract[0]
+            source = _quotation(connection, quote_id)
             if source is None:
-                raise IntegrityRejected("reference", f"quotation {source_document_id!r} does not exist")
+                raise IntegrityRejected("reference", f"quotation or contract {source_document_id!r} does not exist")
             if source["customer_id"] != customer_id:
-                raise IntegrityRejected(
-                    "reference", f"quotation {source_document_id!r} belongs to another customer"
-                )
+                raise IntegrityRejected("reference", f"quotation {quote_id!r} belongs to another customer")
             if source["status"] != "accepted":
-                raise IntegrityRejected(
-                    "state", f"quotation {source_document_id!r} is {source['status']!r}, not accepted"
-                )
+                raise IntegrityRejected("state", f"quotation {quote_id!r} is {source['status']!r}, not accepted")
             if (
                 connection.execute(
-                    "SELECT 1 FROM sales_orders WHERE source_document_id = ? AND status = 'open'",
-                    (source_document_id,),
+                    "SELECT 1 FROM sales_orders WHERE status = 'open' AND (source_document_id = ? "
+                    "OR source_document_id IN (SELECT id FROM contracts WHERE quote_id = ?))",
+                    (quote_id, quote_id),
                 ).fetchone()
                 is not None
             ):
-                raise IntegrityRejected(
-                    "state", f"quotation {source_document_id!r} already has an open sales order"
-                )
+                raise IntegrityRejected("state", f"quotation {quote_id!r} already has an open sales order")
             _check_lines(connection, lines)
             order_id = PREVIEW_ID if preview else f"SO-{new_ulid()}"
             connection.execute(
