@@ -162,6 +162,11 @@ R2R 的實作要點：
 | financial_report.publish | 比對內容雜湊等於簽核紀錄；衍生事實 `late_postings_since_signoff`（簽核後過帳到該期間，或任何更早的期間，基準見 mock-erp.md「簽核時的總帳位置」，D60），不變條件 `nothing_posted_since_signoff`，與 period.lock 同名同義。不通過時模擬階段拒絕，開 `verification_failed` 例外（見 14-r2r-process.md 第 8 節），不產生已發布的報告 |
 | period.lock | 之後閘道對該期間的所有寫入動作在模擬階段即回絕 |
 
+XAIOS-205 的實作說明：
+
+- `account_reconciliation.certify`：總帳餘額讀 `get_account_balance`，佐證餘額讀只給閘道用的 `get_reconciliation_support`，來源名稱取自租戶對帳清單，代理不能提供或影響任何餘額。任何讀取錯誤都使 `balances_from_erp` 不通過。項目金額的正負號是資料的約定，閘道不另外檢查：方向不對只會讓未解釋差額不為 0，依政策送人。`ledger_posted` = 本結帳執行本期有已過帳的批次，且本期沒有暫存分錄；結帳執行與期間狀態的檢查也在這一條。
+- `adjusting_journal.post`：只實作 `goods_received_not_invoiced`。借貸科目只寫在 `gateway/actions/adjusting_journal_post.py` 的 `ADJUSTMENT_ACCOUNTS`。清單外的類型不通過 `type_allowed`；清單內未實作的三種類型不通過 `amount_from_basis`。`rationale_present` 要求理由含基礎文件編號。`reconciliation_certificate_id` 可為空，給了就必須是本結帳執行、同公司的有效憑證。核准單的效果預覽另附 `approval_facts`（基礎文件、金額、`exceeds_materiality`、`shifts_revenue_or_expense_between_periods`），並含過帳分錄與暫存迴轉分錄。
+
 「直接輸入的金額」的判定規則會有誤判。規格要求偏向誤擋（寧可把非金額當成金額擋下，由代理改用參照或由人核准），不可漏放。判定規則要有獨立的測試資料集，含中文數字寫法與全形數字。測試資料集放在資料檔，由一個驗收測試逐筆檢查。已知限制（D61）：沒有貨幣符號、沒有千分位、四位以下的純阿拉伯數字（例如「營收 5000」），以及單一中文數字加「元」「圓」（例如「五元」），不視為金額、不擋；會計主管核准揭露資料（必須人工）時會看到全文。帶有幣別文字的數字（例如 `500 US dollars`、`USD: 500`、`500新台幣`）不在這條限制內，仍須擋下。
 
 依產品別的營收附表（`revenue_by_product`）：示範資料沒有產品維度（營收只有 4101 一個科目），附表只列一行，參照 4101 的分錄，並註明「無產品維度」；此項列為揭露的未結事項（open item），不是錯誤。
