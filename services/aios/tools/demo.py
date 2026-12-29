@@ -1,6 +1,6 @@
 """Demo command-line tool: ``python -m aios.tools.demo <command>`` (docs/specs/mock-erp.md section 7).
 
-Commands: ``reset``, ``seed-period`` (R2R, XAIOS-203: loads the fixed dataset of one period after a reset), ``new-case``, ``advance``, ``customer-input accept-quote``, ``customer-input confirm-receipt``, ``customer-input customer-payment``, ``show``. All but ``reset``
+Commands: ``reset``, ``seed-period`` (R2R, XAIOS-203: loads the fixed dataset of one period after a reset), ``new-case``, ``advance``, ``customer-input accept-quote``, ``customer-input confirm-receipt``, ``customer-input customer-payment``, ``customer-input sign-contract``, ``show``. All but ``reset``
 are thin wrappers over ``record_customer_input`` (the only door for customer-side input, D31) and the
 simulated clock; ``show`` uses a read-only connection. The ``--quotation`` rule of ``accept-quote`` is
 checked here before anything is written (D38).
@@ -225,6 +225,19 @@ def _cmd_customer_payment(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_sign_contract(args: argparse.Namespace) -> int:
+    source = {
+        "type": "demo_operator",
+        "entered_by": args.operator,
+        "transaction_id": _transaction_id(args.transaction_id),
+    }
+    result = _record("customer_contract_signature", {"case_id": args.case, "contract_id": args.contract}, source)
+    if "error" in result:
+        return _fail(_error_text(result))
+    print(f"{result['event_type']} recorded for {args.contract} (case {args.case})")
+    return EXIT_OK
+
+
 _DOCUMENT_TABLES = ("quotations", "sales_orders", "gl_entries", "outbox")
 
 
@@ -337,6 +350,15 @@ def _parser() -> argparse.ArgumentParser:
     payment.add_argument("--reference", required=True)
     payment.add_argument("--transaction-id")
     payment.set_defaults(run=_cmd_customer_payment)
+
+    signature = kinds.add_parser(
+        "sign-contract", help="the customer signs a sales contract that was sent for signature"
+    )
+    signature.add_argument("--case", required=True)
+    signature.add_argument("--contract", required=True)
+    signature.add_argument("--operator", required=True)
+    signature.add_argument("--transaction-id")
+    signature.set_defaults(run=_cmd_sign_contract)
 
     show = sub.add_parser(
         "show", help="print the ERP documents and events of a case (read-only)"

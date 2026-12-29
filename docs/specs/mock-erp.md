@@ -202,7 +202,7 @@ P2P 的連帶效果：
 
 每個寫入另有對應的 `preview` 分支：執行相同的計算，回傳將發生的變更，然後回滾交易。
 
-**合約與生產工單（XAIOS-248）。** `create_contract` 只收報價編號與客戶編號（客戶只用來與報價比對；條款即報價內容，`contracts` 不另存），寫入時重查報價存在、屬於該客戶、已接受、沒有未取消的合約（資料庫唯一索引），建立狀態為 sent_for_signature 的合約。`create_production_order` 在同一交易內重查訂單 open 且已放行，重算每個品項的缺料（訂購量減已為該訂單保留量，D51），明細必須逐品項等於缺料，且同一訂單同一品項沒有 released 工單；工單明細寫入交易內算出的缺料，`due_date` 必須是 YYYY-MM-DD 日期；不改庫存。`contract`、`production_order` 可用 `get_document`、`search_documents` 讀取。`outbox_send` 的相關單據可以是合約（客戶取自其報價）。合約簽回、以合約建單、生產完工未做。
+**合約與生產工單（XAIOS-248）。** `create_contract` 只收報價編號與客戶編號（客戶只用來與報價比對；條款即報價內容，`contracts` 不另存），寫入時重查報價存在、屬於該客戶、已接受、沒有未取消的合約（資料庫唯一索引），建立狀態為 sent_for_signature 的合約。`create_production_order` 在同一交易內重查訂單 open 且已放行，重算每個品項的缺料（訂購量減已為該訂單保留量，D51），明細必須逐品項等於缺料，且同一訂單同一品項沒有 released 工單；工單明細寫入交易內算出的缺料，`due_date` 必須是 YYYY-MM-DD 日期；不改庫存。`contract`、`production_order` 可用 `get_document`、`search_documents` 讀取。`outbox_send` 的相關單據可以是合約（客戶取自其報價）。生產完工未做（合約簽回與以合約建單見第 4 節 XAIOS-267）。
 
 **合約與生產工單的補償（XAIOS-266）。** `cancel_contract`、`cancel_production_order` 只以原寫入回傳的 `document_id` 查回單據，只改 `status`，不動庫存與 `signed_at`。合約 sent_for_signature、工單 released 改為 cancelled；已是 cancelled 成功且不變；合約 signed、工單 completed 以 `state` 拒絕；單據不存在以 `reference` 拒絕。拒絕時動作停在 `failed` 並開例外，由人處理。
 
@@ -281,6 +281,8 @@ P2P 的外部世界：
 **供應商確認採購單（XAIOS-182）。** 確認是輸入類型 `po_confirmation`（`fields.case_id`、`po_id`），示範時以 `python -m aios.tools.p2p_demo po-confirmation` 代供應商確認：同一交易把狀態為 issued 的採購單改為 confirmed、寫入事件 `supplier.po_confirmed` 與 `external_input` 證據；不是 issued 的採購單或他案的採購單拒絕。上表「採購單訊息已寄出」的自動排定未做，確認一律由人工指令觸發。
 
 **採購合約與供應商簽回（XAIOS-249）。** `create_purchase_contract` 只收採購單編號（條款即採購單內容，`purchase_contracts` 不另存），寫入時重查採購單屬於本案件、狀態 confirmed、沒有未取消的合約（資料庫唯一索引），建立狀態為 sent_for_signature 的合約；狀態另有 signed、cancelled。簽回是輸入類型 `contract_signature`（`fields.case_id`、`contract_id`），示範時以 `python -m aios.tools.p2p_demo contract-signature` 代供應商簽回：同一交易把本案件狀態為 sent_for_signature 的合約改為 signed、記 `signed_at`、寫入事件 `supplier.contract_signed` 與 `external_input` 證據；其他狀態或他案的合約拒絕。上表「採購合約已送簽」的自動排定未做，簽回一律由人工指令觸發；補償 `cancel_purchase_contract`、寄給供應商的合約訊息、拒簽與逾期未簽未做。
+
+**銷售合約簽回與以合約建單（XAIOS-267）。** 簽回是輸入類型 `customer_contract_signature`（`fields.case_id`、`contract_id`；`contract_signature` 是 P2P 供應商簽回，不共用），示範時以 `python -m aios.tools.demo customer-input sign-contract --case <案號> --contract <合約編號> --operator <操作者>` 代客戶簽回：先寫 `external_input` 證據，再於同一交易把本案件狀態為 sent_for_signature 的合約改為 signed、記 `signed_at`、寫入事件 `contract.signed`；其他狀態或他案的合約拒絕，同一 `transaction_id` 重送不新增。`sales_order.create` 的 `source_document_id` 可以是已接受的報價或已簽署的合約：來源是合約時，客戶、明細與付款條件比對合約所指的報價（該報價仍須是已接受），訂單保存傳入的合約編號。一張報價與它的所有合約視為同一來源，閘道的 `no_duplicate_order` 與 `create_sales_order` 的寫入交易都以此拒絕第二張 open 訂單。合約步驟存在時不強制只能以合約建單；上表「合約已送簽」的自動排定、客戶拒簽與逾期處理未做。
 
 **送貨與檢驗（XAIOS-183）。** 送貨是輸入類型 `goods_delivery`（`fields.case_id`、`po_id`），示範時以 `python -m aios.tools.p2p_demo goods-delivery` 代供應商一次全數交貨：同一交易為狀態 confirmed、尚無送貨單的採購單新增送貨單（明細數量等於採購單）並寫入事件 `supplier.goods_delivered` 與 `external_input` 證據。檢驗是輸入類型 `inspection_result`（`fields.case_id`、`receipt_id`），以 `inspection-result` 指令輸入「檢驗合格」：為狀態 posted、尚無報告的收貨單新增檢驗報告（結果 pass、全數合格、不合格 0）並寫入事件 `quality.inspection_completed`。上表「收貨已過帳」與「採購單已確認」的自動排定未做，一律由人工指令觸發；短交、超交與檢驗不合格的情境未做。`stock_p2p` 的 `id` 就是品項 id，收貨時才建立列（種子沒有期初庫存）；`get_material` 另回傳 `stock`（待驗、可用、凍結，從未收貨為 0）。`post_goods_receipt` 的數量取自送貨單、金額取自採購單單價；分錄借 1210 原物料、貸 2179 暫估應付，期間取 ERP 時鐘的年月。`record_inspection_result` 的數量取自檢驗報告，並把收貨單改為 accepted 或 rejected。
 
