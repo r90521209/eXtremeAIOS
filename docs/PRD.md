@@ -5612,3 +5612,30 @@ Epic XAIOS-202（R-A 單一公司結帳）的端對端驗收；細化由 m1 完�
 
 ### 依賴
 被 XAIOS-205、206、228、222、207、223 擋住；前置票的答覆若改變，依描述列出的段落重新核對。
+
+## XAIOS-232 模擬 ERP：O2C 營收與對帳類補償（S1） (G1 approved 2026-12-29; blocked until R-A XAIOS-202 is done)
+
+### 來源
+XAIOS-221 Q6 A（留言 11648）決定 O2C 補償一張 Story、排在 R-A 之後；精煉時超過一個開發日，拆成本票 S1、XAIOS-243（S2，`cancel_sales_order`、`set_order_credit_status_hold`、`release_reservation`、`reverse_payment_application`、`issue_credit_note`）、S3（`cancel_contract`、`cancel_production_order`，原寫入不存在，HUMAN-INPUT XAIOS-244）。
+
+### 使用者故事
+身為閘道維運者，我要讓讀回失敗的 O2C 營收與對帳類寫入由閘道真正補償，而不是停在 `failed` 並開例外，這樣總帳不會留下錯誤的營收分錄。
+
+### 範圍
+- `writes.py` 新增 `reverse_revenue_journal`、`withdraw_revenue_report`、`reopen_reconciliation`（遵守 `docs/specs/mock-erp.md` 第 3 節：冪等鍵、單一交易）。
+- `gateway_erp.py` 分派這三個與 `cancel_quotation`，參數取自原寫入的 `{document_type, document_id}`。
+- `schema.sql` 放寬 `reconciliations.status`、`revenue_reports.status` 的 CHECK。
+- 一個測試檔。
+
+### 驗收條件
+- 一個測試：`revenue.recognize` 寫入後讀回失敗，閘道執行 `reverse_revenue_journal` 後請求為 `compensated`、總帳有對沖分錄使該發票 1191 與 4101 淨額為 0、同一冪等鍵再呼叫不新增列，且 S1 的四個補償在 `MockGatewayErp` 都有分派。
+
+### 不做
+- S2、S3。
+- `message.send`、`shipment.release` 的補償（宣告為 null）。
+- 新增 `validate_config` 檢查（lead 決定只在測試內斷言）。
+- 自動降級與 `executed` 續跑（XAIOS-229、230）。
+- 任何政策或 gate 變更。
+
+### 依賴
+R-A（Epic XAIOS-202）完成後才開發；XAIOS-220（已合併）。
