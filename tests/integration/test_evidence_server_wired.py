@@ -77,7 +77,7 @@ def _seed_verified_step() -> str:
     run = {"idempotency_key": aid}
     store.transition(aid, "approved", "executing", {"execution": run})
     store.transition(aid, "executing", "executed", {"execution": run})
-    store.transition(aid, "executed", "verified", {"verification": {"passed": True}})
+    store.transition(aid, "executed", "verified", {"verification": {"passed": True, "at": AT}})
 
     cid = case["id"]
     change = {"item_type": "step", "actor": "sales-agent", "run_id": RUN_ID}

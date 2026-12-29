@@ -9,7 +9,9 @@ A level is an integer from 1 to 5. A missing file means no downgrade. Anything e
 cannot be understood exactly (not UTF-8 JSON, not an object, a repeated key, a level outside
 1 to 5, an action type that is not in the catalogue, a read error) raises
 :class:`AutonomyStateError`; it is never taken to mean "not downgraded". The file is read on
-every call, so a new downgrade applies at once. The gateway only reads it here.
+every call, so a new downgrade applies at once. This module only reads it. The gateway writes it
+when it downgrades an action (:mod:`aios.gateway.downgrade`, XAIOS-229) and never raises a level
+there; a person only deletes or raises entries (docs/specs/gateway.md section 1).
 
 The effective level is the lower of the configured and the runtime level.
 

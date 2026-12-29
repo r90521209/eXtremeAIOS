@@ -77,8 +77,8 @@ def test_ac1_approved_action_is_executed_and_verified(sub):
     assert result == {
         "action_id": action_id, "state": "verified",
         "erp_refs": {"document_type": "quotation", "document_id": "Q-1"},
-        "verification": {"passed": True, "detail": ""}}
-    assert writes == [{"erp_op": "create_quotation", "key": action_id, "case_id": sub.case_id}]
+        "verification": {"passed": True, "detail": "", "at": clock.now().isoformat()}}
+    assert writes ==[{"erp_op": "create_quotation", "key": action_id, "case_id": sub.case_id}]
     assert sub.history(action_id)[-4:] == [
         ("pending_approval", "approved"), ("approved", "executing"), ("executing", "executed"), ("executed", "verified")]
     (execution,) = sub.evidence("execution")
@@ -260,7 +260,8 @@ def test_ac8_failed_compensation_stays_failed(sub):
         assert first["state"] == "failed" and sub.record(action_id)["state"] == "failed", name
         assert [w["erp_op"] for w in writes] == ["create_quotation", "cancel_quotation"], name
         assert sub.evidence("compensation") == [], name
-        (exception,) = sub.evidence("exception")
+        # The failed read-back also lowers the autonomy level (XAIOS-229), which has its own exception records.
+        (exception,) = [e for e in sub.evidence("exception") if "idempotency_key" in e["data"]]
         assert exception["action_id"] == action_id, name
         assert exception["data"]["idempotency_key"] == f"{action_id}:compensation", name
         evidence = sub.evidence()
