@@ -5942,3 +5942,121 @@ Scenario: R7 判定只看缺項的 rule 欄位
 
 ### 規模
 約 0.1 個開發日。
+
+## XAIOS-207 [R-A] RA-5a-1 簽核 (G1 approved 2026-12-29; not yet implemented)
+
+（m2/orch-20261229-pley 依已合併的 D55、D58、D60、D61 重新精煉，2026-12-29；稽核證據包已拆到 XAIOS-253。）
+
+### 使用者故事
+身為會計主管，我要親自簽核與帳一致的報表與揭露，讓沒有我的決定就沒有簽核紀錄。
+
+### 範圍
+步驟 13「審查與核准」的動作 `financial_statements.sign_off`（`record_statements_signoff`）及補償 `revoke_statements_signoff`。稽核證據包在 XAIOS-253，發布與鎖帳在 XAIOS-223。依 XAIOS-216、XAIOS-241、XAIOS-235 與 D55、D58、D60、D61。動作目錄（`config/processes/r2r/actions.yaml` 第 184-198 行）已有本動作與四條不變條件，不改。
+
+### 要做的事
+#### ERP
+- `statements_signoffs`：報表版本、揭露資料、內容雜湊、簽核者與角色與時間、狀態（`active`、`revoked`）。每個結帳執行最多一筆 `active`。總帳位置存子表：範圍內每家公司兩筆，該期間一筆，所有更早的期間合為一筆（不論是否鎖定），各記分錄筆數與最大序號（D60、`docs/specs/mock-erp.md` 第 99 行）。
+- 兩個共用函式各只有一份，XAIOS-253 與 XAIOS-223 匯入使用：`gl_position`（範圍如上，與 `generate_financial_statements` 記錄報表版本位置時用同一份，`docs/specs/mock-erp.md` 第 97 行）；`signed_content_hash`（由儲存的內容重算，沿用 XAIOS-228 的報表雜湊與 XAIOS-222 的揭露雜湊）。
+- 寫入在同一個交易內重算報表與附表、比對雜湊，再記總帳位置，避免檢查與寫入之間進來的分錄只進位置、不進報表。
+- 簽核者只取自動作的核准紀錄，不接受代理提供；不是人就拒絕寫入。
+- `get_document` 能讀回簽核紀錄，撤銷後看得出 `revoked`。
+- `revoke_statements_signoff`：紀錄保留，狀態改 `revoked`；已有發布的報告就拒絕撤銷，由人處理。參數取自 `erp_refs`。補償不另設驗收測試（D45）。（撤銷時作廢引用它的證據包由 XAIOS-253 加上。）
+#### 閘道（全部用自己的讀取，算不出就不通過）
+- `versions_current`：報表版本是最新、未作廢、屬於本次結帳，由目前的帳重算結果相同，而且範圍內的總帳位置與報表版本產生時記錄的相同。揭露資料同樣是最新且未變。
+- `independent_review_passed`：步驟 11 最新的獨立驗證是 pass，而且寫在該報表版本產生之後。
+- `no_open_exceptions`、`variances_explained`：案件沒有未解的例外，也沒有未解釋的重大差異。
+- 簽核與否只看 ERP 紀錄與證據鏈，不看步驟狀態或案件事實。
+#### 測試框架
+- `tests/integration/r2r_agent.py` 交付步驟 13 的方法，XAIOS-208 沿用。
+#### 文件
+- `docs/specs/mock-erp.md`、`docs/specs/gateway.md` 的實作說明，`.claude/skills/r2r-playbook/SKILL.md`。
+- `backlog/STATUS.md` 記兩項：(a) 同一位會計主管可核准調整分錄與揭露又簽核，人的這一端沒有四眼原則（D58）；(b)「D39 未實作，XAIOS-93 依 D45 撤掉；規格文字保留，待日後實作或改規格」。
+
+### 驗收條件（恰好一個測試，D45；不直接補案件事實）
+```gherkin
+Scenario: AC1 簽核需要會計主管，並記錄所簽的內容與總帳位置
+  # tests/integration/test_r2r_signoff.py::test_signoff_requires_the_controller_and_records_what_was_signed
+  Given 2026-10、E-TW01 依正常步驟完成 1 至 12（9、10 略過，步驟 11 有獨立驗證）
+  When r2r-signoff 模擬並送出，核准前嘗試執行
+  And 不是會計主管的人嘗試核准
+  And 會計主管核准後、執行前，ERP 在更早的期間 2026-09 進來一筆平衡分錄，再執行
+  And 移除該分錄後，重新模擬、送出、核准、執行
+  Then 送出後等待 controller 核准；前兩次嘗試都沒有簽核紀錄
+  And 更早期間進來分錄後的執行回 EXPIRED，沒有簽核紀錄
+  And 最後一次為 verified：紀錄的雜湊等於重算值，簽核者是會計主管，該期間與更早期間的總帳位置都等於 ERP 當下的值，狀態 active
+```
+- 刻意破壞（各自必須讓測試失敗；只在本機做，不提交）：核准角色改 cfo；版本檢查不由帳重算；簽核者改取送出的代理；不寫總帳位置；總帳位置只記該期間不含更早期間。
+- 開發時確認：更早期間進來的分錄要靠「報表版本產生時的總帳位置」與當下不同而判定 EXPIRED（D60 的路徑）。
+
+### 範圍外
+稽核證據包與 `discard_audit_package`、hook spool 匯入時點（XAIOS-253）；發布、鎖帳、「簽核前不能發布」、發布後過帳的處理（XAIOS-223，D60(2)）；鎖帳後拒絕寫入（D55(4)）；重複模擬去重（D39）；重新產生報表（D57(2) 已知限制）；政策與名冊修改；多公司；修 tracker 的結案檢查（XAIOS-252）。
+
+### 前置
+XAIOS-205 → 206 → 228（等 238）→ 222。228、222 的計算與雜湊函式要能在寫入交易內呼叫。
+
+### 開放問題
+無。
+
+### 大小
+約 1 個開發日（估計，沒有實跑）。共同規則：不放寬控制的規定見 Epic XAIOS-202。
+
+## XAIOS-253 [R-A] RA-5a-2 稽核證據包 (G1 approved 2026-12-29; not yet implemented)
+
+（m2/orch-20261229-pley 依已合併的 D55、D58 精煉，2026-12-29。）
+
+### 使用者故事
+身為稽核人員，我要一份由閘道組成的步驟 1 至 13 證據索引，讓每個數字可回溯、缺漏看得見，而且缺少證據軌跡的分錄不能被放行。
+
+### 範圍
+步驟 14「稽核證據」的動作 `audit_package.assemble`（規格：D55、D58；`docs/specs/gateway.md` 第 161 行；`docs/14-r2r-process.md` 第 166 行）。
+
+### 要做的事
+1. 匯入：閘道在案件鎖內先執行 `spool.ingest(run_id, final=False)`，再判定完整度；不改 R5，已匯入的不重複。
+2. 完整度：步驟清單取自流程定義中 `audit_evidence` 之前的步驟，不寫死。每步呼叫既有 `check_step`，不修改它。另外，未略過且流程定義宣告動作的步驟，至少要有一個 verified、且屬於該步驟宣告的動作，否則算不完整並寫出原因；只有 rejected、denied、expired 請求的步驟也算不完整（D58）。`evidence_completeness_pct` = 完整步驟數 ÷ 13 × 100，向下取兩位小數，只有全部完整才是 100（規格未寫取位方式；向下取較嚴，避免四捨五入顯示 100，實作說明寫入 `docs/specs/gateway.md`）。低於 100 依現行政策送 controller（`approvals.yaml` 第 319-324 行）。
+3. `journals_without_trail`：ERP `journals` 表中，結帳期間、範圍內公司、狀態 posted 的每一張，不以案件篩選。範本或手工分錄要有 verified 且證據齊全（R3 紀錄種類）的 `journal.park`，且其過帳批次來自 verified 的 `journal_batch.post`；調整分錄要有 verified 的 `adjusting_journal.post`。`config/processes/r2r/actions.yaml` 的 `audit_package.assemble` 新增不變條件 `journals_have_trail`（`derived` 已有 `journals_without_trail`，第 205 行）：該數必須為 0，算不出來就不通過。模擬階段拒絕並列出缺軌跡的分錄編號，不產生核准請求，案件停在步驟 14。
+4. 索引：由閘道組成，涵蓋步驟 1 至 13（9、10 略過，依 R7）、各步驟證據紀錄、試算表、分錄與佐證、對帳、核准、簽核，附索引雜湊；讀回時重算比對。證據鏈驗證不過（`chains_valid`），或 ERP 沒有有效簽核（`signed_off`），就拒絕。
+5. 補償：`discard_audit_package` 保留紀錄、狀態改 `discarded`，`get_document` 可辨識。`revoke_statements_signoff`（XAIOS-207 提供）撤銷簽核時，引用它的證據包在同一交易作廢（規格未寫，依 XAIOS-221 Q6 屬本票；`docs/specs/mock-erp.md` 實作說明補上）。補償不另設驗收測試（D45）。
+6. 測試框架：`tests/integration/r2r_agent.py` 新增步驟 14 的方法；每次工具呼叫後執行未修改的 `.claude/hooks/posttool_trace.py`（XAIOS-208 沿用）。
+
+### 驗收條件（每條一個測試，D45；檔案 `tests/integration/test_r2r_audit_package.py`）
+共同 Given：2026-10、E-TW01 完成到步驟 13，工具呼叫紀錄由 hook 產生，這次執行尚未匯入。
+```gherkin
+Scenario: AC1 證據包索引步驟 1 至 13 的證據
+  # test_audit_package_indexes_the_evidence_of_steps_1_to_13
+  Given 共同條件
+  When 簽核暫時標為 revoked 時模擬
+  And 步驟 6 獨立驗證為 fail 時模擬
+  And 全部正常時模擬、送出、執行
+  Then 第一次因無有效簽核被拒
+  And 第二次完整度 92.30、需要 controller 核准
+  And 最後為 100、自動通過並 verified，索引涵蓋步驟 1 至 13（9、10 標為略過）、每張過帳分錄、對帳、核准與簽核，索引雜湊相符
+
+Scenario: AC2 證據包揭露缺軌跡的分錄與沒有動作的步驟
+  # test_audit_package_exposes_untraced_journals_and_steps_without_actions
+  Given 共同條件，另加：步驟 2 只填案件事實就標為完成、沒有任何動作（XAIOS-252 修好前 tracker 允許）
+  When 先模擬一次
+  And 在暫存 ERP 放一張沒有任何動作紀錄的已過帳分錄，模擬第二次
+  Then 第一次完整度 92.30，指出步驟 2 沒有動作，需要 controller 核准
+  And 第二次被拒，journals_have_trail 不通過、journals_without_trail 為 1 並列出該分錄，ERP 沒有證據包
+```
+- AC1 刻意破壞（本機做，不提交，各自必須讓測試失敗）：拿掉匯入；完整度固定 100；索引漏掉略過步驟；簽核檢查固定通過。
+- AC2 刻意破壞：拿掉「沒有動作算不完整」；`journals_without_trail` 固定 0。
+- XAIOS-252 完成後，AC2 的 Given 要改為直接在暫存資料庫造出此步驟，由 252 的精煉一併修改。
+
+### 範圍外
+tracker 步驟完成規則（XAIOS-252）；結案時檢查步驟 14、15 證據（XAIOS-251）；步驟 14、15 不在證據包內；發布、鎖帳與「簽核前不能發布」（XAIOS-223）；政策與名冊修改；多公司；同一會計主管多重核准（已知限制，由 XAIOS-207 記錄）；補償的獨立驗收測試。
+
+### 已知限制
+只檢查 `journals` 表；直接寫入 `gl_entries` 的分錄（種子資料、O2C、P2P 過帳）不計入，記到 `backlog/STATUS.md`（D58）。
+
+### 前置
+XAIOS-207（簽核與兩個共用函式）；205（步驟 8 獨立驗證、`adjusting_journal.post` 單據編號可對到分錄）；206（步驟 9、10 略過前的 `append_decision`）；222、228。
+
+### 文件
+`docs/specs/mock-erp.md`（`audit_packages` 狀態與作廢連動）、`docs/specs/gateway.md`、`docs/specs/evidence-service.md` 的實作說明，`.claude/skills/r2r-playbook/SKILL.md`，`backlog/STATUS.md`。改 config 後 `validate_config.py` 必須 0 錯誤。
+
+### 開放問題
+無。
+
+### 大小
+約 1 個開發日（估計，沒有實跑；若超過，以「匯入加完整度」與「`journals_without_trail` 加索引」為界再拆）。
