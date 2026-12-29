@@ -64,6 +64,7 @@ def test_ac1_contract_is_finalized_from_an_accepted_quote(tmp_path: Path) -> Non
         early = await a.execute(simulated["action_id"])
         before_approval = sql(a, "SELECT COUNT(*) FROM contracts")
         assert submitted["state"] == "pending_approval", submitted
+        assert (await a.approval_of(case_id))["approver_role"] == "sales_manager"
         a.approve(submitted["approval_item_id"])
         executed = await a.resume_and_execute(step, simulated["action_id"])
         assert executed.get("state") == "verified", executed
