@@ -5761,3 +5761,88 @@ R-A、XAIOS-232、XAIOS-243、XAIOS-233 完成後開發；XAIOS-220 已合併。
 
 ### 依賴
 R-A（XAIOS-202）與 XAIOS-232 完成後開發；完成後才開發 XAIOS-233、246；XAIOS-220 已合併。
+
+## XAIOS-229 閘道自動降級 (G1 approved 2026-12-29; not yet implemented)
+
+### 來源
+（220b，依 XAIOS-221 決定 Q1-Q4，留言 11648；規格：`docs/decisions.md` D56、`docs/05-assurance-autonomy.md` 第 5 節第 83-101 行、`docs/specs/gateway.md` 第 71 行與第 213 行）
+
+### 範圍
+閘道自動降級：閘道在每次啟動與每次 `execute_action` 到達終態後，依 `autonomy.yaml` 的 `downgrade_triggers` 評估，並寫入 `autonomy_state.json`。
+
+- 新模組 `services/aios/gateway/downgrade.py`，只從閘道自己的動作紀錄重新計數，不另設計數檔。
+  - 驗證失敗：`verification.passed = false`（狀態 `failed` 或 `compensated`），時間為 `verification.at`。
+  - 不變條件拒絕：狀態 `rejected` 且至少一個宣告的不變條件未通過，時間為請求建立時間；`erp_preview` 不算（`docs/05` 第 88、93 行）。兩個觸發用同一個計數函式。
+- 窗口起點取「7 天前」與 `autonomy_downgrade_log.json`（動作類型 → `{at, trigger}`）中該動作最近一次降級時間的較晚者（`docs/05` 第 95 行）。
+- 降級效果：新等級取「目前執行期等級、設定等級、`set_level`」三者最小值，只降不升；設定等級已不高於 2 的動作不寫入、不產生證據（`docs/05` 第 97 行）。
+- 兩個檔都「寫暫存檔再取代」，先寫 `autonomy_downgrade_log.json`，再寫 `autonomy_state.json`。
+- 降級時寫一筆 `exception` 證據（`exception_type: autonomy_downgrade`，內容含動作類型、觸發 id、新舊等級、請求編號），並在 tracker 為值班角色開一張例外工作項；不改契約。
+- 證據寫入哪個案件鏈（規格未寫，lead 決定）：觸發降級的計數中最近一筆請求的 `case_id`；啟動時的評估也照此規則。
+- tracker 或證據寫入失敗不撤銷降級，記到 stderr，下一次評估重試通知。
+- `services/aios/gateway/execute.py`：`_verify` 在 `verification` 加 `at`（UTC）；終態後呼叫評估。
+- `config/schemas/action-request.schema.yaml`：`verification` 是封閉物件，只加一個欄位 `at`（date-time）；D56「代價」與 `docs/specs/gateway.md` 第 204 行已涵蓋，不需新決定（m1 留言 11813）。`services/aios/gateway/store.py` 一併檢查：進入 `verified`、或自 `executed` 轉 `failed` 時 `verification.at` 必填。
+- 升級前的舊紀錄沒有 `verification.at`：計數時改用該紀錄的 `updated_at`，不可略過（否則舊的失敗被漏算）。
+- tracker 開例外單：`services/aios/tracker/rules.py` 的服務身分只有 `service:dispatcher`（D50），不擴大這份名單；改在規則層加一個只給閘道行程內呼叫的方法（做法同 `create_approval`、`expire_approval`），只能開例外單，不對外暴露為 MCP 工具。例外類型用流程已宣告的 `verification_failed`（驗證失敗）與 `invariant_rejected`（不變條件拒絕），負責角色為各流程預設的 `ops_duty`，不改 `process.yaml`。`docs/specs/tracker-service.md` 第 38 行附近同步記載這個內部函式（引用 D56 (4)）。
+- 影響（保守方向）：未解的例外單會擋住該案件結案，R2R 也會擋簽核，要由人先處理。
+- `services/aios/gateway/engine.py`：`start` 啟動時評估。
+- `services/aios/gateway/policy.py`：檔頭「The gateway only reads it here」改為說明閘道在降級時寫入，人只會刪除或調高項目（`docs/specs/gateway.md` 第 20 行）。
+- 「證據鏈斷裂」觸發本版不評估（XAIOS-250，D56）：`start` 讀到該項時不執行，並在啟動日誌說明（`docs/05` 第 101 行）。
+- `backlog/STATUS.md` 的「自動降級尚未實作」已知限制改為已解除（「`executed` 不續行」那句留給 XAIOS-230）。
+
+### 驗收條件
+（一個測試，D45）
+```gherkin
+Scenario: 驗證失敗使動作降為 L2，恢復後舊失敗不再計入
+  Given 某宣告了補償且補償函式已實作的動作（R2R 動作或測試用動作），設定等級為 3
+  And 一個請求的讀回失敗（狀態為 failed 或 compensated）
+  When 閘道在該次執行後評估
+  Then autonomy_state.json 中該動作為 2
+  And 證據鏈有一筆 exception 證據（exception_type 為 autonomy_downgrade）
+  And tracker 有一個開啟的例外工作項
+  When 人刪除 autonomy_state.json 中該動作的項目後再次評估
+  Then 該動作不被降級（降級之前的失敗不計入）
+```
+- 不變條件拒絕 5 次的觸發用同一個計數函式，不另測（D45）。
+- control-critical：要做刻意破壞確認（例如拿掉降級時間起點，測試必須失敗）。
+
+### 範圍外
+- `executed` 請求的接續（XAIOS-230）。
+- O2C、P2P 的補償函式（XAIOS-232、233、243、246）。
+- 證據鏈斷裂的自動評估（XAIOS-250）。
+- 修改 `contracts/`、`process.yaml`、`autonomy.yaml`；`config/` 只改上面那一個 schema 欄位。
+
+### 規模
+約 1 個開發日（含 schema 欄位與 tracker 內部函式），不拆。
+
+## XAIOS-230 停在 executed 的請求接續 (G1 approved 2026-12-29; not yet implemented)
+
+### 來源
+（220c，依 XAIOS-221 決定 Q5 與 D56 第 (5) 點；規格 `docs/specs/gateway.md` 第 4 節第 5 點（第 72 行），驗收清單第 214 行）
+
+### 範圍
+停在 `executed`（已寫入 ERP、尚未讀回）的請求，再次呼叫 `execute_action` 時接續：不呼叫 ERP 寫入，只用請求中已存的 `execution.erp_refs` 與 `derived`，重跑第 4 點第 5 至 7 步（讀回、轉移、補償；第 69-71 行），沿用 XAIOS-220 的 `_verify` 與 `_compensate`。
+
+- `services/aios/gateway/execute.py`：`_execute` 對 `executed` 不再回 `NOT_APPROVED`（目前第 202-203 行）。先以 `_check_stored_approval` 檢查已存的核准（本票從嚴的選擇，規格第 72 行未要求；執行者身分已在前置檢查，第 58 行），再只呼叫 `_verify`，使用已存的 `record["derived"]`，不重新推導、不重跑不變條件。
+- 讀回讀不到 ERP（`ERP_UNAVAILABLE`、`TIMEOUT`）：沿用既有錯誤規則，狀態留在 `executed`，錯誤回給呼叫端（與 `executing` 的續跑一致）。
+- 讀回失敗時的降級評估（第 71 行、D56 (1)）由 XAIOS-229 提供；本票只確保續跑路徑走同一個 `_verify`，不自行實作降級。
+- 模組說明（第 36-37 行「`executed` 不續跑」）與 `backlog/STATUS.md` 的「停在 `executed` 的請求不會續行」限制改為已解除；「自動降級尚未實作」一句留給 XAIOS-229。
+
+### 驗收條件
+（一個測試，D45，`tests/unit/test_gateway_execute.py`）
+```gherkin
+Scenario: 停在 executed 的請求只重跑讀回
+  Given 一個請求停在 executed，ERP 已有該筆寫入（execution.erp_refs 已存）
+  When 以同一 action_id 再呼叫 execute_action
+  Then 回傳 verified
+  And ERP 的寫入筆數仍為 1
+  And 證據鏈只多一筆 verification 證據
+```
+- control-critical：要做刻意破壞確認（例如讓 `executed` 走 ERP 寫入路徑，測試必須失敗）。
+
+### 範圍外
+- 自動降級（XAIOS-229）。
+- `executing` 狀態的續跑（已實作，不變）。
+- 修改 `config/` 或契約。
+
+### 規模
+半個開發日內。與 XAIOS-229 沒有順序限制，229 先做較好（接續路徑最後也會觸發降級評估）。
