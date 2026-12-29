@@ -22,6 +22,7 @@ def test_ac1_p02_large_order_runs_to_closed_with_contract(tmp_path: Path) -> Non
     assert out["steps"]["contract"]["status"] == "done"
     [contract] = out["contracts"]
     assert (contract["po_id"], contract["status"]) == (out["po_id"], "signed")
+    assert contract["signed_at"]
     assert out["facts"]["contract"] == {"id": contract["id"], "signed_at": contract["signed_at"]}
     assert [e["type"] for e in out["events"]] == ["supplier.contract_signed"]
     approved = ["budget.commit", "purchase_order.issue", "purchase_contract.finalize", "supplier_payment.authorize"]
