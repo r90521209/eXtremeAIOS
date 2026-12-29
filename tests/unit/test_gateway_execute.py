@@ -275,6 +275,38 @@ def test_ac8_failed_compensation_stays_failed(sub):
         assert chain.verify(sub.case_id).ok, name
 
 
+def test_ac9_executed_is_resumed_with_the_read_back_only(sub, monkeypatch):
+    writes = _install(sub)
+    action_id = _ready(sub)
+    _decide(sub)
+    module = sys.modules[MODULE]
+    verify = module.verify
+
+    def killed(payload: Any, derived: Any, refs: Any, erp: Any) -> VerificationResult:
+        raise _Killed()
+
+    def unavailable(payload: Any, derived: Any, refs: Any, erp: Any) -> VerificationResult:
+        raise ToolError("ERP_UNAVAILABLE", "down")
+
+    monkeypatch.setattr(module, "verify", killed)  # the process dies after the write, before the read-back is stored
+    with pytest.raises(_Killed):
+        _call(sub, action_id)
+    assert sub.record(action_id)["state"] == "executed" and len(writes) == 1
+    monkeypatch.setattr(module, "verify", unavailable)  # the ERP cannot be asked for the read-back
+    with pytest.raises(ToolError) as caught:
+        _call(sub, action_id)
+    assert caught.value.code == "ERP_UNAVAILABLE"
+    assert sub.record(action_id)["state"] == "executed" and len(writes) == 1
+    monkeypatch.setattr(module, "verify", verify)
+    sub.double.calls.clear()
+    result = _call(sub, action_id)
+    assert result["state"] == "verified" and result["erp_refs"] == {"document_type": "quotation", "document_id": "Q-1"}
+    assert len(writes) == 1 and sub.double.calls == []  # no second write, nothing derived or checked again
+    assert sub.history(action_id)[-2:] == [("executing", "executed"), ("executed", "verified")]
+    assert len(sub.evidence("execution")) == 1 and len(sub.evidence("verification")) == 1
+    assert chain.verify(sub.case_id).ok
+
+
 def test_a_read_back_failure_lowers_autonomy_and_a_restored_level_stays(sub):
     """XAIOS-229: the downgrade after execute, then a person deletes the entry and it is counted again."""
     sub.tracker.open_gateway_exception = sub.tracker.rules.open_gateway_exception  # type: ignore[attr-defined]
