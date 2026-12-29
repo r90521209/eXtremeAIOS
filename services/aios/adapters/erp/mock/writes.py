@@ -3,7 +3,7 @@
 One method per ``erp_op`` and ``compensation`` of config/processes/o2c/actions.yaml; so far those
 of ``quote.issue``: :meth:`MockErpWriter.create_quotation` and
 :meth:`MockErpWriter.cancel_quotation`, plus :meth:`MockErpWriter.create_sales_order`
-(``sales_order.create``), :meth:`MockErpWriter.set_order_credit_status` (``credit.decide``), :meth:`MockErpWriter.reserve_stock` (``stock.reserve``), :meth:`MockErpWriter.release_shipment` (``shipment.release``), :meth:`MockErpWriter.issue_invoice` (``invoice.issue``), :meth:`MockErpWriter.apply_payment` (``payment.apply``), :meth:`MockErpWriter.close_reconciliation` (``reconciliation.close``) and :meth:`MockErpWriter.outbox_send` (``message.send``; it only writes an
+(``sales_order.create``), :meth:`MockErpWriter.set_order_credit_status` (``credit.decide``), :meth:`MockErpWriter.reserve_stock` (``stock.reserve``), :meth:`MockErpWriter.release_shipment` (``shipment.release``), :meth:`MockErpWriter.issue_invoice` (``invoice.issue``), :meth:`MockErpWriter.apply_payment` (``payment.apply``), :meth:`MockErpWriter.close_reconciliation` (``reconciliation.close``), :meth:`MockErpWriter.create_contract` (``contract.finalize``), :meth:`MockErpWriter.create_production_order` (``production_order.create``) and:meth:`MockErpWriter.outbox_send` (``message.send``; it only writes an
 outbox row, the recipient comes from the customer master, nothing is sent). Every method takes an idempotency key and ``preview``, and
 runs through :func:`aios.adapters.erp.mock.write_framework.execute` (see there for guarantees).
 
@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Mapping
+from datetime import date
 from decimal import Decimal
 from typing import Any
 
@@ -49,7 +50,7 @@ __all__ = [
     "MockErpWriter",
 ]
 
-OPERATIONS = ("create_quotation", "cancel_quotation", "create_sales_order", "set_order_credit_status", "reserve_stock", "release_shipment", "issue_invoice", "apply_payment", "close_reconciliation", "post_revenue_journal", "publish_revenue_report", "outbox_send")
+OPERATIONS = ("create_quotation", "cancel_quotation", "create_sales_order", "set_order_credit_status", "reserve_stock", "release_shipment", "issue_invoice", "apply_payment", "close_reconciliation", "post_revenue_journal", "publish_revenue_report", "create_contract", "create_production_order", "outbox_send")
 PREVIEW_ID = "PREVIEW"
 
 
@@ -71,6 +72,14 @@ def _check_lines(connection: sqlite3.Connection, lines: Any) -> None:
         product_id = _text(f"lines[{index}].product_id", line.get("product_id"))
         if connection.execute("SELECT 1 FROM products WHERE id = ?", (product_id,)).fetchone() is None:
             raise IntegrityRejected("reference", f"lines[{index}]: product {product_id!r} does not exist")
+
+
+def _quantities(lines: list[dict[str, Any]]) -> dict[str, Decimal]:
+    """The quantity of every product over all lines."""
+    totals: dict[str, Decimal] = {}
+    for line in lines:
+        totals[line["product_id"]] = totals.get(line["product_id"], Decimal(0)) + Decimal(str(line["qty"]))
+    return totals
 
 
 def _quotation(connection: sqlite3.Connection, quotation_id: str) -> dict[str, Any] | None:
@@ -686,6 +695,109 @@ class MockErpWriter:
 
         return execute("publish_revenue_report", idempotency_key, request, apply, preview=preview, faults=self._faults)
 
+    def create_contract(
+        self, idempotency_key: str, *, case_id: str, quote_id: str, customer_id: str, preview: bool = False
+    ) -> dict[str, Any]:
+        """Send the contract of an accepted quotation for signature (XAIOS-248); one live contract per quotation.
+
+        The terms are the quotation's; ``customer_id`` is only compared with the quotation's customer.
+        """
+        request = {"case_id": case_id, "quote_id": quote_id, "customer_id": customer_id}
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            for name in ("case_id", "quote_id", "customer_id"):
+                _text(name, request[name])
+            quote = _quotation(connection, quote_id)
+            if quote is None:
+                raise IntegrityRejected("reference", f"quotation {quote_id!r} does not exist")
+            if quote["customer_id"] != customer_id:
+                raise IntegrityRejected("reference", f"quotation {quote_id!r} belongs to another customer")
+            if quote["status"] != "accepted":
+                raise IntegrityRejected("state", f"quotation {quote_id!r} is {quote['status']!r}, not accepted")
+            if connection.execute(
+                "SELECT 1 FROM contracts WHERE quote_id = ? AND status <> 'cancelled'", (quote_id,)
+            ).fetchone() is not None:
+                raise IntegrityRejected("state", f"quotation {quote_id!r} has a contract already")
+            contract_id = PREVIEW_ID if preview else f"CT-{new_ulid()}"
+            connection.execute(
+                "INSERT INTO contracts (id, case_id, quote_id, status) VALUES (?, ?, ?, 'sent_for_signature')",
+                (contract_id, case_id, quote_id),
+            )
+            row = _document(connection, "contracts", contract_id)
+            return {
+                "document_type": "contract",
+                "document_id": contract_id,
+                "changes": [{"table": "contracts", "action": "insert", "row": row}],
+            }
+
+        return execute("create_contract", idempotency_key, request, apply, preview=preview, faults=self._faults)
+
+    def create_production_order(
+        self,
+        idempotency_key: str,
+        *,
+        case_id: str,
+        order_id: str,
+        lines: list[dict[str, Any]],
+        due_date: str,
+        preview: bool = False,
+    ) -> dict[str, Any]:
+        """Release a production order for the shortage of a released open sales order (XAIOS-248).
+
+        The shortage (ordered minus reserved for this order, D51) is computed inside the transaction; ``lines`` must
+        equal it product by product, so a stale or wrong quantity is refused. One released order per sales order and
+        product. Stock is not changed.
+        """
+        request = {"case_id": case_id, "order_id": order_id, "lines": lines, "due_date": due_date}
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            _text("case_id", case_id)
+            _text("order_id", order_id)
+            try:
+                date.fromisoformat(_text("due_date", due_date))
+            except ValueError as exc:
+                raise IntegrityRejected("input", f"due_date must be a date YYYY-MM-DD, got {due_date!r}") from exc
+            order = connection.execute(
+                "SELECT credit_status, status, lines FROM sales_orders WHERE id = ?", (order_id,)
+            ).fetchone()
+            if order is None:
+                raise IntegrityRejected("reference", f"sales order {order_id!r} does not exist")
+            if order[1] != "open" or order[0] != "released":
+                raise IntegrityRejected(
+                    "state", f"sales order {order_id!r} is {order[1]!r} with credit status {order[0]!r}, not open and released"
+                )
+            _check_lines(connection, lines)
+            wanted = _quantities(lines)
+            shortage = _quantities(json.loads(order[2] or "[]"))
+            for product_id, qty in connection.execute(
+                "SELECT product_id, qty FROM reservations WHERE order_id = ?", (order_id,)
+            ).fetchall():
+                if product_id in shortage:
+                    shortage[product_id] -= Decimal(str(qty))
+            shortage = {product_id: qty for product_id, qty in shortage.items() if qty > 0}
+            if wanted != shortage:
+                raise IntegrityRejected("quantity", f"the lines do not equal the shortage of sales order {order_id!r}")
+            for (other,) in connection.execute(
+                "SELECT lines FROM production_orders WHERE order_id = ? AND status = 'released'", (order_id,)
+            ).fetchall():
+                if wanted.keys() & _quantities(json.loads(other)).keys():
+                    raise IntegrityRejected("state", f"sales order {order_id!r} has a released production order already")
+            production_id = PREVIEW_ID if preview else f"MO-{new_ulid()}"
+            produced = [{"product_id": product_id, "qty": float(qty)} for product_id, qty in shortage.items()]
+            connection.execute(
+                "INSERT INTO production_orders (id, case_id, order_id, lines, due_date, status) "
+                "VALUES (?, ?, ?, ?, ?, 'released')",
+                (production_id, case_id, order_id, canonical_json(produced), due_date),
+            )
+            row = _document(connection, "production_orders", production_id)
+            return {
+                "document_type": "production_order",
+                "document_id": production_id,
+                "changes": [{"table": "production_orders", "action": "insert", "row": row}],
+            }
+
+        return execute("create_production_order", idempotency_key, request, apply, preview=preview, faults=self._faults)
+
     def outbox_send(
         self,
         idempotency_key: str,
@@ -722,10 +834,12 @@ class MockErpWriter:
                 raise IntegrityRejected("state", f"customer {to_customer_id!r} has no contact_email")
             if related_document_id is not None:
                 related = None
-                # The O2C steps send messages about quotations, orders, shipments and invoices
-                # (docs/02-o2c-process.md); the last two carry their customer through the order (XAIOS-174).
+                # The O2C steps send messages about quotations, contracts, orders, shipments and invoices
+                # (docs/02-o2c-process.md); a contract carries its customer through the quotation (XAIOS-248),
+                # shipments and invoices through the order (XAIOS-174).
                 for query in (
                     "SELECT customer_id FROM quotations WHERE id = ?",
+                    "SELECT q.customer_id FROM contracts c JOIN quotations q ON q.id = c.quote_id WHERE c.id = ?",
                     "SELECT customer_id FROM sales_orders WHERE id = ?",
                     "SELECT o.customer_id FROM shipments s JOIN sales_orders o ON o.id = s.order_id WHERE s.id = ?",
                     "SELECT o.customer_id FROM invoices i JOIN sales_orders o ON o.id = i.order_id WHERE i.id = ?",
