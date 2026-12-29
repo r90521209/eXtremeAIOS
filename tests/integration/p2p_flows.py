@@ -43,6 +43,7 @@ def through_inspection(work: Path, human: list[str] | None = None, later_days: i
     """
     human = [] if human is None else human
     agent = P2pAgent(work)
+    agent.trace_tools = True  # every call leaves its tool_call line, like the runtime hook (rule R5)
     agent.reset_erp()
     if later_days:
         for module, args in (("demo", ("advance", "--days", str(later_days))), ("p2p_demo", ("align-dates",))):
