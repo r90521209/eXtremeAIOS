@@ -30,7 +30,7 @@ read(case_id, kinds=None, step_id=None, limit=None) -> list[Record]
 Hooks 以最簡單的方式寫到 `var/<tenant>/spool/<run_id>.jsonl`（不加鎖、不算雜湊，以免拖慢或卡住工具呼叫）。`spool.ingest(run_id)` 把它們轉成正式紀錄：
 
 - 派工程式在 claude 程序結束後呼叫 `spool.ingest(run_id, final=True)`：併入全部剩餘的行，之後才把暫存檔改名為 `.ingested`。
-- 證據伺服器在 `get_case_evidence`、`verify_chain`、`check_step_completeness` 被呼叫時，先併入目前 `run_id` 的暫存（`final=False`）。執行仍在進行，hook 可能還在附加，所以這種併入**不改名**；已併入的行以去重鍵（暫存檔的行號加原始行的 SHA-256）略過，重複併入不產生重複紀錄。
+- 證據伺服器在 `get_case_evidence`、`verify_chain`、`check_step_completeness` 被呼叫時，以及 tracker 結案檢查證據完整度時（D64），先併入目前 `run_id` 的暫存（`final=False`）。執行仍在進行，hook 可能還在附加，所以這種併入**不改名**；已併入的行以去重鍵（暫存檔的行號加原始行的 SHA-256）略過，重複併入不產生重複紀錄。
 - 依暫存行的順序附加；`ts` 保留 hook 記錄的時間，另加 `data.ingested_at`。
 - 改名只發生在 `final=True`，且不刪除檔案。若 hook 在改名前最後一刻附加了一行，`final=True` 的這次併入會把它一起讀進來；改名之後該 `run_id` 不會再有 hook 寫入。
 - 暫存行的 `case_id` 來自環境變數 `AIOS_CASE_ID`。
@@ -41,7 +41,7 @@ Hooks 以最簡單的方式寫到 `var/<tenant>/spool/<run_id>.jsonl`（不加�
 
 回傳的每個缺項要具體，例如：`動作 01J… (invoice.issue) 缺少 verification 紀錄`。
 
-稽核證據包（`audit_package.assemble`）逐步驟呼叫本檢查，範圍是步驟 1 至 13。略過的步驟 9、10 依規則 R7 判定：要有引用案件事實的決定紀錄。步驟 14 在組包時尚未完成、步驟 15 尚未開始，兩步不納入證據包的完整度。結案時目前不檢查證據完整度；保證情境執行器的 `every_step_evidence_complete`（見 assurance-runner.md）尚未實作。本版由 RA-6 的測試查全部 15 步，記為已知限制；tracker 結案時強制檢查另開票（XAIOS-251，D55 補註）。
+稽核證據包（`audit_package.assemble`）逐步驟呼叫本檢查，範圍是步驟 1 至 13。略過的步驟 9、10 依規則 R7 判定：要有引用案件事實的決定紀錄。步驟 14 在組包時尚未完成、步驟 15 尚未開始，兩步不納入證據包的完整度。tracker 結案時對每個步驟執行本檢查，缺項則拒絕結案（D64）；保證情境執行器的 `every_step_evidence_complete`（見 assurance-runner.md）尚未實作。
 
 ## 4. MCP 工具
 
