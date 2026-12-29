@@ -238,7 +238,7 @@ def _cmd_sign_contract(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
-_DOCUMENT_TABLES =("quotations", "sales_orders", "gl_entries", "outbox")
+_DOCUMENT_TABLES = ("quotations", "sales_orders", "gl_entries", "outbox")
 
 
 def _cmd_show(args: argparse.Namespace) -> int:
