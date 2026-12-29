@@ -1,6 +1,6 @@
 """Demo command-line tool: ``python -m aios.tools.demo <command>`` (docs/specs/mock-erp.md section 7).
 
-Commands: ``reset``, ``new-case``, ``advance``, ``customer-input accept-quote``, ``customer-input confirm-receipt``, ``show``. All but ``reset``
+Commands: ``reset``, ``seed-period`` (R2R, XAIOS-203: loads the fixed dataset of one period after a reset), ``new-case``, ``advance``, ``customer-input accept-quote``, ``customer-input confirm-receipt``, ``customer-input customer-payment``, ``show``. All but ``reset``
 are thin wrappers over ``record_customer_input`` (the only door for customer-side input, D31) and the
 simulated clock; ``show`` uses a read-only connection. The ``--quotation`` rule of ``accept-quote`` is
 checked here before anything is written (D38).
@@ -10,6 +10,10 @@ simulated clock to ``clock_start`` of the ERP adapter config (docs/specs/mock-er
 ``clock_start`` the reset is refused before anything is changed). The tenant comes only from the
 run context (``AIOS_TENANT``); there is no ``--tenant`` option.
 
+``--data-dir DIR`` (before the command) names the data root and sets ``AIOS_DATA_DIR`` for this
+process, so a human can act on a recorded real run without setting ``AIOS_*`` variables in the
+shell. When ``AIOS_TENANT`` is unset it then defaults to the demo tenant (as the launcher does).
+
 Exit codes: 0 success, 1 the command failed (nothing changed), 2 usage error,
 4 invalid run context or storage configuration. Errors are one line on stderr.
 """
@@ -18,21 +22,24 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sqlite3
 import sys
 import uuid
 from collections.abc import Sequence
 from contextlib import closing
 from datetime import UTC, datetime
+from pathlib import Path
 
 from aios.adapters.erp.mock import db, read_tools, sim_clock
 from aios.adapters.erp.mock.customer_input import record_customer_input
 from aios.adapters.erp.mock.db import StorageConfigError, database_path
-from aios.adapters.erp.mock.seed import SeedError, reset
+from aios.adapters.erp.mock.seed import SeedError, reset, seed_period
 from aios.common.context import ContextError
 
 __all__ = ["main"]
 
+DEFAULT_TENANT = "demo-tw-mfg"
 EXIT_OK = 0
 EXIT_FAILED = 1
 EXIT_USAGE = 2
@@ -204,6 +211,20 @@ def _cmd_confirm_receipt(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_customer_payment(args: argparse.Namespace) -> int:
+    source = {
+        "type": "demo_operator",
+        "entered_by": "demo-operator",
+        "transaction_id": _transaction_id(args.transaction_id),
+    }
+    fields = {"customer_id": args.customer, "amount_twd": args.amount, "reference": args.reference}
+    result = _record("customer_payment", fields, source)
+    if "error" in result:
+        return _fail(_error_text(result))
+    print(f"{result['event_type']} recorded for {args.customer} (case {result['case_id']}, receipt {result['related_document_id']})")
+    return EXIT_OK
+
+
 _DOCUMENT_TABLES = ("quotations", "sales_orders", "gl_entries", "outbox")
 
 
@@ -212,7 +233,8 @@ def _cmd_show(args: argparse.Namespace) -> int:
         con.row_factory = sqlite3.Row
         documents = {
             table: [
-                dict(r)
+                # outbox columns of P2P suppliers are left out while empty (O2C output is unchanged)
+                {k: v for k, v in dict(r).items() if not (v is None and k in ("supplier_id", "attachment"))}
                 for r in con.execute(
                     f"SELECT * FROM {table} WHERE case_id = ?", (args.case,)
                 )
@@ -246,14 +268,31 @@ def _cmd_reset(_args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_seed_period(args: argparse.Namespace) -> int:
+    counts = seed_period(args.period)
+    if not counts:
+        print(f"seed-period ok: the dataset of {args.period} is already loaded")
+        return EXIT_OK
+    print(f"seed-period ok: {args.period} " + " ".join(f"{table}={count}" for table, count in counts.items()))
+    return EXIT_OK
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m aios.tools.demo", description="Demo tool."
     )
+    parser.add_argument("--data-dir", help="data root of the services (sets AIOS_DATA_DIR)")
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser(
         "reset", help="clear the mock ERP and load the seed data"
     ).set_defaults(run=_cmd_reset)
+
+    seed = sub.add_parser(
+        "seed-period",
+        help="load the fixed dataset of a period close (opening balances, transactions, calculation bases)",
+    )
+    seed.add_argument("--period", required=True, help="the period of the seed dataset, e.g. 2026-10")
+    seed.set_defaults(run=_cmd_seed_period)
 
     new_case = sub.add_parser(
         "new-case", help="record an initial inquiry and print the new case id"
@@ -290,6 +329,15 @@ def _parser() -> argparse.ArgumentParser:
     receipt.add_argument("--transaction-id")
     receipt.set_defaults(run=_cmd_confirm_receipt)
 
+    payment = kinds.add_parser(
+        "customer-payment", help="a customer's bank receipt for an invoice (the invoice number is the reference)"
+    )
+    payment.add_argument("--customer", required=True)
+    payment.add_argument("--amount", required=True)
+    payment.add_argument("--reference", required=True)
+    payment.add_argument("--transaction-id")
+    payment.set_defaults(run=_cmd_customer_payment)
+
     show = sub.add_parser(
         "show", help="print the ERP documents and events of a case (read-only)"
     )
@@ -300,6 +348,9 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     args = _parser().parse_args(argv)  # exits 2 on a usage error
+    if args.data_dir:
+        os.environ["AIOS_DATA_DIR"] = str(Path(args.data_dir).resolve())
+        os.environ.setdefault("AIOS_TENANT", DEFAULT_TENANT)
     try:
         return int(args.run(args))
     except (ContextError, StorageConfigError) as exc:

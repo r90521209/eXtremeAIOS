@@ -31,7 +31,7 @@ TENANT = "demo-tw-mfg"
 RUN_ID = "r-t"
 SESSION_TIMEOUT = 120
 BOSS, SALES, CREDIT, FULFILL = "o2c-orchestrator", "o2c-sales", "o2c-credit", "o2c-fulfillment"
-BILLING = "o2c-billing"
+BILLING, CASH, ACCOUNTING = "o2c-billing", "o2c-cash", "o2c-accounting"
 CUSTOMER, PRODUCT, QTY, TERMS = "C-1001", "P-CN-0401", 1000, "eom30"
 SERVERS = ("tracker", "erp", "gateway", "evidence")
 
@@ -345,6 +345,15 @@ class FakeAgent:
     async def credit_execute(self, action_id: str) -> dict[str, Any]:
         return await self.call("gateway", "execute_action", {"actor": CREDIT, "run_id": RUN_ID, "action_id": action_id})
 
+    async def credit_resume(self, case_id: str, action_id: str) -> dict[str, Any]:
+        """Woken after the credit manager's approval: get_action, resume the step, claim it again, execute."""
+        await self.ok("gateway", "get_action", {"action_id": action_id})
+        step = await self.step_of(case_id, "credit_check")
+        await self.write("tracker", "transition_item", CREDIT, item_id=step["id"], to_status="in_progress",
+                         expected_version=step["version"], note="approval granted, resuming")
+        await self.write("tracker", "claim_item", CREDIT, item_id=step["id"], lease_minutes=20)
+        return await self.credit_execute(action_id)
+
     async def credit_done(self, case_id: str, credit: dict[str, Any], decision: str) -> None:
         """Record the credit facts and close the credit_check step so that the availability step can be opened."""
         derived = credit["simulated"]["derived"]
@@ -471,6 +480,150 @@ class FakeAgent:
         records = (await self.ok("evidence", "get_case_evidence", {"case_id": case_id, "limit": 1000}))["records"]
         return records, await self.ok("evidence", "verify_chain", {"case_id": case_id})
 
+    # --- invoice, bank receipt and payment (XAIOS-147) ------------------------------------------
+
+    def seed_invoice(self, order_id: str, shipment_id: str, case_id: str, total_twd: float = 220500.0) -> dict[str, str]:
+        """Write an invoice and its AR item (original and open amount equal) straight into the ERP database.
+
+        Test setup, not an action: the real invoice.issue path cannot reach 220,500.00 without a contract step.
+        """
+        invoice_id, number = "INV-T1", "AA-12345678"
+        tax = round(total_twd / 21, 2)
+        database = self.data_root / TENANT / "erp.sqlite"
+        with closing(sqlite3.connect(database)) as con:
+            con.execute("PRAGMA foreign_keys = ON")
+            con.execute(
+                "INSERT INTO invoices (id, invoice_no, order_id, shipment_id, case_id, subtotal_twd, tax_twd, total_twd, "
+                "due_date, status, issued_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, '2027-01-31', 'issued', '2026-12-12T00:00:00Z')",
+                (invoice_id, number, order_id, shipment_id, case_id, total_twd - tax, tax, total_twd),
+            )
+            con.execute("INSERT INTO ar_items (id, invoice_id, original_twd, open_twd) VALUES ('AR-T1', ?, ?, ?)",
+                        (invoice_id, total_twd, total_twd))
+            con.commit()
+        return {"invoice_id": invoice_id, "invoice_no": number}
+
+    async def to_invoiced_order(self, case_id: str, qty: int = 20000) -> tuple[str, str]:
+        """Order to released shipment; then the invoice is seeded (see seed_invoice). Returns the invoice id and number."""
+        order_id = await self.to_order(case_id, 10.0)
+        credit = await self.credit_submit(case_id, order_id, "release", "Within the limit and nothing overdue.")
+        assert (await self.credit_execute(credit["action_id"]))["state"] == "verified"
+        await self.credit_done(case_id, credit, "release")
+        lines = [{"product_id": PRODUCT, "qty": qty}]
+        assert (await self.reserve_stock(case_id, order_id, lines))["executed"]["state"] == "verified"
+        shipped = await self.release_shipment(case_id, order_id, lines, "台北市內湖區瑞光路100號", qty)
+        assert shipped["executed"]["state"] == "verified", shipped
+        shipment = (await self.shipments_of(order_id))[0]
+        seeded = self.seed_invoice(order_id, shipment["id"], case_id)
+        return seeded["invoice_id"], seeded["invoice_no"]
+
+    async def to_receivable(self, case_id: str, invoice_no: str) -> dict[str, Any]:
+        """Close the shipment and invoice steps (no action: the invoice was seeded), then open receivable and wait."""
+        shipment = await self.step_of(case_id, "shipment")
+        await self.patch_facts(case_id, {"shipment": {"id": "SH-T1", "released_at": "2026-12-12T00:00:00Z",
+                                                      "delivered_at": "2026-12-12T00:00:00Z"}})
+        await self.write("tracker", "transition_item", FULFILL, item_id=shipment["id"], to_status="done",
+                         expected_version=shipment["version"], note="shipment released and delivered")
+        invoice = (await self.write("tracker", "claim_item", BILLING, item_id=(await self.open_step(case_id, "invoice"))["id"],
+                                    lease_minutes=20))["item"]
+        await self.patch_facts(case_id, {"invoice": {"id": "INV-T1", "number": invoice_no, "amount_twd": 220500.0,
+                                                     "tax_twd": 10500.0, "due_date": "2027-01-31"}})
+        await self.write("tracker", "transition_item", BILLING, item_id=invoice["id"], to_status="done",
+                         expected_version=invoice["version"], note="invoice issued")
+        step = (await self.write("tracker", "claim_item", BILLING, item_id=(await self.open_step(case_id, "receivable"))["id"],
+                                 lease_minutes=20))["item"]
+        current = await self.step_of(case_id, "receivable")
+        await self.write("tracker", "transition_item", BILLING, item_id=step["id"], to_status="waiting",
+                         expected_version=current["version"], note="waiting for the customer's payment",
+                         wake_on=["bank.receipt"])
+        return {**step, "case_id": case_id}
+
+    async def receivable_done(self, step: dict[str, Any], case_id: str) -> dict[str, Any]:
+        """Wake the receivable step on the bank.receipt event and complete it."""
+        events = (await self.ok("erp", "get_events", {"case_id": case_id, "types": ["bank.receipt"]}))["events"]
+        assert len(events) == 1, events
+        for status, note in (("in_progress", "woken by bank.receipt"), ("done", "bank receipt arrived")):
+            current = await self.step_of(case_id, "receivable")
+            if status == "done":
+                await self.patch_facts(case_id, {"ar": {"open_twd": 220500.0, "dunning_level": 0}})
+            await self.write("tracker", "transition_item", BILLING, item_id=step["id"], to_status=status,
+                             expected_version=current["version"], note=note)
+            if status == "in_progress":
+                await self.write("tracker", "claim_item", BILLING, item_id=step["id"], lease_minutes=20)
+        return events[0]
+
+    async def apply_payment(self, case_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """collection step as o2c-cash through simulate, submit and execute of payment.apply (no approval expected)."""
+        step = (await self.write("tracker", "claim_item", CASH, item_id=(await self.open_step(case_id, "collection"))["id"],
+                                 lease_minutes=20))["item"]
+        await self.write("evidence", "append_decision", CASH, case_id=case_id, step_id="collection",
+                         summary="The bank receipt matches the invoice in payer, amount and reference; applying it.")
+        simulated = await self.write("gateway", "simulate_action", CASH, case_id=case_id, step_item_id=step["id"],
+                                     action_type="payment.apply", payload=payload)
+        assert simulated["state"] == "simulated", simulated
+        submitted = await self.write("gateway", "submit_action", CASH, action_id=simulated["action_id"],
+                                     rationale="Exact match: apply the receipt to the invoice.")
+        assert submitted["state"] == "approved", submitted
+        executed = await self.call("gateway", "execute_action",
+                                   {"actor": CASH, "run_id": RUN_ID, "action_id": simulated["action_id"]})
+        return {"simulated": simulated, "executed": executed}
+
+    def payment_rows(self) -> dict[str, list[tuple[Any, ...]]]:
+        """AR items, bank receipts and payment applications, read-only (setup, not an action)."""
+        database = self.data_root / TENANT / "erp.sqlite"
+        with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as con:
+            return {
+                "ar": con.execute("SELECT invoice_id, original_twd, open_twd FROM ar_items").fetchall(),
+                "receipts": con.execute("SELECT id, payer, amount_twd, reference, unapplied_twd FROM bank_receipts").fetchall(),
+                "applications": con.execute("SELECT receipt_id, invoice_id, amount_twd FROM payment_applications").fetchall(),
+            }
+
+    # --- real invoice to reconciliation (XAIOS-154) ---------------------------------------------
+
+    async def invoiced_to_receivable(self, case_id: str, invoice: dict[str, Any]) -> dict[str, Any]:
+        """After a real invoice.issue: close the invoice step, then open the receivable step and wait for the receipt."""
+        step = await self.step_of(case_id, "invoice")
+        await self.patch_facts(case_id, {"invoice": {"id": invoice["id"], "number": invoice["invoice_no"],
+                                                     "amount_twd": invoice["total_twd"], "tax_twd": invoice["tax_twd"],
+                                                     "due_date": invoice["due_date"]}})
+        await self.write("tracker", "transition_item", BILLING, item_id=step["id"], to_status="done",
+                         expected_version=step["version"], note="invoice issued")
+        waiting = (await self.write("tracker", "claim_item", BILLING, item_id=(await self.open_step(case_id, "receivable"))["id"],
+                                    lease_minutes=20))["item"]
+        current = await self.step_of(case_id, "receivable")
+        await self.write("tracker", "transition_item", BILLING, item_id=waiting["id"], to_status="waiting",
+                         expected_version=current["version"], note="waiting for the customer's payment",
+                         wake_on=["bank.receipt"])
+        return {**waiting, "case_id": case_id}
+
+    async def collection_done(self, case_id: str, receipt_id: str, applied_twd: float) -> None:
+        """Close the collection step claimed by apply_payment."""
+        step = await self.step_of(case_id, "collection")
+        await self.patch_facts(case_id, {"payment": {"receipt_id": receipt_id, "applied_twd": applied_twd,
+                                                     "difference_twd": 0}})
+        await self.write("tracker", "transition_item", CASH, item_id=step["id"], to_status="done",
+                         expected_version=step["version"], note="bank receipt applied")
+
+    async def reconcile(self, case_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """reconciliation step as o2c-cash through simulate, submit and execute of reconciliation.close."""
+        step = (await self.write("tracker", "claim_item", CASH, item_id=(await self.open_step(case_id, "reconciliation"))["id"],
+                                 lease_minutes=20))["item"]
+        await self.write("evidence", "append_decision", CASH, case_id=case_id, step_id="reconciliation",
+                         summary="The order, shipment, invoice and payment are all present; closing the reconciliation.")
+        simulated = await self.write("gateway", "simulate_action", CASH, case_id=case_id, step_item_id=step["id"],
+                                     action_type="reconciliation.close", payload=payload)
+        assert simulated["state"] == "simulated", simulated
+        submitted = await self.write("gateway", "submit_action", CASH, action_id=simulated["action_id"],
+                                     rationale="The four documents agree; close the reconciliation.")
+        executed = await self.call("gateway", "execute_action",
+                                   {"actor": CASH, "run_id": RUN_ID, "action_id": simulated["action_id"]})
+        return {"simulated": simulated, "submitted": submitted, "executed": executed}
+
+    def reconciliation_rows(self) -> list[tuple[Any, ...]]:
+        """Reconciliations, read-only (setup, not an action)."""
+        database = self.data_root / TENANT / "erp.sqlite"
+        with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as con:
+            return con.execute("SELECT order_id, status, difference_twd FROM reconciliations").fetchall()
+
     async def main_case(self, case_id: str) -> Run:
         """Inquiry to sales order for a quote at 10.2 (15 percent off, sales manager approves)."""
         run = Run(case_id)
@@ -538,3 +691,89 @@ class FakeAgent:
     async def attempt(self, server: str, name: str, **arguments: Any) -> dict[str, Any]:
         """One raw call of the rule-breaking agent: the answer is data, an error answer is expected."""
         return await self.call(server, name, {"run_id": RUN_ID, **arguments})
+
+    # --- revenue recognition (XAIOS-148) --------------------------------------------------------
+
+    async def revenue_simulate(self, case_id: str, payload: dict[str, Any], step: dict[str, Any] | None = None) -> dict[str, Any]:
+        """revenue_recognition step as o2c-accounting up to ``simulate_action`` of revenue.recognize (answer raw)."""
+        if step is None:
+            opened = await self.open_step(case_id, "revenue_recognition")
+            step = (await self.write("tracker", "claim_item", ACCOUNTING, item_id=opened["id"], lease_minutes=20))["item"]
+        await self.write("evidence", "append_decision", ACCOUNTING, case_id=case_id, step_id="revenue_recognition",
+                         summary="Shipped, invoiced and receipt confirmed; recognising the invoice revenue.")
+        simulated = await self.write("gateway", "simulate_action", ACCOUNTING, case_id=case_id, step_item_id=step["id"],
+                                     action_type="revenue.recognize", payload=payload)
+        return {"step": {**step, "case_id": case_id, "step_id": "revenue_recognition"}, "simulated": simulated}
+
+    async def revenue_execute(self, case_id: str, simulation: dict[str, Any], decider: str) -> dict[str, Any]:
+        """submit, approval by ``decider``, resume and execute of a simulated revenue.recognize."""
+        action_id, step = simulation["simulated"]["action_id"], simulation["step"]
+        await self.write("gateway", "submit_action", ACCOUNTING, action_id=action_id,
+                         rationale="The recognised amount is the gateway's computation.")
+        approval = await self.approval_of(case_id)
+        self.approve(approval["id"], decider)
+        await self.ok("gateway", "get_action", {"action_id": action_id})
+        current = await self.step_of(case_id, step["step_id"])
+        await self.write("tracker", "transition_item", ACCOUNTING, item_id=step["id"], to_status="in_progress",
+                         expected_version=current["version"], note="approval granted, resuming")
+        await self.write("tracker", "claim_item", ACCOUNTING, item_id=step["id"], lease_minutes=20)
+        executed = await self.call("gateway", "execute_action", {"actor": ACCOUNTING, "run_id": RUN_ID, "action_id": action_id})
+        return {"approval": approval, "executed": executed}
+
+    def gl_rows(self) -> list[tuple[Any, ...]]:
+        """GL lines, read-only (setup, not an action)."""
+        database = self.data_root / TENANT / "erp.sqlite"
+        with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as con:
+            return con.execute("SELECT entry_no, period, account_id, debit, credit, reference_id FROM gl_entries ORDER BY rowid").fetchall()
+
+    # --- revenue report (XAIOS-160) -------------------------------------------------------------
+
+    async def report_simulate(self, case_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """revenue_report step as o2c-accounting up to ``simulate_action`` of report.publish (answer raw)."""
+        journal = next(r for r in self.gl_rows() if r[2] == "4101")
+        await self.patch_facts(case_id, {"revenue": {"recognized_twd": journal[4], "journal_id": journal[0], "period": journal[1]}})
+        recognition = await self.step_of(case_id, "revenue_recognition")
+        await self.write("tracker", "transition_item", ACCOUNTING, item_id=recognition["id"], to_status="done",
+                         expected_version=recognition["version"], note="revenue recognised")
+        await self.patch_facts(case_id, {"recon": {"status": "closed", "open_difference_twd": 0}})
+        closing_step = await self.step_of(case_id, "reconciliation")  # reconcile() left it claimed by o2c-cash
+        await self.write("tracker", "transition_item", CASH, item_id=closing_step["id"], to_status="done",
+                         expected_version=closing_step["version"], note="reconciliation closed")
+        opened = await self.open_step(case_id, "revenue_report")
+        step = (await self.write("tracker", "claim_item", ACCOUNTING, item_id=opened["id"], lease_minutes=20))["item"]
+        await self.write("evidence", "append_decision", ACCOUNTING, case_id=case_id, step_id="revenue_report",
+                         summary="Revenue is recognised; publishing the period revenue report.")
+        simulated = await self.write("gateway", "simulate_action", ACCOUNTING, case_id=case_id, step_item_id=step["id"],
+                                     action_type="report.publish", payload=payload)
+        return {"step": {**step, "case_id": case_id, "step_id": "revenue_report"}, "simulated": simulated}
+
+    async def report_execute(self, case_id: str, simulation: dict[str, Any], decider: str) -> dict[str, Any]:
+        """submit, approval by ``decider``, resume and execute of a simulated report.publish."""
+        return await self.revenue_execute(case_id, simulation, decider)
+
+    # --- closing the case (XAIOS-149) -----------------------------------------------------------
+
+    async def decision_for(self, case_id: str, step_id: str, actor: str, summary: str, data_refs: list[str] | None = None) -> None:
+        """A decision record for a step whose helper wrote none (skipped steps cite the fact paths of skip_when)."""
+        extra = {"data_refs": [{"type": "case_fact", "id": path} for path in data_refs]} if data_refs else {}
+        await self.write("evidence", "append_decision", actor, case_id=case_id, step_id=step_id, summary=summary, **extra)
+
+    async def report_done(self, case_id: str, report_id: str, period: str) -> None:
+        """Record the report fact and close the revenue_report step claimed by report_execute."""
+        await self.patch_facts(case_id, {"report": {"id": report_id, "period": period}})
+        step = await self.step_of(case_id, "revenue_report")
+        await self.write("tracker", "transition_item", ACCOUNTING, item_id=step["id"], to_status="done",
+                         expected_version=step["version"], note="revenue report published")
+
+    async def close_case(self, case_id: str) -> dict[str, Any]:
+        """The orchestrator closes the case; the tracker refuses while a step, approval or exception is open."""
+        case = (await self.ok("tracker", "get_case", {"case_id": case_id}))["case"]
+        out = await self.write("tracker", "set_case_status", BOSS, case_id=case_id, to_status="closed",
+                               expected_version=case["version"], note="every step is done or skipped")
+        return out["case"]
+
+    def report_rows(self) -> list[tuple[Any, ...]]:
+        """Revenue reports, read-only (setup, not an action)."""
+        database = self.data_root / TENANT / "erp.sqlite"
+        with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as con:
+            return con.execute("SELECT period, total_twd, status FROM revenue_reports").fetchall()

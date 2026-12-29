@@ -48,17 +48,20 @@ tools:
     output: {unit_price: number, currency: string, price_break_min_qty: number}
     errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
   get_credit_status:
-    subset: undeclared
+    subset: declared
     input: {customer_id: string}
     output: {limit_twd: number, open_twd: number, overdue_twd: number, overdue_days_max: integer}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
   get_stock:
-    subset: undeclared
+    subset: declared
     input: {product_id: string}
     output: {on_hand: number, reserved: number, available: number, reservations: array}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
   get_atp:
-    subset: undeclared
+    subset: declared
     input: {product_id: string, qty: number}
     output: {available_now: number, shortage: number, earliest_date: string}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
   get_document:
     subset: declared
     input: {doc_type: "see doc_types below", doc_id: string}
@@ -70,17 +73,20 @@ tools:
     output: {documents: array}
     errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
   get_ar_items:
-    subset: undeclared
+    subset: declared
     input: {customer_id: "string?", invoice_id: "string?", only_open: "boolean?"}
     output: {items: array}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
   get_bank_receipts:
-    subset: undeclared
+    subset: declared
     input: {customer_id: "string?", only_unapplied: "boolean?", since: "string?"}
     output: {receipts: array}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
   get_gl_entries:
-    subset: undeclared
+    subset: declared
     input: {period: "string?", account_id: "string?", reference_id: "string?"}
     output: {entries: array}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
   get_events:
     subset: declared
     input: {case_id: "string?", since: "string?", types: "array?"}
@@ -90,14 +96,16 @@ tools:
 
   # ---- P2P reads
   get_requester:
-    subset: undeclared
+    subset: declared
     input: {requester_id: string}
     output: {requester: object}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
     notes: Employee who may raise requisitions, with cost centers and authority limit.
   get_material:
-    subset: undeclared
+    subset: declared
     input: {material_id: string}
     output: {material: object}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
   find_materials:
     subset: undeclared
     input: {query: string, limit: "integer?"}
@@ -107,72 +115,96 @@ tools:
     input: {supplier_id: string}
     output: {supplier: object}
     notes: Vendor master incl. status, blocks, tax id, payment terms, bank account and the date it last changed.
-  find_suppliers:
+  get_company_site:
     subset: undeclared
+    input: {site_id: string}
+    output: {site: object}
+    notes: A registered company site (id, name, address); read by the gateway to check a delivery address.
+  find_suppliers:
+    subset: declared
     input: {material_id: "string?", query: "string?", only_approved: "boolean?", limit: "integer?"}
     output: {suppliers: array}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
+    notes: Suppliers with contact, payment terms, approved materials, status and purchasing block (no bank details). only_approved keeps active unblocked ones.
   get_purchase_history:
     subset: undeclared
     input: {material_id: string, supplier_id: "string?", limit: "integer?"}
     output: {purchases: array}
     notes: Past purchase prices, quantities, on-time delivery and quality results.
   get_budget:
-    subset: undeclared
+    subset: declared
     input: {cost_center: string, period: "string?"}
     output: {budget_twd: number, committed_twd: number, spent_twd: number, remaining_twd: number, commitments: array}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
   get_ap_items:
-    subset: undeclared
+    subset: declared
     input: {supplier_id: "string?", invoice_id: "string?", only_open: "boolean?"}
     output: {items: array}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
+    notes: AP items with original and open amount and due date (no bank details).
   get_bank_statement_lines:
-    subset: undeclared
+    subset: declared
     input: {since: "string?", payment_id: "string?", direction: "string?"}
     output: {lines: array}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
+    notes: Statement lines; reference is the bank payment id. Account numbers are not returned.
 
   # ---- R2R reads
   get_entities:
-    subset: undeclared
+    subset: declared
     input: {}
-    output: {entities: array}
-    notes: Legal entities with ownership percentages and intercompany account pairs.
+    output: {entities: array, intercompany_pairs: array, is_group: boolean}
+    errors: [SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
+    notes: Legal entities with ownership percentages and intercompany account pairs; is_group is true when the ERP holds more than one entity.
   get_period:
-    subset: undeclared
+    subset: declared
     input: {period: string, entity_id: "string?"}
     output: {periods: array}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
     notes: Status per entity (open, closing, locked), close run id, lock time.
   get_close_checklist:
-    subset: undeclared
+    subset: declared
     input: {close_run_id: string}
     output: {items: array}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
+    notes: What the ERP holds for each close checklist item (obtained or not, with the reason) for the entities of the close run. Not-applicable items are decided by the gateway, not by this read.
   get_trial_balance:
-    subset: undeclared
+    subset: declared
     input: {period: string, entity_id: "string?", consolidated: "boolean?"}
     output: {lines: array, total_debit: number, total_credit: number, balanced: boolean}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
+    notes: Cumulative trial balance of one entity up to and including the period. The consolidated trial balance is refused until the consolidation step exists.
   get_account_balance:
     subset: undeclared
     input: {account_id: string, period: string, entity_id: string}
     output: {balance: number, open_items: array}
   get_subledger_summary:
-    subset: undeclared
+    subset: declared
     input: {subledger: string, period: string, entity_id: string}
-    output: {total_twd: number, control_account_id: string, control_account_balance_twd: number, unposted_documents: integer, status: string}
+    output: {total_twd: number, control_account_id: string, control_account_balance_twd: number, unposted_documents: integer, status: string, close_run_id: "string?"}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
+    notes: Subledger total, the control account balance up to the period (signed by account category), unposted documents of the period, whether the subledger is open or closed, and the close run that closed it.
   get_journal_templates:
-    subset: undeclared
+    subset: declared
     input: {period: string, entity_id: "string?"}
     output: {templates: array}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
   get_calculation_basis:
-    subset: undeclared
+    subset: declared
     input: {basis_type: string, period: string, entity_id: string}
     output: {basis_document_id: string, amount_twd: number, lines: array}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
     notes: Asset register depreciation run, amortization schedule, goods-received-not-invoiced report, unbilled deliveries, payroll accrual base.
   get_journal:
-    subset: undeclared
+    subset: declared
     input: {journal_id: string}
     output: {journal: object}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
   search_journals:
-    subset: undeclared
+    subset: declared
     input: {period: string, entity_id: "string?", status: "string?", template_id: "string?", account_id: "string?", limit: "integer?"}
     output: {journals: array}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
   get_intercompany_balances:
     subset: undeclared
     input: {period: string, entity_a: string, entity_b: string}

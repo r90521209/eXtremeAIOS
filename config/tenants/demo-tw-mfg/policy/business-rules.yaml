@@ -49,6 +49,7 @@ procurement:
   contract_skip_when_amount_twd_lte: 300000 # referenced by process p2p step `contract` skip_when (value_from)
   po_over_commitment_tolerance_pct: 5
   default_requester_limit_twd: 200000
+  default_delivery_site_id: SITE-TY         # registered company site a purchase order delivers to
 
 receiving:
   over_delivery_tolerance_pct: 0

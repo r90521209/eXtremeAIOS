@@ -84,7 +84,7 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: Install Claude Code CLI (preflight tests, version pinned in T11)
-        run: npm install -g @anthropic-ai/claude-code
+        run: npm install -g @anthropic-ai/claude-code@2.1.345
 
       - name: Validate configuration
         run: python3 scripts/validate_config.py
@@ -171,7 +171,7 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: Install Claude Code CLI (preflight tests, version pinned in T11)
-        run: npm install -g @anthropic-ai/claude-code
+        run: npm install -g @anthropic-ai/claude-code@2.1.345
 
       - name: Validate configuration
         run: python3 scripts/validate_config.py

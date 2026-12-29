@@ -1,0 +1,13 @@
+{"time": "2026-12-12T19:00:48.468384+00:00", "run_id": "xaios-166-ac3-1", "case_id": "-", "total_cost_usd": 0.0797016, "cumulative_usd": 0.079702}
+{"time": "2026-12-12T19:00:48.468384+00:00", "run_id": "xaios-166-ac3-2", "case_id": "-", "total_cost_usd": 0.061792, "cumulative_usd": 0.141494}
+{"time": "2026-12-12T19:00:48.468384+00:00", "run_id": "xaios-166-ac3-3", "case_id": "-", "total_cost_usd": 0.0627487, "cumulative_usd": 0.204242}
+{"time": "2026-12-12T19:09:46.807862+00:00", "run_id": "d1-20261212T190942491448Z", "case_id": "01M9NTJEPQS8Y59Z39N96S284M", "total_cost_usd": 5.0, "cumulative_usd": 5.2042423}
+{"time": "2026-12-12T19:14:59.996039+00:00", "run_id": "xaios-167-diag-max-turns-1", "case_id": "DIAG", "total_cost_usd": 0.08101, "cumulative_usd": 5.285252}
+{"time": "2026-12-12T19:15:48.971638+00:00", "run_id": "d1-20261212T191514851781Z", "case_id": "01M9NTWK8KBRQA7C9FRQ4SQNN0", "total_cost_usd": 0.2143813, "cumulative_usd": 5.4996336}
+{"time": "2026-12-12T19:18:04.962483+00:00", "run_id": "d1-20261212T191721558600Z", "case_id": "01M9NV0F0P74Q81C4A3SAWGRV2", "total_cost_usd": 0.2379559, "cumulative_usd": 5.7375895}
+{"time": "2026-12-12T19:27:51.784224+00:00", "run_id": "d1-20261212T192643097306Z", "case_id": "01M9NVHKCGRSG52GFTE8XT1ANP", "total_cost_usd": 0.3934502999999999, "cumulative_usd": 6.1310398}
+{"time": "2026-12-12T19:30:53.738114+00:00", "run_id": "d1-20261212T192757154916Z", "case_id": "01M9NVHKCGRSG52GFTE8XT1ANP", "total_cost_usd": 0.9785757, "cumulative_usd": 7.1096155}
+{"time": "2026-12-12T19:58:25.809118+00:00", "run_id": "d1-20261212T195808520428Z", "case_id": "01M9NXB4KRW4T3JZPTAFV8S1N4", "total_cost_usd": 0.10463739999999999, "cumulative_usd": 7.2142529}
+{"time": "2026-12-12T20:19:41.889175+00:00", "run_id": "d1-20261212T201823965069Z", "case_id": "01M9NYG7JPGTZ0REBDG6NW9KG6", "total_cost_usd": 0.40759870000000004, "cumulative_usd": 7.6218516}
+{"time": "2026-12-12T20:22:42.448913+00:00", "run_id": "d1-20261212T201947243601Z", "case_id": "01M9NYG7JPGTZ0REBDG6NW9KG6", "total_cost_usd": 0.9120214000000001, "cumulative_usd": 8.533873}
+{"time": "2026-12-12T20:23:05.976873+00:00", "run_id": "d1-20261212T202248628832Z", "case_id": "01M9NYRA1CSNR3XKN6VV21BB0X", "total_cost_usd": 0.1050379, "cumulative_usd": 8.638910899999999}

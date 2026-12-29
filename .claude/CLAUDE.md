@@ -96,8 +96,10 @@ Commands in these docs are written with `python`; on a machine that only has `py
    review, reopen, escalation, block/unblock. Never write JSON by hand or append with a shell
    heredoc. Flush with `python scripts/housekeeping.py flush --machine <m> --session <s>` when a
    ticket parks and at session end.
-8. **Respect token discipline** (`config/limits.yaml`): WIP limit, story cap per session, clean
-   wrap-up when context gets heavy. Premium-model use (escalation) is capped per machine.
+8. **Respect token discipline** (`config/limits.yaml`): WIP limit. There is no per-session story
+   cap and no wrap-up because the context is heavy: keep state in Jira and let automatic compaction
+   handle the context. While the board has claimable work a session keeps working (owner decisions,
+   XAIOS-153 / D46, D47). Premium-model use (escalation) is capped per machine.
 9. **A lesson learned beyond this single session must be promoted into a durable, git-tracked
    rule** — this file, the relevant agent's `.md`, or `docs/*.md` — not left as only a memory
    entry. Memory is local to one installation and invisible to other machines' sessions; in a
@@ -170,7 +172,7 @@ Never retry indefinitely.
 
 ## Session wrap-up
 
-When limits.yaml wrap-up conditions hit or no work remains: write all state to Jira → release every
+Only when the human tells you to stop — never because the context is heavy (automatic compaction handles it, D47), never only because no work is claimable right now (keep the loop polling) and never because of a story count: write all state to Jira → release every
 claim you hold → `emit_event session_end` → `housekeeping.py flush` → (lead) merge the housekeeping PR
 per rule 4c (`merge_pr.py`) → (lead) run `scripts/audit.py` and put its findings in the report → produce the session report (`templates/session-report.md`) → release `_lead` and
 `_session-<machine>` → end. A dead session must always be recoverable from the board and the
@@ -184,3 +186,7 @@ UTF-8 text rather than hand-typed `\uXXXX` escapes (a one-digit typo silently yi
 character), and re-read the field after writing if escapes were unavoidable.
 For multi-line Jira text, Write it to a UTF-8 file under `.tmp/` and pass `--file <path>` to `jira.py` (jira-skill < 1.2.2 corrupted
 non-ASCII text piped through stdin on Windows; after writing, spot-check the field with `jira.py get`).
+`jira.py` converts Markdown, so an underscore pair is read as italics and removed: wrap every identifier
+that contains an underscore (function, field, file, error code) in backticks in any Jira description or
+comment, e.g. `account_mapping`, not account_mapping (XAIOS-237: several R-A descriptions came out as
+"accountmapping").

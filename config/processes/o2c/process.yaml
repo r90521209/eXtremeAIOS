@@ -70,7 +70,10 @@ steps:
     actions: [contract.finalize, message.send]
     skip_when:
       all:
-        - {fact: case.quote.amount_twd, op: lte, value_from: rules.contract.skip_when_amount_twd_lte}
+        - fact: case.quote.amount_twd
+          op: lte
+          value_from: rules.contract.skip_when_amount_twd_lte
+          erp_check: {read: get_document, args: {doc_type: quotation, doc_id: {fact: case.quote.id}}, field: document.amount_twd}
     waits_for: {events: [contract.signed], timeout_days: 14, on_timeout: exception}
     verification: gateway
     produces_facts: [contract.id, contract.signed_at]
@@ -123,7 +126,10 @@ steps:
     actions: [production_order.create]
     skip_when:
       all:
-        - {fact: case.availability.shortage_qty, op: eq, value: 0}
+        - fact: case.availability.shortage_qty
+          op: eq
+          value: 0
+          erp_check: {read: get_document, args: {doc_type: sales_order, doc_id: {fact: case.order.id}}, field: document.shortage_qty}
     waits_for: {events: [production.completed], timeout_days: 30, on_timeout: exception}
     verification: gateway
     produces_facts: [production.order_id, production.completed_at]

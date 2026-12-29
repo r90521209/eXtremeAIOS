@@ -5234,3 +5234,381 @@ Scenario: AC5 讀回不符即失敗
 
 ### 規模
 約 1 開發日,不拆。開放問題:無。
+
+## XAIOS-210 P2P 示範在 2027 年後仍可執行 (G1 approved 2026-12-27; not yet implemented)
+
+來源:XAIOS-210 G1 審核報告(2026-12-27,auto)。
+
+### 使用者故事
+身為需求方，我在任何年份執行 P2P 示範（腳本化與真實 Agent 兩支指令），都要得到與 2026 年相同的結果，而且控制照常運作。
+
+### 範圍
+- 示範資料中依日期判斷的設定,在新的年份要保持原本的意義:
+  - 預算期間與案件開始時的模擬日期同一年。
+  - S-3003 的帳號變更日在冷卻期內,與目前一樣距開始 9 天。
+  - 其他供應商的變更日維持在冷卻期外。
+- 可以在重置時依模擬時鐘產生,或用其他方式,但結果要與 2026 年相同。
+- run_pb_demo.py 的年份拒絕改為在任何年份都能執行;示範之前必須讓預算與案件同一年。--from-runs 的行為不變。
+- 已錄製的執行紀錄(experiments/)與讀取它們的測試不受影響。
+- 其他流程(O2C、R2R)的示範資料與測試結果不變。
+- seed.yaml 也會被 RA-1(XAIOS-203)修改:本票只動成本中心預算與供應商匯款帳號變更日,其他段落不動。
+- 共用程式(ERP 模擬器的種子載入、時鐘)若有修改,列入 backlog/STATUS.md 的共用修改表。
+
+### 驗收條件
+每條恰好一個測試(D45)。
+```gherkin
+Scenario: AC1 在 2026 年以後的年份,P2P 腳本化示範照樣結案
+  Given 執行年份設為 2026 年以後,例如 2028
+  When 執行 P2P 腳本化示範
+  Then P01 照樣結案,P12 照樣停在疑似詐騙,最後一行是 RESULT: OK
+Scenario: AC2 真實 Agent 示範指令在 2026 年以後的年份不因年份拒絕執行
+  Given 執行年份為 2026 年以後
+  When 執行開案前的檢查(不啟動真實 Agent)
+  Then 檢查不再因年份而拒絕
+Scenario: AC3 示範資料中依日期判斷的設定在新的年份仍維持原本的意義
+  Given 在 2026 年以後的年份重置示範資料
+  Then 預算期間與模擬日期同一年,S-3003 在冷卻期內,其他供應商不在冷卻期內
+```
+
+### AI 自行判斷(D44)
+- 技術細節由開發決定,但須符合上列範圍的限制。
+- 2027 年執行時結果是否相同,要用測試證明,不能只靠推論。
+- 腳本化示範中依系統時間的部分(例如報價有效期、核准時間)也在這個證明範圍內。
+
+### 範圍外
+- 修改或略過預算檢查(budget_commit.py)與冷卻期規則,包括新增略過路徑。
+- 用真實 Agent 重跑示範,或花費模型費用。
+- 變更 O2C、R2R 的示範資料與測試結果。
+
+### 規模
+約 1 開發日,不拆。開放問題:無。新增 3 個測試,每條 AC 一個(D45)。
+
+## XAIOS-204 R2R 經常性分錄與總帳過帳 (G1 approved 2026-12-27; not yet implemented)
+
+來源:XAIOS-204 G1 審核報告(2026-12-27,auto)及細化規格(XAIOS-204 留言 11564)。
+
+### 使用者故事
+身為需求方，我要看到結帳時的經常性分錄由系統依計算基礎算出金額，經過規則驗證與子帳關帳後整批過帳，而且編製與過帳是不同的身分。
+
+### 範圍
+- 三張經常性分錄金額由計算基礎決定:
+  - 折舊 18,750(借 6200、貸 1609)。
+  - 預付費用攤銷 6,250(借 6300、貸 1410)。
+  - 薪資應計 32,480(借 6100、貸 2201)。
+  - 合計 57,480。整批低於 1,000,000 門檻,每張低於重大性 50,000,不碰敏感科目。
+- 四個閘道動作:journal.park、journal_batch.validate、subledger.close、journal_batch.post,以及四個 ERP 寫入與補償。
+- 資料表:journal_templates、journals、validation_reports、subledger_status。
+- 讀取工具:get_journal_templates、get_calculation_basis、get_journal、search_journals、get_subledger_summary。契約由 undeclared 改為 declared,依 D49。
+- 沿用 RA-1 的期間、結帳執行、計算基礎與試算表讀取。
+- journal.park 的明細與金額完全由閘道依計算基礎產生。同一範本公司期間只一張。沒有範本的要求一律拒絕。
+- journal_batch.validate 涵蓋全部暫存分錄。規則集取自 business-rules.yaml,報告記錄內容雜湊。
+- subledger.close 對四個子帳各關一次。有差異依政策轉人工。
+- journal_batch.post 比對內容雜湊與驗證報告,並確認子帳已關與期間結帳中。整批為單一 ERP 交易。職責分離沿用閘道既有檢查。
+
+### 驗收條件
+每條恰好一個測試(D45)。
+```gherkin
+Scenario: AC1 三個範本各暫存一張經常性分錄
+  Given RA-1 資料已重置、開帳與資料蒐集完成
+  When r2r-journals 對三個範本各要求一次 journal.park
+  Then ERP 恰有三張 parked 分錄,金額 18,750、6,250、32,480,各等於計算基礎,全部依政策自動通過
+Scenario: AC2 驗證通過且子帳全部關閉
+  Given 三張分錄已暫存
+  When r2r-ledger 驗證整批並關閉四個子帳
+  Then 錯誤與警告都是 0、沒有核准單,每個子帳合計等於統制科目且狀態 closed
+Scenario: AC3 整批過帳後總帳與試算表正確
+  Given 驗證通過且子帳已關
+  When r2r-ledger 要求 journal_batch.post
+  Then 三張分錄都是 posted,總帳借貸各增加 57,480,E-TW01 試算表平衡
+Scenario: AC4 編製者不能過帳同一張分錄
+  Given 分錄由 r2r-journals 編製
+  When 編製過分錄的身分在同一案件要求過帳
+  Then 閘道以 SEPARATION_OF_DUTIES 拒絕,沒有分錄過帳
+  And 過帳紀錄的身分是 r2r-ledger
+```
+
+### AI 自行判斷(D44)
+- 技術細節由開發決定,但須符合上列範圍與行為的限制。
+- 職責分離沿用閘道既有的 separation_of_duties 檢查(services/aios/gateway/submission.py),不另寫一套。
+- 四個驗收條件都走政策中的自動通過路徑(approvals.yaml 第 245-274 行)。本票不修改任何政策或規格。
+
+### 範圍外
+- 手工分錄。
+- 敏感科目分錄。
+- 驗證錯誤的更正。
+- 子帳差異的核准流程。
+- 過帳失敗回復示範。
+- 第二家公司。
+- 已收貨未到票 41,000 不進總帳與存貨子帳。RA-1 只登記為計算基礎與已收貨未到票報表,由 RA-3 以調整分錄認列。
+
+### 規模
+約 1 開發日,不拆。開發等 XAIOS-203(RA-1)合併後才開始。開放問題:無。新增 4 個測試,每條 AC 一個(D45)。
+
+## XAIOS-203 R2R 開帳與資料蒐集 (G1 approved 2026-12-28; not yet implemented)
+
+來源:XAIOS-203 G1 審核報告(2026-12-28,auto)。
+
+### 使用者故事
+身為需求方，我要看到 R2R 結帳由人用指令開案後，開帳與資料蒐集依政策自動通過，期間轉為結帳中，資料證明完整度 100%。
+
+### 範圍
+- ERP 模擬器的 R2R 資料:
+  - 新增公司、期間、結帳執行、資料證明、計算基礎的資料表，以及總帳分錄可區分公司的欄位與統制科目設定。P2P、O2C 既有的寫入行為不變。
+  - 只加本票與 RA-2 需要的資料表;日記帳的資料表由 RA-2 建立。
+- 示範資料(seed.yaml 的 R2R 段落):
+  - 以 Epic 要求的固定最小資料取代產生器。
+  - 2026-10 的 E-TW01 有銷貨(營收 105,000、稅 5,250、應收 110,250，當期收款)與採購(收貨 123,000、應付 129,150，當期付款)各一筆。
+  - 已收貨未到票 41,000 只登記為計算基礎與已收貨未到票報表，不進總帳與存貨子帳，由 RA-3 以調整分錄認列。
+  - 三個計算基礎:折舊 18,750、預付攤銷 6,250、薪資應計 32,480。
+  - 期初餘額讓 E-TW01 試算表平衡、銀行餘額不為負，並讓應收、應付、存貨、固定資產四個子帳等於統制科目。
+  - E-TW01 的 2026-09 已鎖、2026-10 開啟;E-TW02 也放對應期間。
+  - 銀行對帳單明細到期末。
+  - 只改 R2R 段落，不動 P2P 的成本中心與供應商，也不動 clock_start。
+- 讀取工具:get_entities、get_period、get_trial_balance、get_close_checklist。契約由 undeclared 改為 declared，比照 D49。get_entities 供步驟 9、10 依規則略過時核對 ERP。
+- 閘道動作:close.initiate 與 close_data.certify，各有衍生事實、不變條件與讀回驗證。close.initiate 開始後期間轉為結帳中。
+- 資料蒐集流程的等待事件:單一公司不排子公司報表包事件，步驟不卡住，也不用略過檢查的方式解決。
+- 人用指令 services/aios/tools/r2r_demo.py open-close(期間 2026-10、公司 E-TW01):在工作追蹤建立 R2R 案件，初始事實為 close.period、close.entities、close.requested_by 與 close.is_group = false。冪等，比照 P2P。重置、推進時鐘、查看沿用 aios.tools.demo。
+- 文件:docs/specs/mock-erp.md 補上本票實作的部分;backlog/STATUS.md 新增 R2R 的共用修改表與本票一節。
+
+### 驗收條件
+每條恰好一個測試(D45)。
+```gherkin
+Scenario: AC1 示範資料重置後,ERP 有 2026-10 的期間交易與計算基礎
+  Given 示範資料已重置
+  When 讀取 ERP 的 2026-10 期間交易與 E-TW01 試算表
+  Then 有一筆銷貨與收款、一筆採購與付款、一筆已收貨未到票、三張經常性分錄的計算基礎
+  And E-TW01 試算表平衡
+Scenario: AC2 人用指令開出 R2R 結帳案件
+  Given 示範資料已重置
+  When 以人用指令開出期間 2026-10、公司 E-TW01 的 R2R 結帳案件
+  Then 案件存在,初始事實正確
+  And close.is_group 為 false
+Scenario: AC3 開帳依政策自動通過且期間轉為結帳中
+  Given 上一期已鎖定,且沒有未過帳的子帳單據
+  When 執行開帳
+  Then 開帳依政策自動通過,沒有核准單
+  And get_period 回傳期間狀態為 closing
+Scenario: AC4 資料蒐集依政策自動通過且完整度 100%
+  Given 資料齊全
+  When 執行資料蒐集
+  Then 資料蒐集依政策自動通過,沒有核准單
+  And 完整度為 100,沒有缺漏
+  And 資料證明逐項列出五項,其中匯率與子公司報表包為不適用
+```
+
+### AI 自行判斷(D44)
+- 示範資料採固定的最小資料，不做產生器，依 Epic 的決定。
+- 已收貨未到票 41,000 只作為計算基礎金額，不進總帳與存貨子帳。理由:P2P 的收貨過帳會記借 1210、貸 2179，若示範資料也這樣記，會與 RA-3 的調整重複。
+- 計算基礎金額(18,750、6,250、32,480)照 RA-2 的 G1(XAIOS-204 留言 11568)。
+- 資料蒐集的不適用項目依需求方的決定(XAIOS-211 選項 A)與已合併的規格(#264，docs/specs/gateway.md 第 151 行)處理:不適用只由閘道依固定規則判定。每家公司都是 TWD 時，匯率不適用;不是集團結帳時，子公司報表包不適用。完整度 = 已取得 ÷ 適用 × 100，本示範有三個適用項目，100% 由此算出。
+- 示範為單一公司(情境 R02)。docs/decisions.md Q12 的含子公司合併示範不納入，不放寬任何控制。
+- 技術細節由開發決定。
+
+### 範圍外
+- RA-2 以後的步驟:日記帳、對帳、報表、簽核、發布、鎖帳。
+- 第二家公司與合併。
+- 未過帳單據(R03)與資料缺漏(R04)。
+- 假代理腳本(RA-6)與示範指令(RA-7)。
+- 大量交易的產生器。
+
+### 規模
+約 1-2 開發日,不拆。開放問題:無。新增 4 個測試,每條 AC 一個(D45)。
+
+## XAIOS-217 [R-A] RA-1b close.initiate 期間與公司必須等於案件範圍 (G1 approved 2026-12-28; implemented)
+
+來源:XAIOS-217 G1 審核報告(2026-12-28,auto,保留 10 分鐘)。來源為 [SPEC-PR] XAIOS-213：XAIOS-203 的獨立審查發現，代理可以只對集團中部分公司結帳，讓子公司報表包被判為不適用。規格文字已由 PR #269 合併到 main(7743033)。
+
+### 使用者故事
+作為會計主管，我要閘道確認發起結帳的期間與公司就是案件登記的範圍，讓代理無法只對部分公司結帳，繞過集團才有的檢查。
+
+### 範圍
+一個開發日內，不拆。
+1. config/processes/r2r/actions.yaml 的 close.initiate 不變條件清單，在 no_other_close_run 後加一行 payload_matches_case_scope：payload 的期間等於案件事實 close.period，且 payload 的公司與 close.entities 是同一個集合。
+2. services/aios/gateway/actions/close_initiate.py 的 check_invariants 新增 payload_matches_case_scope。從閘道提供的 context 讀取案件事實 close.period、close.entities；案件編號取自已檢查過的動作請求，不是代理可以指定的參數。下列任一情況都是不通過，模擬階段拒絕，ERP 不寫入：payload 的期間不等於 close.period；payload 的公司與 close.entities 不是同一個集合；案件事實缺少或讀不到。
+3. 規格文字已在 main，本票只確認 docs 與程式一致；backlog/STATUS.md 的 R-A 一節記一行。
+4. 執行 validate_config.py，必須 0 errors。
+
+### 驗收條件
+一條，一個測試(D45)。
+```gherkin
+Scenario: close.initiate 的範圍與案件不同時被拒
+  Given 由 r2r_demo open-close 開出的案件，範圍為 2026-10、[E-TW01]
+  When 代理以 period=2026-10、entities=[E-TW01, E-TW02] 要求 close.initiate
+  Then 模擬階段被不變條件 payload_matches_case_scope 拒絕
+  And ERP 沒有新的結帳執行，E-TW01 的 2026-10 期間仍為 open
+  When 以 period=2026-09、entities=[E-TW01] 要求
+  Then 同樣被 payload_matches_case_scope 拒絕
+```
+- 測試：tests/integration/test_r2r_open_and_data.py::test_close_initiate_refused_when_scope_differs_from_case（沿用 RA-1 的 r2r_agent 與 fixture）。
+- 回歸：RA-1 既有的驗收測試 test_close_initiate_passes_by_policy_and_period_is_closing（範圍相同）照常通過，證明正常路徑沒有被擋。
+
+### 已知限制
+- 角色代理仍可先以 patch_case_facts 修改 close.period、close.entities、close.is_group，再發起 close.initiate，因此本檢查不是完整保護。此決定待 XAIOS-218 處理。
+
+### 風險
+- 新不變條件宣告後，所有發起 close.initiate 的測試都必須在 context 中有案件事實。RA-1、RA-2 的測試都經由 r2r_demo 開案，應已具備；開發時跑全套確認。
+
+### 範圍外
+- 不改政策。
+- 不改 RA-1 的資料。
+- 不新增其他動作的範圍檢查。
+
+### 規模
+約 1 開發日,不拆。開放問題:無。新增 1 個測試,每條 AC 一個(D45)。
+
+## XAIOS-219 Gateway submit.py 模組說明:重送已核准/待核准紀錄不會重新驗證 (G1 approved 2026-12-28; implemented)
+
+來源:XAIOS-217 獨立審查的附帶發現(PR #274)。services/aios/gateway/submit.py 模組說明第 3 點寫明重送自動核准的紀錄會重新驗證,但程式(_submit → _complete)不會重新執行衍生事實與不變條件。docs/specs/gateway.md 第 3 節只要求重新檢查模擬請求;execute.py 會重新執行衍生事實與不變條件,因此沒有控制缺口,只是說明文字有誤。
+
+### 使用者故事
+作為維護閘道的開發者,我要 submit.py 的模組說明與程式行為一致,以免誤以為重送會重新檢查。
+
+### 範圍
+只改 services/aios/gateway/submit.py 模組說明的第 3 點。PR 不含任何程式行變更,也不改規格或其他檔案。
+
+### 驗收條件
+- 模組說明寫明:重送不會重新檢查衍生事實與不變條件,執行階段會重新檢查。
+- PR 的 diff 只含說明文字;完整測試套件不修改即通過,測試數量不變。
+- 不新增測試(沒有新行為)。
+
+## XAIOS-220 閘道 execute_action：續跑中斷的執行、補償讀回失敗的寫入 (G1 approved 2026-12-28; implemented, PR #278: resume asks the ERP whether the write happened and re-checks the invariants when it did not, D52)
+
+來源:XAIOS-219 審查中發現的 T06 缺口。services/aios/gateway/execute.py（XAIOS-62）明寫不補償、不接續；backlog/BACKLOG.md T06 的驗收列了這兩項，但沒做也沒列入延後。docs/specs/gateway.md 第 4 節第 4.7 點與第 5 點、第 8 節驗收寫明這兩條路徑。
+
+### 使用者故事
+身為閘道的維運者，我要執行中斷的動作能續跑、讀回失敗的寫入能被補償，讓 ERP 不會留下永遠卡住或未驗證的單據。
+
+### 範圍
+- 續跑 executing:在既有的每個動作檔案鎖內，沿用紀錄中已存的衍生事實與 erp_op，以 action_id 為冪等鍵重試寫入，再接續 executed、讀回、verified 或 failed。不重跑不變條件。
+- 補償:讀回驗證不通過且動作宣告了補償時，以原寫入回傳的單據編號（execution.erp_refs）呼叫 ERP 轉接器的補償操作，冪等鍵為 `<action_id>:compensation`，記在 compensation 證據。成功則轉 compensated；補償失敗或轉接器沒有該函式，則停在 failed 並寫 exception 證據，不自動重試。
+- ERP 寫入本身失敗而轉的 failed，寫入沒有發生，照規格不補償，維持原樣。
+- execute.py 模組說明改成與新行為一致。
+
+### 驗收條件
+每條一個測試（D45，tests/unit/test_gateway_execute.py）。control-critical：驗收 1、2 要有刻意破壞的確認（拿掉補償或續跑，測試必須失敗）。
+
+1. test_ac6_failed_read_back_is_compensated
+   - Given：動作宣告了補償，ERP 寫入成功，讀回驗證不通過。
+   - When：呼叫 execute_action。
+   - Then：請求最後為 compensated；補償以 `<action_id>:compensation` 為鍵、以原寫入的單據編號呼叫一次；證據有 execution、verification（失敗）、compensation 三筆，證據鏈驗證通過。
+2. test_ac7_executing_is_resumed_with_the_same_key
+   - Given：請求停在 executing，ERP 已以 action_id 為鍵寫入一筆。
+   - When：再次呼叫 execute_action。
+   - Then：以相同冪等鍵重試，ERP 只有一筆寫入；不重跑不變條件；請求經 executed 到 verified。
+   - G1 議定的補充：續跑時若遇到可重試錯誤（ERP_UNAVAILABLE、TIMEOUT），請求留在 executing 並回傳該錯誤，讓之後的呼叫可以再續跑；其他錯誤仍轉為 failed。
+3. test_ac8_failed_compensation_stays_failed
+   - Given：補償丟出錯誤，或動作宣告了補償但轉接器沒有該函式。
+   - When：呼叫 execute_action。
+   - Then：請求停在 failed，沒有 compensation 證據，有 exception 證據；再次呼叫回傳 failed 的既有結果，不再呼叫補償。
+
+### 不做
+- 自動降級（XAIOS-221）。
+- executed 狀態的續跑（XAIOS-221）。
+- 缺少的補償函式（XAIOS-221）：其餘宣告了但無法執行的補償共 34 個：O2C 11 個（10 個沒有函式，cancel_quotation 有函式但閘道沒有分派）、P2P 15 個、R2R 8 個，缺少的函式共 33 個，交由 XAIOS-221 決定是否開票。
+- 補償成功但寫證據前中斷的情況（沿用 D34「先寫狀態、再寫證據」的既有限制）。
+
+## XAIOS-224 [R-A] RA-1c tracker 拒絕代理修改 R2R 案件範圍事實 (G1 approved 2026-12-28; implemented, PR #283)
+
+### 來源
+需求方於 XAIOS-218 決定 A、只做 R2R（留言 11624）；規格為 D54（PR #281）。XAIOS-217 的範圍檢查以案件事實 close.period、close.entities 為準，但代理原本可以用 patch_case_facts 先改這些事實，再送出同範圍的申請。
+
+### 使用者故事
+身為結帳流程的控制者，我要開案時設定的結帳範圍在開案後不能被代理修改，讓結帳範圍檢查不會被代理繞過。
+
+### 範圍
+- 流程定義以 case.case_facts_fixed_at_creation 宣告 R2R 的 close.period、close.entities、close.is_group；設定檢查要求每個宣告的路徑存在於事實結構。
+- tracker 的 patch_case_facts 比較合併前後的宣告欄位：新增、變更、刪除（含把 close 設為 null 或非物件）都以 FORBIDDEN_TYPE 拒絕整個 patch，不部分套用，案件事實與版本不變，寫一筆 guard_denial 證據（規則 fixed_facts）。值相同的重複寫入放行。
+- O2C、P2P 不宣告；契約不變。
+
+### 驗收條件
+- test_agent_cannot_change_close_scope_facts
+  - Given：由 r2r_demo open-close 開立的案件（2026-10、[E-TW01]）。
+  - When：角色代理以 patch_case_facts 修改 close.entities、close.period 或 close.is_group（含刪除），同一個 patch 另帶其他欄位。
+  - Then：以 FORBIDDEN_TYPE 拒絕；事實與版本不變，其他欄位沒有套用；案件留下 guard_denial 證據。
+
+### 已知限制
+開案值若設錯，代理無法修正，只能開例外由人處理（D54 接受）。
+
+## XAIOS-236 lead inbox 納入 Backlog 票上的 worker 請求 (G1 approved 2026-12-28; implemented, PR #286)
+
+### 來源
+2026-12-28 m1 在 Backlog 狀態的 XAIOS-228 留下 worker 請求，lead inbox 因查詢排除 Backlog 而連續回報 clean，等了 61 分鐘並計為 lead 漏答一次。
+
+### 使用者故事
+身為 worker session，我在 Backlog 票上留下的請求（例如請 lead 回收認領）要和其他狀態一樣出現在 lead inbox，才不會因為票還在 Backlog 而沒人看到。
+
+### 範圍
+- `scripts/lead_inbox.py` 的未結票查詢不再排除 Backlog，updated 的時間範圍不變。
+- 查詢加 `--all` 跟隨分頁：jira.py 預設只回 20 筆，新查詢當天已超過 20 張。
+- 判讀規則、逾期門檻、記錄與強制都不變；只讓 inbox 看到更多票，不放寬對 lead 的監督（XAIOS-132）。lead session 不能改 inbox 機制，本票由 m1 開發。
+
+### 驗收條件
+- Given：一張 Backlog 狀態的票，有一則 worker 的請求留言，lead 尚未回覆。When：執行 lead inbox 掃描。Then：該留言以 worker_request 列入 inbox。
+
+### 已知限制
+- `--all` 沒有自動測試（測試以假 Jira 取代 JiraCli），由獨立測試以替身程式與 lead 的真實查詢確認。
+- Backlog 票上任何提到「ready for gate」的留言都會列入，這是原有的判讀方式，範圍變大而已。
+
+## XAIOS-237 SDLC 規則：Jira 文字中含底線的識別字用反引號 (G1 approved 2026-12-28; implemented, PR #285)
+
+### 來源
+jira.py 把描述與留言當 Markdown 轉換，含底線的識別字被當成斜體標記吃掉（例如 account_mapping 變成 accountmapping）。2026-12-28 lead 寫的多張 R-A 票描述與留言因此改壞，開發者照描述會找不到函式或檔案。
+
+### 使用者故事
+身為讀 Jira 票的開發者或審查者，我要票上的函式、欄位、檔名與錯誤碼保持原樣，才能照描述找到程式。
+
+### 範圍
+- `.claude/CLAUDE.md` 的 Language 一節加一條規則：寫入 Jira 的描述或留言中，任何含底線的識別字一律用反引號包起來（依該檔第 9 條，把一次性的教訓寫成持久規則）。
+- `lead.md`、`worker.md` 沒有談寫 Jira 留言的段落，不重複。
+
+### 驗收條件
+純文件變更，沒有測試（D45 不適用）；審查確認規則文字已在 `.claude/CLAUDE.md`。
+
+## XAIOS-238 [R-A] 閘道的手打金額偵測器與其資料集 (G1 approved 2026-12-28; blocked on XAIOS-234 Q2, PR #287 open)
+
+### 來源
+規格 `docs/specs/gateway.md`（第 158-166 行）要求財務報表與揭露的文字不可含代理手打的金額，偵測要偏向誤擋、不可漏放，並以獨立資料集驗證。XAIOS-228（財務報表）與 XAIOS-222（揭露）共用本票的偵測器。
+
+### 使用者故事
+身為結帳流程的控制者，我要閘道擋下代理在敘述中直接輸入的金額，讓報表上的數字只能來自 ERP 資料。
+
+### 範圍
+- `services/aios/gateway/actions/_typed_amounts.py` 的 `find_typed_amounts(text)`：回傳非空即表示有金額。本票不接到任何動作。
+- 設計為「預設擋下」（經四輪審查與一次高階模型診斷後重寫）：先完整正規化（全形、零寬與組合字元、各種空白破折號、非 ASCII 數字、大小寫），再以一次線性掃描切出數字段、中文數字段與英文數字詞，偵測前不刪任何文字。
+- 數字段符合任一條件就擋：含小數、分隔或指數；五位以上；兩側有幣別；後接倍數或單位。
+- 只有三種封閉的允許形狀：26 字元 ULID 編號、會計準則編號、中文條款編號，而且後面接數字或單位時不適用。
+- 輸入超過 20000 字直接視為有金額；內部例外也視為有金額。
+- `tests/data/typed_amounts.yaml` 的資料集展開為 23,000 多個案例，包含「允許文字＋金額」的串接組合與各輪審查的全部漏放輸入。
+
+### 驗收條件
+- `test_typed_amounts_data_set_is_classified_as_expected`：資料集中每個應擋的文字都偵測到金額，每個應放行的文字都沒有；失敗訊息列出每個分錯的展開字串；最壞情況的約 2 萬字輸入在 1 秒內完成。
+
+### 待決
+- 第四輪審查找到 21 種「四位以下數字、幣別寫法沒被認出」的漏放（例如 `500 US dollars`、`USD: 500`、`500新台幣`）。是否擋所有不在固定格式內的數字，由 XAIOS-234 Q2 決定；本票在答覆前為 Blocked。
+- 可接受的多擋：十月、萬一、2026.10、IAS 1.2.3。
+
+## XAIOS-208 [R-A] RA-6 腳本化假代理：R02 跑到結案、R15 停在發布前 (G1 approved 2026-12-28; blocked on prerequisites)
+
+### 來源
+Epic XAIOS-202（R-A 單一公司結帳）的端對端驗收；細化由 m1 完成（留言 11702），需求方問題合為 XAIOS-240。
+
+### 使用者故事
+身為需求方，我要不花模型費用就能看到 R02 從開帳跑到結案、R15 在簽核後補登分錄時停在發布前，確認整條 R2R 流程與控制都接得起來。
+
+### 範圍
+- 以腳本化假代理走真實的派工程式與四個 MCP server，只把 claude 換成假程式；每個角色用自己的身分，略過與結案由 r2r-orchestrator 做；共用程式目標零修改。
+- R5 不排除：測試框架在每次工具呼叫後執行未修改的 `posttool_trace.py`。
+- 驗證代理改為真的重新推導（步驟 6、8、11），取代寫死的 pass。
+- R15 的簽核後補登由人的示範指令 late-posting 寫入，代理碰不到。
+- R02 的核准：會計主管 4 次、財務長 1 次（前提是 XAIOS-214 選建議項）。
+
+### 驗收條件
+- `test_r02_closes_with_four_controller_and_one_cfo_approval`：案件結案、步驟 9、10 略過、期間鎖定，核准單恰好 5 張，人的操作只有開案與 5 次核准。
+- `test_r02_every_step_has_complete_evidence_and_the_chain_verifies`：15 步證據全部完整，R1 到 R7 不排除，證據鏈驗證通過，沒有 guard_denial。
+- `test_r15_late_posting_after_signoff_refuses_publication_and_keeps_period_unlocked`：沒有已發布的報告，期間仍是 closing，有未結的 verification_failed 例外，步驟 15 為 blocked。
+
+### 不做
+需求方自己執行的指令與報表列印（XAIOS-209）、兩家公司、真實代理、重新簽核或重新發布。
+
+### 依賴
+被 XAIOS-205、206、228、222、207、223 擋住；前置票的答覆若改變，依描述列出的段落重新核對。

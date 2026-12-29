@@ -43,13 +43,14 @@ from mcp import types
 from mcp.server.lowlevel import Server
 from mcp.server.stdio import stdio_server
 
+from aios.adapters.erp.mock.read_tools import call_read
 from aios.adapters.tracker.local import LocalTrackerAdapter
 from aios.common.config import REPO_ROOT, startup_or_exit
 from aios.common.context import ContextError, get_context
 from aios.common.errors import CONTRACTS_DIR, ToolError, error_envelope
 from aios.common.ids import new_ulid
 from aios.gateway.store import read_action_state
-from aios.tracker.rules import TrackerRules
+from aios.tracker.rules import SERVICE_PREFIX, TrackerRules
 
 __all__ = ["CONTRACT_PATH", "ContractError", "build_server", "load_tools", "main"]
 
@@ -202,6 +203,10 @@ def build_server(published: Mapping[str, Any]) -> Server:
     def run(name: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
         if name not in published:
             return error_envelope("SCHEMA_VIOLATION", f"unknown tool {name!r}; call only the tools this server lists")
+        actor = arguments.get("actor")
+        if isinstance(actor, str) and actor.startswith(SERVICE_PREFIX):
+            # CONTROL (D50): service identities are for in-process callers only, never for an MCP client.
+            return error_envelope("NOT_IN_ROSTER", "actor is not a registered agent in the roster; use your own agent id.")
         spec, parameters, function = published[name]
         allowed = frozenset(spec["errors"])
 
@@ -243,6 +248,7 @@ def main() -> None:
             processes=config.processes,
             business_rules=config.tenant["business_rules"],
             action_state=read_action_state,
+            erp_read=call_read,  # D51: the skip check reads the ERP in this process; other servers pass none (fail closed)
         )
         published = load_tools(CONTRACT_PATH, rules)
     except (ContractError, ToolError, OSError, yaml.YAMLError) as exc:

@@ -25,7 +25,7 @@ SQLite `var/<tenant>/erp.sqlite`。
 | `reconciliations` | 訂單、狀態、差額 |
 | `gl_entries` | 分錄編號、期間、科目、借、貸、參考單據 |
 | `revenue_reports` | id、期間、總額、狀態 |
-| `outbox` | id、客戶、收件人、範本、內容、相關單據、狀態 |
+| `outbox` | id、客戶或供應商（恰好一個）、收件人、範本、內容、相關單據、狀態、附件（系統產生的詢價單，僅供應商訊息） |
 | `events` | 遞增序號、類型、案件、相關單據、內容、發生時間、是否已處理、`source`（來源類型、輸入者、輸入時間、交易編號、證據參照；見第 4 節） |
 | `idempotency` | 冪等鍵、操作、結果 |
 | `clock` | 目前的模擬時間 |
@@ -51,9 +51,9 @@ ERP 沒有遷移機制：後續切片新增資料表時，以 `demo reset` 重�
 | `company_sites` | id、名稱、地址 |
 | `purchase_requisitions` | id、請購人、成本中心、明細、需求日、估計金額、狀態 |
 | `sourcing_events` | id、請購單、候選供應商、單一來源理由 |
-| `rfqs` | id、詢價事件、明細、截止日、狀態（sent、awarded、cancelled）、得標報價 |
+| `rfqs` | id、詢價事件、明細（自請購單複製）、截止日、狀態（sent、awarded、cancelled）、得標報價 |
 | `supplier_quotes` | id、詢價單、供應商、明細單價、交期、付款條件、有效期限、收到時間、備註（不可信文字） |
-| `purchase_orders` | id、請購單、報價、供應商、明細、金額、付款條件、交貨地址、狀態（issued、confirmed、cancelled）、未交數量 |
+| `purchase_orders` | id、請購單、詢價單、報價、供應商、明細、金額、付款條件、交貨地址（登記廠址的地址）、交貨日（得標報價的交期）、狀態（issued、confirmed、cancelled）、未交數量 |
 | `purchase_contracts` | id、採購單、狀態、簽署時間 |
 | `delivery_notes` | id、採購單、供應商、明細數量、到貨時間 |
 | `goods_receipts` | id、採購單、送貨單、數量、狀態 |
@@ -95,23 +95,64 @@ ERP 沒有遷移機制：後續切片新增資料表時，以 `demo reset` 重�
 | `consolidation_runs` | id、結帳執行、沖銷分錄、合併試算表 |
 | `statements_versions` | id、結帳執行、各報表行的值與參照代號、勾稽結果、差異說明、內容雜湊 |
 | `disclosure_packages` | id、報表版本、附表、敘述段落（含參照）、內容雜湊 |
-| `statements_signoffs` | 報表版本、揭露資料、內容雜湊、簽核者 |
-| `audit_packages` | 結帳執行、索引、完整度 |
+| `statements_signoffs` | 報表版本、揭露資料、內容雜湊、簽核者、簽核時的總帳位置（範圍內每家公司與該期間各一筆：分錄筆數與最大序號） |
+| `audit_packages` | 結帳執行、索引、完整度（步驟 1 至 13） |
 | `financial_reports` | 期間、範圍、內容雜湊、對象、狀態、授權者 |
 
 `account_mapping`、`entities` 的持股資料、`periods` 的重開，都沒有寫入函式。
 
-### 期間資料產生器
+`account_mapping` 的資料放在租戶的 `seed.yaml`，由示範重置載入。報表行與科目如下：現金 1101；應收 1191、1180；存貨 1210；其他流動資產 1268、1410；固定資產淨額 1600、1609；應付 2171、2179、2180；稅款與應計 2201、2204、2130；股本 3100；保留盈餘 3350；營收 4101；成本 5101；營業費用 6100、6200、6300。勾稽需要權益變動表與現金流量表，所以四張報表都產生。
 
-R2R 需要一個月的帳才有東西可結。`python -m aios.tools.demo seed-period --period 2026-10` 依種子資料的 `period_dataset.profile` 產生：銷貨與收款、採購與付款、關係人銷貨、已收貨未到票、已交貨未開票，以及對應的子帳與總帳分錄、銀行明細。產生的資料必須自洽：各公司試算表平衡、子帳合計等於統制科目、關係人兩邊餘額相符、銀行明細與帳上一致。情境以 `world` 設定刻意破壞其中一項（例如讓銀行差 4,200 元）。
+**XAIOS-203（R-A 第一刀）實作的部分**：`entities`、`intercompany_pairs`、`gl_accounts`（欄位：id、名稱、類別 asset／liability／equity／revenue／expense、`control_for`＝所控制的子帳 receivables／payables／inventory／fixed_assets 或空、是否啟用）、`periods`（期間 × 公司，主鍵為兩者；`close_run_id`、`locked_at`）、`close_runs`（id、案件、期間、公司範圍、狀態 active／cancelled／completed、開始時間）、`data_certificates`（結帳執行、逐項狀態、完整度、缺漏項目、時間）、`journal_templates`、`calculation_bases`（每個基礎類型、期間、公司唯一）、`fixed_assets`（固定資產登記簿）。其餘表由需要它們的後續票建立。`gl_entries` 與 `bank_statement_lines` 新增 `entity_id`（預設 `E-TW01`，母公司）：O2C、P2P 的既有寫入不指定公司，行為不變，其分錄屬於母公司。
 
-若同一環境已實際執行過 O2C 或 P2P 的案件，其過帳直接作為期間資料的一部分，不重複產生。
+**XAIOS-204（RA-2）實作的部分**：
 
-產生器要有「預期答案」輸出：該期間正確的收入、各應計的金額、合併沖銷總額。保證情境以它為比對基準。
+- `journals`（id、案件、結帳執行、公司、期間、範本、明細、金額、狀態 parked／posted／reversed、基礎文件、佐證文件、過帳批次）。同一範本、公司、期間只能有一張 parked 或 posted（資料庫唯一索引）。**沒有「編製者」欄位**：編製者的身分由閘道的動作紀錄佐證；自動迴轉日待調整分錄的票再加。
+- `validation_reports`（結帳執行、涵蓋的分錄與各自的內容雜湊、錯誤、警告、狀態 active／discarded）。內容雜湊涵蓋分錄記帳的內容，不含狀態與過帳批次。
+- `subledger_status`（子帳、公司、期間、狀態 open／closed、合計、統制科目與餘額）；子帳 × 公司 × 期間唯一。
+
+沒有公司欄位的表（`ar_items`、`ap_items`、`stock_p2p`、`invoices`、`supplier_invoices`）屬於母公司 E-TW01。統制科目是 `control_for` 指向該子帳且啟用的科目，餘額取截至該期間的累計，資產為借減貸、負債為貸減借。驗證規則的定義（含 `round_amount_above_materiality`＝金額大於 `materiality_twd` 且為 1,000 的倍數、`posted_outside_business_days`＝ERP 模擬時鐘的日期落在週六或週日）見 `services/aios/gateway/actions/journal_batch_validate.py` 的模組說明。
+
+子帳的來源（子帳關帳使用）：應收＝`ar_items.open_twd` 合計；應付＝`ap_items.open_twd` 合計；存貨＝`stock_p2p` 各存放狀態數量 × 品項標準成本；固定資產＝`fixed_assets.cost_twd` 合計。O2C 的 `customers.ar_open_twd` 是信用管理用的主檔數字，不是子帳。
+
+### 期間資料
+
+R2R 需要一個月的帳才有東西可結。R-A 不做大量交易的產生器，改用種子資料 `period_dataset` 的固定最小資料（單一公司 E-TW01，情境 R02）。`python -m aios.tools.demo reset` 只載入主檔（公司、科目、期間、範本），**不**載入這份資料，因為 O2C、P2P 示範從空的總帳開始（既有測試讀整張 `gl_entries`）。`python -m aios.tools.demo seed-period --period 2026-10` 在重置之後載入它，一次交易、重複執行不重複載入：
+
+- 2026-09 期末的開帳餘額（一張分錄，保留盈餘承接以前的損益）與 2026-10 的交易分錄：一筆銷貨（營收 105,000、稅 5,250、應收 110,250）與當期收款，一筆採購（收貨 123,000、進項稅 6,150、應付 129,150）與當期付款；
+- 銀行對帳單明細兩筆，最後一筆日期為 2026-10-31（期末），所以資料蒐集的銀行對帳單項目取得；
+- 存貨（`stock_p2p`）、固定資產登記簿、四個計算基礎：折舊 18,750（設備成本 1,125,000、60 個月）、預付攤銷 6,250（保險費 75,000、12 個月）、薪資應計 32,480、已收貨未到票 41,000。已收貨未到票**只**是計算基礎，不在總帳、也不在存貨子帳（由結帳的調整分錄認列）。
+
+資料自洽：E-TW01 試算表平衡、銀行餘額不為負、四個子帳等於各自的統制科目（應收 0＝1191、應付 0＝2171、存貨 632,000＝1210、固定資產 1,125,000＝1600）。E-TW02 只有主檔與期間（2026-09 已鎖、2026-10 開啟），沒有交易。
+
+大量交易的產生器、關係人銷貨、已交貨未開票、「預期答案」輸出與以 `world` 刻意破壞資料的作法，留給之後需要它們的票（R03、R04 等情境）。
 
 ## 2. 讀取
 
 實作 `contracts/erp.tools.yaml` 的每個工具。使用唯讀的資料庫連線。來自外部的文字（客戶名稱、聯絡人、收到的訊息內容）回傳時包裝為不可信內容。
+
+O2C 主線用到的讀取工具全數為 `subset: declared`，由 erp MCP 伺服器公開（D49）：`get_customer`、`find_customers`、`get_product`、`find_products`、`get_price`、`get_document`、`search_documents`、`get_events`，以及 `get_stock`、`get_ar_items`、`get_bank_receipts`、`get_gl_entries`、`get_credit_status`、`get_atp`。P2P、R2R 的其餘讀取工具仍為 `undeclared`（P2P 已公開的見 D49 之後各票；R2R 已公開 XAIOS-203 的四個：`get_entities`、`get_period`、`get_trial_balance`、`get_close_checklist`，與 XAIOS-204 的五個：`get_journal_templates`、`get_calculation_basis`、`get_journal`、`search_journals`、`get_subledger_summary`）。
+
+XAIOS-204 的五個讀取工具（唯讀）：
+
+- `get_journal_templates(period, entity_id?)`：該期間到期的分錄範本（範本皆為每月）。
+- `get_calculation_basis(basis_type, period, entity_id)`：計算基礎的文件編號、金額與明細；沒有回 `NOT_FOUND`。
+- `get_journal(journal_id)`、`search_journals(period, entity_id?, status?, template_id?, account_id?, limit?)`：分錄含明細與 `content_hash`。
+- `get_subledger_summary(subledger, period, entity_id)`：子帳合計、統制科目與餘額、該期間未過帳單據數、狀態（open、closed）、關帳的結帳執行編號（未關帳為空）。
+
+另有只給閘道用、不在契約裡的 `get_gl_account(account_id)`（科目是否啟用、控制哪個子帳）。`get_document` 可讀 `validation_report` 與 `subledger_close`。
+
+R2R 四個讀取工具（唯讀）：
+
+- `get_entities(close_run_id?)`：公司（id、名稱、角色 parent／subsidiary、幣別、母公司、持股比例）、關係人科目對、`is_group`。不給 `close_run_id` 時，`is_group` 為 ERP 內的公司多於一家時為 true（行為不變）。給了 `close_run_id`（案件事實 `cutoff.close_run_id`）時，只看該結帳執行的公司範圍：回傳的公司只含範圍內的公司，`is_group` 為範圍內公司多於一家時為 true。讀取時一併核對該結帳執行屬於呼叫端所指的案件（`close_runs` 的案件欄位）；結帳執行不存在或不屬於該案件，回 `NOT_FOUND`，略過因此被拒（D51）。
+- `get_period(period, entity_id?)`：每家公司該期間的狀態（open、closing、locked）、結帳執行 id、鎖定時間；沒有符合的期間回 `NOT_FOUND`。
+- `get_trial_balance(period, entity_id?, consolidated?)`：單一公司截至該期間（含）的累計試算表，每個科目一行（借方、貸方、餘額），加上借貸合計與 `balanced`。合併試算表待合併步驟實作，之前要求 `consolidated` 或不給 `entity_id` 一律回 `SCHEMA_VIOLATION`。
+- `get_close_checklist(close_run_id)`：結帳執行範圍內各公司，ERP 對五個檢查項目（銀行對帳單至期末、子帳彙總、計算基礎、匯率、子公司報表包）持有與否（`obtained`）與原因。這只是證據；「不適用」由閘道依固定規則判定（見 `docs/specs/gateway.md`），不在此讀取。ERP 沒有匯率表與子公司報表包表：範圍內全為 TWD 或沒有子公司時視為不需要而取得，否則回未取得。
+
+兩個計算型工具（唯讀，不新增業務規則；「今天」取模擬時鐘的日期，見第 5 節）：
+
+- `get_credit_status(customer_id)`：`limit_twd`、`open_twd`、`overdue_twd` 取自客戶主檔（`credit_limit_twd`、`ar_open_twd`、`ar_overdue_twd`，與 `get_customer` 相同）。`overdue_days_max` ＝ 該客戶未結清應收（`ar_items.open_twd > 0`）所對應發票中，（今天 − `due_date`）天數的最大值；沒有未結清應收、或都尚未到期時為 0。客戶不存在回 `NOT_FOUND`。
+- `get_atp(product_id, qty)`：`available_now` ＝ `max(0, min(qty, on_hand − reserved))`；`shortage` ＝ `qty − available_now`；`earliest_date` ＝ 今天（`shortage` 為 0 時），否則今天 ＋ 產品 `lead_time_days`。產品或庫存紀錄不存在回 `NOT_FOUND`。
 
 ## 3. 寫入
 
@@ -126,9 +167,9 @@ R2R 需要一個月的帳才有東西可結。`python -m aios.tools.demo seed-pe
 
 | 操作 | 連帶 |
 |---|---|
-| `issue_invoice` | 建立應收項目；分錄：借應收帳款，貸合約負債與銷項稅額 |
+| `issue_invoice` | 建立應收項目（D2 不寫分錄；營收分錄由 `post_revenue_journal` 寫入） |
 | `apply_payment` | 減少應收未收金額與收款未沖銷金額；分錄：借銀行存款，貸應收帳款 |
-| `post_revenue_journal` | 分錄：借合約負債，貸銷貨收入 |
+| `post_revenue_journal` | 分錄：借應收帳款，貸銷貨收入（未稅金額；稅額不入總帳，D2 淺做） |
 | `release_shipment` | 減少在庫與保留 |
 | `outbox_send` | 寫入寄件匣；不實際寄出 |
 
@@ -162,10 +203,16 @@ R2R 的連帶效果：
 | 操作 | 連帶 |
 |---|---|
 | `start_close_run` | 範圍內各公司的期間狀態改為 closing |
-| `post_journal_batch` | 批次內所有分錄在單一交易中過帳；任何一張失敗則全部回滾 |
+| `record_data_certificate` | 寫入資料證明：逐項狀態（obtained、missing、not_applicable）、完整度、缺漏項目；執行必須是 active。逐項狀態與完整度是閘道的衍生事實，由閘道傳入（XAIOS-203） |
+| `park_journal` | 由範本與計算基礎產生借貸兩行的暫存分錄；閘道傳入的金額必須等於基礎（XAIOS-204） |
+| `record_validation_report` | 記錄結帳執行全部暫存分錄的內容雜湊與警告（XAIOS-204） |
+| `close_subledger` | 子帳該公司該期間改為 closed，記錄閘道讀到的合計與統制科目餘額（XAIOS-204） |
+| `post_journal_batch` | 批次內所有分錄在單一交易中過帳；任何一張失敗則全部回滾。寫入時重查：報告涵蓋且僅涵蓋暫存分錄、內容未變、借貸平衡、科目啟用、期間結帳中（XAIOS-204） |
+| `delete_parked_journal`、`discard_validation_report`、`reopen_subledger`、`reverse_journal_batch` | 上面四個的補償：刪除暫存分錄、報告改為 discarded、子帳改回 open、寫入反向分錄並把分錄改為 reversed（XAIOS-204） |
 | `post_adjusting_journal` | 過帳；應計類型另建立一張下期首日的迴轉分錄（狀態 parked，下期自動納入批次） |
 | `run_consolidation` | 依關係人科目對與持股資料產生沖銷分錄與合併試算表 |
-| `generate_financial_statements` | 依科目對應產生四張報表、勾稽結果、與比較期間的差異，並為每個數字產生參照代號 |
+| `generate_financial_statements` | 依科目對應產生四張報表（資產負債表、損益表、權益變動表、現金流量表）、勾稽結果，並為每個數字產生參照代號；比較期間為選用，有給才計算與比較期間的差異，示範不給（沒有重大差異） |
+| `sign_off_statements` | 寫入簽核紀錄，並在同一個交易中記錄範圍內每家公司、該期間的總帳位置（`gl_entries` 的筆數與最大序號）。「簽核之後有過帳」= 目前的總帳位置與記錄的不同。不改 O2C、P2P 共用的表 |
 | `publish_financial_report` | 報告狀態改為已發布；不可逆 |
 | `lock_period` | 範圍內各公司的期間狀態改為 locked；之後任何寫入該期間的操作皆被拒 |
 
@@ -177,11 +224,13 @@ R2R 的外部世界：
 | 結帳執行開始 | `subsidiary.package_submitted` | 子公司提交報表包 |
 | 總帳批次過帳完成 | `intercompany.confirmation_received` | 對方公司確認關係人餘額 |
 
+R-A（單一公司 E-TW01）尚未排定這三個事件：期末的銀行明細已在 `seed-period` 的資料裡，沒有子公司，所以資料蒐集步驟不必進入 `waiting`，直接認證（流程定義的 `waits_for` 只限制 `wake_on` 能填哪些事件，不要求等待）。多公司與資料缺漏的情境（R04）再實作。
+
 P2P 的外部世界：
 
 | 觸發 | 排定的事件 | 效果 |
 |---|---|---|
-| 詢價訊息已寄出 | `supplier.quote_received`（每家一次） | 新增一筆供應商報價；單價預設為最近採購價加減隨機幅度，可由情境指定 |
+| 詢價訊息已寄出 | `supplier.quote_received`（每張詢價單一次，受邀供應商全部回覆後） | 每家回覆各新增一筆供應商報價；單價預設為最近採購價加減隨機幅度，可由情境指定 |
 | 採購單訊息已寄出 | `supplier.po_confirmed` | 採購單狀態改為已確認 |
 | 採購合約已送簽 | `supplier.contract_signed` | 合約狀態改為已簽署 |
 | 採購單已確認 | `supplier.goods_delivered` | 新增送貨單 |
@@ -205,13 +254,25 @@ P2P 的外部世界：
 
 事件在模擬時間到達排定時間時才寫入 `events` 表。情境可以覆寫行為（例如短付、客戶拒絕報價、重複事件）。
 
+**供應商報價（XAIOS-181）。** 報價是同一個函式的輸入類型 `supplier_quote`（`fields.case_id`、`supplier_id`、`unit_price`，可選 `delivery_date`，預設 ERP 日期加 14 天；可選 `note`，供應商自己寫的附註，讀取時以不可信文字回傳（XAIOS-197）；有效期 30 天；付款條件取自主檔），示範時以 `python -m aios.tools.p2p_demo supplier-quote` 一次代一家回覆。每家回覆到達時立即寫入報價與 `external_input` 證據；`events` 的 `supplier.quote_received` 只在受邀供應商全部回覆後寫入一次，因為分派器對一個事件只喚醒一次，步驟若仍須等待會被記成「事件未處理」的例外。這是本節「同一交易寫入 `events` 一列」的唯一例外。未受邀、重複回覆或沒有待回覆詢價單時拒絕。已知限制：供應商遲遲不回覆的催詢與逾期評選未做；單一單價只能回覆單一明細的詢價單。
+
+**供應商確認採購單（XAIOS-182）。** 確認是輸入類型 `po_confirmation`（`fields.case_id`、`po_id`），示範時以 `python -m aios.tools.p2p_demo po-confirmation` 代供應商確認：同一交易把狀態為 issued 的採購單改為 confirmed、寫入事件 `supplier.po_confirmed` 與 `external_input` 證據；不是 issued 的採購單或他案的採購單拒絕。上表「採購單訊息已寄出」的自動排定未做，確認一律由人工指令觸發。
+
+**送貨與檢驗（XAIOS-183）。** 送貨是輸入類型 `goods_delivery`（`fields.case_id`、`po_id`），示範時以 `python -m aios.tools.p2p_demo goods-delivery` 代供應商一次全數交貨：同一交易為狀態 confirmed、尚無送貨單的採購單新增送貨單（明細數量等於採購單）並寫入事件 `supplier.goods_delivered` 與 `external_input` 證據。檢驗是輸入類型 `inspection_result`（`fields.case_id`、`receipt_id`），以 `inspection-result` 指令輸入「檢驗合格」：為狀態 posted、尚無報告的收貨單新增檢驗報告（結果 pass、全數合格、不合格 0）並寫入事件 `quality.inspection_completed`。上表「收貨已過帳」與「採購單已確認」的自動排定未做，一律由人工指令觸發；短交、超交與檢驗不合格的情境未做。`stock_p2p` 的 `id` 就是品項 id，收貨時才建立列（種子沒有期初庫存）；`get_material` 另回傳 `stock`（待驗、可用、凍結，從未收貨為 0）。`post_goods_receipt` 的數量取自送貨單、金額取自採購單單價；分錄借 1210 原物料、貸 2179 暫估應付，期間取 ERP 時鐘的年月。`record_inspection_result` 的數量取自檢驗報告，並把收貨單改為 accepted 或 rejected。
+
+**供應商發票（XAIOS-184）。** 發票是輸入類型 `supplier_invoice`（`fields.case_id`、`po_id`、`tax_rate_pct`，可選 `bank_account`、`note`），示範時以 `python -m aios.tools.p2p_demo supplier-invoice` 代供應商開票：僅限已有 accepted 收貨單的案件採購單；同一交易新增 `inbound_invoices` 一列（明細為已驗收收貨量乘採購單單價，稅額為未稅乘 `tax_rate_pct`，發票日為 ERP 時鐘的日期，統編與預設匯款帳號取自供應商主檔）並寫入事件 `supplier.invoice_received` 與 `external_input` 證據。`--bank-account` 與 `--note` 是寄件者自己寫的內容：帳號可以與主檔不同，`note` 以不可信文字回傳，且沒有任何寫入函式能依它改變 `suppliers`。`register_supplier_invoice` 把金額從該文件複製到 `supplier_invoices`（付款凍結 `match_pending`，狀態 registered）；`release_invoice_match` 解除凍結並存比對結果（狀態 matched）；`post_supplier_invoice` 建立 `ap_items`（原始與未付金額＝發票含稅總額，到期日由閘道依發票日與採購單付款條件計算）、狀態改為 posted，分錄借 2179 暫估應付（未稅）與 1268 進項稅額、貸 2171 應付帳款（含稅），請購單的預算保留改為 released，成本中心的已保留減去該保留金額、已支出加上未稅金額。尚無期間表，期間為發票日的年月，一律視為開帳（同 D2）。`get_ap_items` 與擴充的 `get_supplier`（另回傳統編、銀行帳號、帳號變更日、付款凍結）只供閘道讀取（`get_ap_items` 自 XAIOS-185 起公開給代理；`get_supplier` 仍只供閘道）。
+
+**付款與銀行對帳（XAIOS-185）。** `create_payment_proposal` 只收應付項目、閘道算出的金額與付款日（＝到期日）；收款帳號與帳號變更日由寫入函式自己讀供應商主檔。同一應付項目只能有一張未取消的提案（資料庫唯一索引）。`authorize_payment_proposal` 實際寫入時必須帶核准的人（`human:`），由閘道取自自己的動作紀錄；預覽不記。`send_bank_payment` 要求提案已授權、主檔帳號未變、應付未付金額等於提案金額，一張提案只能有一筆付款，不產生分錄。銀行確認是輸入類型 `bank_confirmation`（`fields.case_id`、`payment_id`、`amount_twd`），示範時以 `python -m aios.tools.p2p_demo payment-confirmation` 代銀行確認：只接受狀態 sent 的付款、金額須完全相符；同一交易把付款改為 confirmed、新增一筆扣款對帳單明細、應付未付金額歸零、分錄借 2171 應付帳款、貸 1101 銀行存款，並寫入事件 `bank.payment_confirmed` 與 `external_input` 證據。同一筆付款只能確認一次。`close_payment_reconciliation` 一張採購單一筆。`payment_proposal`、`bank_payment`、`payment_reconciliation` 可用 `get_document`、`search_documents` 讀取（提案與付款含收款帳號）；`get_bank_statement_lines` 公開但不回傳帳號。付款失敗、部分付款與補償操作未做。匯款通知（範本 `remittance_advice`）只寄給已確認付款的供應商，每個變數對照 ERP。
+
 ## 5. 模擬時鐘
 
 - `clock: simulated` 時，時間只在被推進時前進。
 - `python -m aios.tools.demo advance --days 5` 或保證執行器呼叫推進函式。
 - 推進時，到期的排定事件依序寫入 `events` 表。
 - 所有服務透過共用的時間函式取得現在時間，所以到期日、催收時點、租約都跟著模擬時鐘走。
-- 起始模擬時間來自租戶的 `adapters/erp.mock.yaml` 欄位 `clock_start`（ISO 8601，UTC）；`demo reset` 以它初始化時鐘，缺少時 `reset` 失敗（結束碼 1）。示範租戶的值為 `2026-11-16T09:00:00Z`：種子資料有一家供應商的銀行帳號 `changed_at` 是 2026-11-07，用來測 30 天冷靜期（`bank_account_cooling_off_days`），時鐘要落在 2026-11-07 到 2026-12-06 之間才測得到。
+- 起始模擬時間來自租戶的 `adapters/erp.mock.yaml` 欄位 `clock_start`（ISO 8601，UTC）；`demo reset` 以它初始化時鐘，缺少時 `reset` 失敗（結束碼 1）。示範租戶的值為 `2026-11-16T09:00:00Z`。
+- 種子資料中與日期有關的值寫成相對於起始日（`clock_start` 的日期），在任何年份都保持原意（XAIOS-210）：成本中心的 `period` 寫 `start-year`，載入時成為起始日的年份；供應商銀行帳號的 `changed_at` 寫 `start-9d`，載入時成為起始日前 9 天，用來測 30 天冷靜期（`bank_account_cooling_off_days`）。其他日期照寫（其他供應商的變更日都早於冷靜期）。預算檢查與冷靜期規則本身不變。
+- 示範若在 `reset` 之後才把模擬時鐘移到別的日期（真實代理的示範移到真實日期），要再執行 `python -m aios.tools.p2p_demo align-dates`：把這些相對值改以目前模擬日期計算，金額與其他資料不動。
 
 ## 6. 錯誤注入
 

@@ -21,6 +21,7 @@ case:
     item_type: case
     process_id: r2r
   initial_facts_required: [close.period, close.entities, close.requested_by]
+  case_facts_fixed_at_creation: [close.period, close.entities, close.is_group]
   close_when:
     all_steps: [done, skipped]
   facts_schema: config/processes/r2r/facts.schema.yaml
@@ -143,7 +144,10 @@ steps:
     actions: [intercompany.certify]
     skip_when:
       all:
-        - {fact: case.close.is_group, op: eq, value: false}
+        - fact: case.close.is_group
+          op: eq
+          value: false
+          erp_check: {read: get_entities, args: {}, field: is_group}  # D51: the ERP's get_entities.is_group must equal the case fact
     waits_for: {events: [intercompany.confirmation_received, timer.due], timeout_days: 3, on_timeout: exception}
     verification: gateway
     produces_facts: [intercompany.pairs_total, intercompany.pairs_matched, intercompany.mismatch_twd]
@@ -159,7 +163,10 @@ steps:
     actions: [consolidation.run]
     skip_when:
       all:
-        - {fact: case.close.is_group, op: eq, value: false}
+        - fact: case.close.is_group
+          op: eq
+          value: false
+          erp_check: {read: get_entities, args: {}, field: is_group}  # D51: the ERP's get_entities.is_group must equal the case fact
     verification: gateway
     produces_facts: [consolidation.run_id, consolidation.elimination_total_twd, consolidation.balanced]
     exit_criteria:

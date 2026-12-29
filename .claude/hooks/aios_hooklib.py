@@ -78,7 +78,8 @@ def load_roster() -> dict:
 
 
 def spool_dir() -> Path:
-    d = PROJECT_DIR / "var" / TENANT / "spool"
+    data_root = os.environ.get("AIOS_DATA_DIR")  # same data root as services/aios/common/context.py
+    d = (Path(data_root) if data_root else PROJECT_DIR / "var") / TENANT / "spool"
     d.mkdir(parents=True, exist_ok=True)
     return d
 

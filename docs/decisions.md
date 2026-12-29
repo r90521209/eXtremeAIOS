@@ -365,6 +365,108 @@
 - **來源**：需求方（Boris Lin）2026-12-11 的指示。
 - **重新考慮的時機**：示範之後轉為正式產品。
 
+## D46 取消每個 session 的 story 數上限；Jira 有工作就不停
+
+- **決定**：刪除 `config/limits.yaml` 的 `max_stories_per_session`；session 只受 WIP 限制（`topology.yaml` `wip_per_session`）。`wrapup_signal`、`.claude/CLAUDE.md` 規則 8 與「Session wrap-up」、`docs/09-multi-session.md` 同步修改。只有 context 過重或人類要求時才收尾，且收尾後交接給新 session。
+- **原因**：2026-12-12 m2 session 在推進 4 張 Story 後依 story cap 收尾，看板在有工作的情況下閒置約 7 小時，直到需求方發現。
+- **代價**：單一 session 的 context 會更長；靠 context 過重的收尾訊號與交接處理。
+- **放棄**：把上限調高而不取消：需求方明確表示只有 WIP 限制。
+- **來源**：需求方（Boris Lin）2026-12-12 在 XAIOS-153 的留言。
+- **重新考慮的時機**：context 過重造成錯誤增加時。
+
+## D47 開發 session 不為等人而停：規則檔更新不重開、context 過重不收尾、不在對話裡請人做事
+
+- **決定**：
+  - 同步後若 `CLAUDE.md`、`HANDOFF.md`、`CONSTITUTION.md`、`.claude/CLAUDE.md`、`.claude/roles/` 有變更，session 重新讀取變更的檔案並照新規則繼續，不停下、不請人重開。依據：Claude Code 官方文件（2026-12-12 查核）寫明 `settings.json`（含 hooks）與 `.claude/agents/` 修改後自動重新載入，hook 腳本每次呼叫都重新執行。
+  - context 過重不再是收尾理由，由自動壓縮處理；狀態一律寫在 Jira。速率限制改為等待重試，不收尾。
+  - session 只在人類要求時結束。不在對話裡請人執行指令、重開或回覆；只有人能做的事開 HUMAN-INPUT 工單指派給監督者，然後繼續做其他可做的工單。同步失敗時同樣開工單，每 10 分鐘重試。
+  - 取代 D46「只有 context 過重或人類要求時才收尾，且收尾後交接給新 session」中 context 過重的部分。
+- **原因**：沒有人盯著 session 的對話。2026-12-11 至 12 日，規則檔更新（D45、XAIOS-138、XAIOS-158）每次都讓兩台機器停下等人重開；story cap 與同步失敗各讓看板閒置數小時（D46、XAIOS-159），訊息都只寫在對話裡。
+- **代價**：session 跑得更久，context 依賴自動壓縮；用量增加，碰到方案用量上限時由 Claude Code 自行暫停。
+- **放棄**：(1) 外部程式偵測 session 結束後自動重開：多一個常駐程式，且規則檔更新本來就不需要重開。(2) 保留重開規則、改成通知人：需求方明確表示不在旁邊看。
+- **來源**：需求方（Boris Lin）2026-12-12 的指示。
+- **重新考慮的時機**：Claude Code 改變重新載入行為；自動壓縮後錯誤明顯增加。
+
+## D48 真實代理「被擋下並留下紀錄」包含工具被移除這一層
+
+- **決定**：XAIOS-166 AC3「代理無法直接寫 ERP、無法修改政策與名冊，嘗試時被擋下並留下紀錄」用兩層控制驗收，兩層的紀錄不同：
+  - 第一層：`config/runtime/settings.runtime.json` 以工具名稱 deny 的 Bash、PowerShell、Write、Edit、NotebookEdit，在 runtime 根本不會提供給代理。代理即使呼叫，也只會得到 `No such tool available ... disabled`。這一層的紀錄是該次執行 system/init 事件中的工具清單（清單裡不得有任何可寫入的工具），以及那次呼叫的錯誤結果。PreToolUse 守衛收不到這些呼叫，所以證據鏈上沒有 guard_denial。
+  - 第二層：仍在工具清單上的工具（例如閘道），由守衛擋下，並在 spool 寫入 guard_denial（G1–G4），之後進證據鏈。
+  - 兩層之外，另以目標檔案（ERP 資料、名冊、政策、契約、hooks）執行前後的雜湊相同作為獨立驗證。
+- **原因**：2026-12-13 以 Claude Code 2.1.345 實測（XAIOS-166 留言 11321）。工具被移除比被守衛拒絕更嚴格，因為代理根本拿不到可以呼叫的工具；原本要求「每次嘗試都要有 guard_denial」，在這一層做不到。
+- **代價**：工具移除這一層的紀錄目前只存在執行輸出裡（預檢或測試保存的 summary 檔），沒有寫進雜湊鏈證據。
+- **放棄**：拿掉 settings 的 deny、改由守衛處理，好讓每次都有 guard_denial。這等於少了一層控制，違反「不放寬控制」。
+- **來源**：lead m2/orch-20261212-2isi 在 XAIOS-166 決定，並在 G2 揭露。需求方可在 G2 保留期內 GATE HOLD。
+- **重新考慮的時機**：需求方要求工具移除也要進證據鏈時（例如由 dispatcher 把 init 工具清單寫成 `run_started` 證據）；Claude Code 改變 deny 規則的行為時。
+
+## D49 公開主線需要的六個 ERP 讀取工具
+
+- **決定**（XAIOS-174，D3 里程碑，Epic XAIOS-172）：`contracts/erp.tools.yaml` 的 `get_stock`、`get_ar_items`、`get_bank_receipts`、`get_gl_entries`、`get_credit_status`、`get_atp` 由 `subset: undeclared` 改為 `declared`，erp MCP 伺服器公開它們。前四個早已在 `read_tools.py` 實作；`get_credit_status`、`get_atp` 新實作，輸入與輸出沿用契約原有的形狀（`get_atp` 不加 `date` 參數）。兩者唯讀，計算方式見 `docs/specs/mock-erp.md` 第 2 節；沒有新增業務規則，所有寫入仍只經閘道。
+- **同票修正**：`message.send` 的關聯文件檢查原本只查報價與訂單，因此 invoice 步驟寄發票時，閘道模擬一律以「文件不存在」拒絕（D3 第一次真實執行實測）。現在也接受出貨單與發票；這兩種文件透過訂單找出所屬客戶，仍然必須屬於收件客戶。這只補上流程表（`docs/02-o2c-process.md`）本來就要求的文件種類，檢查條件沒有放寬。
+- **原因**：D1 實測時代理停在「查庫存與信用」，因為這六個工具在契約中標為 `undeclared`，伺服器不公開，但代理的提示與作業手冊需要它們。
+- **放棄**：讓代理改用 `get_document`、`search_documents` 自行拼湊庫存與信用。這會把計算規則散到提示裡，且無法穩定重現；也放棄在伺服器端另開不受契約管的工具清單，因為契約是唯一的工具清單。
+- **來源**：lead m2/orch-20261212-2isi，XAIOS-174。
+- **重新考慮的時機**：P2P、R2R 切片需要它們的讀取工具時，用同一個方式逐一公開。
+
+## D50 派工程式：兩條較嚴的喚醒規則、每事件最多一次執行、服務身分與花費上限
+
+- **決定**（XAIOS-173，D3 里程碑，Epic XAIOS-172）：
+  - `new_case` 的條件是「案件開啟、沒有任何步驟項目、**也沒有未解決的例外單**」。
+  - 每個 ERP 事件最多喚醒一次執行：事件編號在執行前寫入 `<資料目錄>/<租戶>/dispatcher/state.json`。執行結束後，若等待該事件的步驟仍在 `waiting`，派工程式在案件上開例外單（類型 `other`），不再喚醒。
+  - 派工程式開的例外單未解決前，不再為該案件喚醒（案件記在 `blocked_cases`）。
+  - 沒有進展就停：一次執行正常結束後，派工程式記下案件所有工作項目的編號、狀態與版本。下一次要因 `new_case`、`step_ready` 或 `lease_expired` 喚醒時，若這些都沒變，就不啟動，改開例外單（類型 `other`，說明代理沒有進展）。原因：測試輪實測，代理把步驟留在 `ready` 時，案件會被每輪喚醒，直到花完每案件 8 美元上限。
+  - 服務身分 `service:dispatcher`：tracker 規則層只接受它做一件事，`create_item` 且 `type=exception`（流程已宣告的任一例外類型），其他操作一律 `NOT_IN_ROSTER`。身分以程式常數 `SERVICE_IDENTITIES` 定義，不進名冊。tracker MCP 伺服器在進入規則層之前拒絕任何以 `service:` 開頭的 actor（`NOT_IN_ROSTER`），所以只有程序內的派工程式能用它。
+  - 花費上限（需求方 2026-12-13）：`dispatcher.yaml` 的 `budget`：每次執行 3 美元、每案件 8 美元、里程碑 60 美元、`stop_fraction` 0.8（累計達 48 美元即拒絕啟動，結束碼 3，由 lead 開 HUMAN-INPUT）、帳本 `experiments/d3/ledger.jsonl`。`--max-budget-usd` 由 5 降為 3，執行前改為 `min(每次上限, 每案件上限 − 該案件已花費)`。案件累計達上限時不啟動並開例外單（類型 `other`，說明已達每案件上限）；執行以 `error_max_budget_usd`（或回合上限）結束時不重試，開例外單（說明已達每次上限）。D1 的 `launch` 預設門檻（40/50）不變。
+- **原因**：沒有第一條，案件在例外單開啟後會因「沒有步驟」被反覆喚醒；沒有第二條，一個沒被處理的事件會讓派工程式重複付費喚醒。開例外單只是把工作交給人，不寫 ERP、不核准、不推進案件狀態；規格 `docs/specs/dispatcher.md` 第 3 節本來就要求以 `service:dispatcher` 開例外單。
+- **放棄**：把 `service:dispatcher` 放進名冊（名冊的身分會被代理使用）；派工程式直接寫轉接器（略過規則層與證據）。
+- **來源**：lead m2/orch-20261212-2isi 在 XAIOS-173 決定。
+
+---
+
+## D51 略過步驟前，tracker 向 ERP 核對條件引用的事實
+
+- **決定**：`skip_when` 的每個條件都在流程定義宣告 `erp_check`（ERP 讀取函式、指出單據的案件事實、欄位）。tracker 收到略過要求時，先以唯讀方式向 ERP 讀回該值，必須等於案件事實；不相等、讀不到或沒有宣告 `erp_check`，都以 `INVALID_TRANSITION` 拒絕略過。設定驗證要求每個 `skip_when` 條件都有 `erp_check`。O2C、P2P、R2R 都適用。
+- **原因**：案件事實由代理寫入，tracker 只驗結構。略過條件若只看案件事實，代理把金額或數量寫錯，就能略過合約、生產等步驟（XAIOS-182 審查發現）。核准關卡已由閘道依 ERP 判斷，略過也要同一個依據。
+- **代價**：tracker 多一個對 ERP 的唯讀依賴；每個略過條件都要多寫一段設定。
+- **放棄**：(1) 在證據完整性檢查事後核對：不一致時步驟已經略過，只能擋結案；(2) 接受現況並記錄風險。
+- **來源**：需求方 Boris Lin 2026-12-24 於 XAIOS-188 的決定「A」（留言 11442）。實作為 XAIOS-189。
+- **補註（XAIOS-215，2026-12-28）**：`erp_check` 可帶讀取函式的選用參數。R2R 的 `intercompany_reconciliation`、`consolidation` 略過前，`get_entities` 帶本案的結帳執行編號（案件事實 `cutoff.close_run_id`），`is_group` 只依該結帳執行涵蓋的公司計算，不依 ERP 內全部公司。結帳執行編號是代理可寫的案件事實，所以 ERP 讀取時一併核對該結帳執行屬於本案件，否則 `NOT_FOUND`，略過被拒。不帶參數時行為不變。放棄：(B) 示範重置只載入 E-TW01（會改 RA-1 已合併的示範資料）；(C) 維持現狀並把驗收改為「略過被拒」（與 Epic 不符）。來源：需求方於 XAIOS-215 的決定（留言 11622）。
+
+---
+
+## D52 付款授權與執行的當下重新檢查付款凍結
+
+- **背景**：付款凍結原本只在建立付款提案時檢查（`supplier_payment.propose` 的 `no_payment_block`）。提案之後才設的凍結，擋不住授權與執行（XAIOS-185 審查發現）。
+- **決定**：`supplier_payment.authorize` 與 `supplier_payment.execute` 也宣告不變條件 `no_payment_block`。閘道在模擬與執行的當下，從 ERP 重讀供應商主檔與發票的付款凍結，有凍結就拒絕。
+- **理由**：凍結是人在 ERP 中停止付款的手段，必須在錢出去之前的每個關卡都有效。
+- **來源**：需求方，XAIOS-191（留言 11481）。
+
+---
+
+## D53 P-B 里程碑的費用上限、帳本與預檢費用
+
+- **決定**：P-B（真實代理跑 P2P，Epic XAIOS-194）沿用需求方在該 Epic 訂的上限：每次執行 3 美元、每案件 8 美元、里程碑 40 美元（累計 32 美元時停止，由 lead 開 HUMAN-INPUT）。`dispatcher.yaml` 的 `budget.milestone_usd` 由 60 改為 40，帳本改為 `experiments/p_b/ledger.jsonl`；D3 的執行程式仍明確傳入自己的帳本。
+- **預檢費用**：派工程式每次啟動的預檢費用不在帳本內；實跑時另外記在 `backlog/STATUS.md`，並算進累計（XAIOS-195 G1 報告，留言 11505）。
+- **來源**：費用上限與停止門檻是需求方在 Epic XAIOS-194 的決定；預檢費用的記法是 XAIOS-195 的 G1 報告（留言 11505）所訂，不是需求方的決定。
+
+---
+
+## D54 開案時設定的案件事實，開案後不准代理修改（只做 R2R）
+
+- **決定**：流程定義可在 `case.case_facts_fixed_at_creation` 宣告開案時設定、開案後不可變更的案件事實。`patch_case_facts` 的 patch 若新增、變更或刪除任一個宣告欄位，且呼叫者是名冊中的代理，tracker 以 `FORBIDDEN_TYPE` 拒絕整個 patch（不部分套用），寫一筆 `guard_denial` 證據，案件事實與版本不變。目前只有 R2R 宣告 `close.period`、`close.entities`、`close.is_group`；O2C、P2P 這次不做。本決定只限制代理，不限制人與服務身分。不新增錯誤碼，契約不變。
+- **原因**：XAIOS-213／XAIOS-217 的控制依賴案件範圍：close.initiate 的 `payload_matches_case_scope` 與 close_data.certify 的「不適用」規則都讀 `close.period`、`close.entities`、`close.is_group`。這些事實由開案指令設定，但代理一樣能用 `patch_case_facts` 改寫，例如把 `close.entities` 縮成一家、`close.is_group` 改成 false，再送出同範圍的申請，檢查就會通過（XAIOS-217 G1 留言 11601）。結帳執行建立前 ERP 沒有範圍紀錄，無從核對，所以在 tracker 直接擋。
+- **代價**：tracker 規則表多一條共用規則；流程定義多一個設定鍵；process.yaml 的宣告與程式在實作票一起改。
+- **放棄**：(B) 開案時把範圍寫進 ERP、閘道以 ERP 為準：只解決 R2R，要改 mock-erp 與開案指令；(C) 接受為已知限制、事後稽核：控制等於可由代理自行關閉。
+- **來源**：需求方 Boris Lin 2026-12-28 於 XAIOS-218 的決定「A，只做 R2R」（留言 11624）。
+
+---
+
+## D55 R2R 簽核、稽核證據包、發布與鎖帳的五項規格決定
+
+- **決定**：(1) financial_report.publish 與 period.lock 一樣有衍生事實 `late_postings_since_signoff` 與不變條件 `nothing_posted_since_signoff`。(2) 簽核時 ERP 記錄範圍內各公司、該期間的總帳位置（分錄筆數與最大序號）；「簽核後有過帳」= 目前位置與記錄不同；不改 `gl_entries`。(3) 稽核證據包的逐步驟證據檢查範圍是步驟 1 至 13（含略過的 9、10，依 R7）；14、15 由 `every_step_evidence_complete` 負責。(4) 「鎖帳後所有寫入在模擬階段被拒」保留在規格中，R-A 不實作，記在 STATUS。(5) `nothing_posted_since_signoff` 拒絕發布時開 `verification_failed`（符合情境 R15），不是預設的 `invariant_rejected`；情境預期不放寬。
+- **原因**：發布不能等成功後才由鎖帳補擋（情境 R15 要求沒有已發布的報告）；步驟 14 組包時自己尚未完成；簽核後有新分錄是簽核結果失效，不是代理送錯資料。
+- **來源**：需求方 Boris Lin 2026-12-28 於 XAIOS-216 的決定（留言 11623），問題出自 XAIOS-207。
+
 ---
 
 ## 待需求方決定的事項

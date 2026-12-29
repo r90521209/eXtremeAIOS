@@ -69,6 +69,7 @@ import copy
 import sys
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta
+from decimal import Decimal
 from pathlib import Path
 from typing import Any, NoReturn, TypeVar
 
@@ -82,7 +83,7 @@ from aios.common.errors import ToolError
 from aios.common.ids import idempotency_key as content_key
 from aios.evidence import chain
 
-__all__ = ["Denied", "TrackerRules"]
+__all__ = ["SERVICE_IDENTITIES", "SERVICE_PREFIX", "Denied", "TrackerRules"]
 
 _T = TypeVar("_T")
 
@@ -119,6 +120,11 @@ _STEP_VIEW = ("id", "step_id", "status", "role", "version", "wake_on", "wake_at"
 _EXCEPTION_VIEW = ("id", "exception_type", "owner_role", "step_id", "status")
 _APPROVAL_VIEW = ("id", "action_id", "status", "approver_role")
 _TRACKER_ACTOR = {"type": "service", "id": "tracker"}
+# Service identities (D50): in-process callers that are not roster agents. The only one is the dispatcher, and
+# it may do exactly one thing: open an exception item (create_item, type exception). The tracker MCP server
+# refuses every actor that starts with SERVICE_PREFIX, so no agent can use this identity.
+SERVICE_PREFIX = "service:"
+SERVICE_IDENTITIES = ("service:dispatcher",)
 
 
 class Denied(ToolError):
@@ -131,6 +137,31 @@ class Denied(ToolError):
 
 def _deny(rule: str, code: str, message: str) -> NoReturn:
     raise Denied(rule, code, message)
+
+
+_MISSING = object()
+
+
+def _fact_at(facts: Any, path: str) -> Any:
+    node = facts
+    for part in path.split("."):
+        if not isinstance(node, Mapping) or part not in node:
+            return _MISSING
+        node = node[part]
+    return node
+
+
+def _check_fixed_facts(before: Any, after: Any, case_cfg: Mapping[str, Any]) -> None:
+    """D54: facts a process fixes at case creation cannot be changed, added or deleted by a patch."""
+    declared = case_cfg.get("case_facts_fixed_at_creation")
+    if declared is None:
+        return
+    if not isinstance(declared, list) or not all(isinstance(path, str) and path for path in declared):
+        _deny("facts_schema", "SCHEMA_VIOLATION", "the process declares malformed fixed case facts.")
+    for path in declared:
+        old, new = _fact_at(before, path), _fact_at(after, path)
+        if (old is _MISSING) != (new is _MISSING) or (old is not _MISSING and old != new):
+            _deny("fixed_facts", "FORBIDDEN_TYPE", f"case fact '{path}' is fixed when the case is opened and cannot be changed.")
 
 
 def _is_text(value: Any) -> bool:
@@ -180,6 +211,8 @@ def _check_wake_fields(to_status: str, wake_on: Any, wake_at: Any) -> None:
 
 
 def _agent(actor: str) -> dict[str, str]:
+    if actor in SERVICE_IDENTITIES:  # D50: evidence names a service as a service, not as an agent
+        return {"type": "service", "id": actor.split(":", 1)[1]}
     return {"type": "agent", "id": actor}
 
 
@@ -222,6 +255,30 @@ def _merge_patch(current: Any, patch: Mapping[str, Any], schema: Any) -> dict[st
     return merged
 
 
+class _ErpDisagrees(Exception):
+    """A skip_when fact is not confirmed by the ERP (D51)."""
+
+
+def _dig(root: Any, parts: list[str]) -> Any:
+    """The value at a dotted path through mappings; ``None`` when any step is missing."""
+    for part in parts:
+        if not isinstance(root, Mapping) or part not in root:
+            return None
+        root = root[part]
+    return root
+
+
+def _same(erp_value: Any, fact: Any) -> bool:
+    """Equal values; numbers compare exactly (``123000`` equals ``123000.0``), booleans only equal booleans."""
+    if erp_value is None or fact is None:
+        return False
+    if isinstance(erp_value, bool) or isinstance(fact, bool):
+        return isinstance(erp_value, bool) and isinstance(fact, bool) and erp_value == fact
+    if isinstance(erp_value, int | float) and isinstance(fact, int | float):
+        return Decimal(str(erp_value)) == Decimal(str(fact))
+    return bool(erp_value == fact)
+
+
 class TrackerRules:
     """The rules in front of one tracker adapter."""
 
@@ -233,10 +290,12 @@ class TrackerRules:
         processes: Mapping[str, Mapping[str, Any]],
         business_rules: Mapping[str, Any] | None = None,
         action_state: Callable[[str], str] | None = None,
+        erp_read: Callable[[str, Mapping[str, Any]], Mapping[str, Any]] | None = None,
         root: Path | None = None,
         case_transitions: Mapping[str, list[str]] | None = None,
     ) -> None:
         self._adapter = adapter
+        self._erp_read = erp_read  # D51: read-only, in-process; without it no step may be skipped (fail closed)
         self._roster = roster
         self._processes = processes
         self._business_rules = business_rules
@@ -259,12 +318,15 @@ class TrackerRules:
         target = self._peek(case_id)
         chain_case = target["id"] if target and target["type"] == "case" else PLATFORM_CASE
         try:
-            entry = self._identify(actor)
+            service = isinstance(actor, str) and actor in SERVICE_IDENTITIES and type == "exception"
+            entry = {"kind": "service"} if service else self._identify(actor)
             _text("run_id", run_id)
             allowed = self._check_type(type)
             values = self._check_create_fields(type, fields, allowed)
             _text("idempotency_key", idempotency_key)
             case, process = self._case_and_process(case_id)
+            if service:  # a service identity opens exceptions on any process
+                entry = {**entry, "process_id": case["process_id"]}
             if type == "step":
                 return self._create_step(actor, run_id, entry, case, process, values)
             return self._create_exception(actor, run_id, entry, case, process, values, idempotency_key)
@@ -695,6 +757,7 @@ class TrackerRules:
             )
         except (RecursionError, TypeError, ValueError):
             _deny("facts_schema", "SCHEMA_VIOLATION", "the patch cannot be merged into the facts; fix it.")
+        _check_fixed_facts(case["facts"], facts, (process.get("proc") or {}).get("case") or {})
         if problems:
             _deny(
                 "facts_schema",
@@ -896,11 +959,40 @@ class TrackerRules:
         if (item["status"], to_status) == ("ready", "cancelled") and condition is not None:
             facts = {"case": self._case_facts(item["case_id"])}
             try:
-                holds = conditions.evaluate(condition, facts, on_missing=False, rules=self._business_rules).result
-            except conditions.ConditionError as exc:
+                self._confirm_with_erp(condition, facts)  # D51: before the condition, the ERP must agree with the facts
+                plain = {mode: [{k: v for k, v in c.items() if k != "erp_check"} for c in clauses]
+                         for mode, clauses in condition.items()}
+                holds = conditions.evaluate(plain, facts, on_missing=False, rules=self._business_rules).result
+            except (conditions.ConditionError, _ErpDisagrees) as exc:
                 print(f"skip_when not evaluated (item {item['id']}): {exc}", file=sys.stderr, flush=True)
         if not holds:
             _deny("skip", "INVALID_TRANSITION", "this step may not be skipped; carry it out.")
+
+    def _confirm_with_erp(self, condition: Any, facts: Mapping[str, Any]) -> None:
+        """Every clause's ``erp_check`` is read from the ERP and must equal the case fact (D51); else ``_ErpDisagrees``."""
+        if not isinstance(condition, Mapping) or len(condition) != 1:
+            raise _ErpDisagrees("the condition is malformed")
+        for clauses in condition.values():
+            for clause in clauses if isinstance(clauses, list) else ():
+                self._confirm_clause(clause, facts)
+
+    def _confirm_clause(self, clause: Any, facts: Mapping[str, Any]) -> None:
+        check = clause.get("erp_check") if isinstance(clause, Mapping) else None
+        if not isinstance(check, Mapping) or self._erp_read is None:
+            raise _ErpDisagrees("no erp_check is declared or no ERP is available")
+        fact = _dig(facts, str(clause["fact"]).split("."))
+        args = {}
+        for name, value in (check.get("args") or {}).items():
+            args[name] = _dig(facts, str(value["fact"]).split(".")) if isinstance(value, Mapping) else value
+            if args[name] is None:
+                raise _ErpDisagrees(f"argument {name} of {check.get('read')} is not a case fact yet")
+        try:
+            answer = self._erp_read(str(check.get("read")), args)
+        except Exception as exc:  # an unreadable ERP means the skip is refused
+            raise _ErpDisagrees(f"{check.get('read')} failed: {exc!r}") from exc
+        found = _dig(answer if "error" not in answer else {}, str(check.get("field")).split("."))
+        if not _same(found, fact):
+            raise _ErpDisagrees(f"{clause['fact']} is {fact!r} in the case but {found!r} in the ERP")
 
     def _check_wake_events(self, item: Mapping[str, Any], wake_on: list[str]) -> None:
         declared = ((self._definition_of(item) or {}).get("waits_for") or {}).get("events", [])

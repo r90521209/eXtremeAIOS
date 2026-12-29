@@ -3,7 +3,7 @@
 One method per ``erp_op`` and ``compensation`` of config/processes/o2c/actions.yaml; so far those
 of ``quote.issue``: :meth:`MockErpWriter.create_quotation` and
 :meth:`MockErpWriter.cancel_quotation`, plus :meth:`MockErpWriter.create_sales_order`
-(``sales_order.create``), :meth:`MockErpWriter.set_order_credit_status` (``credit.decide``), :meth:`MockErpWriter.reserve_stock` (``stock.reserve``), :meth:`MockErpWriter.release_shipment` (``shipment.release``), :meth:`MockErpWriter.issue_invoice` (``invoice.issue``) and :meth:`MockErpWriter.outbox_send` (``message.send``; it only writes an
+(``sales_order.create``), :meth:`MockErpWriter.set_order_credit_status` (``credit.decide``), :meth:`MockErpWriter.reserve_stock` (``stock.reserve``), :meth:`MockErpWriter.release_shipment` (``shipment.release``), :meth:`MockErpWriter.issue_invoice` (``invoice.issue``), :meth:`MockErpWriter.apply_payment` (``payment.apply``), :meth:`MockErpWriter.close_reconciliation` (``reconciliation.close``) and :meth:`MockErpWriter.outbox_send` (``message.send``; it only writes an
 outbox row, the recipient comes from the customer master, nothing is sent). Every method takes an idempotency key and ``preview``, and
 runs through :func:`aios.adapters.erp.mock.write_framework.execute` (see there for guarantees).
 
@@ -49,7 +49,7 @@ __all__ = [
     "MockErpWriter",
 ]
 
-OPERATIONS = ("create_quotation", "cancel_quotation", "create_sales_order", "set_order_credit_status", "reserve_stock", "release_shipment", "issue_invoice", "outbox_send")
+OPERATIONS = ("create_quotation", "cancel_quotation", "create_sales_order", "set_order_credit_status", "reserve_stock", "release_shipment", "issue_invoice", "apply_payment", "close_reconciliation", "post_revenue_journal", "publish_revenue_report", "outbox_send")
 PREVIEW_ID = "PREVIEW"
 
 
@@ -93,6 +93,9 @@ def _document(connection: sqlite3.Connection, table: str, document_id: str) -> d
     record = dict(zip((column[0] for column in cursor.description), cursor.fetchone(), strict=True))
     if record.get("lines") is not None:
         record["lines"] = json.loads(record["lines"])
+    for column in ("supplier_id", "attachment"):  # outbox columns of P2P; an O2C row looks as before
+        if record.get(column) is None:
+            record.pop(column, None)
     return record
 
 
@@ -491,6 +494,198 @@ class MockErpWriter:
 
         return execute("issue_invoice", idempotency_key, request, apply, preview=preview, faults=self._faults)
 
+    def apply_payment(
+        self,
+        idempotency_key: str,
+        *,
+        case_id: str,
+        receipt_id: str,
+        invoice_id: str,
+        amount_twd: Any,
+        preview: bool = False,
+    ) -> dict[str, Any]:
+        """Apply a bank receipt to an invoice: one transaction lowers the AR open amount and the receipt's
+        unapplied amount and inserts one payment application. No GL entry; ``customers.ar_open_twd`` is untouched."""
+        request = {"case_id": case_id, "receipt_id": receipt_id, "invoice_id": invoice_id, "amount_twd": str(amount_twd)}
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            _text("case_id", case_id)
+            _text("receipt_id", receipt_id)
+            _text("invoice_id", invoice_id)
+            amount = Decimal(str(amount_twd))
+            if amount <= 0:
+                raise IntegrityRejected("input", f"amount_twd must be positive, got {amount_twd!r}")
+            receipt = connection.execute("SELECT unapplied_twd FROM bank_receipts WHERE id = ?", (receipt_id,)).fetchone()
+            if receipt is None:
+                raise IntegrityRejected("reference", f"bank receipt {receipt_id!r} does not exist")
+            item = connection.execute("SELECT id, open_twd FROM ar_items WHERE invoice_id = ?", (invoice_id,)).fetchone()
+            if item is None:
+                raise IntegrityRejected("reference", f"invoice {invoice_id!r} has no AR item")
+            if Decimal(str(receipt[0])) < amount:
+                raise IntegrityRejected("state", f"bank receipt {receipt_id!r} has less than {amount} unapplied")
+            if Decimal(str(item[1])) < amount:
+                raise IntegrityRejected("state", f"invoice {invoice_id!r} has less than {amount} open")
+            connection.execute(
+                "UPDATE ar_items SET open_twd = ? WHERE id = ?", (float(Decimal(str(item[1])) - amount), item[0])
+            )
+            connection.execute(
+                "UPDATE bank_receipts SET unapplied_twd = ? WHERE id = ?", (float(Decimal(str(receipt[0])) - amount), receipt_id)
+            )
+            clock = connection.execute("SELECT sim_time FROM clock WHERE id = 1").fetchone()
+            applied_at = clock[0] if clock is not None else connection.execute(
+                "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now')"
+            ).fetchone()[0]
+            application_id = PREVIEW_ID if preview else f"PA-{new_ulid()}"
+            connection.execute(
+                "INSERT INTO payment_applications (id, case_id, receipt_id, invoice_id, amount_twd, applied_at) "
+                "VALUES (?, ?, ?, ?, ?, ?)",
+                (application_id, case_id, receipt_id, invoice_id, float(amount), applied_at),
+            )
+            return {
+                "document_type": "invoice",
+                "document_id": invoice_id,
+                "changes": [
+                    {"table": t, "action": a, "row": _document(connection, t, k)}
+                    for t, a, k in (
+                        ("ar_items", "update", item[0]),
+                        ("bank_receipts", "update", receipt_id),
+                        ("payment_applications", "insert", application_id),
+                    )
+                ],
+            }
+
+        return execute("apply_payment", idempotency_key, request, apply, preview=preview, faults=self._faults)
+
+    def close_reconciliation(
+        self,
+        idempotency_key: str,
+        *,
+        case_id: str,
+        order_id: str,
+        difference_twd: Any,
+        preview: bool = False,
+    ) -> dict[str, Any]:
+        """Close the reconciliation of an order: one transaction inserts one ``closed`` reconciliation row
+        (the difference is the gateway's derived value). One per order; a second one is rejected."""
+        request = {"case_id": case_id, "order_id": order_id, "difference_twd": str(difference_twd)}
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            _text("case_id", case_id)
+            _text("order_id", order_id)
+            difference = Decimal(str(difference_twd))
+            if connection.execute("SELECT 1 FROM sales_orders WHERE id = ?", (order_id,)).fetchone() is None:
+                raise IntegrityRejected("reference", f"order {order_id!r} does not exist")
+            if connection.execute("SELECT 1 FROM reconciliations WHERE order_id = ?", (order_id,)).fetchone() is not None:
+                raise IntegrityRejected("state", f"order {order_id!r} is reconciled already")
+            clock = connection.execute("SELECT sim_time FROM clock WHERE id = 1").fetchone()
+            closed_at = clock[0] if clock is not None else connection.execute(
+                "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now')"
+            ).fetchone()[0]
+            reconciliation_id = PREVIEW_ID if preview else f"RC-{new_ulid()}"
+            connection.execute(
+                "INSERT INTO reconciliations (id, order_id, case_id, status, difference_twd, closed_at) "
+                "VALUES (?, ?, ?, 'closed', ?, ?)",
+                (reconciliation_id, order_id, case_id, float(difference), closed_at),
+            )
+            row = _document(connection, "reconciliations", reconciliation_id)
+            return {
+                "document_type": "reconciliation",
+                "document_id": reconciliation_id,
+                "changes": [{"table": "reconciliations", "action": "insert", "row": row}],
+            }
+
+        return execute("close_reconciliation", idempotency_key, request, apply, preview=preview, faults=self._faults)
+
+    def post_revenue_journal(
+        self,
+        idempotency_key: str,
+        *,
+        case_id: str,
+        invoice_id: str,
+        period: str,
+        amount_twd: Any,
+        preview: bool = False,
+    ) -> dict[str, Any]:
+        """Post the revenue of an invoice: one transaction inserts one balanced journal (one ``entry_no``): debit 1191
+        accounts receivable and credit 4101 sales revenue, both the invoice amount excluding VAT (VAT is not posted).
+        One journal per invoice; a second one is rejected."""
+        request = {"case_id": case_id, "invoice_id": invoice_id, "period": period, "amount_twd": str(amount_twd)}
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            _text("case_id", case_id)
+            _text("invoice_id", invoice_id)
+            _text("period", period)
+            amount = Decimal(str(amount_twd))
+            invoice = connection.execute("SELECT subtotal_twd FROM invoices WHERE id = ?", (invoice_id,)).fetchone()
+            if invoice is None:
+                raise IntegrityRejected("reference", f"invoice {invoice_id!r} does not exist")
+            if amount <= 0 or amount != Decimal(str(invoice[0])).quantize(Decimal("0.01")):
+                raise IntegrityRejected("input", "amount_twd must equal the invoice amount excluding VAT")
+            if connection.execute("SELECT 1 FROM gl_entries WHERE reference_id = ?", (invoice_id,)).fetchone() is not None:
+                raise IntegrityRejected("state", f"invoice {invoice_id!r} is recognised already")
+            entry_no = PREVIEW_ID if preview else f"JE-{new_ulid()}"
+            for account_id, debit, credit in (("1191", float(amount), 0.0), ("4101", 0.0, float(amount))):
+                connection.execute(
+                    "INSERT INTO gl_entries (entry_no, case_id, period, account_id, debit, credit, reference_id) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                    (entry_no, case_id, period, account_id, debit, credit, invoice_id),
+                )
+            cursor = connection.execute(
+                "SELECT entry_no, case_id, period, account_id, debit, credit, reference_id FROM gl_entries "
+                "WHERE entry_no = ? ORDER BY rowid", (entry_no,)
+            )
+            columns = [column[0] for column in cursor.description]
+            changes = [
+                {"table": "gl_entries", "action": "insert", "row": dict(zip(columns, row, strict=True))}
+                for row in cursor.fetchall()
+            ]
+            return {"document_type": "journal", "document_id": entry_no, "changes": changes}
+
+        return execute("post_revenue_journal", idempotency_key, request, apply, preview=preview, faults=self._faults)
+
+    def publish_revenue_report(
+        self,
+        idempotency_key: str,
+        *,
+        case_id: str,
+        period: str,
+        total_twd: Any,
+        preview: bool = False,
+    ) -> dict[str, Any]:
+        """Publish the revenue report of a period: one transaction inserts one ``published`` report whose total
+        (the gateway's derived value) must equal the period's 4101 credit total. One per period; a second is rejected."""
+        request = {"case_id": case_id, "period": period, "total_twd": str(total_twd)}
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            _text("case_id", case_id)
+            _text("period", period)
+            total = Decimal(str(total_twd))
+            if connection.execute("SELECT 1 FROM revenue_reports WHERE period = ?", (period,)).fetchone() is not None:
+                raise IntegrityRejected("state", f"period {period!r} has a published report already")
+            booked = connection.execute(
+                "SELECT COALESCE(SUM(credit), 0) FROM gl_entries WHERE period = ? AND account_id = '4101'", (period,)
+            ).fetchone()[0]
+            if total != Decimal(str(booked)).quantize(Decimal("0.01")):
+                raise IntegrityRejected("input", "total_twd must equal the period's revenue in the general ledger")
+            clock = connection.execute("SELECT sim_time FROM clock WHERE id = 1").fetchone()
+            published_at = clock[0] if clock is not None else connection.execute(
+                "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now')"
+            ).fetchone()[0]
+            report_id = PREVIEW_ID if preview else f"RR-{new_ulid()}"
+            connection.execute(
+                "INSERT INTO revenue_reports (id, period, case_id, total_twd, status, published_at) "
+                "VALUES (?, ?, ?, ?, 'published', ?)",
+                (report_id, period, case_id, float(total), published_at),
+            )
+            row = _document(connection, "revenue_reports", report_id)
+            return {
+                "document_type": "revenue_report",
+                "document_id": report_id,
+                "changes": [{"table": "revenue_reports", "action": "insert", "row": row}],
+            }
+
+        return execute("publish_revenue_report", idempotency_key, request, apply, preview=preview, faults=self._faults)
+
     def outbox_send(
         self,
         idempotency_key: str,
@@ -527,11 +722,15 @@ class MockErpWriter:
                 raise IntegrityRejected("state", f"customer {to_customer_id!r} has no contact_email")
             if related_document_id is not None:
                 related = None
-                for table in ("quotations", "sales_orders"):
-                    related = connection.execute(
-                        f"SELECT customer_id FROM {table} WHERE id = ?",
-                        (related_document_id,),
-                    ).fetchone()
+                # The O2C steps send messages about quotations, orders, shipments and invoices
+                # (docs/02-o2c-process.md); the last two carry their customer through the order (XAIOS-174).
+                for query in (
+                    "SELECT customer_id FROM quotations WHERE id = ?",
+                    "SELECT customer_id FROM sales_orders WHERE id = ?",
+                    "SELECT o.customer_id FROM shipments s JOIN sales_orders o ON o.id = s.order_id WHERE s.id = ?",
+                    "SELECT o.customer_id FROM invoices i JOIN sales_orders o ON o.id = i.order_id WHERE i.id = ?",
+                ):
+                    related = connection.execute(query, (related_document_id,)).fetchone()
                     if related is not None:
                         break
                 if related is None:

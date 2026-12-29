@@ -50,7 +50,7 @@ flowchart LR
 | `role` | 哪個角色負責；名冊中必須恰有一個代理持有該角色 | 主代理、tracker |
 | `depends_on` | 前置步驟 | 主代理、tracker |
 | `actions` | 這一步可請求的動作 | 驗證腳本、閘道 |
-| `skip_when` | 略過條件（以案件事實判定）。門檻數值不寫在流程裡，以 `value_from: rules.<路徑>` 引用租戶的業務規則 | 主代理、tracker |
+| `skip_when` | 略過條件（以案件事實判定）。門檻數值不寫在流程裡，以 `value_from: rules.<路徑>` 引用租戶的業務規則。每個條件都要宣告 `erp_check`，tracker 略過前依它向 ERP 讀回核對，不一致就不略過（D51） | 主代理、tracker |
 | `waits_for` | 等待的外部事件、逾時天數 | 角色代理、派工程式 |
 | `verification` | `gateway` 或 `independent` | 主代理 |
 | `produces_facts` | 這一步要寫回案件事實的欄位 | 角色代理 |

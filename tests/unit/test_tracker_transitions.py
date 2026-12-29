@@ -42,6 +42,8 @@ def t(env, loaded):  # noqa: F811
         processes=config.processes,
         business_rules=config.tenant["business_rules"],
         action_state=env.actions.__getitem__,
+        # D51: the ERP quotation of the case carries the amount the tests put in the case fact
+        erp_read=lambda name, args: {"document": {"amount_twd": env.quote_amount}},
     )
     return env
 
@@ -77,7 +79,8 @@ def changes(t) -> list[dict]:
 @pytest.mark.parametrize("amount", [1, "threshold"])
 def test_skip_a_contract_and_then_create_the_order(t, amount):
     threshold = t.config.tenant["business_rules"]["contract"]["skip_when_amount_twd_lte"]
-    set_facts(t, {"quote": {"amount_twd": threshold if amount == "threshold" else amount}})
+    t.quote_amount = threshold if amount == "threshold" else amount
+    set_facts(t, {"quote": {"id": "Q-1", "amount_twd": t.quote_amount}})
     item_id = t.step("contract")
     item = move(t, item_id, "cancelled", BOSS, outcome="skipped")
     assert (item["status"], item["outcome"], item["lease"]) == ("cancelled", "skipped", None)

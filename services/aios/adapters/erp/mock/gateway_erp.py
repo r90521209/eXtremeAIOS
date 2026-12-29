@@ -5,26 +5,33 @@ server imports it. A preview runs the real operation inside a transaction that i
 the database, including its idempotency table, is left exactly as it was. The idempotency key of a
 preview is never recorded.
 
-``create_quotation``, ``create_sales_order``, ``set_order_credit_status``, ``reserve_stock``, ``release_shipment``, ``issue_invoice`` and ``outbox_send`` are wired; any other ``erp_op`` is a fault (``ValueError``) and the
+``create_quotation``, ``create_sales_order``, ``set_order_credit_status``, ``reserve_stock``, ``release_shipment``, ``issue_invoice``, ``apply_payment``, ``close_reconciliation``, ``post_revenue_journal``, ``publish_revenue_report`` and ``outbox_send`` are wired, and the P2P writes ``create_purchase_requisition``, ``create_budget_commitment``, ``create_sourcing_event``, ``issue_rfq``, ``award_quote``, ``issue_purchase_order``, ``post_goods_receipt``, ``record_inspection_result``, ``register_supplier_invoice``, ``release_invoice_match``, ``post_supplier_invoice``, ``create_payment_proposal``, ``authorize_payment_proposal``, ``send_bank_payment``, ``close_payment_reconciliation`` and ``outbox_send`` to a supplier; any other ``erp_op`` is a fault (``ValueError``) and the
 gateway answers ``INTERNAL_ERROR``. An ERP that refuses the data (:class:`IntegrityRejected`)
 becomes :class:`~aios.gateway.simulate.PreviewRejected`; a database that cannot be used becomes
 ``ERP_UNAVAILABLE``.
+
+The wired compensations (XAIOS-220: the six R2R ones at the end of :meth:`MockGatewayErp._write`) get the
+references of the original write as their payload; its ``document_id`` is the id each of them undoes.
+Any other declared compensation has no function here and is a fault like any unknown ``erp_op``.
 """
 
 from __future__ import annotations
 
+import sqlite3
 from collections.abc import Mapping
+from contextlib import closing
 from datetime import date
 from decimal import Decimal
 from typing import Any
 
-from aios.adapters.erp.mock import read_tools, sim_clock
+from aios.adapters.erp.mock import db, read_tools, sim_clock
 from aios.adapters.erp.mock.write_framework import (
     DatabaseFailure,
     ErpWriteError,
     IntegrityRejected,
 )
 from aios.adapters.erp.mock.writes import MockErpWriter
+from aios.adapters.erp.mock.writes_r2r import R2rErpWriter
 from aios.common.errors import ToolError
 from aios.gateway.simulate import PreviewRejected
 
@@ -37,7 +44,7 @@ class MockGatewayErp:
     """Preview of the write operations of the mock ERP."""
 
     def __init__(self, writer: MockErpWriter | None = None) -> None:
-        self._writer = writer or MockErpWriter()
+        self._writer = writer or R2rErpWriter()  # the O2C writer plus the P2P (XAIOS-180) and R2R (XAIOS-203) writes
 
     def preview(
         self, erp_op: str, payload: Mapping[str, Any], derived: Mapping[str, Any], *, case_id: str
@@ -60,6 +67,21 @@ class MockGatewayErp:
         except DatabaseFailure as exc:
             raise ToolError("ERP_UNAVAILABLE", "ERP database cannot be used; retry later") from exc
         return {"document_type": result["document_type"], "document_id": result["document_id"]}
+
+    def recorded_write(self, erp_op: str, *, idempotency_key: str) -> bool:
+        """Whether ``erp_op`` is recorded under the key in the idempotency table; reads only."""
+        try:
+            with closing(db.connect_readonly()) as connection:
+                row = connection.execute(
+                    "SELECT operation FROM idempotency WHERE key = ?", (idempotency_key,)
+                ).fetchone()
+        except sqlite3.Error as exc:
+            raise ToolError("ERP_UNAVAILABLE", "ERP database cannot be used; retry later") from exc
+        if row is None:
+            return False
+        if row[0] != erp_op:
+            raise ValueError(f"the key {idempotency_key!r} is recorded for {row[0]}, not {erp_op}")
+        return True
 
     def _write(
         self, erp_op: str, payload: Mapping[str, Any], derived: Mapping[str, Any], case_id: str, key: str, *, preview: bool
@@ -124,6 +146,283 @@ class MockGatewayErp:
                 due_date=derived["due_date"],
                 **extra,
             )
+        if erp_op == "apply_payment":
+            return self._writer.apply_payment(
+                key,
+                case_id=case_id,
+                receipt_id=payload.get("receipt_id"),  # type: ignore[arg-type]
+                invoice_id=payload.get("invoice_id"),  # type: ignore[arg-type]
+                amount_twd=payload.get("amount_twd"),
+                **extra,
+            )
+        if erp_op == "close_reconciliation":
+            # The difference is the gateway's derived fact, never the payload.
+            return self._writer.close_reconciliation(
+                key,
+                case_id=case_id,
+                order_id=payload.get("order_id"),  # type: ignore[arg-type]
+                difference_twd=Decimal(str(derived["open_difference_twd"])),
+                **extra,
+            )
+        if erp_op == "post_revenue_journal":
+            # The amount is the gateway's derived fact (invoice amount excluding VAT), never the payload.
+            return self._writer.post_revenue_journal(
+                key,
+                case_id=case_id,
+                invoice_id=payload.get("invoice_id"),  # type: ignore[arg-type]
+                period=payload.get("period"),  # type: ignore[arg-type]
+                amount_twd=Decimal(str(derived["recognized_twd"])),
+                **extra,
+            )
+        if erp_op == "publish_revenue_report":
+            # The total is the gateway's derived fact, never the payload.
+            return self._writer.publish_revenue_report(
+                key,
+                case_id=case_id,
+                period=payload.get("period"),  # type: ignore[arg-type]
+                total_twd=Decimal(str(derived["report_total_twd"])),
+                **extra,
+            )
+        if erp_op == "create_purchase_requisition":
+            # The estimate is the gateway's derived fact (quantity times ERP price), never the payload.
+            return self._writer.create_purchase_requisition(
+                key,
+                case_id=case_id,
+                requester_id=payload.get("requester_id"),  # type: ignore[arg-type]
+                cost_center=payload.get("cost_center"),  # type: ignore[arg-type]
+                lines=payload.get("lines"),  # type: ignore[arg-type]
+                needed_by=payload.get("needed_by"),  # type: ignore[arg-type]
+                justification=payload.get("justification"),  # type: ignore[arg-type]
+                estimated_amount_twd=derived["estimated_amount_twd"],
+                **extra,
+            )
+        if erp_op == "create_budget_commitment":
+            return self._writer.create_budget_commitment(
+                key,
+                case_id=case_id,
+                requisition_id=payload.get("requisition_id"),  # type: ignore[arg-type]
+                **extra,
+            )
+        if erp_op == "create_sourcing_event":
+            return self._writer.create_sourcing_event(
+                key,
+                case_id=case_id,
+                requisition_id=payload.get("requisition_id"),  # type: ignore[arg-type]
+                supplier_ids=payload.get("supplier_ids"),  # type: ignore[arg-type]
+                single_source_justification=payload.get("single_source_justification"),
+                **extra,
+            )
+        if erp_op == "issue_rfq":
+            # payload["lines"] is only checked by the action; the RFQ is generated from the requisition.
+            return self._writer.issue_rfq(
+                key,
+                case_id=case_id,
+                sourcing_event_id=payload.get("sourcing_event_id"),  # type: ignore[arg-type]
+                quote_deadline=payload.get("quote_deadline"),  # type: ignore[arg-type]
+                **extra,
+            )
+        if erp_op == "award_quote":
+            return self._writer.award_quote(
+                key,
+                case_id=case_id,
+                rfq_id=payload.get("rfq_id"),  # type: ignore[arg-type]
+                quote_id=payload.get("quote_id"),  # type: ignore[arg-type]
+                **extra,
+            )
+        if erp_op == "issue_purchase_order":
+            # Lines, prices and payment terms come from the awarded quote inside the write, never from the payload.
+            return self._writer.issue_purchase_order(
+                key,
+                case_id=case_id,
+                rfq_id=payload.get("rfq_id"),  # type: ignore[arg-type]
+                quote_id=payload.get("quote_id"),  # type: ignore[arg-type]
+                delivery_site_id=payload.get("delivery_address"),  # type: ignore[arg-type]
+                **extra,
+            )
+        if erp_op == "post_goods_receipt":
+            # The received quantities are the delivery note's, taken inside the write, never the payload.
+            return self._writer.post_goods_receipt(
+                key,
+                case_id=case_id,
+                po_id=payload.get("po_id"),  # type: ignore[arg-type]
+                delivery_note_id=payload.get("delivery_note_id"),  # type: ignore[arg-type]
+                **extra,
+            )
+        if erp_op == "record_inspection_result":
+            # The quantities are the inspection report's, taken inside the write, never the payload.
+            return self._writer.record_inspection_result(
+                key,
+                case_id=case_id,
+                receipt_id=payload.get("receipt_id"),  # type: ignore[arg-type]
+                inspection_report_id=payload.get("inspection_report_id"),  # type: ignore[arg-type]
+                decision=payload.get("decision"),  # type: ignore[arg-type]
+                **extra,
+            )
+        if erp_op == "register_supplier_invoice":
+            # The amounts are copied from the inbound document inside the write, never the payload.
+            return self._writer.register_supplier_invoice(
+                key,
+                case_id=case_id,
+                inbound_document_id=payload.get("inbound_document_id"),  # type: ignore[arg-type]
+                po_id=payload.get("po_id"),  # type: ignore[arg-type]
+                **extra,
+            )
+        if erp_op == "release_invoice_match":
+            # The variances are the gateway's derived facts; the status says whether the policy needed an approval.
+            within = derived["within_tolerance"] is True
+            return self._writer.release_invoice_match(
+                key,
+                case_id=case_id,
+                invoice_id=payload.get("invoice_id"),  # type: ignore[arg-type]
+                match_result={
+                    "status": "matched" if within else "matched_with_approved_variance",
+                    "within_tolerance": within,
+                    "accepted_qty": float(derived["accepted_qty"]),
+                    "qty_variance": float(derived["qty_variance"]),
+                    "price_variance_pct": float(derived["price_variance_pct"]),
+                    "amount_variance_twd": float(derived["amount_variance_twd"]),
+                },
+                **extra,
+            )
+        if erp_op == "post_supplier_invoice":
+            # The due date is the gateway's derived fact (invoice date and purchase order terms), never the payload.
+            return self._writer.post_supplier_invoice(
+                key,
+                case_id=case_id,
+                invoice_id=payload.get("invoice_id"),  # type: ignore[arg-type]
+                due_date=derived["due_date"],
+                **extra,
+            )
+        if erp_op == "create_payment_proposal":
+            # Amount and pay date are derived facts; the account is read from the vendor master inside the write.
+            return self._writer.create_payment_proposal(
+                key,
+                case_id=case_id,
+                ap_item_id=payload.get("ap_item_id"),  # type: ignore[arg-type]
+                amount_twd=derived["proposed_twd"],
+                pay_date=derived["pay_date"],
+                **extra,
+            )
+        if erp_op == "authorize_payment_proposal":
+            # The approver is added by the gateway from its own action record (execute only), never by the caller.
+            return self._writer.authorize_payment_proposal(
+                key,
+                case_id=case_id,
+                proposal_id=payload.get("proposal_id"),  # type: ignore[arg-type]
+                authorized_by=derived.get("authorized_by"),
+                authorized_role=derived.get("authorized_role"),
+                **extra,
+            )
+        if erp_op == "send_bank_payment":
+            return self._writer.send_bank_payment(
+                key,
+                case_id=case_id,
+                proposal_id=payload.get("proposal_id"),  # type: ignore[arg-type]
+                **extra,
+            )
+        if erp_op == "close_payment_reconciliation":
+            return self._writer.close_payment_reconciliation(
+                key,
+                case_id=case_id,
+                po_id=payload.get("po_id"),  # type: ignore[arg-type]
+                difference_twd=derived["open_difference_twd"],
+                bank_debit_twd=derived["bank_debit_twd"],
+                **extra,
+            )
+        if erp_op == "start_close_run":
+            return self._writer.start_close_run(  # type: ignore[attr-defined]
+                key,
+                case_id=case_id,
+                period=payload.get("period"),
+                entities=payload.get("entities"),
+                **extra,
+            )
+        if erp_op == "record_data_certificate":
+            # The checklist statuses and the completeness are the gateway's derived facts, never the payload.
+            return self._writer.record_data_certificate(  # type: ignore[attr-defined]
+                key,
+                case_id=case_id,
+                close_run_id=payload.get("close_run_id"),
+                checklist=derived["checklist"],
+                completeness_pct=derived["completeness_pct"],
+                missing_items=derived["missing_items"],
+                **extra,
+            )
+        if erp_op == "park_journal":
+            # The amount is the gateway's derived fact; the writer builds the lines from the template and the basis.
+            return self._writer.park_journal(  # type: ignore[attr-defined]
+                key,
+                case_id=case_id,
+                close_run_id=payload.get("close_run_id"),
+                entity_id=payload.get("entity_id"),
+                template_id=payload.get("template_id"),
+                basis_document_id=payload.get("basis_document_id"),
+                amount_twd=derived["amount_twd"],
+                **extra,
+            )
+        if erp_op == "record_validation_report":
+            return self._writer.record_validation_report(  # type: ignore[attr-defined]
+                key,
+                case_id=case_id,
+                close_run_id=payload.get("close_run_id"),
+                journal_count=derived["journal_count"],
+                warnings=derived["warnings"],
+                **extra,
+            )
+        if erp_op == "close_subledger":
+            # Total and control balance are the gateway's derived facts, never the payload.
+            return self._writer.close_subledger(  # type: ignore[attr-defined]
+                key,
+                case_id=case_id,
+                close_run_id=payload.get("close_run_id"),
+                entity_id=payload.get("entity_id"),
+                subledger=payload.get("subledger"),
+                total_twd=derived["subledger_total_twd"],
+                control_account_balance_twd=derived["control_account_balance_twd"],
+                **extra,
+            )
+        if erp_op == "post_journal_batch":
+            return self._writer.post_journal_batch(  # type: ignore[attr-defined]
+                key,
+                case_id=case_id,
+                close_run_id=payload.get("close_run_id"),
+                validation_report_id=payload.get("validation_report_id"),
+                **extra,
+            )
+        if erp_op == "delete_parked_journal":  # compensation of park_journal
+            return self._writer.delete_parked_journal(  # type: ignore[attr-defined]
+                key, journal_id=payload.get("document_id"), **extra
+            )
+        if erp_op == "discard_validation_report":  # compensation of record_validation_report
+            return self._writer.discard_validation_report(  # type: ignore[attr-defined]
+                key, report_id=payload.get("document_id"), **extra
+            )
+        if erp_op == "reopen_subledger":  # compensation of close_subledger
+            return self._writer.reopen_subledger(  # type: ignore[attr-defined]
+                key, subledger_close_id=payload.get("document_id"), **extra
+            )
+        if erp_op == "reverse_journal_batch":  # compensation of post_journal_batch
+            return self._writer.reverse_journal_batch(  # type: ignore[attr-defined]
+                key, batch_id=payload.get("document_id"), **extra
+            )
+        if erp_op == "cancel_close_run":  # compensation of start_close_run
+            return self._writer.cancel_close_run(  # type: ignore[attr-defined]
+                key, close_run_id=payload.get("document_id"), **extra
+            )
+        if erp_op == "revoke_data_certificate":  # compensation of record_data_certificate
+            return self._writer.revoke_data_certificate(  # type: ignore[attr-defined]
+                key, certificate_id=payload.get("document_id"), **extra
+            )
+        if erp_op == "outbox_send" and "to_supplier_id" in payload:  # supplier_message.send
+            return self._writer.outbox_send_supplier(
+                key,
+                case_id=case_id,
+                to_supplier_id=payload.get("to_supplier_id"),  # type: ignore[arg-type]
+                template=payload.get("template"),  # type: ignore[arg-type]
+                variables=payload.get("variables"),  # type: ignore[arg-type]
+                related_document_id=payload.get("related_document_id"),
+                **extra,
+            )
         if erp_op == "outbox_send":
             return self._writer.outbox_send(
                 key,
@@ -156,6 +455,69 @@ class MockGatewayErp:
 
     def get_ar_items(self, customer_id: Any = None, invoice_id: Any = None, only_open: Any = None) -> dict[str, Any]:
         return read_tools.get_ar_items(customer_id, invoice_id, only_open)
+
+    def get_ap_items(self, supplier_id: Any = None, invoice_id: Any = None, only_open: Any = None) -> dict[str, Any]:
+        return read_tools.get_ap_items(supplier_id, invoice_id, only_open)
+
+    def get_bank_statement_lines(self, since: Any = None, payment_id: Any = None, direction: Any = None) -> dict[str, Any]:
+        return read_tools.get_bank_statement_lines(since, payment_id, direction)
+
+    def get_gl_entries(self, period: Any = None, account_id: Any = None, reference_id: Any = None) -> dict[str, Any]:
+        return read_tools.get_gl_entries(period, account_id, reference_id)
+
+    def get_bank_receipts(self, customer_id: Any = None, only_unapplied: Any = None, since: Any = None) -> dict[str, Any]:
+        return read_tools.get_bank_receipts(customer_id, only_unapplied, since)
+
+    def get_payment_applications(self, invoice_id: Any = None) -> dict[str, Any]:
+        return read_tools.get_payment_applications(invoice_id)
+
+    def get_requester(self, requester_id: Any) -> dict[str, Any]:
+        return read_tools.get_requester(requester_id)
+
+    def get_material(self, material_id: Any) -> dict[str, Any]:
+        return read_tools.get_material(material_id)
+
+    def get_budget(self, cost_center: Any, period: Any = None) -> dict[str, Any]:
+        return read_tools.get_budget(cost_center, period)
+
+    def get_supplier(self, supplier_id: Any) -> dict[str, Any]:
+        return read_tools.get_supplier(supplier_id)
+
+    def get_company_site(self, site_id: Any) -> dict[str, Any]:
+        return read_tools.get_company_site(site_id)
+
+    def get_entities(self) -> dict[str, Any]:
+        return read_tools.get_entities()
+
+    def get_period(self, period: Any, entity_id: Any = None) -> dict[str, Any]:
+        return read_tools.get_period(period, entity_id)
+
+    def get_trial_balance(self, period: Any, entity_id: Any = None, consolidated: Any = None) -> dict[str, Any]:
+        return read_tools.get_trial_balance(period, entity_id, consolidated)
+
+    def get_close_checklist(self, close_run_id: Any) -> dict[str, Any]:
+        return read_tools.get_close_checklist(close_run_id)
+
+    def get_journal_templates(self, period: Any, entity_id: Any = None) -> dict[str, Any]:
+        return read_tools.get_journal_templates(period, entity_id)
+
+    def get_calculation_basis(self, basis_type: Any, period: Any, entity_id: Any) -> dict[str, Any]:
+        return read_tools.get_calculation_basis(basis_type, period, entity_id)
+
+    def get_journal(self, journal_id: Any) -> dict[str, Any]:
+        return read_tools.get_journal(journal_id)
+
+    def search_journals(
+        self, period: Any, entity_id: Any = None, status: Any = None, template_id: Any = None, account_id: Any = None,
+        limit: Any = None,
+    ) -> dict[str, Any]:
+        return read_tools.search_journals(period, entity_id, status, template_id, account_id, limit)
+
+    def get_subledger_summary(self, subledger: Any, period: Any, entity_id: Any) -> dict[str, Any]:
+        return read_tools.get_subledger_summary(subledger, period, entity_id)
+
+    def get_gl_account(self, account_id: Any) -> dict[str, Any]:
+        return read_tools.get_gl_account(account_id)
 
     def get_document(self, doc_type: Any, doc_id: Any) -> dict[str, Any]:
         return read_tools.get_document(doc_type, doc_id)

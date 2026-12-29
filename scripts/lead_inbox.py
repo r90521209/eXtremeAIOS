@@ -130,7 +130,7 @@ class JiraCli:
             raise CheckFailed("jira.py %s: output is not JSON" % args[0])
 
     def search(self, jql):
-        d = self._run("search", jql)
+        d = self._run("search", jql, "--all")   # jira.py returns only 20 rows without it, and a dropped ticket is a missed item
         return d if isinstance(d, list) else d.get("issues", [])
 
     def get(self, key):
@@ -390,7 +390,7 @@ def scan_inner(res, failures, jira, claims_fn, ai, done, now, first_seen, lead_a
         since = float(started) if isinstance(started, (int, float)) and started > 0 else (first_seen(lead_id, now) if first_seen else None)
         res["lead"]["since"] = since
     try:
-        open_t = within_deadline(jira.search, 'project = XAIOS AND statusCategory != Done AND status != Backlog AND updated >= -%dd' % (LOOKBACK_HOURS // 24))
+        open_t = within_deadline(jira.search, 'project = XAIOS AND statusCategory != Done AND updated >= -%dd' % (LOOKBACK_HOURS // 24))
         human_t = within_deadline(jira.search, "project = XAIOS AND labels in (human-input, spec-pr) AND statusCategory != Done")
     except CheckFailed as exc:
         open_t, human_t = [], []

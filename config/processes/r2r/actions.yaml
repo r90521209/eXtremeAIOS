@@ -22,6 +22,7 @@ actions:
       - {id: period_has_ended, rule: period end date is not in the future}
       - {id: prior_period_locked, rule: the preceding period is locked for every entity}
       - {id: no_other_close_run, rule: no active close run exists for the same period and entity}
+      - {id: payload_matches_case_scope, rule: payload period equals case fact close.period and payload entities equal case fact close.entities (same set)}
     compensation: cancel_close_run
     verify: {read: get_period, expect: period status is closing for every entity and a close run exists}
 
@@ -30,7 +31,7 @@ actions:
     external_effect: false
     erp_op: record_data_certificate
     payload: [close_run_id]
-    derived: [completeness_pct, missing_items, bank_statements_complete, subsidiary_packages_received, fx_rates_loaded]
+    derived: [checklist, completeness_pct, missing_items, bank_statements_complete, subsidiary_packages_received, fx_rates_loaded]
     invariants:
       - {id: close_run_active, rule: close run is active}
       - {id: checklist_from_tenant, rule: required items are taken from the tenant close checklist by the gateway}

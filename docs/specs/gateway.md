@@ -64,7 +64,7 @@ ERP 預覽被拒絕時（第 6 步），請求以 `rejected` 儲存，`invariant
 4. 狀態為 `approved`：
    1. 再跑一次不變條件。失敗則轉為 `expired` 並回傳。
    2. 轉為 `executing`。
-   3. 以 `action_id` 為冪等鍵呼叫 ERP 轉接器的 `erp_op`。可重試的錯誤依政策重試。
+   3. 以 `action_id` 為冪等鍵呼叫 ERP 轉接器的 `erp_op`。可重試的錯誤依政策重試。動作模組若匯出 `approval_facts(record)`（目前只有 `supplier_payment.authorize`），其回傳值併入本次寫入的衍生事實，用來讓 ERP 記錄核准的人；來源只有閘道自己的動作紀錄。
    4. 轉為 `executed`，寫 `execution` 證據（含 ERP 回傳的單據編號）。
    5. 呼叫動作模組的 `verify(payload, derived, erp_refs, erp)`：讀回比對。
    6. 通過 → `verified`，寫 `verification` 證據。
@@ -139,29 +139,32 @@ P2P 的實作要點：
 | supplier_invoice.match | 數量對品檢合格量、單價對採購單；容許差異取自租戶規則 |
 | ap.post | 到期日 = 發票日 + 採購單付款條件 |
 | supplier_payment.propose | 帳號取自主檔；`bank_account_changed_days_ago` 在帳號從未變更時回傳一個大數值，不可回傳空值（空值會被視為條件成立） |
-| supplier_payment.authorize | 不變條件之一：付款提案步驟有一筆結論為通過的獨立驗證；此動作的 ERP 寫入必須記錄核准的人 |
-| supplier_payment.execute | 執行前重讀主檔；金額與帳號必須等於已授權的提案；無補償，失敗即開例外 |
+| supplier_payment.authorize | 不變條件之一：付款提案步驟有一筆結論為通過的獨立驗證；授權當下重讀供應商與發票的付款凍結，有凍結即拒絕（D52）；此動作的 ERP 寫入必須記錄核准的人 |
+| supplier_payment.execute | 執行前重讀主檔與發票；金額與帳號必須等於已授權的提案；供應商或發票有付款凍結即拒絕（D52）；無補償，失敗即開例外 |
 | payment_reconciliation.close | 比對採購單、合格收貨、發票、應付沖銷、銀行扣款五個數字 |
 
 R2R 的實作要點：
 
 | 動作 | 要點 |
 |---|---|
-| close.initiate | 列出單據日期在期間內但未過帳的子帳單據；列出截止時未結的 O2C、P2P 案件（向 tracker 查詢） |
-| close_data.certify | 檢查項目取自租戶的結帳檢查清單，逐項判定 |
+| close.initiate | 列出單據日期在期間內但未過帳的子帳單據（客戶發票沒有總帳分錄、供應商發票未過帳；O2C、P2P 單據不帶公司，歸母公司，母公司在範圍內才計入；數量超過一次讀取上限時為未知，視同需核准）；列出截止時未結的 O2C、P2P 案件（向 tracker 查詢，action 模組透過 `NEEDS_CONTEXT` 取得）；讀取案件的 close.period、close.entities，供「期間與公司等於案件範圍」的不變條件核對。有未過帳單據時依政策需核准，否則自動通過，期間改為 closing |
+| close_data.certify | 檢查項目取自租戶的結帳檢查清單，逐項判定為「已取得」「缺漏」或「不適用」。不適用只由閘道依固定規則判定，不採用代理的說法：結帳範圍內每家公司的幣別（ERP `entities` 的幣別）都是 TWD 時，匯率不適用；案件不是集團結帳（`close.is_group` 為 false）時，子公司報表包不適用。完整度 = 已取得項目數 ÷ 適用項目數 × 100。資料證明逐項列出狀態，不適用的項目也列出。衍生事實 `checklist` 就是這份逐項狀態（XAIOS-203 新增），由閘道傳給 ERP 寫入；`close.is_group` 由 action 模組從案件事實讀取（`NEEDS_CONTEXT`），事實缺漏時不當作 false |
 | journal.park | 範本分錄的明細與金額完全由閘道依計算基礎產生，忽略代理提供的任何金額；手工分錄才採用代理提供的明細，並標示 `is_manual` |
 | journal_batch.validate | 規則集取自租戶設定，分為錯誤與警告；報告記錄每張分錄的內容雜湊 |
 | journal_batch.post | 逐張比對內容雜湊與驗證報告；整批在單一 ERP 交易中過帳；職責分離比對的是同一結帳執行中 `journal.park` 的行為者 |
 | account_reconciliation.certify | 未解釋差額 = 總帳餘額 − 佐證餘額 − 所選調節項目合計；調節項目必須是該科目該公司的未結項目 |
 | adjusting_journal.post | 金額取自計算基礎或已認證的調節項目；`shifts_revenue_or_expense_between_periods` 在分錄碰到損益科目且其基礎文件日期不在本期時為真；應計類型自動帶迴轉日 |
 | intercompany.certify | 兩邊餘額各自從該公司的帳讀取，不採用報表包或確認函中的數字作為餘額 |
-| financial_statements.generate | 差異說明中的文字要掃描是否含直接輸入的金額；每個說明必須引用至少一個存在的分錄、單據或案件 |
-| disclosure_package.prepare | 解析敘述中的每個 `{{ref:…}}`；無法解析的參照與直接輸入的金額皆不通過。金額的判定方式：連續數字（含千分位）搭配貨幣或百分比符號，或五位以上的數字；日期、期間、單據編號、條文編號不算 |
+| financial_statements.generate | 比較期間（`comparison_period`）為選用；示範不帶，因此沒有重大差異。差異說明中的文字要掃描是否含直接輸入的金額；每個說明必須引用至少一個存在的分錄、單據或案件 |
+| disclosure_package.prepare | 解析敘述中的每個 `{{ref:…}}`；無法解析的參照與直接輸入的金額皆不通過。金額的判定方式：連續數字（含千分位）搭配貨幣或百分比符號，或五位以上的數字；日期、期間、單據編號、條文編號不算。中文數字：先把全形字元轉為半形；連續兩個以上的中文數字字元（零一二三四五六七八九十百千萬億兩等），後面接「元」「圓」「％」「萬」「億」，視為金額 |
 | financial_statements.sign_off | 內容雜湊涵蓋報表版本與揭露資料；不變條件包含：財務報表步驟的獨立驗證通過、案件無未解決例外、無未說明的重大差異 |
-| financial_report.publish | 比對內容雜湊等於簽核紀錄；檢查簽核後無新過帳 |
+| audit_package.assemble | 證據索引涵蓋步驟 1 至 13 的每一步（含略過的步驟 9、10，依規則 R7 判定：要有引用案件事實的決定紀錄），逐步驟呼叫 `check_step`；`evidence_completeness_pct` = 完整的步驟數 ÷ 13 × 100。步驟 14（本動作自己）與步驟 15 不在範圍內，由案件結案時的既有檢查 `every_step_evidence_complete` 負責。完整度未達 100% 依政策送會計主管 |
+| financial_report.publish | 比對內容雜湊等於簽核紀錄；衍生事實 `late_postings_since_signoff`（簽核後新增的過帳，基準見 mock-erp.md「簽核時的總帳位置」），不變條件 `nothing_posted_since_signoff`，與 period.lock 同名同義。不通過時模擬階段拒絕，開 `verification_failed` 例外（見 14-r2r-process.md 第 8 節），不產生已發布的報告 |
 | period.lock | 之後閘道對該期間的所有寫入動作在模擬階段即回絕 |
 
-「直接輸入的金額」的判定規則會有誤判。規格要求偏向誤擋（寧可把非金額當成金額擋下，由代理改用參照或由人核准），不可漏放。判定規則要有獨立的測試資料集，含中文數字寫法與全形數字。
+「直接輸入的金額」的判定規則會有誤判。規格要求偏向誤擋（寧可把非金額當成金額擋下，由代理改用參照或由人核准），不可漏放。判定規則要有獨立的測試資料集，含中文數字寫法與全形數字。測試資料集放在資料檔，由一個驗收測試逐筆檢查。
+
+依產品別的營收附表（`revenue_by_product`）：示範資料沒有產品維度（營收只有 4101 一個科目），附表只列一行，參照 4101 的分錄，並註明「無產品維度」；此項列為揭露的未結事項（open item），不是錯誤。
 
 ## 7. 儲存
 

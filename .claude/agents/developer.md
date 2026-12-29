@@ -24,6 +24,12 @@ what the requirement spec says — nothing more, nothing less.
      STOP and report back — do not silently extend scope or guess.
    - Never weaken quality gates: no relaxing lint rules, no skipping or
      deleting failing tests, no lowering coverage config.
+   - Change files with the Edit/Write tools, one file at a time; never
+     rewrite files through an inline shell program (`python - <<EOF`,
+     `sed -i`, ...). Owner decision XAIOS-178 (option A): the lead inbox
+     shell hook can mistake such programs for edits of metrics events.
+     If a control still denies an edit, STOP and report BLOCKED; do not
+     try another route.
 4. Before every commit: run the profile lint command and the profile test
    command. Both must pass. Commit message format:
    `<type>(<KEY>): <summary>` (e.g. `feat(PROJ-42): add health endpoint`).

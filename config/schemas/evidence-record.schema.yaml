@@ -32,7 +32,7 @@ properties:
       type: object
       required: [type, id]
       properties:
-        type: {enum: [erp_document, work_item, file, policy_version, config_commit]}
+        type: {enum: [erp_document, work_item, file, policy_version, config_commit, case_fact]}
         id: {type: string}
         sha256: {type: string}
   prev_hash: {type: string}

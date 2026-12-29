@@ -153,7 +153,7 @@ def verify_chain(case_id: CaseId = None) -> dict[str, Any]:
 # --- write tools (XAIOS-40) ---------------------------------------------------------------
 
 _HUMAN_BUILDER = "human:builder"
-_REF_TYPES = frozenset({"erp_document", "work_item", "file", "policy_version", "config_commit"})
+_REF_TYPES = frozenset({"erp_document", "work_item", "file", "policy_version", "config_commit", "case_fact"})
 _SUMMARY_MAX = 500
 # Codes from contracts/evidence.tools.yaml (a contract test keeps these equal to it).
 _DECISION_ERRORS = frozenset({"SCHEMA_VIOLATION", "NOT_IN_ROSTER", "ACTOR_MISMATCH", "CHAIN_BROKEN", "INTERNAL_ERROR"})
@@ -201,10 +201,11 @@ def _check_refs(refs: list[Any]) -> list[Any]:
             or not ref["id"]
             or ref.get("type") not in _REF_TYPES
             or ("sha256" in ref and not isinstance(ref["sha256"], str))
+            or (ref.get("type") == "case_fact" and not ref["id"].startswith("case."))
         ):
             raise _bad(
                 f"data_refs[{i}] must be an object with a non-empty string id and a type in "
-                f"{sorted(_REF_TYPES)}; fix it and call again."
+                f"{sorted(_REF_TYPES)} (a case_fact id must start with 'case.'); fix it and call again."
             )
     return refs
 
