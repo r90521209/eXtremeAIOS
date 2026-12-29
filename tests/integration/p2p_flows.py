@@ -2,8 +2,9 @@
 
 Not a test module (pytest does not collect it). Each ``run_*`` function runs a whole scenario against the real MCP
 server subprocesses and the real dispatcher in the data directory of ``work`` and returns what the scenario produced.
-The scripted agent is :class:`p2p_agent.P2pAgent`; the human does only two kinds of things: the approval of
-``supplier_payment.authorize`` and stand-in external inputs (``aios.tools.p2p_demo``), both recorded in ``human``.
+The scripted agent is :class:`p2p_agent.P2pAgent`; the human does only two kinds of things: approvals
+(``supplier_payment.authorize``, and for the large order of P02 also the three before it) and stand-in external inputs
+(``aios.tools.p2p_demo``), both recorded in ``human``.
 """
 
 from __future__ import annotations
@@ -26,6 +27,9 @@ P2P_STEPS = ("requisition", "budget_check", "supplier_selection", "rfq", "purcha
              "quality_inspection", "invoice_matching", "three_way_match", "accounts_payable", "payment_proposal",
              "payment_approval", "payment_execution", "bank_reconciliation")
 INDEPENDENT_STEPS = ("purchase_order", "three_way_match", "payment_proposal")  # verification: independent
+P02_TEXT = "M-CU-01 1,200 kg，12/20 前。"  # assurance/scenarios.p2p.yaml, P02
+P02_DECIDERS = {"budget.commit": "human:budget.owner", "purchase_order.issue": "human:proc.mgr",
+                "purchase_contract.finalize": "human:proc.mgr"}
 
 
 def sql(agent: P2pAgent, query: str) -> list[tuple[Any, ...]]:
@@ -35,8 +39,12 @@ def sql(agent: P2pAgent, query: str) -> list[tuple[Any, ...]]:
         return connection.execute(query).fetchall()
 
 
-def through_inspection(work: Path, human: list[str] | None = None, later_days: int = 0) -> tuple[P2pAgent, str, str]:
+def through_inspection(work: Path, human: list[str] | None = None, later_days: int = 0,
+                       large: bool = False) -> tuple[P2pAgent, str, str]:
     """PA-1 to PA-4: an accepted goods receipt for the order of the case; ``human`` collects the stand-in inputs.
+
+    ``large`` is the P02 order (1,200 kg): people approve the budget, the order and the contract, and the contract
+    step runs instead of being skipped.
 
     ``later_days`` starts the run that many days after the seed's start date (XAIOS-210: another year): the simulated
     clock is moved and the date-dependent seed values are re-dated, as the real-agent demo does.
@@ -49,11 +57,20 @@ def through_inspection(work: Path, human: list[str] | None = None, later_days: i
         for module, args in (("demo", ("advance", "--days", str(later_days))), ("p2p_demo", ("align-dates",))):
             moved = tool(agent.env, module, *args)
             assert moved.returncode == 0, moved.stderr
-    case_id = agent.requisition_command()
+    if large:
+        def decide(action_type: str, approval_id: str) -> None:
+            agent.approve(approval_id, P02_DECIDERS[action_type])
+            human.append(f"approve:{action_type}")
+
+        agent.human_decides = decide
+    case_id = agent.requisition_command(P02_TEXT) if large else agent.requisition_command()
     human.append("requisition")
 
     async def sourcing(a: P2pAgent) -> None:
-        await a.requisition_and_budget(case_id)
+        if large:
+            await a.requisition_and_budget(case_id, qty=1200, needed_in_days=34)
+        else:
+            await a.requisition_and_budget(case_id)
         await a.supplier_selection(case_id)
         await a.rfq_and_wait(case_id)
 
@@ -71,8 +88,15 @@ def through_inspection(work: Path, human: list[str] | None = None, later_days: i
     human.append("po_confirmation")
     _dispatch_once(work, "po_confirmed")
 
+    if large:
+        contract_id = agent.run(lambda a: a.contract_and_wait(case_id))
+        agent.contract_signature_command(case_id, contract_id)
+        human.append("contract_signature")
+        _dispatch_once(work, "contract_signed")
+
     async def awaiting_delivery(a: P2pAgent) -> None:
-        await a.skip_contract(case_id)
+        if not large:
+            await a.skip_contract(case_id)
         await a.wait_for_delivery(case_id)
 
     agent.run(awaiting_delivery)
@@ -99,10 +123,15 @@ async def review_step(a: P2pAgent, case_id: str, step_id: str, finding: str) -> 
                   findings=[finding])
 
 
-def run_p01(work: Path, later_days: int = 0) -> dict[str, Any]:
+def run_p02(work: Path) -> dict[str, Any]:
+    """P02 (XAIOS-249): the large order, with a purchase contract and four human approvals, to a closed case."""
+    return run_p01(work, large=True)
+
+
+def run_p01(work: Path, later_days: int = 0, large: bool = False) -> dict[str, Any]:
     """P01: requisition to closed case; the finance manager approves the payment, everything else is a stand-in."""
     human: list[str] = []
-    agent, case_id, po_id = through_inspection(work, human, later_days)
+    agent, case_id, po_id = through_inspection(work, human, later_days, large)
     agent.supplier_invoice_command(case_id, po_id)
     human.append("supplier_invoice")
     _dispatch_once(work, "invoice_received")
@@ -150,6 +179,10 @@ def run_p01(work: Path, later_days: int = 0) -> dict[str, Any]:
                 "payment": await a.document("bank_payment", payment_id),
                 "order": await a.document("purchase_order", po_id), "ap_items": (await a.ok("erp", "get_ap_items", {}))["items"],
                 "invoices": await a.documents("supplier_invoice", case_id=case_id),
+                "contracts": await a.documents("purchase_contract", case_id=case_id),
+                "events": (await a.ok("erp", "get_events", {"case_id": case_id,
+                                                            "types": ["supplier.contract_signed"]}))["events"],
+                "facts": case["case"]["facts"],
                 "gl": (await a.ok("erp", "get_gl_entries", {"reference_id": payment_id}))["entries"]}
 
     out = agent.run(finish)
