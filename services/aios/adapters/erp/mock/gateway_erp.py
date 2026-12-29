@@ -10,7 +10,7 @@ gateway answers ``INTERNAL_ERROR``. An ERP that refuses the data (:class:`Integr
 becomes :class:`~aios.gateway.simulate.PreviewRejected`; a database that cannot be used becomes
 ``ERP_UNAVAILABLE``.
 
-The wired compensations (XAIOS-220: the six R2R ones at the end of :meth:`MockGatewayErp._write`) get the
+The wired compensations (XAIOS-220 and XAIOS-205: the eight R2R ones in :meth:`MockGatewayErp._write`) get the
 references of the original write as their payload; its ``document_id`` is the id each of them undoes.
 Any other declared compensation has no function here and is a fault like any unknown ``erp_op``.
 """
@@ -33,6 +33,7 @@ from aios.adapters.erp.mock.write_framework import (
 from aios.adapters.erp.mock.writes import MockErpWriter
 from aios.adapters.erp.mock.writes_r2r import R2rErpWriter
 from aios.common.errors import ToolError
+from aios.gateway.actions.adjusting_journal_post import ADJUSTMENT_ACCOUNTS
 from aios.gateway.simulate import PreviewRejected
 
 __all__ = ["MockGatewayErp"]
@@ -389,6 +390,32 @@ class MockGatewayErp:
                 validation_report_id=payload.get("validation_report_id"),
                 **extra,
             )
+        if erp_op == "record_reconciliation_certificate":
+            # Every balance is the gateway's derived fact, never the payload.
+            return self._writer.record_reconciliation_certificate(  # type: ignore[attr-defined]
+                key,
+                case_id=case_id,
+                close_run_id=payload.get("close_run_id"),
+                entity_id=payload.get("entity_id"),
+                account_id=payload.get("account_id"),
+                reconciling_item_ids=payload.get("reconciling_item_ids"),
+                gl_balance_twd=derived["gl_balance_twd"],
+                supporting_balance_twd=derived["supporting_balance_twd"],
+                reconciling_items_twd=derived["reconciling_items_twd"],
+                unexplained_difference_twd=derived["unexplained_difference_twd"],
+                oldest_item_days=derived["oldest_item_days"],
+                **extra,
+            )
+        if erp_op == "post_adjusting_journal":
+            return self._post_adjusting_journal(payload, derived, case_id, key, extra)
+        if erp_op == "revoke_reconciliation_certificate":  # compensation of record_reconciliation_certificate
+            return self._writer.revoke_reconciliation_certificate(  # type: ignore[attr-defined]
+                key, certificate_id=payload.get("document_id"), **extra
+            )
+        if erp_op == "reverse_adjusting_journal":  # compensation of post_adjusting_journal
+            return self._writer.reverse_adjusting_journal(  # type: ignore[attr-defined]
+                key, journal_id=payload.get("document_id"), **extra
+            )
         if erp_op == "delete_parked_journal":  # compensation of park_journal
             return self._writer.delete_parked_journal(  # type: ignore[attr-defined]
                 key, journal_id=payload.get("document_id"), **extra
@@ -435,6 +462,31 @@ class MockGatewayErp:
             )
         verb = "preview" if preview else "write"
         raise ValueError(f"the mock ERP has no {verb} for {erp_op}")
+
+    def _post_adjusting_journal(
+        self, payload: Mapping[str, Any], derived: Mapping[str, Any], case_id: str, key: str, extra: dict[str, Any]
+    ) -> Mapping[str, Any]:
+        """The accounts come from the gateway action. A preview also carries what the approver has to judge."""
+        debit_account, credit_account = ADJUSTMENT_ACCOUNTS[str(payload.get("adjustment_type"))]
+        result = self._writer.post_adjusting_journal(  # type: ignore[attr-defined]
+            key,
+            case_id=case_id,
+            close_run_id=payload.get("close_run_id"),
+            entity_id=payload.get("entity_id"),
+            adjustment_type=payload.get("adjustment_type"),
+            basis_document_id=payload.get("basis_document_id"),
+            amount_twd=derived["amount_twd"],
+            auto_reversal_date=derived["auto_reversal_date"],
+            debit_account=debit_account,
+            credit_account=credit_account,
+            **extra,
+        )
+        if not extra.get("preview"):
+            return result
+        shown = ("exceeds_materiality", "shifts_revenue_or_expense_between_periods")
+        facts = {"basis_document_id": payload.get("basis_document_id"), "amount_twd": str(derived["amount_twd"]),
+                 **{name: derived[name] for name in shown}}
+        return {**result, "approval_facts": facts}
 
     def today(self) -> date:
         """The date of the simulated clock (the system date when the tenant runs a real clock)."""
@@ -515,6 +567,12 @@ class MockGatewayErp:
 
     def get_subledger_summary(self, subledger: Any, period: Any, entity_id: Any) -> dict[str, Any]:
         return read_tools.get_subledger_summary(subledger, period, entity_id)
+
+    def get_account_balance(self, account_id: Any, period: Any, entity_id: Any) -> dict[str, Any]:
+        return read_tools.get_account_balance(account_id, period, entity_id)
+
+    def get_reconciliation_support(self, source: Any, period: Any, entity_id: Any) -> dict[str, Any]:
+        return read_tools.get_reconciliation_support(source, period, entity_id)
 
     def get_gl_account(self, account_id: Any) -> dict[str, Any]:
         return read_tools.get_gl_account(account_id)

@@ -492,6 +492,10 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 | `.claude/skills/r2r-playbook/SKILL.md`、`.claude/agents/r2r-journals.md`（XAIOS-204） | 分錄編製的說明：手工分錄本切片不支援，開例外 | 原文說手工分錄會送人工核准，與實作不符 |
 | `docs/specs/mock-erp.md`（XAIOS-204） | 三張新表、五個讀取工具、四個寫入與補償 | 規格與實作一致 |
 | `config/processes/r2r/actions.yaml`（XAIOS-217） | `close.initiate` 新增不變條件 `payload_matches_case_scope`：payload 的期間與公司要等於案件事實 `close.period`、`close.entities`（公司以集合比對） | 代理要求的結帳範圍原本不與案件核對 |
+| `services/aios/adapters/erp/mock/schema.sql`、`seed.py`、`seed.yaml`（XAIOS-205） | `bank_statement_lines` 新增 `line_type`；`journals` 新增 `adjustment_type`、`auto_reversal_date`、`reverses_journal_id`；新增 `open_items`、`contract_liability_schedule`、`reconciliation_certificates`；科目 1215、期初餘額明細、未結項目一筆 | 科目對帳與暫估（D59） |
+| `services/aios/adapters/erp/mock/read_tools.py`、`read_common.py`、`contracts/erp.tools.yaml`、`tests/contract/test_erp_server.py`（XAIOS-205） | `get_account_balance` 改為公開；新增只給閘道用的 `get_reconciliation_support`；銀行明細回傳類型；結帳檢查清單只以交易明細判定銀行對帳單涵蓋期末 | 佐證餘額由閘道讀；期初餘額不是收付款 |
+| `services/aios/gateway/actions/payment_reconciliation_close.py`（XAIOS-205） | 銀行扣款只計 `transaction` 類型的明細 | 同上 |
+| `services/aios/adapters/erp/mock/writes_r2r.py`、`gateway_erp.py`（XAIOS-205） | 兩個寫入與兩個補償及其分派；批次只取本期的暫存分錄 | 下期的迴轉分錄不可混入本期批次 |
 
 ### XAIOS-203（RA-1 開帳與資料蒐集）
 
@@ -500,7 +504,7 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - 補償已實作：`cancel_close_run`（執行改為 cancelled、期間回到 open）、`revoke_data_certificate`（資料證明改為 revoked，`data_certificates` 新增 `status`）；依 `erp_op` 名稱由閘道轉接分派。
 - 「不適用」判定更嚴（lead 審查）：案件事實可被角色代理以 `patch_case_facts` 修改，所以 `subsidiary_packages` 只有在 `close.is_group` 為 false **且** ERP 的結帳執行（由閘道在 `close.initiate` 記錄）剛好只涵蓋一家公司時才不適用；`fx_rates` 同樣以 ERP 結帳執行的公司判定，不看案件。
 - 資料蒐集不進入 `waiting`：期末銀行明細已在期間資料裡、沒有子公司，ERP 事件 `bank.statement_loaded` 等尚未排定（`waits_for` 只限制 `wake_on` 可填的事件）。
-- 已知限制（RA-6 要處理）：`get_entities.is_group` 在 ERP 有兩家公司時為 true，案件事實 `close.is_group` 為 false，所以步驟 9、10 的略過（D51 核對）會被拒；契約的 `get_entities` 沒有參數能限定範圍。
+- 已知限制（已由 XAIOS-206 解除）：~~`get_entities.is_group` 在 ERP 有兩家公司時為 true……~~ `get_entities` 現在可帶 `close_run_id`，只依該結帳執行的公司計算（見 XAIOS-206 一節）。
 - 驗收測試：`tests/integration/test_r2r_open_and_data.py`，四個測試對應四條驗收條件。
 
 ### XAIOS-204（RA-2 經常性分錄與總帳過帳）
@@ -513,6 +517,29 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - 分錄表沒有「編製者」欄位：編製與過帳的身分由閘道的動作紀錄佐證。事實 `journals.parked_batch_id` 在暫存時還沒有批次編號，填結帳執行編號。
 - 已知限制：取消結帳執行不會一併處理它的暫存分錄與子帳狀態，重開結帳前要先以補償刪除暫存分錄、重開子帳。過帳只接受由同一個結帳執行關閉的子帳，所以遺留的關帳狀態不會被沿用。
 - 驗收測試：`tests/integration/test_r2r_journals_posting.py`，四個測試對應四條驗收條件。
+
+### XAIOS-205（RA-3 科目對帳與暫估）
+
+- 新增閘道動作 `account_reconciliation.certify`、`adjusting_journal.post`（各有衍生事實、不變條件、讀回驗證）。
+- 補償已實作（未另寫測試，D45）：`revoke_reconciliation_certificate`、`reverse_adjusting_journal`。
+- `tests/integration/r2r_agent.py` 提供 `account_reconciliation`、`accruals_adjustments`，XAIOS-208 沿用。
+- 已知限制：
+  - 只實作 `goods_received_not_invoiced`；`unbilled_revenue`、`expense_accrual`、`correction_from_reconciliation` 的規格沒有借貸科目，模擬階段拒絕。
+  - 跨期迴轉的驗證、下期批次納入迴轉分錄、1215 列入對帳清單、收到發票後的沖轉：XAIOS-256。
+  - 子帳來源的佐證餘額是子帳目前的合計，不依期末日切分（與子帳關帳相同）。
+  - 同一科目可再次認證，舊憑證不自動撤銷。
+  - 銀行佐證只要求有期初餘額明細，不檢查明細涵蓋到期末；涵蓋與否由步驟 2 的資料認證把關（缺漏要人核准）。
+  - ERP 寫入憑證時不重算總帳與佐證餘額；閘道在執行前重算，兩者之間的過帳不會被發現。
+  - 調整分錄引用的對帳憑證只留在閘道的動作紀錄，分錄本身不存。
+  - 暫估的借貸科目寫在程式（`ADJUSTMENT_ACCOUNTS`），不在租戶設定。
+  - 報表的科目對應（XAIOS-228）、關係人對帳（XAIOS-206）未實作。
+
+### XAIOS-206（RA-4a-1 略過關係人對帳與合併報表）
+
+- ERP 讀取 `get_entities` 新增選用參數 `close_run_id`、`case_id`：給 `close_run_id` 時只回該結帳執行的公司，`is_group` 依範圍內公司數；結帳執行不存在或不屬於 `case_id` 回 `NOT_FOUND`。不給參數行為不變。
+- tracker 在略過檢查時自行帶入被略過項目的 `case_id`（不來自案件事實，代理改不到）；`process.yaml` 步驟 9、10 的 `erp_check` 引數為 `close_run_id: {fact: case.cutoff.close_run_id}`。沒帶 `case_id` 的 MCP 呼叫不做擁有權核對（唯讀的公司範圍資料，控制在 tracker）。
+- `tests/integration/r2r_agent.py` 新增 `open_r2r_step`、`skip_when_single_entity`（略過前先 `append_decision` 引用 `close.is_group`、`cutoff.close_run_id`，否則 R2、R7 不通過）、`set_close_run_fact`、`seed_foreign_close_run`（測試設定）。
+- 驗收測試：`tests/integration/test_r2r_skip_scope.py`。財務報表（XAIOS-228）、揭露、簽核不在本票。
 
 ### XAIOS-217（RA-1b 結帳範圍等於案件範圍）
 

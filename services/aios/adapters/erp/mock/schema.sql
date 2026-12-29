@@ -460,6 +460,7 @@ CREATE TABLE bank_payments (
 ) STRICT;
 
 -- entity_id (R2R, XAIOS-203): the entity whose bank account the statement belongs to (default: the parent).
+-- line_type (XAIOS-205): an opening_balance line is the balance of the account on that date, not a payment or receipt.
 CREATE TABLE bank_statement_lines (
     id                   TEXT PRIMARY KEY NOT NULL,
     case_id              TEXT,
@@ -468,7 +469,8 @@ CREATE TABLE bank_statement_lines (
     counterparty_account TEXT NOT NULL,
     reference            TEXT NOT NULL,  -- the bank payment id
     date                 TEXT NOT NULL,
-    entity_id            TEXT NOT NULL DEFAULT 'E-TW01' REFERENCES entities (id)
+    entity_id            TEXT NOT NULL DEFAULT 'E-TW01' REFERENCES entities (id),
+    line_type            TEXT NOT NULL DEFAULT 'transaction' CHECK (line_type IN ('opening_balance', 'transaction'))
 ) STRICT;
 
 CREATE TABLE payment_reconciliations (
@@ -579,6 +581,8 @@ CREATE TABLE fixed_assets (
 -- journal.park / journal_batch.post (XAIOS-204). lines is the JSON array of {account_id, debit, credit}; template_id
 -- is NULL only for a manual journal (none is created in this slice). batch_id is set when the batch is posted. The
 -- preparer is not stored here: the gateway's action record is the evidence of who parked and who posted.
+-- adjusting_journal.post (XAIOS-205): an adjusting journal carries its adjustment_type and auto_reversal_date and is
+-- posted at once; its parked reversal, dated in the next period, points at it with reverses_journal_id.
 CREATE TABLE journals (
     id                     TEXT PRIMARY KEY NOT NULL,
     case_id                TEXT,
@@ -591,11 +595,55 @@ CREATE TABLE journals (
     status                 TEXT NOT NULL CHECK (status IN ('parked', 'posted', 'reversed')),
     basis_document_id      TEXT REFERENCES calculation_bases (id),
     supporting_document_id TEXT,
-    batch_id               TEXT
+    batch_id               TEXT,
+    adjustment_type        TEXT,
+    auto_reversal_date     TEXT,
+    reverses_journal_id    TEXT REFERENCES journals (id)
 ) STRICT;
 
 CREATE UNIQUE INDEX journals_one_per_template ON journals (template_id, entity_id, period)
     WHERE status IN ('parked', 'posted');
+
+-- One live adjusting journal per type, basis, entity and period; a reversed one does not count.
+CREATE UNIQUE INDEX journals_one_adjustment ON journals (adjustment_type, basis_document_id, entity_id, period)
+    WHERE adjustment_type IS NOT NULL AND status IN ('parked', 'posted');
+
+-- Reconciliation data (XAIOS-205). open_items and contract_liability_schedule are period data with NO write function.
+-- amount_twd of an open item has the sign of "ledger balance minus supporting balance" (negative: in the supporting
+-- source, not yet in the ledger).
+CREATE TABLE open_items (
+    id                 TEXT PRIMARY KEY NOT NULL,
+    account_id         TEXT NOT NULL REFERENCES gl_accounts (id),
+    entity_id          TEXT NOT NULL REFERENCES entities (id),
+    amount_twd         REAL NOT NULL CHECK (amount_twd <> 0),
+    date               TEXT NOT NULL,
+    source_document_id TEXT NOT NULL
+) STRICT;
+
+CREATE TABLE contract_liability_schedule (
+    entity_id   TEXT NOT NULL REFERENCES entities (id),
+    period      TEXT NOT NULL,
+    contract_id TEXT NOT NULL,
+    amount_twd  REAL NOT NULL,
+    PRIMARY KEY (entity_id, period, contract_id)
+) STRICT;
+
+-- account_reconciliation.certify: reconciling_items is the JSON array of open item ids.
+CREATE TABLE reconciliation_certificates (
+    id                         TEXT PRIMARY KEY NOT NULL,
+    case_id                    TEXT,
+    close_run_id               TEXT NOT NULL REFERENCES close_runs (id),
+    entity_id                  TEXT NOT NULL REFERENCES entities (id),
+    account_id                 TEXT NOT NULL REFERENCES gl_accounts (id),
+    gl_balance_twd             REAL NOT NULL,
+    supporting_balance_twd     REAL NOT NULL,
+    reconciling_items          TEXT NOT NULL,  -- JSON array
+    reconciling_items_twd      REAL NOT NULL,
+    unexplained_difference_twd REAL NOT NULL,
+    oldest_item_days           INTEGER NOT NULL,
+    status                     TEXT NOT NULL CHECK (status IN ('active', 'revoked')),  -- revoked by the compensation
+    certified_at               TEXT NOT NULL
+) STRICT;
 
 -- journal_batch.validate (XAIOS-204): journals is the JSON array of {journal_id, content_hash}.
 CREATE TABLE validation_reports (
