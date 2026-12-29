@@ -754,9 +754,12 @@ class MockErpWriter:
             _text("case_id", case_id)
             _text("order_id", order_id)
             try:
-                date.fromisoformat(_text("due_date", due_date))
-            except ValueError as exc:
-                raise IntegrityRejected("input", f"due_date must be a date YYYY-MM-DD, got {due_date!r}") from exc
+                # fromisoformat also reads "20270115" and "2027-W03-5"; only the YYYY-MM-DD form is stored.
+                standard = date.fromisoformat(_text("due_date", due_date)).isoformat() == due_date
+            except ValueError:
+                standard = False
+            if not standard:
+                raise IntegrityRejected("input", f"due_date must be a date YYYY-MM-DD, got {due_date!r}")
             order = connection.execute(
                 "SELECT credit_status, status, lines FROM sales_orders WHERE id = ?", (order_id,)
             ).fetchone()
