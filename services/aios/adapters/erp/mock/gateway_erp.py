@@ -10,8 +10,9 @@ gateway answers ``INTERNAL_ERROR``. An ERP that refuses the data (:class:`Integr
 becomes :class:`~aios.gateway.simulate.PreviewRejected`; a database that cannot be used becomes
 ``ERP_UNAVAILABLE``.
 
-The wired compensations (XAIOS-220 and XAIOS-205: the eight R2R ones in :meth:`MockGatewayErp._write`) get the
-references of the original write as their payload; its ``document_id`` is the id each of them undoes.
+The wired compensations (XAIOS-220 and XAIOS-205: the eight R2R ones; XAIOS-266: ``cancel_contract`` and
+``cancel_production_order``; all in :meth:`MockGatewayErp._write`) get the references of the original write as their
+payload; its ``document_id`` is the id each of them undoes.
 Any other declared compensation has no function here and is a fault like any unknown ``erp_op``.
 """
 
@@ -466,6 +467,12 @@ class MockGatewayErp:
         if erp_op == "revoke_data_certificate":  # compensation of record_data_certificate
             return self._writer.revoke_data_certificate(  # type: ignore[attr-defined]
                 key, certificate_id=payload.get("document_id"), **extra
+            )
+        if erp_op == "cancel_contract":  # compensation of create_contract
+            return self._writer.cancel_contract(key, contract_id=payload.get("document_id"), **extra)  # type: ignore[arg-type]
+        if erp_op == "cancel_production_order":  # compensation of create_production_order
+            return self._writer.cancel_production_order(
+                key, production_order_id=payload.get("document_id"), **extra  # type: ignore[arg-type]
             )
         if erp_op == "outbox_send" and "to_supplier_id" in payload:  # supplier_message.send
             return self._writer.outbox_send_supplier(
