@@ -17,7 +17,7 @@ Checks
   key-collision           two design docs or two PRD sections for the same ticket key (medium: a key reused across Jira sites/projects)
   stale-claim             a claim whose heartbeat is older than the threshold (medium)
   lead-miss               a `lead_miss` event (scripts/lead_inbox.py, XAIOS-132): the lead left a worker comment / human reply unanswered for
-                          more than 10 minutes (medium; one finding per item, with minutes_late). `checked.lead_miss` is ALWAYS present
+                          more than 20 minutes (medium; one finding per item, with minutes_late). `checked.lead_miss` is ALWAYS present
                           (count, frozen, items), also with count 0: a session report that lacks it is an audit failure. `--session <id>` limits it.
 Overrides for tests: $SDLC_JIRA_CMD, $SDLC_GH_CMD, $SDLC_NOW (epoch).
 """
