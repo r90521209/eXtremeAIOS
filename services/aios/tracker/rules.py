@@ -100,6 +100,8 @@ _INITIAL_STATUS: Mapping[str, str] = {"step": "ready", "exception": "open"}
 _RESUMES = frozenset({("waiting", "in_progress"), ("awaiting_approval", "in_progress")})
 # Gateway action states that do not count against completing a step (D37).
 _IGNORED_ACTION_STATES = frozenset({"rejected", "denied", "expired"})
+# ERP reads that take the owning case id; the tracker adds it itself on a skip check (D51, XAIOS-215), never from facts.
+_CASE_SCOPED_ERP_READS = frozenset({"get_entities"})
 _ECHO_MAX = 200  # how much of a caller's actor / run_id is copied into a denial record
 # Technical bound on re-reading after another writer got in first, not a business threshold.
 _CLAIM_ATTEMPTS = 5
@@ -999,7 +1001,7 @@ class TrackerRules:
         if (item["status"], to_status) == ("ready", "cancelled") and condition is not None:
             facts = {"case": self._case_facts(item["case_id"])}
             try:
-                self._confirm_with_erp(condition, facts)  # D51: before the condition, the ERP must agree with the facts
+                self._confirm_with_erp(condition, facts, item["case_id"])  # D51: the ERP must agree with the facts first
                 plain = {mode: [{k: v for k, v in c.items() if k != "erp_check"} for c in clauses]
                          for mode, clauses in condition.items()}
                 holds = conditions.evaluate(plain, facts, on_missing=False, rules=self._business_rules).result
@@ -1008,15 +1010,15 @@ class TrackerRules:
         if not holds:
             _deny("skip", "INVALID_TRANSITION", "this step may not be skipped; carry it out.")
 
-    def _confirm_with_erp(self, condition: Any, facts: Mapping[str, Any]) -> None:
+    def _confirm_with_erp(self, condition: Any, facts: Mapping[str, Any], case_id: str) -> None:
         """Every clause's ``erp_check`` is read from the ERP and must equal the case fact (D51); else ``_ErpDisagrees``."""
         if not isinstance(condition, Mapping) or len(condition) != 1:
             raise _ErpDisagrees("the condition is malformed")
         for clauses in condition.values():
             for clause in clauses if isinstance(clauses, list) else ():
-                self._confirm_clause(clause, facts)
+                self._confirm_clause(clause, facts, case_id)
 
-    def _confirm_clause(self, clause: Any, facts: Mapping[str, Any]) -> None:
+    def _confirm_clause(self, clause: Any, facts: Mapping[str, Any], case_id: str) -> None:
         check = clause.get("erp_check") if isinstance(clause, Mapping) else None
         if not isinstance(check, Mapping) or self._erp_read is None:
             raise _ErpDisagrees("no erp_check is declared or no ERP is available")
@@ -1026,6 +1028,8 @@ class TrackerRules:
             args[name] = _dig(facts, str(value["fact"]).split(".")) if isinstance(value, Mapping) else value
             if args[name] is None:
                 raise _ErpDisagrees(f"argument {name} of {check.get('read')} is not a case fact yet")
+        if check.get("read") in _CASE_SCOPED_ERP_READS:
+            args["case_id"] = case_id  # the skipped item's own case: an agent-written close run id of another case is refused
         try:
             answer = self._erp_read(str(check.get("read")), args)
         except Exception as exc:  # an unreadable ERP means the skip is refused

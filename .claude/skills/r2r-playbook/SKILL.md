@@ -122,7 +122,10 @@ Goal: the period carries its own costs and income, and documented errors are cor
 ## intercompany_reconciliation (reconciliation)
 
 Goal: both sides of every intercompany balance agree before they are eliminated.
-- Skipped for a single entity. Otherwise, per entity pair: `get_intercompany_balances`.
+- Skipped for a single entity. Before cancelling the step with `outcome=skipped`, record
+  `append_decision` citing `close.is_group` and `cutoff.close_run_id`; the tracker then checks the
+  close run's scope in the ERP (`get_entities`) and refuses the skip if it disagrees. Otherwise,
+  per entity pair: `get_intercompany_balances`.
   Wait for `intercompany.confirmation_received` if the counterparty has not confirmed.
 - Action `intercompany.certify`. A mismatch goes to a human; if denied or unresolved, open
   `intercompany_mismatch` with both balances and the documents on each side.
@@ -133,7 +136,8 @@ Goal: both sides of every intercompany balance agree before they are eliminated.
 ## consolidation (reporting)
 
 Goal: one balanced consolidated trial balance with intercompany items eliminated.
-- Skipped for a single entity. Action `consolidation.run`. The ERP computes eliminations.
+- Skipped for a single entity, recorded the same way as above (`append_decision` citing
+  `close.is_group` and `cutoff.close_run_id`, then `outcome=skipped`). Action `consolidation.run`. The ERP computes eliminations.
 - Simulation rejected because an entity is not ready: do not run a partial consolidation;
   return and let the orchestrator see the dependency.
 - Unexplained elimination difference: human approval; if denied, `consolidation_imbalance`.

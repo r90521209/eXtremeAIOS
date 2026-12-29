@@ -504,7 +504,7 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - 補償已實作：`cancel_close_run`（執行改為 cancelled、期間回到 open）、`revoke_data_certificate`（資料證明改為 revoked，`data_certificates` 新增 `status`）；依 `erp_op` 名稱由閘道轉接分派。
 - 「不適用」判定更嚴（lead 審查）：案件事實可被角色代理以 `patch_case_facts` 修改，所以 `subsidiary_packages` 只有在 `close.is_group` 為 false **且** ERP 的結帳執行（由閘道在 `close.initiate` 記錄）剛好只涵蓋一家公司時才不適用；`fx_rates` 同樣以 ERP 結帳執行的公司判定，不看案件。
 - 資料蒐集不進入 `waiting`：期末銀行明細已在期間資料裡、沒有子公司，ERP 事件 `bank.statement_loaded` 等尚未排定（`waits_for` 只限制 `wake_on` 可填的事件）。
-- 已知限制（RA-6 要處理）：`get_entities.is_group` 在 ERP 有兩家公司時為 true，案件事實 `close.is_group` 為 false，所以步驟 9、10 的略過（D51 核對）會被拒；契約的 `get_entities` 沒有參數能限定範圍。
+- 已知限制（已由 XAIOS-206 解除）：~~`get_entities.is_group` 在 ERP 有兩家公司時為 true……~~ `get_entities` 現在可帶 `close_run_id`，只依該結帳執行的公司計算（見 XAIOS-206 一節）。
 - 驗收測試：`tests/integration/test_r2r_open_and_data.py`，四個測試對應四條驗收條件。
 
 ### XAIOS-204（RA-2 經常性分錄與總帳過帳）
@@ -533,6 +533,13 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
   - 調整分錄引用的對帳憑證只留在閘道的動作紀錄，分錄本身不存。
   - 暫估的借貸科目寫在程式（`ADJUSTMENT_ACCOUNTS`），不在租戶設定。
   - 報表的科目對應（XAIOS-228）、關係人對帳（XAIOS-206）未實作。
+
+### XAIOS-206（RA-4a-1 略過關係人對帳與合併報表）
+
+- ERP 讀取 `get_entities` 新增選用參數 `close_run_id`、`case_id`：給 `close_run_id` 時只回該結帳執行的公司，`is_group` 依範圍內公司數；結帳執行不存在或不屬於 `case_id` 回 `NOT_FOUND`。不給參數行為不變。
+- tracker 在略過檢查時自行帶入被略過項目的 `case_id`（不來自案件事實，代理改不到）；`process.yaml` 步驟 9、10 的 `erp_check` 引數為 `close_run_id: {fact: case.cutoff.close_run_id}`。沒帶 `case_id` 的 MCP 呼叫不做擁有權核對（唯讀的公司範圍資料，控制在 tracker）。
+- `tests/integration/r2r_agent.py` 新增 `open_r2r_step`、`skip_when_single_entity`（略過前先 `append_decision` 引用 `close.is_group`、`cutoff.close_run_id`，否則 R2、R7 不通過）、`set_close_run_fact`、`seed_foreign_close_run`（測試設定）。
+- 驗收測試：`tests/integration/test_r2r_skip_scope.py`。財務報表（XAIOS-228）、揭露、簽核不在本票。
 
 ### XAIOS-217（RA-1b 結帳範圍等於案件範圍）
 

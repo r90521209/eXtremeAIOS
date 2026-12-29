@@ -712,17 +712,28 @@ def _twd(value: Any) -> float:
 
 
 @common.tool
-def get_entities() -> dict[str, Any]:
+def get_entities(close_run_id: Any = None, case_id: Any = None) -> dict[str, Any]:
     """Legal entities with ownership and the intercompany account pairs.
 
-    ``is_group`` is true when the ERP holds more than one entity (a consolidation is possible).
+    ``is_group`` is true when the ERP holds more than one entity (a consolidation is possible). With
+    ``close_run_id`` only the entities of that close run are listed and ``is_group`` counts them (D51, XAIOS-215).
+    A close run that does not exist, or that does not belong to ``case_id`` when that is given, is ``NOT_FOUND``.
     """
+    run_id = common.check_optional_str("close_run_id", close_run_id)
+    owner = common.check_optional_str("case_id", case_id)
     with closing(_connect()) as connection:
+        scope = None
+        if run_id is not None:
+            run = connection.execute("SELECT case_id, entities FROM main.close_runs WHERE id = ?", (run_id,)).fetchone()
+            if run is None or (owner is not None and run["case_id"] != owner):
+                raise ToolError("NOT_FOUND", f"close run {common.shown(run_id)} not found")
+            scope = set(json.loads(run["entities"]))
         entities = [
             dict(r)
             for r in connection.execute(
                 "SELECT id, name, role, currency, owned_by, ownership_pct FROM main.entities ORDER BY id"
             )
+            if scope is None or r["id"] in scope
         ]
         pairs = [
             dict(r)
@@ -730,6 +741,7 @@ def get_entities() -> dict[str, Any]:
                 "SELECT entity_a, entity_b, receivable_account, payable_account FROM main.intercompany_pairs "
                 "ORDER BY entity_a, entity_b"
             )
+            if scope is None or (r["entity_a"] in scope and r["entity_b"] in scope)
         ]
     return {"entities": entities, "intercompany_pairs": pairs, "is_group": len(entities) > 1}
 
