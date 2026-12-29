@@ -73,6 +73,8 @@ _DOC_COLUMNS = {
     "invoices": "id, invoice_no, order_id, shipment_id, case_id, subtotal_twd, tax_twd, total_twd, due_date, status, issued_at",
     "reconciliations": "id, order_id, case_id, status, difference_twd, closed_at",
     "revenue_reports": "id, period, case_id, total_twd, status, published_at",
+    "contracts": "id, case_id, quote_id, status, signed_at",  # XAIOS-248
+    "production_orders": "id, case_id, order_id, lines, due_date, status",
     "purchase_requisitions": "id, case_id, requester_id, cost_center, lines, needed_by, justification, estimated_amount_twd, status",
     "budget_commitments": "id, case_id, cost_center, requisition_id, amount_twd, status",
     "sourcing_events": "id, case_id, requisition_id, supplier_ids, single_source_justification",

@@ -72,6 +72,8 @@ DOC_TABLES: dict[str, str] = {
     "invoice": "invoices",
     "reconciliation": "reconciliations",
     "revenue_report": "revenue_reports",
+    "contract": "contracts",  # XAIOS-248
+    "production_order": "production_orders",
     "purchase_requisition": "purchase_requisitions",  # P2P (XAIOS-180)
     "budget_commitment": "budget_commitments",
     "sourcing_event": "sourcing_events",  # P2P (XAIOS-181)
@@ -103,6 +105,8 @@ FILTER_KEYS: dict[str, tuple[str, ...]] = {
     "invoice": ("case_id", "order_id", "shipment_id", "status"),
     "reconciliation": ("case_id", "order_id", "status"),
     "revenue_report": ("case_id", "period", "status"),
+    "contract": ("case_id", "quote_id", "status"),  # XAIOS-248
+    "production_order": ("case_id", "order_id", "status"),
     "purchase_requisition": ("case_id", "requester_id", "cost_center", "status"),
     "budget_commitment": ("case_id", "cost_center", "requisition_id", "status"),
     "sourcing_event": ("case_id", "requisition_id"),
