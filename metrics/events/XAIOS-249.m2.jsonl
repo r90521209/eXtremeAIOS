@@ -2,3 +2,4 @@
 {"ts":"2026-12-29T12:38:32Z","event":"stage_transition","ticket":"XAIOS-249","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"from":"Refining","to":"Awaiting Gate"}}
 {"ts":"2026-12-29T12:48:37Z","event":"gate_decision","ticket":"XAIOS-249","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"gate":"G1","decision":"approved","mode":"auto"}}
 {"ts":"2026-12-29T12:48:37Z","event":"stage_transition","ticket":"XAIOS-249","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"from":"Awaiting Gate","to":"Ready"}}
+{"ts":"2026-12-29T13:38:05Z","event":"claim_reaped","ticket":"XAIOS-249","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"holder":"m1"}}
