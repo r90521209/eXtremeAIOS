@@ -14,3 +14,12 @@
 {"ts":"2026-12-29T11:11:20Z","event":"stage_transition","ticket":"XAIOS-206","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"from":"Awaiting Gate","to":"Ready"}}
 {"ts":"2026-12-29T11:11:35Z","event":"claim_acquired","ticket":"XAIOS-206","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{}}
 {"ts":"2026-12-29T11:11:35Z","event":"stage_transition","ticket":"XAIOS-206","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"from":"Ready","to":"In Progress"}}
+{"ts":"2026-12-29T11:19:59Z","event":"stage_transition","ticket":"XAIOS-206","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"from":"In Progress","to":"Testing"}}
+{"ts":"2026-12-29T11:29:31Z","event":"stage_transition","ticket":"XAIOS-206","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"from":"Testing","to":"In Review"}}
+{"ts":"2026-12-29T11:30:37Z","event":"review_completed","ticket":"XAIOS-206","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"verdict":"approve"}}
+{"ts":"2026-12-29T11:46:02Z","event":"gate_requested","ticket":"XAIOS-206","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"gate":"G2"}}
+{"ts":"2026-12-29T11:46:02Z","event":"stage_transition","ticket":"XAIOS-206","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"from":"In Review","to":"Awaiting Gate"}}
+{"ts":"2026-12-29T11:46:06Z","event":"claim_released","ticket":"XAIOS-206","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{}}
+{"ts":"2026-12-29T11:57:41Z","event":"gate_decision","ticket":"XAIOS-206","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"gate":"G2","decision":"approved","mode":"auto"}}
+{"ts":"2026-12-29T11:57:41Z","event":"merged","ticket":"XAIOS-206","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"pr":310}}
+{"ts":"2026-12-29T11:57:41Z","event":"stage_transition","ticket":"XAIOS-206","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"from":"Awaiting Gate","to":"Done"}}

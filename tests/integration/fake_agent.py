@@ -9,6 +9,7 @@ the data directory given by the caller (never the repository's ``var/``).
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import sqlite3
@@ -74,8 +75,27 @@ class Run:
     notes: dict[str, Any] = field(default_factory=dict)
 
 
+def _hooklib() -> Any:
+    """The runtime hook library, loaded as a private module (its settings are module-level)."""
+    global _HOOKLIB
+    if _HOOKLIB is None:
+        spec = importlib.util.spec_from_file_location("fake_agent_hooklib", REPO / ".claude" / "hooks" / "aios_hooklib.py")
+        assert spec is not None and spec.loader is not None
+        _HOOKLIB = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(_HOOKLIB)
+    return _HOOKLIB
+
+
+_HOOKLIB: Any = None
+
+
 class FakeAgent:
     """One data directory, four MCP sessions and the step-protocol script."""
+
+    # Spool a ``tool_call`` line for every MCP call, like the runtime hook (rule R5); runs that must end with
+    # complete evidence (S01, P01) switch it on.
+    trace_tools = False
+    traced_case = "_platform"
 
     def __init__(self, tmp_path: Path, gateway_command: list[str] | None = None) -> None:
         self.tmp_path = tmp_path
@@ -181,7 +201,31 @@ class FakeAgent:
         assert result.isError is False, result.content
         assert result.structuredContent is not None
         assert json.loads(result.content[0].text) == result.structuredContent  # type: ignore[union-attr]
+        if self.trace_tools:
+            self.spool_tool_call(server, name, arguments, result.structuredContent)
         return result.structuredContent
+
+    def spool_tool_call(self, server: str, name: str, arguments: dict[str, Any], response: dict[str, Any]) -> None:
+        """What the PostToolUse hook does in a real run: spool one ``tool_call`` line with the hook's own writer.
+
+        The writer is ``.claude/hooks/aios_hooklib.spool`` (same line format, same spool path); the evidence server
+        ingests it before every read, so rule R5 finds the call. Here the hook mode is runtime for this agent only.
+        """
+        lib = _hooklib()
+        hook_input = {"agent_type": arguments.get("actor"), "session_id": None}
+        if isinstance(arguments.get("case_id"), str):
+            self.traced_case = arguments["case_id"]
+        data = {
+            "tool_name": f"mcp__{server}__{name}",
+            "tool_use_id": None,
+            "input_hash": lib.digest(arguments),
+            "response_hash": lib.digest(response),
+            "keys": {k: arguments[k] for k in ("case_id", "item_id", "step_item_id", "action_id", "action_type",
+                                                "to_status", "doc_type", "doc_id") if k in arguments},
+        }
+        with self.in_context():
+            lib.MODE, lib.TENANT, lib.RUN_ID, lib.CASE_ID = "runtime", TENANT, RUN_ID, self.traced_case
+            lib.spool("tool_call", hook_input, f"mcp__{server}__{name}", data)
 
     async def ok(self, server: str, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         result = await self.call(server, name, arguments)
