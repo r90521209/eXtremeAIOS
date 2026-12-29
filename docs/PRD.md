@@ -5762,7 +5762,7 @@ R-A、XAIOS-232、XAIOS-243、XAIOS-233 完成後開發；XAIOS-220 已合併。
 ### 依賴
 R-A（XAIOS-202）與 XAIOS-232 完成後開發；完成後才開發 XAIOS-233、246；XAIOS-220 已合併。
 
-## XAIOS-229 閘道自動降級 (G1 approved 2026-12-29; not yet implemented)
+## XAIOS-229 閘道自動降級 (G1 approved 2026-12-29; implemented, PR #300)
 
 ### 來源
 （220b，依 XAIOS-221 決定 Q1-Q4，留言 11648；規格：`docs/decisions.md` D56、`docs/05-assurance-autonomy.md` 第 5 節第 83-101 行、`docs/specs/gateway.md` 第 71 行與第 213 行）
@@ -5846,3 +5846,99 @@ Scenario: 停在 executed 的請求只重跑讀回
 
 ### 規模
 半個開發日內。與 XAIOS-229 沒有順序限制，229 先做較好（接續路徑最後也會觸發降級評估）。
+
+## XAIOS-205 [R-A] RA-3 科目對帳與調整分錄 (G1 approved 2026-12-29; not yet implemented)
+
+（m1/orch-20261212-ce4z 精煉，2026-12-29。規格以 main 上的 D59 為準，PR #302。已併入留言 11651、11706、11722 的範圍補充。）
+使用者故事
+身為財務人員，我要每個清單科目都用總帳以外的來源核對，並把已收貨未到票的金額暫估入帳，讓本期報表完整，而且任何調整都經過會計主管核准。
+範圍
+步驟 7「科目對帳」的動作 account_reconciliation.certify，與步驟 8「應計與調整」的動作 adjusting_journal.post。順序不變：先對帳，再暫估。
+需求方已決定（XAIOS-214，D59）
+- 2179 的差額用未結項目解釋：總帳 0 − 佐證 41,000 − 項目 (−41,000) = 0。
+- 銀行佐證 = 期初餘額明細 2,000,000 + 本期淨額 −18,900 = 1,981,100。
+- 合約負債明細表查詢成功但沒有資料時，佐證為 0。來源不存在、查詢失敗、權限不足時不得視為 0。
+- 暫估分錄借 1215、貸 2179，下期首日自動迴轉。
+要做的事
+示範 ERP
+- 新表：open_items、contract_liability_schedule、reconciliation_certificates。前兩張沒有寫入函式。
+- bank_statement_lines 加類型 opening_balance、transaction。讀取結果要帶類型，期初餘額不可被當成收付款。
+- journals 加自動迴轉日與調整類型；同一類型、基礎、公司、期間只能有一張有效的調整分錄（資料庫唯一索引）。
+- 示範資料：科目 1215（資產，非統制科目）、2179 未結項目一筆、銀行期初餘額一筆，照 docs/specs/mock-erp.md。
+- 寫入：record_reconciliation_certificate、post_adjusting_journal。後者在同一個交易內過帳，並建立一張下期首日的暫存迴轉分錄。
+- 結帳批次只取本期的暫存分錄，下期的迴轉分錄不可混入本期批次。
+- get_account_balance 改為公開（契約 declared），回傳科目餘額與未結項目，供代理挑選。佐證餘額由閘道自己讀，代理不能提供。
+閘道：科目對帳
+- 總帳餘額、佐證餘額、項目合計、未解釋差額、最舊項目天數都由閘道計算。天數 = 期末日 − 項目日期。
+- 未結項目必須屬於該科目、該公司，而且不可重複挑選。
+- 佐證來源算不出來就讓 balances_from_erp 不通過。銀行有明細卻沒有期初餘額時，也視為算不出來。
+- 本期批次尚未過帳時拒絕。
+閘道：調整分錄
+- 金額與科目都由閘道依計算基礎決定；代理只選類型、基礎與寫理由。
+- 本票只實作 goods_received_not_invoiced。其餘三種允許類型（未開票收入、費用應計、對帳更正）的規格沒有寫借貸科目，一律在模擬階段拒絕，記為已知限制。
+- 分錄不得使用統制科目。
+補償（XAIOS-221 Q6；不另設測試，D45）
+- revoke_reconciliation_certificate：憑證保留，狀態改為已撤銷。
+- reverse_adjusting_journal：寫反向分錄，並移除還在暫存的迴轉分錄。期間已鎖定，或迴轉分錄已過帳時拒絕，由人處理。
+測試框架
+- tests/integration/r2r_agent.py 交付步驟 7、8 的方法，步驟 8 含驗證代理的 append_review，XAIOS-208 沿用。
+驗收條件（每條恰好一個測試，D45；檔案 tests/integration/test_r2r_reconciliation_accrual.py）
+共同前置：2026-10、E-TW01 依正常步驟完成 1 至 6。
+AC1 每個清單科目都完成對帳
+- Given 租戶對帳清單的 7 個科目：1101、1191、1210、1600、2171、2179、2130
+- When 對帳代理逐一對帳，2179 選用未結項目 CB-2610-GRNI
+- Then 7 張憑證的未解釋差額都是 0，全部依政策自動通過，沒有核准單
+- And 1101 的佐證餘額是 1,981,100，2179 的項目合計是 −41,000，2130 的佐證餘額是 0
+AC2 暫估分錄的金額與迴轉日正確
+- Given 科目對帳已完成
+- When 暫估分錄經會計主管核准並執行
+- Then 分錄借 1215、貸 2179 各 41,000，等於計算基礎的合計，試算表平衡，1210 不變
+- And 分錄的迴轉日是 2026-11-01，ERP 有一張該期間的暫存迴轉分錄，尚未入帳
+AC3 核准前不入帳
+- Given 編製代理已模擬並送出暫估分錄
+- When 會計主管核准前，代理嘗試執行
+- Then 動作停在等待 controller 核准，總帳與分錄表都沒有這張分錄
+刻意破壞（各自必須讓測試失敗；只在本機做，不提交）：銀行佐證不含期初餘額；借方改 1210；不建立迴轉分錄；核准政策改為自動。
+範圍外
+- 跨期迴轉的驗證、下期批次納入迴轉分錄、1215 列入對帳清單、收到發票後的沖轉：XAIOS-256。
+- 其餘三種調整類型；關係人對帳（XAIOS-206）；報表的科目對應（XAIOS-228）。
+- 修改政策、名冊、流程定義。
+文件
+docs/specs/mock-erp.md、docs/specs/gateway.md 的實作說明，.claude/skills/r2r-playbook/SKILL.md，backlog/STATUS.md 的已知限制。
+開放問題
+無。
+大小
+約 1 個開發日（估計，沒有實跑），不拆。兩個動作共用同一組示範資料與前置步驟。共同規則：不放寬控制的規定見 Epic XAIOS-202。
+
+## XAIOS-258 R7 整合測試斷言改比對 rule 欄位 (G1 approved 2026-12-29; not yet implemented)
+
+### 問題
+`tests/integration/test_evidence_r7_case_fact.py` 第 34 行用字串比對判斷 R7 是否缺漏：
+
+```
+assert "R7" not in str(out["right"]["missing"])
+```
+
+`missing` 中其他缺項（例如 R5）的訊息帶有隨機 ULID 紀錄編號；編號剛好含有 `R7` 兩個字元時，斷言就失敗。2026-12-29 PR #299 的 Windows CI 出現：編號 `01MB0F06KDZBD9E4XS2FH4GWR7` 結尾是 `R7`，但缺項的 rule 是 R5（XAIOS-230 沒有改到證據服務）。第 33 行的 `"R7" in str(...)` 也有同樣的誤判風險（會誤判為通過）。
+
+### 要做的事
+- 兩個斷言改為比對缺項的 `rule` 欄位，例如 `any(m["rule"] == "R7" for m in out["wrong"]["missing"])` 與 `not any(m["rule"] == "R7" for m in out["right"]["missing"])`。
+- 不新增測試（D45），只改這兩行。
+
+### 驗收條件
+```gherkin
+Scenario: R7 判定只看缺項的 rule 欄位
+  Given 缺項訊息中的紀錄編號含有 "R7" 字元，而缺項的 rule 不是 R7
+  When 執行 test_skipped_step_decision_citing_case_fact_satisfies_r7
+  Then 測試的判定不受紀錄編號影響
+```
+以檢視確認（改兩行斷言），不另寫測試。
+
+### 範圍外
+- R5 缺項本身（測試的 right 案件只檢查 R7）。
+
+### 開放問題
+無。
+
+### 規模
+約 0.1 個開發日。
