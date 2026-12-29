@@ -5814,7 +5814,7 @@ Scenario: 驗證失敗使動作降為 L2，恢復後舊失敗不再計入
 ### 規模
 約 1 個開發日（含 schema 欄位與 tracker 內部函式），不拆。
 
-## XAIOS-230 停在 executed 的請求接續 (G1 approved 2026-12-29; not yet implemented)
+## XAIOS-230 停在 executed 的請求接續 (G1 approved 2026-12-29; implemented, PR #299)
 
 ### 來源
 （220c，依 XAIOS-221 決定 Q5 與 D56 第 (5) 點；規格 `docs/specs/gateway.md` 第 4 節第 5 點（第 72 行），驗收清單第 214 行）
@@ -5910,7 +5910,7 @@ docs/specs/mock-erp.md、docs/specs/gateway.md 的實作說明，.claude/skills/
 大小
 約 1 個開發日（估計，沒有實跑），不拆。兩個動作共用同一組示範資料與前置步驟。共同規則：不放寬控制的規定見 Epic XAIOS-202。
 
-## XAIOS-258 R7 整合測試斷言改比對 rule 欄位 (G1 approved 2026-12-29; not yet implemented)
+## XAIOS-258 R7 整合測試斷言改比對 rule 欄位 (G1 approved 2026-12-29; implemented, PR #303)
 
 ### 問題
 `tests/integration/test_evidence_r7_case_fact.py` 第 34 行用字串比對判斷 R7 是否缺漏：
