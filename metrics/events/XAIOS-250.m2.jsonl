@@ -1,0 +1,4 @@
+{"ts":"2026-12-29T11:58:13Z","event":"claim_acquired","ticket":"XAIOS-250","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{}}
+{"ts":"2026-12-29T11:58:13Z","event":"stage_transition","ticket":"XAIOS-250","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"from":"Backlog","to":"Refining"}}
+{"ts":"2026-12-29T12:00:25Z","event":"blocked","ticket":"XAIOS-250","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"reason":"XAIOS-263"}}
+{"ts":"2026-12-29T12:00:28Z","event":"claim_released","ticket":"XAIOS-250","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{}}
