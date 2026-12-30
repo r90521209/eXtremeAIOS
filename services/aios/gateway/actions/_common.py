@@ -11,6 +11,7 @@ from aios.common.errors import ToolError
 __all__ = ["money", "number", "read", "shipped_quantities", "unwrap"]
 
 _TWO_PLACES = Decimal("0.01")
+SHIPMENT_READ_LIMIT = 100  # the ERP read tool's MAX_LIMIT for search_documents
 
 
 def money(value: Decimal) -> Decimal:
@@ -45,9 +46,13 @@ def read(result: Mapping[str, Any], key: str) -> Any:
 
 
 def shipped_quantities(erp: Any, order_id: str) -> dict[str, Decimal] | None:
-    """Quantity per product in the order's ``released`` or ``delivered`` shipments (D68, D71); ``None`` if unreadable."""
-    shipments = read(erp.search_documents("shipment", {"order_id": order_id}, 100), "documents")
-    if shipments is None:
+    """Quantity per product in the order's ``released`` or ``delivered`` shipments (D68, D71); ``None`` if unreadable.
+
+    ``search_documents`` has no paging and no truncation flag, so a result as long as the read limit may be cut
+    short: it counts as unreadable (fail closed).
+    """
+    shipments = read(erp.search_documents("shipment", {"order_id": order_id}, SHIPMENT_READ_LIMIT), "documents")
+    if shipments is None or len(shipments) >= SHIPMENT_READ_LIMIT:
         return None
     shipped: dict[str, Decimal] = {}
     for shipment in shipments:
