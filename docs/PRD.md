@@ -6604,3 +6604,285 @@ Scenario: AC3 設定驗證
 
 需求全文見 Jira 工單。
 
+## XAIOS-289 O2C reservation and shipment cannot exceed the ordered quantity (D71)
+
+### 範圍
+1. ERP `reserve_stock`：同一交易內逐品項檢查「訂單既有保留量 ＋ 本次量 ＋ 已出貨量（released 或 delivered）≤ 訂購量」，超過以 `inventory` 拒絕。
+2. ERP `release_shipment`：逐品項檢查「已出貨量 ＋ 本次量 ≤ 訂購量」，超過以 `inventory` 拒絕。
+3. 閘道 `stock.reserve` 的 `not_over_reserve` 與 `shipment.release` 的 `stock_reserved` 加同一檢查，模擬階段即不通過；已出貨量由閘道向 ERP 讀回，不取自代理。
+4. `config/processes/o2c/actions.yaml` 兩條規則文字（id 不變），改完跑 `validate_config.py`。
+
+### 不在範圍
+發票數量或金額檢查（一張出貨單一張發票、金額由閘道計算，已受限）；訂單狀態機；超賣、補貨、退貨；讀取工具的缺料算式（D68、XAIOS-281、XAIOS-288）；P2P、R2R。
+
+### 驗收條件（D45，每條一個測試）
+```gherkin
+Scenario: 已全數出貨的訂單，ERP 與閘道都拒絕再保留
+  Given 訂單訂購 10 件，已保留 10 並出貨 10（訂單仍 open）
+  When 對同一訂單再呼叫 reserve_stock，並以閘道模擬 stock.reserve（保留 10）
+  Then ERP 以 inventory 拒絕，reservations 與 inventory.reserved 不變
+  And 閘道模擬的 not_over_reserve 不通過
+
+Scenario: 部分出貨的訂單，保留與出貨以剩餘量為上限
+  Given 訂單訂購 10 件，已保留 6 並出貨 6
+  When 保留 5；或先保留 4 再出貨 5
+  Then 保留 5 被 ERP 與閘道拒絕；保留 4 成功；出貨 5 被 ERP 與閘道拒絕（stock_reserved 不通過）；出貨 4 成功
+```
+
+## XAIOS-291 O2C shortage also deducts delivered shipments (D68)
+
+### 範圍
+- XAIOS-281 實作的三處缺料算式（讀取工具、閘道 `production_order.create`、ERP `create_production_order`）的出貨單篩選，由 `released` 改為 `released` 或 `delivered`。
+- 若 XAIOS-281 已抽出共用的已出貨量函式，只改那一處。
+
+### 不在範圍
+保留與出貨的數量上限（XAIOS-289，D71）；其他寫入。
+
+### 驗收條件（D45，一條一個測試）
+```gherkin
+Scenario: 已送達的出貨也從缺料扣除
+  Given 訂單訂購 10 件，已保留 10、出貨 10，客戶確認收貨後出貨單為 delivered
+  When 讀取工具、閘道模擬 production_order.create、ERP create_production_order 各自計算缺料
+  Then 三處的缺料都是 0，閘道與 ERP 都拒絕為該訂單開工單
+```
+（可改為延伸 XAIOS-281 的 AC3 測試，不新增測試檔。）
+
+## XAIOS-293 Chain break after resume gets its own evidence; downgrade does not rebuild a missing chain (D65 note)
+
+### 範圍
+1. `chain_check` 查重只看最近一次恢復（`_platform` 中恢復留下的 `config_change`）之後的 `exception` 紀錄；沒有恢復紀錄則全部都看（行為不變）。
+2. 例外單冪等鍵加入最近一次恢復的識別（建議用恢復紀錄的 id，不用時間），使恢復後的新一次斷裂開新單。
+3. `downgrade` 寫證據前確認案件鏈存在、非空、驗證通過；否則改寫 `_platform`（內容含案件編號、動作類型、觸發 id、新舊等級、請求編號），不建立缺少的檔。
+4. `downgrade` 判斷「證據是否已寫」時也看 `_platform`，避免每次評估重寫。
+5. `backlog/STATUS.md` 第 557 行的已知限制依新行為改寫。
+
+### 不在範圍
+擴大 `gate resume` 的核對；鏈尾截斷（XAIOS-38）；其他寫入者重建鏈；暫停期間停止降級本身；`config/`、`contracts/`；tracker 冪等行為。
+
+### 驗收條件（D45，每條一個測試）
+```gherkin
+Scenario: 恢復後同一處再次斷裂有自己的證據與例外單
+  Given 案件 C 的證據鏈斷裂，閘道已暫停，_platform 有一筆 evidence_chain_broken 紀錄、已開一張例外單
+  And 人已修復該鏈並以 resume 恢復（_platform 有 config_change）
+  When 案件 C 同一處以相同理由再次斷裂，並執行一次證據鏈檢查
+  Then 閘道再次暫停
+  And _platform 多一筆新的 evidence_chain_broken exception 證據
+  And 為案件 C 開出第二張例外單（冪等鍵與第一張不同）
+  And 未恢復前再檢查一次，不再多寫證據、不再多開單
+
+Scenario: 自動降級不重建缺檔的案件鏈
+  Given 案件 C 只有被不變條件拒絕的請求，其證據鏈檔已被刪除，閘道已因此暫停
+  And 該動作再有一筆被拒請求，使降級觸發條件成立
+  When 執行一次降級評估（再評估一次）
+  Then 動作的等級被降低
+  And 案件 C 的鏈檔仍不存在
+  And _platform 有一筆 exception_type 為 autonomy_downgrade 的證據，含案件 C 與請求編號，第二次評估不重寫
+  And 例外工作項照開
+  And resume 仍拒絕恢復，訊息指出案件 C 的鏈缺少
+```
+
+## XAIOS-294 gate suspend emergency stop
+
+### 使用者故事
+身為值班人員，我要用一個指令立即停止所有代理的寫入，以便在發現異常時先止住影響，再查原因。
+
+### 範圍
+- 新增 `python3 -m aios.tools.gate suspend --as human:<id> --reason "..."`。
+- 身分與理由的檢查與 resume 相同：human:<id>、不在代理名冊、理由不可空白。不符合即拒絕，不寫旗標也不寫證據。
+- 先寫旗標，再寫證據。 與 resume 相反，因為暫停是保守方向。旗標內容含時間、理由代號 suspended_by_human、執行者與理由文字，以「寫暫存檔再取代」寫入。
+- 在 _platform 寫一筆 config_change（執行者為人，內容含理由）。寫入失敗時不撤銷暫停，以結束碼 4 結束，訊息要明說「閘道已暫停，但證據沒有寫入」。
+- 已經暫停時：保留原旗標（最早的理由），仍寫 config_change，結束碼 0，訊息說明原本就已暫停。
+- 不檢查證據鏈與動作紀錄：緊急時這些可能正是壞掉的部分，不得因此擋下暫停。
+- resume 的行為不變：由人暫停的旗標同樣用它恢復，一樣要先通過證據鏈檢查。
+- 已知行為，寫進指令的說明文字：已通過暫停檢查、正在執行的那一次寫入會跑完；之後的呼叫才會被拒絕。
+
+### 不在範圍
+- gate list、gate set（BACKLOG T10 其餘部分）。
+- 中止正在執行的寫入；停止派工程式；暫停單一案件。
+- 恢復的檢查內容（XAIOS-293、XAIOS-250）。
+
+### 驗收條件（D45：每條一個測試）
+```text
+AC1 Given 閘道正在運作，有一筆已核准待執行的動作
+    When 人執行 gate suspend 並附理由
+    Then 同一個閘道不重啟，submit_action 與 execute_action 都回 SUSPENDED，get_action 照常回應
+    And _platform 有一筆 config_change，含執行者與理由
+    And 執行 gate resume 之後，該動作可以執行
+
+AC2 Given 名冊中的代理身分、格式不符的身分，或空白的理由
+    When 執行 gate suspend
+    Then 結束碼 1，旗標不存在，_platform 沒有新紀錄
+
+AC3 Given _platform 的證據無法寫入，且動作紀錄檔不存在
+    When 人執行 gate suspend
+    Then 旗標存在，結束碼 4，訊息說明已暫停但證據沒有寫入
+```
+
+## XAIOS-296 Evidence R5 accepts a tool_intent when no tool_call matches (D72)
+
+### 使用者故事
+身為營運人員，我希望代理在寫入完成後、呼叫紀錄寫出前被終止時，案件仍能通過證據完整度檢查而結案，以免業務已完成的案件永久卡住。
+
+### 範圍
+依 D72：守衛放行 gateway、tracker 呼叫後寫 `tool_intent`；暫存區接受 `tool_intent`；R5 在找不到符合的 `tool_call` 時採用符合的 `tool_intent`（同 `tool_use_id` 已有 `tool_call` 時不採用）；`simulate_action`、`create_item` 以案件、步驟（模擬另比動作類型）比對。
+
+### 不在範圍
+守衛逾時（XAIOS-299）；`erp`、`evidence` 工具與派工不寫 `tool_intent`；修復既有缺項；人用指令（XAIOS-300）。
+
+### 驗收條件（D45，每條一個測試）
+```gherkin
+Scenario: 守衛放行時寫 tool_intent
+  Given 執行期模式與守衛放行的 gateway 或 tracker 工具呼叫
+  When 守衛執行
+  Then 暫存區多一筆 tool_intent（含 tool_name、tool_use_id、keys、input_hash，沒有 response_keys）
+  And 被守衛拒絕的呼叫只有 guard_denial，沒有 tool_intent
+
+Scenario: 暫存區寫不進去時擋下
+  Given 暫存區無法寫入
+  When 守衛要放行一個 gateway 呼叫
+  Then 守衛結束碼為 2，呼叫被拒
+
+Scenario: execute_action 只有 tool_intent
+  Given 一步驟的 execute_action 寫入紀錄（execution、verification、approval），只有符合的 tool_intent（tool_use_id 非空、無同 id 的 tool_call）
+  When 執行 R5
+  Then 這些紀錄不列為缺項
+
+Scenario: 回應才有編號的呼叫只有 tool_intent
+  Given simulate_action 與 create_item 的紀錄只有 tool_intent
+  When 執行 R5
+  Then 同案件、同步驟（模擬另須同動作類型）的紀錄通過；步驟或動作類型不同則仍列為缺項
+
+Scenario: 已有同 tool_use_id 的 tool_call 時不採用 tool_intent
+  Given 某 tool_intent 已有同 tool_use_id 的 tool_call，而該 tool_call 對不到某筆紀錄
+  When 執行 R5
+  Then 該筆紀錄仍列為缺項
+```
+
+## XAIOS-297 Readers unpack blob-stored evidence data and verify hash
+
+### 使用者故事
+身為營運人員，我要代理寫得較長的理由或審查發現不會讓證據檢查讀不到結論，以免已經正確完成的案件無法付款或結案。
+
+### 範圍
+- 由讀取端解開 blob，不限制長度。
+- check_step 先以 chain.verify 驗證整條鏈，包含 blob 的雜湊與大小（blob_missing、blob_mismatch）；規則本身不變，只是讀得到原本就寫下的內容。
+- services/aios/evidence/chain.py：新增一個公開函式，輸入紀錄、回傳完整 data。有 _blob 時讀檔並核對雜湊與大小；檔案不存在、不相符或不是 JSON 物件時丟出 ChainBroken，不得當成空的資料。read 的行為不變。
+- services/aios/evidence/completeness.py：讀 data 一律經過該函式。遇到 ChainBroken 時回 CHAIN 缺項，不得讓例外中斷檢查（驗證之後檔案才被刪除的情形）。
+- services/aios/gateway/actions/supplier_payment_authorize.py 的 _reviewed：同樣經過該函式。ChainBroken 由閘道現有的處理接手，不得當成審查通過。
+- services/aios/gateway/submission.py 讀 policy_evaluation 與 simulation 的檢查：同樣經過該函式；blob 損壞時照「沒有模擬證據」拒絕送出，不得放行。
+- services/aios/gateway/submit.py 的 _has_evidence：同樣經過該函式；blob 損壞時回報錯誤，不得多寫一筆。
+- services/aios/adapters/erp/mock/customer_input.py 的 _record_data 已有相同功能；可改用新函式，但對外的錯誤（INTERNAL_ERROR）要維持。不確定時不動它。
+
+### 不在範圍
+- 為 rationale、findings 設長度上限（要改 contracts/gateway.tools.yaml 與 contracts/evidence.tools.yaml，需 [SPEC-PR]）。核准卡片已有自己的截短。若之後要防止濫用儲存空間，另開票。
+- chain.read 與 get_case_evidence 的回傳格式。
+- services/aios/gateway/chain_check.py、downgrade.py、services/aios/tracker/rules.py：只用紀錄的種類、動作編號，或讀平台寫的短紀錄。開工前請再確認一次。
+
+### 驗收條件（每條一個測試，D45）
+```text
+AC1 Given 一個步驟的自動核准動作，其 rationale 超過 8,192 位元組，approval 紀錄已轉存為 blob，其他證據齊全
+    When 執行 check_step
+    Then 該步驟沒有 R4 與 R5 缺項
+    And 以相同參數重送該動作，approval 紀錄仍只有一筆
+    And 刪除該 blob 後再檢查，結果為 CHAIN 缺項
+
+AC2 Given 付款提案步驟有一筆結論為 pass、findings 超過 8,192 位元組的 independent_review
+    When 執行 check_step 並推導 supplier_payment.authorize
+    Then 沒有 R6 缺項，且 independent_review_passed 為真
+    And 結論為 fail 的同樣長度審查：有 R6 缺項，且 independent_review_passed 為否
+
+AC3 Given 一個 simulation 紀錄因推導結果超過 8,192 位元組而轉存為 blob
+    When 以 submit_action 送出
+    Then 通過模擬證據檢查，動作照常進入核准
+    And 該 blob 被刪除時，送出被拒絕
+```
+
+## XAIOS-299 Runtime guard hook blocks the call when it fails or times out
+
+### 背景
+`.claude/settings.json` 的 PreToolUse 守衛：
+```text
+"command": "python3 \"${CLAUDE_PROJECT_DIR}/.claude/hooks/pretool_guard.py\" || exit 2",
+"timeout": 10
+```
+官方 hooks 文件（https://code.claude.com/docs/en/hooks ，Timeouts 一節，2026-12-30 經 claude-code-guide 查）：PreToolUse 的指令型 hook 逾時**不會擋下呼叫**，Claude Code 取消它、丟棄輸出，呼叫照常進入權限流程；只有 hook 設定 `onFailure: "block"` 時，失敗（含逾時）才擋下。`|| exit 2` 只在 python 結束時生效，python 卡住時不會執行。
+`onFailure` 欄位放在 hook handler 物件（與 `type`、`command` 同層），值為 `continue` 或 `block`；指令型 hook 從 v2.1.295 起支援。執行期釘選版本 2.1.345（`config/runtime/dispatcher.yaml` 第 103 行），本機 2.1.358，皆符合。
+
+### 驗收條件（D45，一個測試）
+```gherkin
+Scenario: 執行期守衛 hook 在失敗或逾時時擋下呼叫
+  Given 儲存庫的 .claude/settings.json
+  When 讀取 PreToolUse 中執行 pretool_guard.py 的 hook handler
+  Then 它的 onFailure 是 "block"、timeout 存在
+  And 釘選的 Claude Code 版本（dispatcher.yaml preflight）不低於 2.1.295
+```
+
+## XAIOS-300 Human commands to resolve an exception item and cancel a case (D73)
+
+### 使用者故事
+身為值班人員，我希望有指令可以解決例外單、取消案件，以便依操作手冊第 4 節處理，而不必改資料檔。
+
+### 範圍
+新增 `services/aios/tools/case.py`（比照 `approve.py`、`gate.py`），兩個子命令 `resolve-exception`、`cancel`，規則見 D73。
+
+### 不在範圍
+「暫停單一案件」指令（手冊第 7 節）；角色檢查；取消時自動處理核准單、閘道動作與 ERP 單據；Jira adapter 路徑；修復既有缺項；MCP 工具版本。
+
+### 驗收條件（D45，每條一個測試）
+```gherkin
+Scenario: 解決例外單
+  Given 一張 open 的例外單
+  When 執行 resolve-exception <id> --as human:ops.duty --resolution "…"
+  Then 例外單為 resolved 且帶 resolution
+  And 案件鏈多一筆 work_item_change（data.operation 為 resolve_exception，actor 為該人，無 step_id），結束碼 0
+
+Scenario: 取消案件
+  Given 一個 open 的案件
+  When 執行 cancel <case_id> --as human:ops.duty --reason "…"
+  Then 案件為 cancelled，案件鏈多一筆 work_item_change（data.operation 為 cancel_case），結束碼 0
+
+Scenario: 執行者或說明不合格
+  Given 執行者是名冊中的代理、或不是 human:<id>、或說明空白
+  When 執行任一指令
+  Then 結束碼 1，tracker 與證據都不變
+
+Scenario: 狀態不符或不存在
+  Given 已 resolved 的例外單、或 closed、cancelled 的案件、或不存在的編號
+  When 執行對應指令
+  Then 結束碼 1，不改任何東西、不寫證據
+
+Scenario: 證據寫不進去
+  Given 證據鏈無法寫入
+  When 執行任一指令
+  Then 結束碼 4，tracker 不變
+```
+
+## XAIOS-302 One shipped-quantity helper per side; gateway fails closed at the shipment read limit
+
+### 使用者故事
+身為 O2C 流程的維運者，我希望「已出貨量」在 ERP 與閘道各只有一份定義，且閘道讀不全出貨單時模擬一律不通過，這樣 D68、D71 的數量上限不會因某處實作漂移或讀取被截斷而被繞過。
+
+### 範圍
+- 決定：fail closed。讀回筆數 >= 100 時視為讀不到（回 `None`），走既有「讀不到」路徑。筆數剛好 100 時無法判斷是否截斷，寧可拒絕。
+- `services/aios/gateway/actions/_common.py`：`shipped_quantities` 讀回筆數 >= 100 時回 `None`。
+- `services/aios/gateway/actions/production_order_create.py`：`_shortage` 改用 `shipped_quantities`。
+- ERP 端：新增共用 SQL 函式（放在 writes 與 read_tools 都能匯入、不造成循環匯入的模組），三處改用。
+- 測試。
+
+### 不在範圍
+`search_documents` 合約與分頁；D68、D71 定義與 ERP 拒絕行為；`no_duplicate_production` 讀工單的同類截斷（另開）；`invoice_issue`、`reconciliation_close`、`revenue_recognize` 的讀法；`config/`、`contracts/`。
+
+### 驗收條件（D45，每條一個測試）
+```gherkin
+Scenario: 閘道讀出貨單達上限時不放行
+  Given 一張訂單有 100 張 released 出貨單
+  When 閘道模擬 stock.reserve、shipment.release、production_order.create
+  Then `not_over_reserve`、`stock_reserved`、`quantity_equals_shortage` 都不通過
+
+Scenario: 共用定義後數值不變
+  Given 一張訂單有 released 與 delivered 出貨單（多品項）
+  When 閘道模擬 production_order.create，ERP 讀取單據的 `shortage_qty`、執行 `reserve_stock`、`release_shipment`、`create_production_order`
+  Then 缺料與上限的數值與改動前相同（既有測試全數通過）
+```
+結構要求（由審查核對，不另寫測試）：閘道兩處都經由 `_common.shipped_quantities`；ERP 三處都經由同一個共用 SQL 函式。
+
