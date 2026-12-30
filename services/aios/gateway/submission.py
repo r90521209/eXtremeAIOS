@@ -160,23 +160,22 @@ def is_pending(record: Mapping[str, Any]) -> bool:
 def _evidence_problem(record: Mapping[str, Any]) -> str | None:
     """Why the record's case chain does not prove the simulation, or ``None`` when it does.
 
-    Only this action's own records in the record's own case chain count. A read failure is not
-    caught here: it is the gateway's fault and becomes ``INTERNAL_ERROR``.
+    Only this action's own records in the record's own case chain count. A damaged blob proves
+    nothing and is a problem like missing evidence; a chain that cannot be read is not caught here:
+    it is the gateway's fault and becomes ``INTERNAL_ERROR``.
     """
     action_id = record["action_id"]
-    found = [
-        r
-        for r in chain.read(record["case_id"], kinds=["policy_evaluation", "simulation"])
-        if r.get("action_id") == action_id and isinstance(r.get("data"), Mapping)
-    ]
-    if not any(
-        r["kind"] == "policy_evaluation" and r["data"].get("action_type") == record["action_type"] for r in found
-    ):
+    records = chain.read(record["case_id"], kinds=["policy_evaluation", "simulation"])
+    try:
+        found = [(r["kind"], chain.full_data(r)) for r in records if r.get("action_id") == action_id]
+    except chain.ChainBroken as exc:
+        return f"the simulation evidence cannot be read: {exc.message}"
+    if not any(kind == "policy_evaluation" and data.get("action_type") == record["action_type"] for kind, data in found):
         return "no policy_evaluation evidence for this action"
     hashes = {
-        r["data"].get("payload_hash")
-        for r in found
-        if r["kind"] == "simulation" and r["data"].get("state") == "simulated"
+        data.get("payload_hash")
+        for kind, data in found
+        if kind == "simulation" and data.get("state") == "simulated"
     }
     if not hashes:
         return "no simulation evidence for this action"
