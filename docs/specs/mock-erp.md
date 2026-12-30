@@ -214,7 +214,7 @@ P2P 的連帶效果：
 |---|---|---|
 | 報價的訊息已寄出 | `customer.accepted_quote` | 報價狀態改為已接受 |
 | 合約已送簽 | `contract.signed` | 合約狀態改為已簽署 |
-| 生產工單已建立 | `production.completed` | 工單完工，增加在庫 |
+| 生產工單已建立 | `production.completed` | 工單完工，增加在庫，並在同一交易為該訂單保留同量（D66） |
 | 出貨已放行 | `delivery.confirmed` | 出貨單狀態改為已交貨 |
 | 發票已開立 | `bank.receipt` | 新增一筆銀行收款 |
 
