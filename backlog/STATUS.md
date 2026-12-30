@@ -554,11 +554,19 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
   - 未寫入：中斷發生在寫入之前，比照 `approved` 重算衍生事實與不變條件；全部相同且通過才寫入，否則不寫入，轉為 `failed`，`execution` 證據記原因。理由是 D52：付款凍結等檢查只在不變條件裡，中斷期間被凍結的付款不可送出。
   - 查詢或重算遇到 `ERP_UNAVAILABLE`、`TIMEOUT`、`TRACKER_UNAVAILABLE`，或續行的寫入遇到 `ERP_UNAVAILABLE`、`TIMEOUT` 時維持 `executing`，可再呼叫。查詢或重算的其他故障也不寫入、維持 `executing`；寫入的其他錯誤轉為 `failed`。
 - 補償：讀回驗證失敗且動作目錄宣告 `compensation` 時，以冪等鍵 `<action_id>:compensation` 呼叫一次，成功轉為 `compensated` 並寫 `compensation` 證據。模擬 ERP 轉接器把原寫入的 `document_id` 對應到六個 R2R 補償各自的編號。ERP 寫入本身失敗不做補償。
-- 自動降級已由 XAIOS-229（D56）實作（`services/aios/gateway/downgrade.py`）；「證據鏈斷裂」觸發仍不自動評估（XAIOS-250）。已知限制：不變條件拒絕只在閘道啟動與執行之後計數，不在模擬當下；降級開的例外單在人處理前會擋住該案件結案；證據寫入失敗而例外單已開、同時另一案件較晚寫入的請求也計入時，重試可能多開一張例外單，等級不受影響。
+- 自動降級已由 XAIOS-229（D56）實作（`services/aios/gateway/downgrade.py`）；「證據鏈斷裂」觸發由 XAIOS-250（D65）實作（`services/aios/gateway/chain_check.py`，恢復指令 `services/aios/tools/gate.py resume`）。斷鏈暫停的已知限制：鏈尾截斷偵測不到（XAIOS-38）；鏈檔被刪後若在下次檢查前又有人寫入，也偵測不到；暫停後才重建的鏈，恢復指令以「每個已送出的動作在鏈上都有 `simulation` 紀錄」擋下，但案件若只有未送出、被拒絕或逾期的動作就分辨不出來（XAIOS-293 起，自動降級不再重建缺檔、空檔或驗證不過的案件鏈：證據改寫 `_platform`，含案件編號與請求編號，所以這類重建只剩閘道以外的寫入者）；`_platform` 不屬於有動作紀錄的案件，不在檢查範圍；執行中途因證據寫入失敗而停在 `executing` 或 `executed` 的請求不算終態，要到下次啟動或下次執行終態才檢查；旗標寫入前已通過暫停檢查的呼叫會跑完；鎖逾時也會造成暫停，需要人恢復；同一次檢查之後若另有自動降級，降級紀錄在案件鏈缺檔、為空或驗證不過時改寫 `_platform`，不會建立缺少的鏈檔（XAIOS-293）；斷裂的查重只看最近一次恢復（`_platform` 的 `config_change`）之後的紀錄，例外單冪等鍵帶該恢復紀錄的 id，所以恢復之後同一案件再次斷裂（位置與理由相同）會再暫停、多寫一筆證據並開第二張例外單，恢復之前同一處不重複。自動降級的已知限制：不變條件拒絕只在閘道啟動與執行之後計數，不在模擬當下；降級開的例外單在人處理前會擋住該案件結案；證據寫入失敗而例外單已開、同時另一案件較晚寫入的請求也計入時，重試可能多開一張例外單，等級不受影響。
 - 已知限制（已由 XAIOS-259 解除，D62）：降級後，已由政策自動核准但尚未執行的請求在 `execute_action` 寫入前以目前的有效等級重新評估核准點；現在需要人工核准則轉為 `expired`、寫 `guard_denial`（`rule: autonomy`）、回 `EXPIRED`。人工核准的請求不重新評估。測試：`tests/unit/test_gateway_execute.py` 的 `test_d62_*`。
 - 已知限制：目錄宣告了補償但轉接器沒有對應 ERP 函式，或補償失敗時，動作維持 `failed` 並寫 `exception` 紀錄，不自動重試。停在 `executed` 的請求再次呼叫 `execute_action` 時只重跑讀回與補償，不再寫 ERP（XAIOS-230，已解除）。
 - 已知限制（中斷）：`failed` 已寫入、補償執行前當機或證據寫入失敗時，該寫入永遠不會被補償，行程被終止時也不會留下 `exception` 紀錄，之後的呼叫只回傳保存的 `failed`。補償已在 ERP 完成、但寫入 `compensated` 前中斷時，紀錄停在 `failed` 且沒有 `compensation` 證據，人工沖銷前必須先查 ERP。維持在 `executing` 的續行次數不計入 `attempts`。
 - 驗收測試：`tests/unit/test_gateway_execute.py` 的 `test_ac6`、`test_ac7`、`test_ac8`。
+
+### 緊急停止所有寫入（XAIOS-294）
+
+- `python3 -m aios.tools.gate suspend --as human:<id> --reason "…"`：先寫暫停旗標（理由代號 `suspended_by_human`），再於 `_platform` 寫 `config_change`。執行中的閘道不需重啟。證據寫不進去時維持暫停，結束碼 4。不檢查證據鏈與動作紀錄。身分規則與 `resume` 相同，恢復也用 `resume`。
+- 已經暫停時保留原旗標（最早的理由），仍寫一筆 `config_change`（`already_suspended: true`）。
+- 已知限制：已通過暫停檢查的那一次寫入會跑完；設定讀不到（名冊無法核對）、旗標寫不進去或 10 秒內取不到暫停鎖時，指令不會暫停並明說，此時改為停止閘道程序。執行者必須使用與閘道服務相同的 `AIOS_DATA_DIR`、`AIOS_TENANT`，並能寫入該目錄；設成別的目錄時旗標停不到閘道，所以指令會印出租戶與旗標位置供核對。
+- `gate list`、`gate set` 未實作（BACKLOG T10）。
+- 驗收測試：`tests/unit/test_gateway_chain_suspend.py` 的 `test_xaios294_*`。
 
 ### 結案強制檢查證據完整度（XAIOS-251，D64）
 
@@ -566,6 +574,23 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - 步驟與動作來源由 `TrackerRules(evidence_sources=(StepSource, ActionSource))` 注入（比照 D51）；`servers/tracker.py` 與 `dispatcher/run.py` 兩處建構都已接上。`StepSource`、`ActionSource` 搬到 `services/aios/evidence/sources.py`，證據伺服器改為匯入。
 - 已知限制已解除：XAIOS-240 補註（D55）所記「tracker 結案不檢查證據完整度」。證據規則 R1 至 R7 本身未改。
 - 驗收測試：`tests/unit/test_tracker_close_evidence.py`；O2C、P2P 的回歸為 `test_fake_agent_s01`、`test_p2p_flows`。
+
+### R5 逐筆對應 tool_call（XAIOS-279，D69）
+
+- `completeness.check_step` 的 R5 依 `docs/specs/evidence-service.md` 第 3 節對應表逐筆對應（同一案件鏈、同一 `run_id`、工具完整名稱、相同的 `action_id` 或 `item_id`），沒有豁免；不在表內的種類或操作一律列為缺項。
+- 作廢的 `simulation` 紀錄沒有記下是哪個呼叫造成的：原因以 `cancelled by ` 開頭者只接受 `cancel_action`，其他接受 `submit_action` 或 `execute_action`。
+- 模擬內部錯誤的 `exception` 沒有動作請求，`action_type` 只能取自紀錄的 `data`，`step_item_id` 取自該步驟的工單。
+- 已知限制：R5 只查「有沒有」不查次數與順序，同一次執行中同一工具、同一鍵的多次呼叫可互相涵蓋。
+- 已知限制：被拒的呼叫仍算（認領紀錄的補寫需要它）。
+- 已知限制：hook 沒寫出紀錄，或補寫紀錄發生在沒有鍵的呼叫（案件已非 open 時 `create_item` 被拒而補寫建立紀錄），會留下無法補救的缺項（從嚴）；該案件因此不能結案（D64），需由人處理。
+
+### 讀取端解開轉存為 blob 的證據（XAIOS-297）
+
+- 超過 8,192 位元組的 `data` 仍整包轉存為 blob；新增 `chain.full_data(record)` 讀回並核對雜湊與大小，檔案不存在、讀不到、不相符或不是 JSON 物件一律丟出 `ChainBroken`，不當成空的資料。`chain.read` 的行為不變。
+- 改用它的讀取端：`completeness.py`（驗證後才損壞時回 `CHAIN` 缺項）、`supplier_payment.authorize` 的審查檢查、`submit_action` 的模擬證據檢查（損壞時照沒有模擬證據拒絕）與自動核准的 `approval` 查重（損壞時以 `ChainBroken` 停下，不多寫一筆；合約沒有列這個碼，所以代理看到的是 `INTERNAL_ERROR`）。已寫下的案件也能讀回，不改契約。
+- 未改：`chain_check.py`、`downgrade.py`、`tracker/rules.py` 只用紀錄的種類、動作編號或平台寫的短欄位；`customer_input.py` 的 `_record_data` 保留原本的讀法。
+- 已知限制：`rationale`、`findings` 沒有長度上限（需改契約，另案）；`get_case_evidence` 與 `chain.read` 仍只回傳 blob 參照。
+- 驗收測試：`tests/unit/test_gateway_submit_action.py`（AC1、AC3）、`tests/unit/test_evidence_completeness_wiring.py`（AC2）。
 
 ## 垂直切片的順序
 

@@ -49,9 +49,10 @@ an adapter without that operation: the record stays ``failed`` with an ``excepti
 never tried again. A failed ERP write (``executing -> failed``) is not compensated.
 
 ``verification`` records its UTC time ``at``. A call that brought a request to ``verified``,
-``failed`` or ``compensated`` (also one that then failed on evidence) evaluates the autonomy
-downgrade after the action lock is released (XAIOS-229, :mod:`aios.gateway.downgrade`); a failure
-there is reported on stderr and does not change the answer.
+``failed`` or ``compensated`` (also one that then failed on evidence) checks the evidence chains
+(XAIOS-250, :mod:`aios.gateway.chain_check`) and evaluates the autonomy downgrade (XAIOS-229,
+:mod:`aios.gateway.downgrade`) after the action lock is released; a failure there is reported on
+stderr and does not change the answer.
 
 Known limits, none of them retried: a crash or an evidence write error after ``failed`` is stored and
 before the compensation runs leaves the write uncompensated (a killed process writes no ``exception``
@@ -82,7 +83,7 @@ from aios.common.context import get_context
 from aios.common.errors import ToolError
 from aios.common.filelock import FileLock
 from aios.evidence import chain
-from aios.gateway import downgrade, prechecks, simulate, submission
+from aios.gateway import chain_check, downgrade, prechecks, simulate, submission
 from aios.gateway.store import IllegalTransition, UnknownActionRequest
 
 if TYPE_CHECKING:
@@ -123,7 +124,7 @@ def execute(gateway: Gateway, actor: str, run_id: str, action_id: str) -> dict[s
         error = exc
     finally:
         if before is not None and before not in _STORED_RESULT:
-            _evaluate_downgrade(gateway, action_id)
+            _after_final(gateway, action_id)
     print(f"{TOOL} failed: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
     submission._log_exception(gateway, error, actor, run_id, action_id)
     raise ToolError(
@@ -133,13 +134,22 @@ def execute(gateway: Gateway, actor: str, run_id: str, action_id: str) -> dict[s
     ) from error
 
 
-def _evaluate_downgrade(gateway: Gateway, action_id: str) -> None:
-    """After a call that finished an action; never changes or hides the answer of that call."""
+def _after_final(gateway: Gateway, action_id: str) -> None:
+    """After a call that finished an action; never changes or hides the answer of that call.
+
+    The chain check comes first, before the downgrade can write evidence to a case; a failure of
+    one does not stop the other. A state that cannot be read is checked like a final one.
+    """
     try:
-        if gateway.store.get(action_id)["state"] in _STORED_RESULT:
-            downgrade.evaluate(gateway)
-    except Exception as exc:  # noqa: BLE001 - the next evaluation counts from the records again
-        print(f"autonomy downgrade not evaluated: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+        if gateway.store.get(action_id)["state"] not in _STORED_RESULT:
+            return
+    except Exception as exc:  # noqa: BLE001
+        print(f"state of {action_id} not read: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+    for name, evaluate in (("evidence chain check", chain_check.check), ("autonomy downgrade", downgrade.evaluate)):
+        try:
+            evaluate(gateway)
+        except Exception as exc:  # noqa: BLE001 - the next evaluation starts from the records again
+            print(f"{name} not completed: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
 
 
 def _text(value: Any) -> bool:

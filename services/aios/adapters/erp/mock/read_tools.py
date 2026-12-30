@@ -19,6 +19,7 @@ from typing import Any
 
 from aios.adapters.erp.mock import db, sim_clock
 from aios.adapters.erp.mock import read_common as common
+from aios.adapters.erp.mock.shipped import shipped_by_product
 from aios.common.errors import ToolError
 from aios.common.ids import canonical_json
 
@@ -482,7 +483,7 @@ def _lines_amount(document: dict[str, Any]) -> float:
 
 
 def _shortage_qty(connection: sqlite3.Connection, document: dict[str, Any]) -> float:
-    """Ordered minus reserved for this order minus shipped in ``released`` shipments, not below 0 (D68).
+    """Ordered minus reserved for this order minus shipped in ``released`` or ``delivered`` shipments, not below 0 (D68).
 
     Not live ATP, which changes after a reservation.
     """
@@ -492,12 +493,7 @@ def _shortage_qty(connection: sqlite3.Connection, document: dict[str, Any]) -> f
             f"SELECT qty FROM {common.q('reservations')} WHERE order_id = ?", (document["id"],)).fetchall()),
         Decimal(0),
     )
-    shipped = sum(
-        (Decimal(str(line["qty"])) for r in connection.execute(
-            f"SELECT lines FROM {common.q('shipments')} WHERE order_id = ? AND status = 'released'",
-            (document["id"],)).fetchall() for line in json.loads(r[0])),
-        Decimal(0),
-    )
+    shipped = sum(shipped_by_product(connection, document["id"]).values(), Decimal(0))
     return float(max(ordered - reserved - shipped, Decimal(0)))
 
 

@@ -44,6 +44,7 @@ sys.path.insert(0, os.environ["FAKE_TESTS"])
 from p2p_agent import P2pAgent
 
 agent = P2pAgent.attach(Path(os.environ["AIOS_DATA_DIR"]), Path(os.environ["FAKE_TMP"]))
+agent.trace_tools = True  # the runtime hook traces every launched run too (rule R5)
 agent.run(lambda a: a.METHOD(fields["case_id"]))
 print(json.dumps({"type": "result", "subtype": "success", "is_error": False, "num_turns": 4,
                   "total_cost_usd": 0.5, "structured_output": {"outcome": "done"}}))

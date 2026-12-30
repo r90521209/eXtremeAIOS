@@ -11,6 +11,7 @@ kinds:
   - run_started
   - run_finished
   - tool_call            # written by the PostToolUse hook for every MCP tool call
+  - tool_intent          # written by the PreToolUse hook for an allowed gateway or tracker call, before it is sent (D72)
   - work_item_change     # written by the tracker server
   - decision             # agent's stated reasoning for a choice (append_decision)
   - simulation

@@ -8,9 +8,10 @@ from typing import Any
 
 from aios.common.errors import ToolError
 
-__all__ = ["money", "number", "read", "unwrap"]
+__all__ = ["money", "number", "read", "shipped_quantities", "unwrap"]
 
 _TWO_PLACES = Decimal("0.01")
+SHIPMENT_READ_LIMIT = 100  # the ERP read tool's MAX_LIMIT for search_documents
 
 
 def money(value: Decimal) -> Decimal:
@@ -42,3 +43,20 @@ def read(result: Mapping[str, Any], key: str) -> Any:
     if error.get("code") == "NOT_FOUND":
         return None
     raise ToolError(str(error.get("code")), str(error.get("message") or "ERP read failed"))
+
+
+def shipped_quantities(erp: Any, order_id: str) -> dict[str, Decimal] | None:
+    """Quantity per product in the order's ``released`` or ``delivered`` shipments (D68, D71); ``None`` if unreadable.
+
+    ``search_documents`` has no paging and no truncation flag, so a result as long as the read limit may be cut
+    short: it counts as unreadable (fail closed).
+    """
+    shipments = read(erp.search_documents("shipment", {"order_id": order_id}, SHIPMENT_READ_LIMIT), "documents")
+    if shipments is None or len(shipments) >= SHIPMENT_READ_LIMIT:
+        return None
+    shipped: dict[str, Decimal] = {}
+    for shipment in shipments:
+        if shipment["status"] in ("released", "delivered"):
+            for line in shipment["lines"]:
+                shipped[line["product_id"]] = shipped.get(line["product_id"], Decimal(0)) + number(line["qty"])
+    return shipped

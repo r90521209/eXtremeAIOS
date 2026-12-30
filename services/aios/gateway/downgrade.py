@@ -8,7 +8,8 @@ only (there is no counter file), with the triggers of ``autonomy.yaml`` ``downgr
   false, at ``verification.at`` (older records without it: ``updated_at``);
 - ``invariant_rejections``: ``rejected`` with a failed invariant other than the reserved
   ``erp_preview``, at ``created_at``;
-- ``evidence_chain_breaks`` is not evaluated by this version (XAIOS-250).
+- ``evidence_chain_breaks`` suspends the gateway instead of lowering a level and is evaluated by
+  :mod:`aios.gateway.chain_check`; here its entry is only checked.
 
 A count starts at the later of ``now - window_days`` and the last downgrade of the action
 (``autonomy_downgrade_log.json``, action type to ``{at, trigger}``), so a level a person restored
@@ -17,10 +18,11 @@ is not lowered again for old failures. The new level is the lowest of the runtim
 
 Order: the log, then ``autonomy_state.json`` (each a temporary file and ``os.replace``), then an
 ``exception`` evidence record (``exception_type: autonomy_downgrade``) on the chain of the case of
-the most recent counted request, then an exception work item. A failure of the last two does not
+the most recent counted request (if that chain is missing, empty or does not verify: on ``_platform``,
+with the case id in the data; the missing file is never created), then an exception work item. A failure of the last two does not
 undo the downgrade. Each later evaluation completes them from the log and the records; while the
 evidence is missing, a level that is not lowered (a crash between the two files) is lowered again.
-The evidence counts as written if the chain of the case of any counted request holds it, because a
+The evidence counts as written if the chain of the case of any counted request, or ``_platform``, holds it, because a
 request stamped before the downgrade can be committed after it.
 
 A failure for one action type does not stop the others; if a level could not be lowered,
@@ -50,15 +52,16 @@ from aios.common.filelock import FileLock
 from aios.common.ids import new_ulid
 from aios.evidence import chain
 from aios.gateway import policy
+from aios.gateway.prechecks import PLATFORM_CASE
 from aios.gateway.simulate import ERP_PREVIEW_ID
 
 if TYPE_CHECKING:
     from aios.gateway.engine import Gateway
 
-__all__ = ["LOG_NAME", "Trigger", "TriggerError", "evaluate", "read_triggers"]
+__all__ = ["CHAIN_METRIC", "LOG_NAME", "Trigger", "TriggerError", "evaluate", "read_triggers"]
 
 LOG_NAME = "autonomy_downgrade_log.json"
-_NOT_EVALUATED = "evidence_chain_breaks"
+CHAIN_METRIC = "evidence_chain_breaks"
 _EXCEPTION_TYPE = "autonomy_downgrade"
 _GATEWAY = {"type": "service", "id": "gateway"}
 _OPERATORS: Mapping[str, Callable[[int, int], bool]] = {"gte": operator.ge, "gt": operator.gt}
@@ -106,7 +109,10 @@ def _integer(value: Any, low: int, high: int | None = None) -> bool:
 
 
 def read_triggers(autonomy: Mapping[str, Any]) -> list[Trigger]:
-    """The triggers this version evaluates, in file order; anything it cannot understand raises."""
+    """The level triggers, in file order; anything that cannot be understood raises.
+
+    An ``evidence_chain_breaks`` entry is checked but not returned; ``window_days`` has no effect on it.
+    """
     entries = autonomy.get("downgrade_triggers")
     if not isinstance(entries, list):
         raise TriggerError("gateway: downgrade_triggers must be a list")
@@ -122,7 +128,16 @@ def read_triggers(autonomy: Mapping[str, Any]) -> list[Trigger]:
         if not isinstance(when, Mapping) or not isinstance(effect, Mapping):
             raise TriggerError(f"{problem}: when and effect must be objects")
         metric = when.get("metric")
-        if metric == _NOT_EVALUATED:
+        if metric == CHAIN_METRIC:
+            if (
+                set(when) - {"window_days"} != {"metric", "op", "value"}
+                or when["op"] != "gte"
+                or type(when["value"]) is not int
+                or when["value"] != 1
+                or dict(effect) != {"suspend": True}
+                or effect["suspend"] is not True
+            ):
+                raise TriggerError(f"{problem}: only op gte, value 1 and effect suspend true are supported")
             continue
         if metric not in _METRICS:
             raise TriggerError(f"{problem}: unknown metric {metric!r}")
@@ -209,7 +224,8 @@ def _recorded(
     """
     wanted = (_EXCEPTION_TYPE, action_type, at)
     failure: Exception | None = None
-    for case_id in dict.fromkeys(event[2]["case_id"] for event in reversed(events)):
+    # ``_platform`` last: the evidence goes there when the chain of the case cannot take it
+    for case_id in (*dict.fromkeys(event[2]["case_id"] for event in reversed(events)), PLATFORM_CASE):
         try:
             records = chain.read(case_id, kinds=["exception"])
         except (chain.ChainBroken, OSError) as exc:
@@ -221,11 +237,23 @@ def _recorded(
         for data in (record.get("data") or {} for record in records):
             if (data.get("exception_type"), data.get("action_type"), data.get("at")) != wanted:
                 continue
-            in_case = [event[2] for event in reversed(events) if event[2]["case_id"] == case_id]
+            of_case = case_id if case_id != PLATFORM_CASE else data.get("case_id")
+            in_case = [event[2] for event in reversed(events) if event[2]["case_id"] == of_case]
+            if not in_case:
+                continue
             return next((r for r in in_case if r["action_id"] == data.get("action_id")), in_case[0])
     if failure is not None:
         raise failure
     return None
+
+
+def _usable(case_id: str) -> bool:
+    """Does the case's chain exist, hold records and verify? Anything else is not written to (D65 note)."""
+    try:
+        result = chain.verify(case_id)
+    except Exception:  # noqa: BLE001 - a chain that cannot be checked is not usable
+        return False
+    return bool(result.ok and result.records > 0)
 
 
 def _notify(
@@ -241,10 +269,13 @@ def _notify(
     """Evidence, then the work item; each is tried, a failure is left for the next evaluation."""
     action_type, case_id = record["action_type"], record["case_id"]
     title = f"Autonomy downgrade: {action_type} to level {new_level}"
+    # A chain that is missing, empty or broken is not written to (it would be rebuilt as a chain that
+    # verifies): the evidence and the work item's records go to ``_platform`` then, with the case id.
+    usable = _usable(case_id)
     if not recorded:
         try:
             chain.append(
-                case_id,
+                case_id if usable else PLATFORM_CASE,
                 "exception",
                 _GATEWAY,
                 title,
@@ -256,6 +287,7 @@ def _notify(
                     "new_level": new_level,
                     "action_id": record["action_id"],
                     "at": at,
+                    **({} if usable else {"case_id": case_id}),
                     **({} if old_level is not None else {"old_level_note": "the earlier level was not kept"}),
                 },
                 action_id=record["action_id"],  # no step_id: this is about the action type, not the step
@@ -272,6 +304,7 @@ def _notify(
             "restore the level (docs/05-assurance-autonomy.md section 5).",
             f"{_EXCEPTION_TYPE}:{action_type}:{at}",
             get_context().run_id,
+            **({} if usable else {"evidence_case": PLATFORM_CASE}),
         )
     except Exception as exc:  # noqa: BLE001 - the downgrade stands
         _warn(f"work item of {action_type} not opened: {type(exc).__name__}: {exc}")
