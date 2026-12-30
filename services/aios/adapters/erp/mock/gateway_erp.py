@@ -5,12 +5,13 @@ server imports it. A preview runs the real operation inside a transaction that i
 the database, including its idempotency table, is left exactly as it was. The idempotency key of a
 preview is never recorded.
 
-``create_quotation``, ``create_sales_order``, ``set_order_credit_status``, ``reserve_stock``, ``release_shipment``, ``issue_invoice``, ``apply_payment``, ``close_reconciliation``, ``post_revenue_journal``, ``publish_revenue_report`` and ``outbox_send`` are wired, and the P2P writes ``create_purchase_requisition``, ``create_budget_commitment``, ``create_sourcing_event``, ``issue_rfq``, ``award_quote``, ``issue_purchase_order``, ``post_goods_receipt``, ``record_inspection_result``, ``register_supplier_invoice``, ``release_invoice_match``, ``post_supplier_invoice``, ``create_payment_proposal``, ``authorize_payment_proposal``, ``send_bank_payment``, ``close_payment_reconciliation`` and ``outbox_send`` to a supplier; any other ``erp_op`` is a fault (``ValueError``) and the
+``create_quotation``, ``create_sales_order``, ``set_order_credit_status``, ``reserve_stock``, ``release_shipment``, ``issue_invoice``, ``apply_payment``, ``close_reconciliation``, ``post_revenue_journal``, ``publish_revenue_report``, ``create_contract``, ``create_production_order`` and ``outbox_send`` are wired, and the P2P writes ``create_purchase_requisition``, ``create_budget_commitment``, ``create_sourcing_event``, ``issue_rfq``, ``award_quote``, ``issue_purchase_order``, ``create_purchase_contract``, ``post_goods_receipt``, ``record_inspection_result``, ``register_supplier_invoice``, ``release_invoice_match``, ``post_supplier_invoice``, ``create_payment_proposal``, ``authorize_payment_proposal``, ``send_bank_payment``, ``close_payment_reconciliation`` and ``outbox_send`` to a supplier; any other ``erp_op`` is a fault (``ValueError``) and the
 gateway answers ``INTERNAL_ERROR``. An ERP that refuses the data (:class:`IntegrityRejected`)
 becomes :class:`~aios.gateway.simulate.PreviewRejected`; a database that cannot be used becomes
 ``ERP_UNAVAILABLE``.
 
-The wired compensations (XAIOS-220 and XAIOS-205: the eight R2R ones in :meth:`MockGatewayErp._write`) get the
+The wired compensations (XAIOS-220 and XAIOS-205: the eight R2R ones; XAIOS-266: ``cancel_contract`` and
+``cancel_production_order``; XAIOS-269: ``cancel_purchase_contract``; all in :meth:`MockGatewayErp._write`) get the
 references of the original write as their payload; its ``document_id`` is the id each of them undoes.
 Any other declared compensation has no function here and is a fault like any unknown ``erp_op``.
 """
@@ -184,6 +185,25 @@ class MockGatewayErp:
                 total_twd=Decimal(str(derived["report_total_twd"])),
                 **extra,
             )
+        if erp_op == "create_contract":
+            # payload["terms"] is only checked by the action; the contract's terms are the quotation's.
+            return self._writer.create_contract(
+                key,
+                case_id=case_id,
+                quote_id=payload.get("quote_id"),  # type: ignore[arg-type]
+                customer_id=payload.get("customer_id"),  # type: ignore[arg-type]
+                **extra,
+            )
+        if erp_op == "create_production_order":
+            # The write computes the shortage itself and refuses lines that differ from it.
+            return self._writer.create_production_order(
+                key,
+                case_id=case_id,
+                order_id=payload.get("order_id"),  # type: ignore[arg-type]
+                lines=payload.get("lines"),  # type: ignore[arg-type]
+                due_date=payload.get("due_date"),  # type: ignore[arg-type]
+                **extra,
+            )
         if erp_op == "create_purchase_requisition":
             # The estimate is the gateway's derived fact (quantity times ERP price), never the payload.
             return self._writer.create_purchase_requisition(
@@ -238,6 +258,14 @@ class MockGatewayErp:
                 rfq_id=payload.get("rfq_id"),  # type: ignore[arg-type]
                 quote_id=payload.get("quote_id"),  # type: ignore[arg-type]
                 delivery_site_id=payload.get("delivery_address"),  # type: ignore[arg-type]
+                **extra,
+            )
+        if erp_op == "create_purchase_contract":
+            # payload["terms"] is only checked by the action; the contract's terms are the order's.
+            return self._writer.create_purchase_contract(
+                key,
+                case_id=case_id,
+                po_id=payload.get("po_id"),  # type: ignore[arg-type]
                 **extra,
             )
         if erp_op == "post_goods_receipt":
@@ -439,6 +467,16 @@ class MockGatewayErp:
         if erp_op == "revoke_data_certificate":  # compensation of record_data_certificate
             return self._writer.revoke_data_certificate(  # type: ignore[attr-defined]
                 key, certificate_id=payload.get("document_id"), **extra
+            )
+        if erp_op == "cancel_purchase_contract":  # compensation of create_purchase_contract
+            return self._writer.cancel_purchase_contract(  # type: ignore[attr-defined]
+                key, contract_id=payload.get("document_id"), **extra
+            )
+        if erp_op == "cancel_contract":  # compensation of create_contract
+            return self._writer.cancel_contract(key, contract_id=payload.get("document_id"), **extra)  # type: ignore[arg-type]
+        if erp_op == "cancel_production_order":  # compensation of create_production_order
+            return self._writer.cancel_production_order(
+                key, production_order_id=payload.get("document_id"), **extra  # type: ignore[arg-type]
             )
         if erp_op == "outbox_send" and "to_supplier_id" in payload:  # supplier_message.send
             return self._writer.outbox_send_supplier(

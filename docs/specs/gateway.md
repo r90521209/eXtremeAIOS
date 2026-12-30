@@ -171,6 +171,11 @@ XAIOS-205 的實作說明：
 
 依產品別的營收附表（`revenue_by_product`）：示範資料沒有產品維度（營收只有 4101 一個科目），附表只列一行，參照 4101 的分錄，並註明「無產品維度」；此項列為揭露的未結事項（open item），不是錯誤。
 
+XAIOS-248 的實作說明：
+
+- `contract.finalize`：payload 為 `quote_id`、`customer_id`、`terms`（`payment_terms`，每行 `product_id`、`qty`、`unit_price`，不接受其他欄位）。`quote_accepted` 查報價存在、屬於該客戶且狀態 accepted；`terms_match_quote` 逐行比對品項、數量、單價與付款條件（不比行序）。衍生事實 `deviates_from_quote` 由閘道計算，報價讀不到時為空值。ERP 寫入不採用 payload 的條款。
+- `production_order.create`：payload 為 `order_id`、`lines`（`product_id`、`qty`）、`due_date`。缺料 = 訂購量 − 已為該訂單保留量（D51）。`quantity_equals_shortage` 要求明細逐品項等於缺料，所有缺料品項都要列入；`no_duplicate_production` 要求同一訂單同一品項沒有 released 工單。衍生事實 `shortage_qty` 是整張訂單的缺料合計，`estimated_cost_twd` 是明細數量 × `std_cost_twd`；讀不到時為空值。
+
 ## 7. 儲存
 
 SQLite `var/<tenant>/gateway/actions.sqlite`，一張表存動作請求（結構見 `config/schemas/action-request.schema.yaml`），另一張表存狀態變更歷史。每次狀態變更在同一個交易中寫入兩張表，之後寫證據。
