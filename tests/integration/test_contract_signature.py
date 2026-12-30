@@ -106,7 +106,7 @@ def test_ac1_signature_marks_the_contract_and_raises_the_event(tmp_path: Path) -
 
 
 async def order_step(a: FakeAgent, contract_step: dict[str, Any], case_id: str, contract_id: str,
-                     signed: bool = True) -> dict[str, Any]:
+                     signed: bool = True, signed_at: str = "2026-12-01T00:00:00Z") -> dict[str, Any]:
     """Record the contract facts, close the contract step and claim the order step.
 
     D70: the tracker refuses to close the contract step before the ERP shows the contract signed. A contract the
@@ -114,7 +114,7 @@ async def order_step(a: FakeAgent, contract_step: dict[str, Any], case_id: str, 
     the contract step stays open): an agent may still record ``signed_at`` and the gateway must read the contract
     itself.
     """
-    await a.patch_facts(case_id, {"contract": {"id": contract_id, "signed_at": "2026-12-01T00:00:00Z"}})
+    await a.patch_facts(case_id, {"contract": {"id": contract_id, "signed_at": signed_at}})
     if signed:
         await a.finish(contract_step, "done", "contract recorded")
         step = await a.claim(await a.open_step(case_id, "order"))
