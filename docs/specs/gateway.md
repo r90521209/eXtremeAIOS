@@ -116,8 +116,8 @@ def verify(payload, derived, erp_refs, erp) -> VerificationResult: ...
 | quote.issue | 單價取自 ERP 價目表的數量級距；折扣率 = 1 − 報價單價／牌價；毛利率用標準成本 |
 | sales_order.create | 逐行比對來源單據；`deviates_from_quote` 任何差異即為真 |
 | credit.decide | 曝險 = 未收應收 + 本單金額；`release` 需在額度內且無超過門檻的逾期 |
-| stock.reserve | 可用量 = 在庫 − 已保留（不含本單既有的保留） |
-| shipment.release | 出貨量不超過本單已保留量；地址比對 ERP 登記地址；執行前重查信用狀態 |
+| stock.reserve | 可用量 = 在庫 − 已保留（不含本單既有的保留）；本單該品項的保留量加已出貨量（released 或 delivered）不得超過訂購量（D71） |
+| shipment.release | 出貨量不超過本單已保留量，且該品項已出貨量加本次出貨量不得超過訂購量（D71）；地址比對 ERP 登記地址；執行前重查信用狀態 |
 | invoice.issue | 金額完全由閘道計算；一張出貨單只能開一次 |
 | payment.apply | 付款人、金額、參考號三者皆符合時信心為 1.0，否則依不符項目降低 |
 | revenue.recognize | 觸發條件依租戶規則從 ERP 單據判定；期間取觸發日所在期間；金額不含稅 |
