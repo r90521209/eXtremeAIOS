@@ -567,6 +567,15 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - 已知限制已解除：XAIOS-240 補註（D55）所記「tracker 結案不檢查證據完整度」。證據規則 R1 至 R7 本身未改。
 - 驗收測試：`tests/unit/test_tracker_close_evidence.py`；O2C、P2P 的回歸為 `test_fake_agent_s01`、`test_p2p_flows`。
 
+### R5 逐筆對應 tool_call（XAIOS-279，D69）
+
+- `completeness.check_step` 的 R5 依 `docs/specs/evidence-service.md` 第 3 節對應表逐筆對應（同一案件鏈、同一 `run_id`、工具完整名稱、相同的 `action_id` 或 `item_id`），沒有豁免；不在表內的種類或操作一律列為缺項。
+- 作廢的 `simulation` 紀錄沒有記下是哪個呼叫造成的：原因以 `cancelled by ` 開頭者只接受 `cancel_action`，其他接受 `submit_action` 或 `execute_action`。
+- 模擬內部錯誤的 `exception` 沒有動作請求，`action_type` 只能取自紀錄的 `data`，`step_item_id` 取自該步驟的工單。
+- 已知限制：R5 只查「有沒有」不查次數與順序，同一次執行中同一工具、同一鍵的多次呼叫可互相涵蓋。
+- 已知限制：被拒的呼叫仍算（認領紀錄的補寫需要它）。
+- 已知限制：hook 沒寫出紀錄，或補寫紀錄發生在沒有鍵的呼叫（案件已非 open 時 `create_item` 被拒而補寫建立紀錄），會留下無法補救的缺項（從嚴）；該案件因此不能結案（D64），需由人處理。
+
 ## 垂直切片的順序
 
 需求方 2026-12-05 決定：垂直切片先做 O2C。出處：Jira XAIOS-14；`docs/decisions.md` 的 Q7 已同步改為已決定。

@@ -54,6 +54,7 @@ MCP 工具 ──> rules.py（規則層，與產品無關） ──> 轉接器�
 - 透過轉接器的 `resolve_human()` 取得決定者的人員角色。
 - 核准單的決定者若不具備 `approver_role`，回傳的標準狀態仍是 `pending`，並附上 `invalid_decision` 註記；同時寫一筆 `guard_denial` 證據。
 - 決定者若是代理使用的服務帳號，同樣視為無效。
+本機 adapter 沒有工單系統的介面，人改用指令（不是 MCP 工具，代理不能呼叫，D73）：`python3 -m aios.tools.case resolve-exception <item_id> --as human:<帳號> --resolution "…"`（`open` 的例外單轉為 `resolved`，寫入 `resolution`）與 `python3 -m aios.tools.case cancel <case_id> --as human:<帳號> --reason "…"`（`open` 或 `on_hold` 的案件轉為 `cancelled`）。執行者須為 `human:<id>` 且不在名冊，說明不可空白，不檢查角色；項目不存在、類型或狀態不符時拒絕，不改任何東西、不寫證據（結束碼 1）。成功時先在案件鏈寫一筆 `work_item_change`（actor 為該人，`data.operation` 為 `resolve_exception` 或 `cancel_case`，不帶 `step_id`），寫入成功才改 tracker（寫不進去結束碼 4）。這兩個指令不碰 ERP、閘道動作與核准單。
 
 ## 4. `get_case` 的回傳
 

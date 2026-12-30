@@ -60,6 +60,11 @@ def test_p01_every_step_has_complete_evidence_and_the_chain_verifies(p01: dict[s
     reviews = {r["step_id"] for r in p01["records"] if r["kind"] == "independent_review"}
     assert set(INDEPENDENT_STEPS) <= reviews
     assert p01["chain"]["ok"] is True
+    # R5 has no exemption (D69): the records of the human approval are there and matched their calls.
+    written = [(r["kind"], r["data"]["untrusted"]) for r in p01["records"]]
+    operations = {data.get("operation") for kind, data in written if kind == "work_item_change"}
+    assert {"create_approval", "await_approval"} <= operations
+    assert [data["decision"] for kind, data in written if kind == "approval" and "decided_by" in data] == ["approved"]
 
 
 @pytest.mark.xdist_group("p2p-pa7")

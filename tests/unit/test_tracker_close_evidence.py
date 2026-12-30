@@ -23,7 +23,6 @@ from test_tracker_rules import (
 )
 
 AGENT = {"type": "agent", "id": "o2c-sales"}
-TOOL_CALL = {"tool_name": "mcp__tracker__transition_item"}
 SKIP_FACT = "case.quote.amount_twd"
 
 
@@ -58,14 +57,21 @@ def t(env):  # noqa: F811
 
 
 def put_step(t, step_id, skipped=False, call=True):
+    """A finished step and its records; returns the ``tool_call`` data of those records (R5)."""
     fields = {"status": "cancelled", "outcome": "skipped"} if skipped else {"status": "done"}
-    t.step(step_id, **fields)
+    item_id = t.step(step_id, **fields)
     done = {"to_status": "cancelled", "outcome": "skipped"} if skipped else {"to_status": "done"}
-    if not skipped:
-        chain.append(t.case_id, "work_item_change", AGENT, "claim", {"operation": "claim_item"}, step_id=step_id)
-    chain.append(t.case_id, "work_item_change", AGENT, "finish", done, step_id=step_id)
+    changes = [] if skipped else [("claim_item", "claim", {})]
+    changes.append(("transition_item", "finish", done))
+    calls = []
+    for operation, summary, data in changes:
+        data = {**data, "operation": operation, "item_id": item_id}
+        chain.append(t.case_id, "work_item_change", AGENT, summary, data, step_id=step_id)
+        calls.append({"tool_name": f"mcp__tracker__{operation}", "keys": {"item_id": item_id}})
     if call:
-        chain.append(t.case_id, "tool_call", AGENT, "call", TOOL_CALL, step_id=step_id)
+        for data in calls:
+            chain.append(t.case_id, "tool_call", AGENT, "call", data, step_id=step_id)
+    return calls
 
 
 def decide(t, step_id, refs=None):
@@ -88,10 +94,11 @@ def refuse(t, rules=None, *needles):
 
 
 def complete_case(t, calls=True):
-    put_step(t, "inquiry", call=calls)
+    made = put_step(t, "inquiry", call=calls)
     decide(t, "inquiry")
-    put_step(t, "contract", skipped=True, call=calls)
+    made += put_step(t, "contract", skipped=True, call=calls)
     decide(t, "contract", [SKIP_FACT])
+    return made
 
 
 def test_close_refused_when_a_step_lacks_evidence(t):
@@ -107,17 +114,20 @@ def test_close_succeeds_when_all_steps_complete(t):
 
 
 def test_close_counts_unflushed_spool_tool_calls(t):
-    complete_case(t, calls=False)  # no tool_call on the chain yet: the tracker-written records have no R5 match
+    calls = complete_case(t, calls=False)  # no tool_call on the chain yet: the tracker-written records have no R5 match
     refuse(t, None, "R5")
-    # The tool_call is still in the current run's spool; closing folds it into the chain first.
-    spooled = {
-        "ts": "2026-01-01T00:00:00+00:00", "tenant_id": TENANT, "case_id": t.case_id, "run_id": "run-ctx",
-        "actor": {"type": "agent", "id": "o2c-sales", "session_id": None}, "kind": "tool_call",
-        "summary": "call", "data": TOOL_CALL,
-    }
+    # The tool_calls are still in the current run's spool; closing folds them into the chain first.
+    spooled = [
+        {
+            "ts": "2026-01-01T00:00:00+00:00", "tenant_id": TENANT, "case_id": t.case_id, "run_id": "run-ctx",
+            "actor": {"type": "agent", "id": "o2c-sales", "session_id": None}, "kind": "tool_call",
+            "summary": "call", "data": data,
+        }
+        for data in calls
+    ]
     spool_dir = get_context().data_dir / "spool"
     spool_dir.mkdir(parents=True)
-    (spool_dir / "run-ctx.jsonl").write_text(json.dumps(spooled) + "\n", encoding="utf-8")
+    (spool_dir / "run-ctx.jsonl").write_text("".join(json.dumps(line) + "\n" for line in spooled), encoding="utf-8")
     assert close(t)["case"]["status"] == "closed"
 
 
