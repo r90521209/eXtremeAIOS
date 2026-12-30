@@ -186,8 +186,9 @@ def test_xaios293_a_break_after_a_resume_has_its_own_evidence_and_item(sub):
     _restart(sub)
     assert len(broken_evidence()) == 1 and len(sub.adapter.search(type="exception")) == 1
     path.write_bytes(intact)  # repaired, then a person resumes
-    assert gate.main(["resume", "--as", "human:ops.duty", "--reason", "chain restored from backup"]) == 0
-    assert not _flag(sub).exists()
+    reason = "chain restored from backup " + "x" * chain.BLOB_THRESHOLD_BYTES  # long: the record becomes a blob
+    assert gate.main(["resume", "--as", "human:ops.duty", "--reason", reason]) == 0
+    assert "_blob" in _platform("config_change")[0]["data"] and not _flag(sub).exists()
 
     _tamper(path)  # the same place breaks for the same reason
     _restart(sub)

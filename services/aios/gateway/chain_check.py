@@ -144,7 +144,7 @@ def _since_resume() -> tuple[str | None, list[dict[str, Any]]]:
     exceptions: list[dict[str, Any]] = []
     for record in chain.read(PLATFORM_CASE, kinds=["config_change", "exception"]):
         if record.get("kind") == "config_change":
-            if "removed_flag" not in (record.get("data") or {}):
+            if "removed_flag" not in chain.full_data(record):  # a long reason or flag is stored as a blob
                 continue  # another change (a restored level, ...), not a resume
             resume_id, exceptions = record.get("record_id"), []
         else:
