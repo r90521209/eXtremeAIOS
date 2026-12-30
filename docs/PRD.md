@@ -6486,3 +6486,65 @@ Scenario: 已取消的合約讀回仍判為失敗
 ### 規模
 半個開發日內，不拆分。不需要改規格（`mock-erp.md` 未規定 verify 條件）。
 
+## XAIOS-281 O2C writes check the document belongs to the case; shortage ignores shipped orders (G1 approved 2026-12-30; not yet implemented)
+
+### 背景
+XAIOS-248 審查（m1 留言 12009）發現兩個缺口。
+1. O2C 的 ERP 寫入不核對所引用的報價、訂單、出貨單、發票是否屬於呼叫的案件；P2P（`writes_p2p.py` 的 `_of_case`）與 R2R 有核對。填錯 `order_id` 會動到別的案件的單據，例如 `production_order.create` 在 500,000 以內自動放行，開在別案的訂單上，之後 `no_duplicate_production` 擋住真正該開單的案件。這是控制缺口。
+2. 缺料量 `_shortage_qty`（`read_tools.py`）是「訂購量 − 保留量」。出貨會消耗保留量（`writes.py` 刪除或扣減 reservation），訂單仍是 open，所以已出貨的訂單又算出缺料。XAIOS-268 之後工單完工不再擋重複開單，最晚要在 268 之前修正。
+
+規格現況：沒有條文要求 O2C 核對案件（`mock-erp.md` 只說 `case_id`「方便依案件查詢」），缺料算式只寫在程式註解。所以要先改規格（[SPEC-PR]）。
+
+### 範圍
+- `writes.py` 加一個與 P2P `_of_case` 同義的核對函式：單據的 `case_id` 須等於寫入的 `case_id`，否則 `IntegrityRejected("reference", "... belongs to another case")`，不寫入。
+- 套用到 `create_contract`（報價）、`create_sales_order`（來源報價或合約，XAIOS-267 起來源可以是合約）、`set_order_credit_status`（加 `case_id` 參數，`credit.decide` 同步傳入）、`reserve_stock`、`release_shipment`、`issue_invoice`（出貨單）、`apply_payment`（發票；銀行入帳不屬於案件，不核對）、`close_reconciliation`、`post_revenue_journal`、XAIOS-248 新增的 `create_production_order`（訂單）。
+- ERP 拒絕時：閘道模擬呼叫 ERP 預覽，跑同一段寫入檢查，所以模擬即被拒（`invariant_results` 的 `erp_preview` 未通過）；執行階段寫入時再檢查一次。不新增錯誤碼。
+- 缺料算式改為 訂購量 − 保留量 − 已出貨量（released 出貨單明細合計），最小為 0，三處一致：`read_tools.py` 的 `_shortage_qty`（整張訂單合計）、`gateway/actions/production_order_create.py` 的 `_shortage`（逐品項）、`writes.py` 的 `create_production_order`（逐品項，交易內重算）。
+
+### 不在範圍
+P2P、R2R 既有核對不改；唯讀工具不依案件過濾；`quote.issue`、`report.publish` 不引用他案單據；`message.send` 雖引用單據（`related_document_id`）但只核對客戶、只發訊息給該單據自己的客戶，不改 ERP 單據，維持範圍外；閘道模擬階段不新增不變條件（ERP 寫入時核對已足夠）；不改 schema。
+
+### 驗收條件（每條一個測試，D45）
+```gherkin
+Scenario Outline: ERP 寫入拒絕不屬於本案件的單據
+  Given 案件 C-A 的 <單據>，與呼叫的案件 C-B
+  When C-B 呼叫 <寫入>，引用 C-A 的該單據
+  Then ERP 以 reference 拒絕，訊息含 "belongs to another case"
+  And 資料庫沒有任何變更
+  Examples: create_contract、create_sales_order、set_order_credit_status、reserve_stock、release_shipment、issue_invoice、apply_payment、close_reconciliation、post_revenue_journal、create_production_order
+
+Scenario: 引用他案訂單的 production_order.create 經閘道被拒
+  Given 訂單屬於案件 C-A，案件 C-B 持有 production 步驟
+  When C-B 模擬 production_order.create 帶 C-A 的 order_id
+  Then 模擬即被拒（erp_preview 未通過），沒有工單產生
+  And C-A 之後仍可為自己的訂單開單（no_duplicate_production 未被占用）
+
+Scenario: 已出貨的訂單缺料為 0
+  Given 訂單訂購 10 件、已保留 10 件並已全數出貨（保留量被消耗，訂單仍 open）
+  When 讀取該訂單的 shortage_qty
+  Then 為 0
+  And 未出貨、未保留的訂單仍回傳完整缺料量
+```
+既有同案件流程的測試不得因此失敗（回歸由現有測試涵蓋）。
+
+### 受影響檔案
+`services/aios/adapters/erp/mock/writes.py`、`read_tools.py`、`services/aios/gateway/actions/production_order_create.py`、`gateway_erp.py`、`services/aios/gateway/actions/credit_decide.py`、測試（新增 3 個）。規格由 [SPEC-PR] 修改。
+
+### 相依
+之後於 XAIOS-248、XAIOS-267；必須先於 XAIOS-268；前置 [SPEC-PR] 合併。
+
+### 風險
+- 測試夾具或種子資料若引用別案單據會失敗：修夾具，不放寬核對。
+- `_shortage_qty` 目前跨產品加總，已出貨量照同樣方式加總。
+
+### 規模
+一個開發日內，不拆分。
+
+## XAIOS-272 Trace hook records the action_id and item_id a tool response creates (response_keys) (G1 approved 2026-12-30; not yet implemented)
+
+需求全文見 Jira 工單。
+
+## XAIOS-250 Gateway: evidence-chain-break trigger pauses submissions (D65) (G1 approved 2026-12-30; not yet implemented)
+
+需求全文見 Jira 工單。
+
