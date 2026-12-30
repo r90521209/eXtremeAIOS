@@ -172,6 +172,20 @@ def test_auto_approval(sub):
     assert chain.verify(sub.case_id).ok
 
 
+def test_d74_ac2_a_closed_case_cannot_submit_but_an_on_hold_case_can(sub):
+    action_id = sub.simulate()
+    version = sub.adapter.get(sub.case_id)["version"]
+    sub.adapter.transition(sub.case_id, "closed", version)
+    before = sub.snapshot()
+    error = sub.fails(action_id, "INVALID_STATUS")
+    assert sub.tracker.approval_calls == [] and sub.record(action_id)["state"] == "simulated"
+    (denial,) = sub.evidence("guard_denial")
+    assert (denial["data"]["rule"], denial["data"]["case_status"]) == ("case_status", "closed") and error.code
+    assert sub.snapshot()[0] == before[0] and sub.snapshot()[2] == before[2]
+    sub.adapter.transition(sub.case_id, "on_hold", sub.adapter.get(sub.case_id)["version"])
+    assert sub.submit(action_id)["state"] == "approved"
+
+
 # --- completeness -------------------------------------------------------------------------------------
 class _Steps:
     def __init__(self, s: S) -> None:
