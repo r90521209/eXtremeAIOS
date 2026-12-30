@@ -175,7 +175,7 @@ quote.issue:
 | 種類 `kind` | 寫入者 | 時機 |
 |---|---|---|
 | `run_started`、`run_finished` | 派工程式 | 每次執行的頭尾 |
-| `tool_call` | PostToolUse hook | 每一次 AIOS 工具呼叫與每一次派工（僅 `runtime`、`assurance`） |
+| `tool_call` | PostToolUse hook | 每一次 AIOS 工具呼叫與每一次派工（僅 `runtime`、`assurance`）；記錄呼叫參數中的鍵與工具回應產生的 `action_id`、`item_id`（`response_keys`，D67） |
 | `guard_denial` | PreToolUse hook、各服務 | 每一次拒絕（`runtime`、`assurance`；`build` 模式的 hook 不寫，見 D26） |
 | `work_item_change` | tracker | 每一次工單寫入 |
 | `decision` | 代理（`append_decision`） | 每個非顯然的判斷之前 |
