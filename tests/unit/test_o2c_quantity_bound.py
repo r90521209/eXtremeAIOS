@@ -130,16 +130,23 @@ def _failed(module: Any, payload: dict[str, Any]) -> list[str]:
 
 def test_xaios_302_ac1_a_shipment_read_at_the_limit_is_not_trusted(erp: writes.MockErpWriter) -> None:
     order = _Order(erp)
+    order.reserve(1)
+    payload = {"order_id": order.id, "lines": order.lines(1)}
+    release = {**payload, "partial": False, "ship_to": "Taipei"}
+    production = {"order_id": order.id, "lines": order.lines(9)}  # ordered 10 minus reserved 1
+    # Baseline: with no shipments all three invariants pass, so the failures below come from the read limit alone.
+    assert _failed(stock_reserve, payload) == []
+    assert "stock_reserved" not in _failed(shipment_release, release)
+    assert _failed(production_order_create, production) == []
     with closing(db.connect_readwrite()) as connection, connection:
         connection.executemany(
             "INSERT INTO shipments (id, order_id, case_id, lines, ship_to, status, released_at) "
             "VALUES (?, ?, ?, '[]', 'Taipei', 'released', '2026-12-01')",
             [(f"SH-{n:03d}", order.id, CASE) for n in range(100)],
         )
-    payload = {"order_id": order.id, "lines": order.lines(1)}
     assert _failed(stock_reserve, payload) == ["not_over_reserve"]
-    assert "stock_reserved" in _failed(shipment_release, {**payload, "partial": False, "ship_to": "Taipei"})
-    assert "quantity_equals_shortage" in _failed(production_order_create, payload)
+    assert "stock_reserved" in _failed(shipment_release, release)
+    assert _failed(production_order_create, production) == ["quantity_equals_shortage"]
 
 
 def test_xaios_302_ac2_one_shipped_definition_keeps_shortage_and_bounds(erp: writes.MockErpWriter) -> None:
@@ -164,3 +171,14 @@ def test_xaios_302_ac2_one_shipped_definition_keeps_shortage_and_bounds(erp: wri
     with pytest.raises(writes.IntegrityRejected):
         order.write("create_production_order", order_id=order.id, lines=both(6, 3), due_date="2027-01-15")
     order.write("create_production_order", order_id=order.id, lines=both(5, 3), due_date="2027-01-15")
+    # release_shipment: 5 of the product are shipped and 10 ordered; reservation raised (legacy) so only the bound refuses 6.
+    with closing(db.connect_readwrite()) as connection, connection:
+        connection.execute("DELETE FROM reservations WHERE order_id = ? AND product_id = ?", (order.id, PRODUCT))
+        connection.execute("INSERT INTO reservations (id, case_id, order_id, product_id, qty) VALUES ('RSV-LEGACY', ?, ?, ?, 9)",
+                           (CASE, order.id, PRODUCT))
+        connection.execute("UPDATE inventory SET reserved = reserved + 4 WHERE product_id = ?", (PRODUCT,))
+    with pytest.raises(writes.IntegrityRejected):
+        order.ship(6)
+    assert order.ship_failed(6) == ["stock_reserved"]
+    assert order.ship_failed(5) == []
+    order.ship(5)
