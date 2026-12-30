@@ -57,6 +57,13 @@ text. The event is ``supplier.invoice_received``.
 ``amount_twd``, which must be exactly the amount sent). In one transaction: the payment becomes ``confirmed``, one debit
 line appears on the bank statement, the AP item is cleared, the journal debits accounts payable (2171) and credits
 the bank (1101), and the event is ``bank.payment_confirmed``. A payment is confirmed once.
+
+``production_completion`` (XAIOS-268, O2C, D66): the plant completes a work order (``fields.case_id``,
+``production_order_id``). The order of the case must be ``released``, its sales order open and released, and reserved
+plus shipped plus produced must not exceed the ordered quantity of any product (D71; the whole work order is refused,
+never a part of it). In one transaction: the work order becomes ``completed``, ``on_hand`` and ``reserved`` rise by
+the work order's quantities (the caller cannot state any), the order's reservation row of each product takes them (or
+a new one is made) and the event ``production.completed`` is written.
 """
 
 from __future__ import annotations
@@ -72,10 +79,11 @@ from pathlib import Path
 from typing import Any
 
 from aios.adapters.erp.mock import db
+from aios.adapters.erp.mock.shipped import order_bound, quantities, reserved_for_order
 from aios.common import clock
 from aios.common.context import get_context
 from aios.common.errors import ToolError
-from aios.common.ids import canonical_json
+from aios.common.ids import canonical_json, new_ulid
 from aios.evidence import chain
 
 __all__ = ["INPUT_EVENT_TYPES", "SOURCE_TYPES", "record_customer_input"]
@@ -95,6 +103,7 @@ INPUT_EVENT_TYPES: dict[str, str] = {
     "inspection_result": "quality.inspection_completed",  # P2P (XAIOS-183): the inspection of a receipt passed
     "supplier_invoice": "supplier.invoice_received",  # P2P (XAIOS-184): the supplier invoices an accepted receipt
     "bank_confirmation": "bank.payment_confirmed",  # P2P (XAIOS-185): the bank confirms a sent payment
+    "production_completion": "production.completed",  # O2C (XAIOS-268): the plant completes a work order
 }
 # Mock-world defaults of a supplier's reply (not tenant policy).
 _QUOTE_LEAD_DAYS = 14
@@ -113,6 +122,7 @@ _REQUIRED: dict[str, tuple[str, ...]] = {
     "inquiry": ("customer_id", "text"),
     "confirm_receipt": ("shipment_id",),
     "customer_payment": ("customer_id", "amount_twd", "reference"),
+    "production_completion": ("case_id", "production_order_id"),
 }
 _CASE_SEQ = re.compile(r"CASE-(\d+)")
 # Implemented (D31) and reserved source types; membership only, never compared one by one.
@@ -186,7 +196,7 @@ def _validate(input_type: Any, fields: Any, source: Any) -> None:
                 raise ToolError("SCHEMA_VIOLATION", f"fields.{name} must be a string when given")
     if input_type in (
         "supplier_quote", "po_confirmation", "contract_signature", "customer_contract_signature", "goods_delivery",
-        "inspection_result", "supplier_invoice", "bank_confirmation",
+        "inspection_result", "supplier_invoice", "bank_confirmation", "production_completion",
     ):
         if not _is_case_name(fields["case_id"]):
             raise ToolError("SCHEMA_VIOLATION", "fields.case_id must be a valid case id")
@@ -243,6 +253,7 @@ class _Request:
         self.inbound_id = "II-" + self.receipt_id[3:]  # ... an inbound invoice
         self.statement_line_id = "BSL-" + self.receipt_id[3:]  # ... a bank statement line
         self.payment: dict[str, Any] = {}  # the sent payment a bank confirmation is about
+        self.production: dict[str, Any] = {}  # the work order a completion is about
         self.invoice: dict[str, Any] = {}  # the inbound invoice's values, computed while loading
         self.lines: list[dict[str, Any]] = []  # the delivery or inspection lines read from the ERP
         self.rfq: dict[str, Any] = {}
@@ -314,6 +325,8 @@ def _document_id(req: _Request) -> str | None:
         return str(req.fields["po_id"])
     if req.type in ("contract_signature", "customer_contract_signature"):
         return str(req.fields["contract_id"])
+    if req.type == "production_completion":
+        return str(req.fields["production_order_id"])
     if req.type == "goods_delivery":
         return req.delivery_note_id
     if req.type == "inspection_result":
@@ -396,6 +409,60 @@ def _load_sent_sales_contract(con: sqlite3.Connection, req: _Request) -> None:
     if row[1] != "sent_for_signature":
         raise ToolError("INVALID_STATUS", f"sales contract {contract_id!r} is {row[1]!r}, not sent_for_signature")
     req.case_id = case_id
+
+
+def _load_work_order(con: sqlite3.Connection, req: _Request) -> None:
+    """The case's work order must be released and its whole quantity must still fit the sales order (D66, D71)."""
+    case_id, production_id = req.fields["case_id"], req.fields["production_order_id"]
+    row = con.execute(
+        "SELECT case_id, status, order_id, lines FROM main.production_orders WHERE id = ?", (production_id,)
+    ).fetchone()
+    if row is None or row[0] != case_id:
+        raise ToolError("NOT_FOUND", f"case {case_id!r} has no production order {production_id!r}")
+    status, order_id, produced = row[1], row[2], quantities(json.loads(row[3]))
+    if status != "released":
+        raise ToolError("INVALID_STATUS", f"production order {production_id!r} is {status!r}, not released")
+    order = con.execute("SELECT credit_status, status FROM main.sales_orders WHERE id = ?", (order_id,)).fetchone()
+    if order is None or order[1] != "open" or order[0] != "released":
+        raise ToolError("INVALID_STATUS", f"sales order {order_id!r} is not open and released")
+    for product_id, qty in produced.items():
+        ordered, shipped = order_bound(con, order_id, product_id)
+        held = reserved_for_order(con, order_id, product_id)
+        if held + shipped + qty > ordered:
+            raise ToolError(
+                "INVALID_STATUS",
+                f"completing {production_id!r} exceeds the ordered quantity of {product_id!r}: "
+                f"reserved {held} + shipped {shipped} + produced {qty} > ordered {ordered}",
+            )
+    req.case_id = case_id
+    req.production = {"order_id": order_id, "produced": produced}
+
+
+def _complete_production(con: sqlite3.Connection, req: _Request) -> None:
+    """Stock in and reserve the same quantity for the order in the caller's transaction (D66)."""
+    order_id = req.production["order_id"]
+    con.execute(
+        "UPDATE main.production_orders SET status = 'completed' WHERE id = ?", (req.fields["production_order_id"],)
+    )
+    for product_id, qty in req.production["produced"].items():
+        con.execute(
+            "INSERT INTO main.inventory (product_id, on_hand, reserved) VALUES (?, ?, ?) "
+            "ON CONFLICT (product_id) DO UPDATE SET on_hand = on_hand + excluded.on_hand, "
+            "reserved = reserved + excluded.reserved",
+            (product_id, float(qty), float(qty)),
+        )
+        held = con.execute(
+            "SELECT id, qty FROM main.reservations WHERE order_id = ? AND product_id = ?", (order_id, product_id)
+        ).fetchone()
+        if held is not None:  # one row per order and product: release_shipment consumes that row
+            con.execute(
+                "UPDATE main.reservations SET qty = ? WHERE id = ?", (float(Decimal(str(held[1])) + qty), held[0])
+            )
+        else:
+            con.execute(
+                "INSERT INTO main.reservations (id, case_id, order_id, product_id, qty) VALUES (?, ?, ?, ?, ?)",
+                (f"RS-{new_ulid()}", req.case_id, order_id, product_id, float(qty)),
+            )
 
 
 def _load_confirmed_order(con: sqlite3.Connection, req: _Request) -> None:
@@ -655,6 +722,8 @@ def _insert_event(con: sqlite3.Connection, req: _Request) -> None:
                 canonical_json(source),
             ),
         ).lastrowid
+    if req.type == "production_completion":
+        _complete_production(con, req)
     if req.type == "po_confirmation":
         con.execute("UPDATE main.purchase_orders SET status = 'confirmed' WHERE id = ?", (quotation_id,))
     if req.type in ("contract_signature", "customer_contract_signature"):
@@ -767,6 +836,8 @@ def _apply(con: sqlite3.Connection, req: _Request) -> dict[str, Any]:
         _load_sent_contract(con, req)
     elif req.type == "customer_contract_signature":
         _load_sent_sales_contract(con, req)
+    elif req.type == "production_completion":
+        _load_work_order(con, req)
     elif req.type == "goods_delivery":
         _load_confirmed_order(con, req)
     elif req.type == "inspection_result":
