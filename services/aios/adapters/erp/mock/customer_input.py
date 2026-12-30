@@ -59,7 +59,7 @@ line appears on the bank statement, the AP item is cleared, the journal debits a
 the bank (1101), and the event is ``bank.payment_confirmed``. A payment is confirmed once.
 
 ``production_completion`` (XAIOS-268, O2C, D66): the plant completes a work order (``fields.case_id``,
-``production_order_id``). The order of the case must be ``released``, its sales order open and released, and reserved
+``production_order_id``). The case's work order must be ``released``, its sales order open and released, and reserved
 plus shipped plus produced must not exceed the ordered quantity of any product (D71; the whole work order is refused,
 never a part of it). In one transaction: the work order becomes ``completed``, ``on_hand`` and ``reserved`` rise by
 the work order's quantities (the caller cannot state any), the order's reservation row of each product takes them (or
