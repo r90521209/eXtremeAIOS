@@ -149,3 +149,12 @@ def test_ac3_a_shipped_order_has_no_shortage(erp: writes.MockErpWriter) -> None:
     _sql("INSERT INTO reservations (id, case_id, order_id, product_id, qty) VALUES ('RS-1', ?, ?, ?, 3)",
          OWNER, shipped_order, PRODUCT)
     assert shortage(shipped_order) == (0, 0)  # covered twice: never below 0
+    # XAIOS-291: a delivered shipment (confirm_receipt) still counts as shipped, with nothing reserved
+    _sql("DELETE FROM reservations WHERE order_id = ?", shipped_order)
+    _sql("UPDATE shipments SET status = 'delivered' WHERE order_id = ?", shipped_order)
+    assert shortage(shipped_order) == (0, 0)
+    with pytest.raises(writes.IntegrityRejected, match="do not equal the shortage"):
+        produce(shipped_order)
+    refused = production_order_create.check_invariants(
+        {"order_id": shipped_order, "lines": lines, "due_date": "2027-01-15"}, {}, read_tools, {})
+    assert [r.id for r in refused if not r.passed] == ["quantity_equals_shortage"]  # the gateway refuses it too

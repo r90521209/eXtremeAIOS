@@ -1,7 +1,7 @@
 """Action ``production_order.create``: a production order for exactly the shortage of a sales order (XAIOS-248).
 
 The shortage of a product is the ordered quantity minus the quantity reserved for this order minus the quantity in
-``released`` shipments of the order, not below 0 (D68, not live ATP). The lines must equal the shortage product by product, every short product included. Derived facts
+``released`` or ``delivered`` shipments of the order, not below 0 (D68, not live ATP). The lines must equal the shortage product by product, every short product included. Derived facts
 (``None`` when they cannot be read): ``shortage_qty``, the total shortage of the order, and ``estimated_cost_twd``,
 the quantity of the lines times the standard cost of the products. The ERP write checks the shortage again.
 """
@@ -50,13 +50,13 @@ def _shortage(payload: Mapping[str, Any], erp: Any) -> dict[str, Decimal] | None
     """The short products of the order and their shortage; ``None`` if the order, its shipments or a stock record
     cannot be read."""
     order = read(erp.get_document("sales_order", payload["order_id"]), "document")
-    shipments = read(
-        erp.search_documents("shipment", {"order_id": payload["order_id"], "status": "released"}, 100), "documents"
-    )
+    shipments = read(erp.search_documents("shipment", {"order_id": payload["order_id"]}, 100), "documents")
     if order is None or shipments is None:
         return None
     try:
-        shipped = _quantities(line for shipment in shipments for line in shipment["lines"])
+        shipped = _quantities(
+            line for shipment in shipments if shipment["status"] in ("released", "delivered") for line in shipment["lines"]
+        )
         shortage: dict[str, Decimal] = {}
         for product_id, ordered in _quantities(order["lines"]).items():
             reservations = read(erp.get_stock(product_id), "reservations")
