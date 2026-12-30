@@ -269,6 +269,20 @@ lead 以 `--act-as "m2 lead rehearsal"` 用真實代理完整跑一次，最後�
 
 D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
 
+## O2C 腳本化 S01（含合約）與 S03（含生產）跑到結案（XAIOS-271）
+
+`tests/integration/test_fake_agent_s01_s03.py` 兩個測試（假代理，不花模型費用）：
+
+- S01 照情境原文 20,000 件（210,000 元）：合約經業務主管核准、客戶簽回後，以合約編號建單，到結案。
+- S03：P-SW-1201 30,000 件無庫存，建生產工單、工廠完工、全數出貨，到結案。
+
+腳本尚未涵蓋：
+
+- 不對客戶送任何通知（`message.send`）。
+- 出貨步驟不等 `delivery.confirmed` 就完成，確認收貨在開立發票後才輸入；案件的 `shipment.delivered_at` 因此填的是出貨時間（沿用原 S01 腳本）。
+- 跳過步驟的決策與獨立審查由腳本寫入固定內容，不代表真實代理或驗證者的判斷（沿用原 S01 腳本）。
+- 部分出貨、補償、合約逾期未簽；真實代理執行（XAIOS-172）；業主示範指令 `run_d2_demo.py` 未加這兩個情境。
+
 ## P-A（P2P 假代理跑完 P01）
 
 里程碑 Epic XAIOS-179。P2P 的人工輸入走同一個結構化輸入函式（D31，只新增輸入類型）；P2P 的人工指令在新模組 `services/aios/tools/p2p_demo.py`，O2C 的 `tools/demo.py` 不加指令（共用程式的例外見下表）。
@@ -591,6 +605,22 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - 未改：`chain_check.py`、`downgrade.py`、`tracker/rules.py` 只用紀錄的種類、動作編號或平台寫的短欄位；`customer_input.py` 的 `_record_data` 保留原本的讀法。
 - 已知限制：`rationale`、`findings` 沒有長度上限（需改契約，另案）；`get_case_evidence` 與 `chain.read` 仍只回傳 blob 參照。
 - 驗收測試：`tests/unit/test_gateway_submit_action.py`（AC1、AC3）、`tests/unit/test_evidence_completeness_wiring.py`（AC2）。
+
+### 生產完工輸入（XAIOS-268，D66）
+
+- `record_customer_input` 新增類型 `production_completion`（事件 `production.completed`）：同一交易把工單改為 completed，各品項的在庫與保留各增加工單數量，併入該訂單同品項的保留列；數量只取自工單。
+- 指令：`python -m aios.tools.demo customer-input complete-production --case <案號> --production-order <工單編號> --operator <操作者> [--transaction-id <編號>]`。同一編號重送回傳原結果，不重複入庫。
+- 拒絕且不寫任何東西：工單不存在或屬於他案（`NOT_FOUND`）；工單不是 released、訂單不是 open 且信用已放行、保留＋已出貨＋工單數量超過訂購量（`INVALID_STATUS`，整張拒絕）。
+- 已知限制：沒有自動排定（`world.py` 未實作）；不支援部分完工與報廢；不產生生產成本分錄；完工沒有補償；超過訂購量上限時工單停在 released，需由人在步驟逾時後處理。
+- 驗收測試：`tests/integration/test_production_completion.py`（AC1）、`tests/unit/test_production_completion_refused.py`（AC2）。
+
+### 呼叫送出前記一筆 tool_intent（XAIOS-296，D72）
+
+- 守衛放行 gateway、tracker 呼叫後、送出前，在暫存區寫一筆 `tool_intent`（`runtime`、`assurance` 模式）；寫不進去時拒絕該呼叫。R5 只在某筆紀錄找不到符合的 `tool_call` 時採用它，且同一 `tool_use_id` 已有 `tool_call` 的 `tool_intent` 不採用。
+- 已知限制：`tool_intent` 只證明守衛放行了代理要送出的呼叫，不證明收到回應；`simulate_action`、`create_item` 只能比案件、步驟（模擬另比動作類型），所以一筆沒有 `tool_call` 的 `tool_intent` 可以涵蓋同一次執行中該步驟同類型的任一筆紀錄。被服務拒絕的呼叫仍有 `tool_call`（錯誤以資料回傳，不是工具失敗）；但工具呼叫本身失敗（例如 MCP 逾時、斷線）時 PostToolUse 可能不觸發，該 `tool_intent` 也算沒有 `tool_call`。守衛逾時另由 XAIOS-299 處理；既有缺項不會因此修復。
+- `tool_use_id` 在 PreToolUse 與 PostToolUse 相同，目前依據的是官方文件（Agent SDK hooks 頁），尚未以真實執行比對；第一次真實執行時要比對 `tool_intent` 與 `tool_call`。
+- `get_case_evidence` 不指定種類時（預設最近 100 筆）也會列出 `tool_intent`，同樣筆數涵蓋的歷史較短；指定種類或步驟時不受影響。
+- 驗收測試：`tests/unit/test_posttool_trace.py`（AC1、AC2）、`tests/unit/test_evidence_completeness_wiring.py`（AC3～AC5）。
 
 ## 垂直切片的順序
 

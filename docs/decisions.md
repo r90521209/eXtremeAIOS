@@ -651,9 +651,19 @@
 
 - **決定**：新增兩個人用指令，不是 MCP 工具，代理不能呼叫（比照 `approve`、`gate`）：`python3 -m aios.tools.case resolve-exception <item_id> --as human:<帳號> --resolution "…"` 與 `python3 -m aios.tools.case cancel <case_id> --as human:<帳號> --reason "…"`。執行者必須是 `human:<id>` 且不在名冊；說明文字不可空白；不檢查人員角色（比照 `approve`）。`resolve-exception` 只把 `open` 的例外單轉為 `resolved` 並寫入 `resolution`，之後由派工程式既有的 `exception_resolved` 規則喚醒；`cancel` 只把 `open` 或 `on_hold` 的案件轉為 `cancelled`。兩者都不碰 ERP、閘道動作與核准單。拒絕時（項目不存在、類型或狀態不符、說明空白、執行者不合格）不改任何東西、不寫證據，結束碼 1。成功時先在該案件鏈寫一筆 `work_item_change`（actor 為該人，`data.operation` 為 `resolve_exception` 或 `cancel_case`，含說明；不帶 `step_id`，例外單所屬步驟放在 `data.step_id`），寫入成功才改 tracker；證據寫不進去則不改 tracker（結束碼 4）。
 - **原因**：D64 補註與操作手冊第 4 節要人解決例外單、取消案件，但 `set_case_status` 只准主代理呼叫，沒有人可用的指令（XAIOS-296 精煉）。D72 不修復既有缺項，仍需要。
-- **代價**：多一個指令與一條人的證據路徑；取消後案件上未決的核准單、閘道動作不會自動處理，由人先以 `approve` 駁回；「暫停單一案件」（手冊第 7 節）同樣沒有指令，本決定不處理。
+- **代價**：多一個指令與一條人的證據路徑；取消後案件上未決的核准單、閘道動作不會自動處理（D74 起閘道拒絕在已取消的案件送出與執行）；「暫停單一案件」（手冊第 7 節）同樣沒有指令，本決定不處理。
 - **放棄**：讓主代理或服務代為取消（人的決定由代理執行）；放寬 `set_case_status` 給人；Q3 選 B（記為已知限制）；角色檢查。
 - **來源**：需求方 Boris Lin 2026-12-30 於 XAIOS-298「1A 2A 3A」的 3A（留言 12157）。實作為 XAIOS-300。
+
+---
+
+## D74 閘道在已取消或已結案的案件拒絕送出與執行
+
+- **決定**：`submit_action` 與 `execute_action` 在其他檢查之前，向 tracker 讀取動作所屬案件的狀態；案件為 `cancelled` 或 `closed` 時回傳 `INVALID_STATUS`，寫一筆 `guard_denial`（`rule: case_status`，含案件狀態），不改動作請求的狀態、不呼叫 ERP、不建立核准單。`on_hold` 不擋（暫停由派工程式與 D52 處理，暫停中的人工核准仍可完成）。讀不到案件狀態時回傳 `TRACKER_UNAVAILABLE`，不放行。`execute_action` 遇到狀態為 `executing` 或 `executed` 的請求（ERP 可能已寫入）不檢查案件狀態，照原規則接續讀回，讓證據如實；`verified` 等終態照舊直接回傳。`simulate_action` 不變（D52 已讓已取消、已結案的案件無法認領步驟）。
+- **原因**：D73 的取消不碰核准單與閘道動作；閘道原本不檢查案件狀態，案件取消後人若核准待決的核准單，動作仍會寫入 ERP（XAIOS-300 查證）。控制放在唯一的寫入路徑，不依賴人先記得駁回。
+- **代價**：每次送出與執行多一次 tracker 讀取；已取消案件上待決的核准單仍留在 tracker，核准後執行會被拒絕並留下 `guard_denial`。
+- **放棄**：B（`on_hold` 也擋執行）；C（取消時自動駁回核准單，改 D73）；D（只改手冊）。
+- **來源**：需求方 Boris Lin 2026-12-30 於 XAIOS-304 選 A（留言 12218）。實作為 XAIOS-305。
 
 ---
 

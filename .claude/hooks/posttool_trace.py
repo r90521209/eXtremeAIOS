@@ -59,11 +59,7 @@ def build_data(hook_input: dict) -> dict:
         "tool_use_id": hook_input.get("tool_use_id"),
         "input_hash": lib.digest(tool_input),
         "response_hash": lib.digest(response),
-        "keys": {
-            k: tool_input.get(k)
-            for k in ("case_id", "item_id", "step_item_id", "action_id", "action_type", "to_status", "doc_type", "doc_id", "subagent_type")
-            if k in tool_input
-        },
+        "keys": lib.call_keys(tool_input),
         "response_keys": response_keys(server, response),
     }
 

@@ -91,6 +91,30 @@ def test_ac1_approved_action_is_executed_and_verified(sub):
     assert chain.verify(sub.case_id).ok
 
 
+def _set_case(sub: S, status: str) -> None:
+    sub.adapter.transition(sub.case_id, status, sub.adapter.get(sub.case_id)["version"])
+
+
+def test_d74_ac1_a_cancelled_case_executes_nothing(sub):
+    writes = _install(sub)
+    auto = sub.simulate()
+    assert sub.submit(auto)["state"] == "approved"
+    pending = _ready(sub)
+    _decide(sub)  # the person approved the approval item before the case was cancelled
+    _set_case(sub, "cancelled")
+    before = sub.snapshot()
+    for action_id, state in ((auto, "approved"), (pending, "pending_approval")):
+        with pytest.raises(ToolError) as caught:
+            _call(sub, action_id)
+        assert caught.value.code == "INVALID_STATUS"
+        assert sub.record(action_id)["state"] == state
+    assert writes == [] and len(sub.evidence("approval")) == 1  # only the auto approval of submit; no decision written
+    denials = sub.evidence("guard_denial")
+    assert [(d["action_id"], d["data"]["rule"], d["data"]["case_status"]) for d in denials] == [
+        (auto, "case_status", "cancelled"), (pending, "case_status", "cancelled")]
+    assert len(sub.snapshot()[1]) == len(before[1]) + 2
+
+
 def test_ac2_pending_stays_until_a_qualified_decider_approves(sub):
     writes = _install(sub)
     action_id = _ready(sub)
@@ -306,6 +330,26 @@ def test_ac9_executed_is_resumed_with_the_read_back_only(sub, monkeypatch):
     assert sub.history(action_id)[-2:] == [("executing", "executed"), ("executed", "verified")]
     assert len(sub.evidence("execution")) == 1 and len(sub.evidence("verification")) == 1
     assert chain.verify(sub.case_id).ok
+
+
+def test_d74_ac3_an_executed_request_is_read_back_on_a_cancelled_case(sub, monkeypatch):
+    writes = _install(sub)
+    action_id = _ready(sub)
+    _decide(sub)
+    module = sys.modules[MODULE]
+    verify = module.verify
+
+    def killed(payload: Any, derived: Any, refs: Any, erp: Any) -> VerificationResult:
+        raise _Killed()
+
+    monkeypatch.setattr(module, "verify", killed)
+    with pytest.raises(_Killed):
+        _call(sub, action_id)
+    assert sub.record(action_id)["state"] == "executed"
+    monkeypatch.setattr(module, "verify", verify)
+    _set_case(sub, "cancelled")
+    assert _call(sub, action_id)["state"] == "verified"
+    assert len(writes) == 1 and sub.evidence("guard_denial") == []
 
 
 def test_a_read_back_failure_lowers_autonomy_and_a_restored_level_stays(sub):
