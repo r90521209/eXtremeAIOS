@@ -18,10 +18,11 @@ written) stays suspended until its process ends.
 It is not an MCP tool and no service calls it. Both commands refuse, writing nothing, when the
 decider is not ``human:<id>`` or is a roster agent, or the reason is blank; ``resume`` also when the
 gateway is not suspended or a chain is broken. The tenant and data directory come only from the run
-context; there is no ``--tenant`` option.
+context; there is no ``--tenant`` option. ``suspend`` must run with the data directory of the
+gateway service, so it prints the tenant and the flag's path.
 
 Exit codes: 0 done, 1 refused, 2 usage error, 4 invalid run context, configuration or storage (for
-``suspend`` the message says whether the gateway is suspended). Errors are one line on stderr.
+``suspend`` the message says whether this command suspended the gateway).
 """
 
 from __future__ import annotations
@@ -115,6 +116,11 @@ def resume(decider: str, reason: str, *, roster: Collection[str] = ()) -> None:
         flag.unlink()
 
 
+def _where() -> str:
+    """Which gateway: with another data directory than the service's, the flag stops nothing."""
+    return f"tenant {get_context().tenant}, flag {chain_check.flag_path()}"
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m aios.tools.gate", description="Human control of the action gateway.")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -143,15 +149,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         return EXIT_FAILED
     except EvidenceNotWritten as exc:
         detail = " ".join(str(exc).split())
-        print(f"the gateway IS suspended, but the evidence was not written: {detail}", file=sys.stderr)
+        print(f"the gateway IS suspended ({_where()}), but the evidence was not written: {detail}", file=sys.stderr)
         return EXIT_ENVIRONMENT
     except (ContextError, ConfigInvalid, ToolError, OSError, sqlite3.Error, ValueError) as exc:
-        prefix = "this command did NOT suspend the gateway: " if stopping else ""
+        prefix = "this command did NOT suspend the gateway; stop the gateway process instead: " if stopping else ""
         print(f"environment error: {prefix}{' '.join(str(exc).split())}", file=sys.stderr)
         return EXIT_ENVIRONMENT
     if stopping:
-        kept = " (it was suspended already; the first reason is kept)" if already else ""
-        print(f"gateway suspended by {args.decider}{kept}")
+        kept = "; it was suspended already, the first reason is kept" if already else ""
+        print(f"gateway suspended by {args.decider} ({_where()}){kept}")
     else:
         print(f"gateway resumed by {args.decider}")
     return EXIT_OK
