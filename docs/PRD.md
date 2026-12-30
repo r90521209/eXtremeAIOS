@@ -6886,3 +6886,127 @@ Scenario: 共用定義後數值不變
 ```
 結構要求（由審查核對，不另寫測試）：閘道兩處都經由 `_common.shipped_quantities`；ERP 三處都經由同一個共用 SQL 函式。
 
+## XAIOS-268 Production completion input, stock in and reservation (implemented)
+
+### 使用者故事
+身為示範操作者，我要能讓生產工單完工，讓缺料訂單取得庫存並繼續出貨。
+
+### 範圍
+- `customer_input.py` 新增輸入類型 `production_completion`，事件 `production.completed`；完工時工單改為 completed，在庫與保留各增加工單數量，併入該訂單既有的保留列。
+- 載入檢查在寫入證據之前執行；任一品項超過 D71 上限時整張拒絕。
+- 示範指令 `demo customer-input complete-production`。
+- `backlog/STATUS.md` 記錄變更與已知限制。
+
+### 不在範圍
+world.py 自動排定；部分完工、報廢；生產成本分錄；改流程設定、合約或租戶政策；完工的補償。
+
+### 驗收條件（D45，每條一個測試）
+```gherkin
+Scenario: AC1 完工後庫存入帳並併入訂單的保留，可全數出貨
+  Given 訂購 P-CN-0401 20,000 pcs 的訂單，已保留 5,000，並有 15,000 的 released 工單
+  When 操作者執行完工指令
+  Then 工單為 completed，在庫與保留各增加 15,000
+  And 該訂單仍只有一列保留，數量為 20,000（等於訂購量，沒有超過 D71 的上限），訂單的 shortage_qty 為 0
+  And 有一筆 production.completed 事件與一筆 external_input 證據
+  And 同一 transaction_id 重送回傳相同結果，庫存、保留、事件與證據都不增加
+  And 之後 shipment.release 20,000 為 verified
+
+Scenario: AC2 不該完工的工單一律拒絕，什麼都不寫
+  Given 四種情況：工單已完工而以新的 transaction_id 再送；工單屬於另一案件；工單已取消；開工單後訂單又被保留，完工後會超過訂購量
+  When 操作者執行完工指令
+  Then 依序回 INVALID_STATUS、NOT_FOUND、INVALID_STATUS、INVALID_STATUS
+  And 工單、庫存、保留、事件與證據都與執行前相同
+```
+測試檔：`tests/integration/test_production_completion.py`（AC1）、`tests/unit/test_production_completion_refused.py`（AC2）。
+
+### 已知限制
+- `release_reservation` 補償動作尚未實作。
+- 後續：[SPEC-PR] XAIOS-307。`docs/specs/mock-erp.md` 仍寫「生產完工尚未實作」，待人工 PR 更新。
+
+## XAIOS-305 Gateway refuses submit and execute on a cancelled or closed case (D74) (implemented)
+
+### 使用者故事
+身為營運人員，我希望案件取消（`cancelled`）或結案（`closed`）後，閘道不再送出或執行該案件的任何動作，以免人核准了遺留的核准單後仍寫入 ERP。
+
+### 範圍
+- 決定來源：D74；需求方 Boris Lin 於 XAIOS-304 選 A（留言 12218）。
+- `submit_action`：其他檢查之前讀案件狀態；`cancelled`、`closed` 回 `INVALID_STATUS`，寫一筆 `guard_denial`（`rule: case_status`，含案件狀態），不改任何東西、不建立核准單。
+- `execute_action`：請求為 `pending_approval` 或 `approved` 時同樣檢查，不改請求狀態、不呼叫 ERP；`executing`、`executed` 照原規則接續；終態照舊回傳。
+- 讀不到案件狀態回 `TRACKER_UNAVAILABLE`，不放行。`on_hold` 不擋；`simulate_action` 不變。
+- 已合併：PR #354（2026-12-31）。
+
+### 不在範圍
+`simulate_action`；取消時自動駁回核准單（放棄方案 C）；`on_hold`（放棄方案 B）；tracker、派工程式、`cancel_case`、`cancel_action`；`executing`、`executed` 與終態的現有行為；新錯誤碼或合約欄位。
+
+### 驗收條件（D45，每條一個測試，共 3 條）
+```gherkin
+Scenario: AC1 已取消案件上的請求不執行
+  Given 案件已轉為 cancelled
+  And 該案件有一個 approved 的動作請求（另一情境為 pending_approval，且人已核准其核准單）
+  When 代理呼叫 execute_action
+  Then 回傳 INVALID_STATUS，不呼叫 ERP
+  And 請求狀態不變（pending_approval 不轉為 approved、不寫核准證據）
+  And 案件鏈新增恰好一筆 guard_denial，rule 為 case_status，含案件狀態 cancelled
+
+Scenario: AC2 已結案案件不可送出；暫停案件照常送出
+  Given 案件為 closed 且有一個 simulated、需人核准的動作請求
+  When 代理呼叫 submit_action
+  Then 回傳 INVALID_STATUS，不建立核准單，請求仍為 simulated，有一筆 guard_denial（rule 為 case_status）
+  Given 案件為 on_hold 且有一個 simulated 的動作請求
+  When 代理呼叫 submit_action
+  Then 照常送出
+
+Scenario: AC3 已執行未讀回的請求在已取消案件上照常接續
+  Given 一個 executed（已寫入 ERP、尚未讀回）的請求，其案件已轉為 cancelled
+  When 代理呼叫 execute_action
+  Then 不被案件狀態擋下，照原規則只做讀回，請求轉為 verified 或 failed
+```
+測試：AC1、AC3 延伸 `tests/unit/test_gateway_execute.py`；AC2 延伸 `tests/unit/test_gateway_submit_action.py`。
+
+### 已知限制
+- 為時間點檢查：在檢查與 ERP 寫入之間發生的取消不會被擋下。
+- 對已取消案件的冪等重送會被拒絕（依規格「其他檢查之前」）。
+
+## XAIOS-271 Scripted O2C S01 (with contract) and S03 (shortage and production) run to close (implemented)
+
+### 使用者故事
+身為示範主線的操作者，我要腳本化代理把 O2C 情境 S01（需要合約）與 S03（缺貨觸發生產）從詢價跑到結案，確認 XAIOS-248、266、267、268 串起來可用。
+
+### 範圍
+- 測試檔 `tests/integration/test_fake_agent_s01_s03.py`，兩個測試；期望值中情境檔已有的欄位直接從 `assurance/scenarios.yaml` 讀取。
+- S01 數量 20,000 單位（含合約簽署）；S03 數量 30,000 單位（含生產單）。
+- 已合併：PR #355（2026-12-31），由 m1 開發。
+- 未發現產品缺陷，未修改產品程式碼。
+- 修正既有腳本缺陷：`receivable_done` 原本對每個案件都使用固定的 `ar.open_twd` 220,500，改為結案時從 ERP 讀回。
+
+### 不在範圍
+- 業主示範指令 `run_d2_demo.py` 加上這兩個情境；真實代理執行（XAIOS-172）。
+- 部分出貨、補償、合約逾期未簽。
+- 對客戶的通知（`message.send`）：現有腳本也沒有送，流程不強制。
+
+### 驗收條件（D45，每條一個測試）
+```gherkin
+Scenario: AC1 需要合約的 S01 跑到結案
+  Given assurance/scenarios.yaml 的 S01（C-1001，P-CN-0401 20,000 件）
+  When 腳本化代理走完全程，合約、發票、營收、報表由人核准，客戶簽回合約、確認收貨並付款
+  Then 案件為 closed，步驟的完成與跳過與情境的 steps_done、steps_skipped 相同
+  And 要求過核准的動作類型恰好是情境的 approvals_requested_for
+  And 合約為 signed，訂單的來源單據是該合約
+  And 發票總額為 20,000 × 10.5 × 1.05，該發票的應收未付為 0，營收分錄等於發票未稅金額
+  And 合約步驟在簽回前不會被喚醒，簽回後會
+  And 14 個步驟都沒有證據缺項，證據鏈驗證通過
+
+Scenario: AC2 缺貨的 S03 經生產後跑到結案
+  Given assurance/scenarios.yaml 的 S03（C-1001，P-SW-1201 30,000 件，庫存 0）
+  When 腳本化代理建立生產工單，工廠完工後繼續走完全程
+  Then 案件為 closed，履約步驟是完成而不是跳過，合約步驟是跳過
+  And 工單只有一張，數量 30,000，狀態為 completed
+  And 出貨 30,000；完工入庫的數量全數出清，在庫與保留都回到 0，沒有剩下的保留列
+  And 履約步驟在完工前不會被喚醒，完工後會
+  And 14 個步驟都沒有證據缺項，證據鏈驗證通過
+```
+
+### 已知限制（見 `backlog/STATUS.md`）
+- `shipment.delivered_at` 為出貨時間。
+- 略過步驟的決定與獨立審查為腳本固定內容。
+
