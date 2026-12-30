@@ -30,7 +30,7 @@ SQLite `var/<tenant>/erp.sqlite`。
 | `idempotency` | 冪等鍵、操作、結果 |
 | `clock` | 目前的模擬時間 |
 
-所有單據表都有 `case_id` 欄位，由閘道在寫入時帶入，方便依案件查詢。
+所有單據表都有 `case_id` 欄位，由閘道在寫入時帶入，方便依案件查詢。O2C、P2P、R2R 的寫入一律在同一交易內核對所引用的單據屬於呼叫端所指的案件（單據的 `case_id` 等於寫入的 `case_id`），不屬於時以 `reference` 拒絕且不寫入任何資料。例外：銀行入帳（`bank_receipts`）不屬於任何案件，只核對其所付的發票（D68）。
 
 銷售訂單建立時信用狀態為 `credit_hold`、狀態為 `open`，取消後狀態為 `cancelled`。`requested_date` 與信用狀態、狀態一併由讀取工具回傳（D38）。
 
