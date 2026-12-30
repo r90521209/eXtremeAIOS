@@ -32,7 +32,7 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     context._reset_for_tests()
 
 
-def test_missing_evidence_named(env: None) -> None:
+def test_missing_evidence_named(env: None, monkeypatch: pytest.MonkeyPatch) -> None:
     adapter = LocalTrackerAdapter()
     case = adapter.create("case", {"process_id": "o2c", "title": "case"}, "k-case").item
     step = adapter.create(
@@ -60,17 +60,37 @@ def test_missing_evidence_named(env: None) -> None:
     simulated = chain.append(case["id"], "simulation", AGENT, "simulated", step_id="inquiry", action_id=action_id)
     claim = {"operation": "claim_item", "item_id": step["id"]}
     claimed = chain.append(case["id"], "work_item_change", AGENT, "claim", claim, step_id="inquiry")
+    others = [
+        chain.append(case["id"], "work_item_change", AGENT, "change", data, step_id="inquiry")
+        for data in (
+            {"operation": "create_item", "item_id": "new-1"},  # its call has the id only as an argument
+            {"operation": "claim_item"},  # no id, like one of the calls
+            {"operation": "rename_item", "item_id": step["id"]},  # not in the table
+        )
+    ]
+    voided = {"state": "expired", "reason": "the derived values changed"}  # only simulated, never submitted
+    others.append(chain.append(case["id"], "simulation", AGENT, "void", voided, step_id="inquiry", action_id="act-2"))
     # Same run: complete calls of another action and step, and query calls carrying this step's ids.
     mine = {"action_id": action_id, "item_id": step["id"]}
-    for name, keys, response_keys in (
-        ("mcp__gateway__simulate_action", {"step_item_id": "other", "action_type": "message.send"}, {"action_id": "act-2"}),
-        ("mcp__tracker__claim_item", {"item_id": "other"}, {}),
-        ("mcp__gateway__get_action", mine, mine),
-        ("mcp__tracker__get_case", mine, mine),
-        ("mcp__tracker__search_items", mine, mine),
-    ):
+
+    def call(name: str, keys: dict[str, str], response_keys: dict[str, str]) -> None:
         data = {"tool_name": name, "keys": keys, "response_keys": response_keys}
         chain.append(case["id"], "tool_call", AGENT, "call", data)
+
+    simulate_keys = {"step_item_id": step["id"], "action_type": "message.send"}
+    call("mcp__gateway__simulate_action", simulate_keys, {"action_id": "act-2"})
+    call("mcp__tracker__claim_item", {"item_id": "other"}, {})
+    call("mcp__tracker__claim_item", {}, {})
+    call("mcp__tracker__create_item", {"item_id": "new-1"}, {})
+    call("mcp__tracker__rename_item", mine, mine)
+    call("mcp__gateway__get_action", mine, mine)
+    call("mcp__tracker__get_case", mine, mine)
+    call("mcp__tracker__search_items", mine, mine)
+    # Another run: exactly the calls this step's records lack.
+    monkeypatch.setenv("AIOS_RUN_ID", "run-2")
+    context._reset_for_tests()
+    call("mcp__gateway__simulate_action", simulate_keys, {"action_id": action_id})
+    call("mcp__tracker__claim_item", {"item_id": step["id"]}, {})
 
     _, check = evidence.make_read_tools(
         tracker=evidence.StepSource(), gateway=evidence.ActionSource(), processes=load_for_service().processes
@@ -82,4 +102,4 @@ def test_missing_evidence_named(env: None) -> None:
     for kind in ("policy_evaluation", "approval", "execution", "verification"):
         assert f"動作 {action_id} (message.send) 缺少 {kind} 紀錄" in text
     unmatched = [item["message"].split()[1] for item in result["missing"] if item["rule"] == "R5"]
-    assert unmatched == [simulated, claimed]
+    assert unmatched == [simulated, claimed, *others]
