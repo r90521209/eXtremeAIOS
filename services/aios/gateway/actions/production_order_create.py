@@ -13,7 +13,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from aios.gateway.actions import InvariantResult, VerificationResult
-from aios.gateway.actions._common import money, number, read
+from aios.gateway.actions._common import money, number, read, shipped_quantities
 
 __all__ = ["PAYLOAD_SCHEMA", "check_invariants", "derive", "verify"]
 
@@ -50,13 +50,10 @@ def _shortage(payload: Mapping[str, Any], erp: Any) -> dict[str, Decimal] | None
     """The short products of the order and their shortage; ``None`` if the order, its shipments or a stock record
     cannot be read."""
     order = read(erp.get_document("sales_order", payload["order_id"]), "document")
-    shipments = read(erp.search_documents("shipment", {"order_id": payload["order_id"]}, 100), "documents")
-    if order is None or shipments is None:
+    shipped = shipped_quantities(erp, payload["order_id"])
+    if order is None or shipped is None:
         return None
     try:
-        shipped = _quantities(
-            line for shipment in shipments if shipment["status"] in ("released", "delivered") for line in shipment["lines"]
-        )
         shortage: dict[str, Decimal] = {}
         for product_id, ordered in _quantities(order["lines"]).items():
             reservations = read(erp.get_stock(product_id), "reservations")

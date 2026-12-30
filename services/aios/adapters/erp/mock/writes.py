@@ -26,6 +26,7 @@ from decimal import Decimal
 from typing import Any
 
 from aios.adapters.erp.mock import db
+from aios.adapters.erp.mock.shipped import shipped_by_product
 from aios.adapters.erp.mock.write_framework import (
     DatabaseFailure,
     ErpWriteError,
@@ -128,13 +129,7 @@ def _order_bound(connection: sqlite3.Connection, order_id: str, product_id: str)
          if line["product_id"] == product_id),
         Decimal(0),
     )
-    shipped = sum(
-        (Decimal(str(line["qty"])) for row in connection.execute(
-            "SELECT lines FROM shipments WHERE order_id = ? AND status IN ('released', 'delivered')", (order_id,)
-        ).fetchall() for line in json.loads(row[0]) if line["product_id"] == product_id),
-        Decimal(0),
-    )
-    return ordered, shipped
+    return ordered, shipped_by_product(connection, order_id).get(product_id, Decimal(0))
 
 
 class MockErpWriter:
@@ -836,12 +831,9 @@ class MockErpWriter:
             ).fetchall():
                 if product_id in shortage:
                     shortage[product_id] -= Decimal(str(qty))
-            for (shipped,) in connection.execute(
-                "SELECT lines FROM shipments WHERE order_id = ? AND status IN ('released', 'delivered')", (order_id,)
-            ).fetchall():
-                for product_id, qty in _quantities(json.loads(shipped)).items():
-                    if product_id in shortage:
-                        shortage[product_id] -= qty
+            for product_id, qty in shipped_by_product(connection, order_id).items():
+                if product_id in shortage:
+                    shortage[product_id] -= qty
             shortage = {product_id: qty for product_id, qty in shortage.items() if qty > 0}
             if wanted != shortage:
                 raise IntegrityRejected("quantity", f"the lines do not equal the shortage of sales order {order_id!r}")
