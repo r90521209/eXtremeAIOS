@@ -17,7 +17,7 @@ def shipped_by_product(connection: sqlite3.Connection, order_id: str) -> dict[st
     """Quantity per product in the order's ``released`` or ``delivered`` shipments (exact Decimal sums)."""
     shipped: dict[str, Decimal] = {}
     for (lines,) in connection.execute(
-        "SELECT lines FROM shipments WHERE order_id = ? AND status IN ('released', 'delivered')", (order_id,)
+        "SELECT lines FROM main.shipments WHERE order_id = ? AND status IN ('released', 'delivered')", (order_id,)
     ).fetchall():
         for line in json.loads(lines):
             shipped[line["product_id"]] = shipped.get(line["product_id"], Decimal(0)) + Decimal(str(line["qty"]))

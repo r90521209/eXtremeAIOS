@@ -12,9 +12,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from aios.adapters.erp.mock import db, read_tools, writes
+from aios.adapters.erp.mock import db, read_common, read_tools, writes
 from aios.common import context
 from aios.gateway.actions import (
+    _common,
     production_order_create,
     shipment_release,
     stock_reserve,
@@ -129,6 +130,7 @@ def _failed(module: Any, payload: dict[str, Any]) -> list[str]:
 
 
 def test_xaios_302_ac1_a_shipment_read_at_the_limit_is_not_trusted(erp: writes.MockErpWriter) -> None:
+    assert _common.SHIPMENT_READ_LIMIT == read_common.MAX_LIMIT
     order = _Order(erp)
     order.reserve(1)
     payload = {"order_id": order.id, "lines": order.lines(1)}
