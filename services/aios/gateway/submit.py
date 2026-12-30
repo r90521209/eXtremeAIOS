@@ -350,10 +350,9 @@ def _complete(gateway: Gateway, record: Mapping[str, Any], run_id: str, rational
 
 
 def _has_evidence(record: Mapping[str, Any]) -> bool:
+    """A damaged blob raises ``ChainBroken``: read as "no", it would add a second approval."""
     return any(
-        r.get("action_id") == record["action_id"]
-        and isinstance(r.get("data"), Mapping)
-        and r["data"].get("decision") == "auto_by_policy"
+        r.get("action_id") == record["action_id"] and chain.full_data(r).get("decision") == "auto_by_policy"
         for r in chain.read(record["case_id"], kinds=["approval"])
     )
 
