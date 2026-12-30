@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -185,8 +186,9 @@ def test_xaios293_a_break_after_a_resume_has_its_own_evidence_and_item(sub):
     _restart(sub)
     assert len(broken_evidence()) == 1 and len(sub.adapter.search(type="exception")) == 1
     path.write_bytes(intact)  # repaired, then a person resumes
-    assert gate.main(["resume", "--as", "human:ops.duty", "--reason", "chain restored from backup"]) == 0
-    assert not _flag(sub).exists()
+    reason = "chain restored from backup " + "x" * chain.BLOB_THRESHOLD_BYTES  # long: the record becomes a blob
+    assert gate.main(["resume", "--as", "human:ops.duty", "--reason", reason]) == 0
+    assert "_blob" in _platform("config_change")[0]["data"] and not _flag(sub).exists()
 
     _tamper(path)  # the same place breaks for the same reason
     _restart(sub)
@@ -200,3 +202,59 @@ def test_xaios293_a_break_after_a_resume_has_its_own_evidence_and_item(sub):
         data={"decided_by": "human:ops.duty"})
     _restart(sub)  # not resumed again: nothing more is written or opened
     assert len(broken_evidence()) == 2 and len(sub.adapter.search(type="exception")) == 2
+
+
+# --- a person suspends (XAIOS-294) ---------------------------------------------------------------------
+def _suspend(decider: str = "human:ops.duty", reason: str = "wrong prices are going out") -> int:
+    return gate.main(["suspend", "--as", decider, "--reason", reason])
+
+
+def test_xaios294_ac1_a_person_stops_a_running_gateway_and_resumes_it(sub):
+    _install(sub)
+    action_id = _ready(sub)
+    _decide(sub)
+    gateway = sub.gateway  # never restarted in this test
+
+    assert _suspend() == 0
+
+    _refused(lambda: gateway.submit_action(SALES, AGENT_RUN, action_id, "again"))
+    _refused(lambda: gateway.execute_action(SALES, AGENT_RUN, action_id))
+    assert gateway.get_action(action_id)["action"]["state"] == "pending_approval"
+    (change,) = _platform("config_change")
+    assert change["actor"] == {"type": "human", "id": "human:ops.duty"}
+    assert change["data"] == {
+        "decided_by": "human:ops.duty", "reason": "wrong prices are going out", "already_suspended": False}
+    flag = _flag(sub).read_bytes()
+    assert json.loads(flag)["reason"] == "suspended_by_human"
+
+    assert _suspend("human:second.duty", "me too") == 0  # the first reason stays, the second call is recorded
+    assert _flag(sub).read_bytes() == flag
+    assert _platform("config_change")[1]["data"]["already_suspended"] is True
+
+    assert gate.main(["resume", "--as", "human:ops.duty", "--reason", "prices corrected"]) == 0
+    assert _call(sub, action_id)["state"] == "verified"
+
+
+def test_xaios294_ac2_only_a_person_with_a_reason_suspends(sub, monkeypatch):
+    listed = "human:listed.in.roster"
+    roster = {**gate.load_for_service().roster, listed: {}}
+    monkeypatch.setattr(gate, "load_for_service", lambda: SimpleNamespace(roster=roster))
+    before = chain.read("_platform")
+    for decider, reason in ((SALES, "stop"), (listed, "stop"), ("ops.duty", "stop"), ("human:", "stop"),
+                            ("human:ops.duty", "  ")):
+        assert _suspend(decider, reason) == 1
+        assert not _flag(sub).exists() and chain.read("_platform") == before
+
+
+def test_xaios294_ac3_the_stop_stands_when_evidence_and_records_are_unusable(sub, capsys):
+    database = sub.data_dir / "gateway" / gate.DB_NAME
+    database.unlink(missing_ok=True)
+    _chain_file(sub, "_platform").parent.mkdir(parents=True, exist_ok=True)
+    _chain_file(sub, "_platform").write_bytes(b"not a chain")
+
+    assert _suspend() == 4
+
+    error = capsys.readouterr().err
+    assert "IS suspended" in error and "evidence was not written" in error
+    assert json.loads(_flag(sub).read_text(encoding="utf-8"))["decided_by"] == "human:ops.duty"
+    assert not database.exists()

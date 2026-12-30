@@ -16,7 +16,7 @@ is only reported and is tried again at the next check.
 Fail closed: when the flag cannot be written or the action records cannot be listed, this gateway
 stays suspended in memory until the process ends.
 
-Only a person removes the flag (:mod:`aios.tools.gate`).
+Only a person removes the flag (:mod:`aios.tools.gate`); a person can also set it there (XAIOS-294).
 """
 
 from __future__ import annotations
@@ -40,7 +40,9 @@ if TYPE_CHECKING:
     from aios.gateway.engine import Gateway
     from aios.gateway.store import ActionStore
 
-__all__ = ["SUSPEND_FLAG_NAME", "Break", "check", "find_breaks", "find_lost", "locked"]
+__all__ = [
+    "SUSPEND_FLAG_NAME", "Break", "check", "find_breaks", "find_lost", "flag_path", "locked", "write_flag",
+]
 
 SUSPEND_FLAG_NAME = "suspended.json"
 _REASON = "evidence_chain_broken"
@@ -103,21 +105,28 @@ def find_lost(store: ActionStore) -> list[Break]:
 
 @contextmanager
 def locked() -> Iterator[None]:
-    """One writer of the suspend flag at a time: a suspending gateway or the resume tool."""
+    """One writer of the suspend flag at a time: a suspending gateway or the human tool."""
     directory = get_context().data_dir / "gateway" / "locks"
     directory.mkdir(parents=True, exist_ok=True)
     with FileLock(directory / "suspend", timeout=_LOCK_SECONDS):
         yield
 
 
-def _write_flag(path: Path, breaks: list[Break]) -> bool:
-    """Write the flag unless there is one (the earliest reason is kept); False if it cannot be done."""
+def flag_path() -> Path:
+    return get_context().data_dir / "gateway" / SUSPEND_FLAG_NAME
+
+
+def write_flag(reason: str, **detail: Any) -> bool:
+    """Write the flag unless there is one (the earliest reason is kept); False if it cannot be done.
+
+    The caller holds :func:`locked`.
+    """
+    path = flag_path()
     try:
         try:
             os.lstat(path)
         except FileNotFoundError:
-            content = {"at": clock.now().isoformat(), "reason": _REASON, "breaks": [asdict(b) for b in breaks]}
-            downgrade._write_json(path, content)
+            downgrade._write_json(path, {"at": clock.now().isoformat(), "reason": reason, **detail})
     except OSError as exc:
         _warn(f"cannot write {path}: {exc}")
         return False
@@ -135,7 +144,7 @@ def _since_resume() -> tuple[str | None, list[dict[str, Any]]]:
     exceptions: list[dict[str, Any]] = []
     for record in chain.read(PLATFORM_CASE, kinds=["config_change", "exception"]):
         if record.get("kind") == "config_change":
-            if "removed_flag" not in (record.get("data") or {}):
+            if "removed_flag" not in chain.full_data(record):  # a long reason or flag is stored as a blob
                 continue  # another change (a restored level, ...), not a resume
             resume_id, exceptions = record.get("record_id"), []
         else:
@@ -191,7 +200,7 @@ def check(gateway: Gateway) -> bool:
         if not breaks:
             return True
         with locked():
-            flagged = _write_flag(get_context().data_dir / "gateway" / SUSPEND_FLAG_NAME, breaks)
+            flagged = write_flag(_REASON, breaks=[asdict(b) for b in breaks])
             for found in breaks:
                 for name, write in (("evidence", _record), ("work item", lambda b: _open_item(gateway, b))):
                     try:
