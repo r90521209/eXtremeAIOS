@@ -145,12 +145,12 @@ class FakeAgent:
                     os.environ[key] = value
             context._reset_for_tests()
 
-    def create_case(self, title: str) -> str:
+    def create_case(self, title: str, inquiry: dict[str, str] | None = None) -> str:
         """The tracker contract has no tool that creates a case: the test setup does it, in this process."""
         from aios.adapters.tracker.local import LocalTrackerAdapter
 
         with self.in_context():
-            facts = {"inquiry": {"raw_text": "Quote 1000 pcs P-CN-0401 please.", "channel": "email"}}
+            facts = {"inquiry": inquiry or {"raw_text": "Quote 1000 pcs P-CN-0401 please.", "channel": "email"}}
             return LocalTrackerAdapter().create("case", {"process_id": "o2c", "title": title, "facts": facts}, title).item["id"]
 
     def inject_decision(self, approval_id: str, decider: str) -> None:
@@ -275,9 +275,9 @@ class FakeAgent:
                                expected_version=current["version"], note=note, **extra)
         return out["item"]
 
-    async def patch_facts(self, case_id: str, patch: dict[str, Any]) -> None:
+    async def patch_facts(self, case_id: str, patch: dict[str, Any], actor: str = SALES) -> None:
         case = (await self.ok("tracker", "get_case", {"case_id": case_id}))["case"]
-        await self.write("tracker", "patch_case_facts", SALES, case_id=case_id, patch=patch,
+        await self.write("tracker", "patch_case_facts", actor, case_id=case_id, patch=patch,
                          expected_version=case["version"])
 
     async def decide(self, case_id: str, step_id: str, summary: str) -> None:
@@ -454,6 +454,11 @@ class FakeAgent:
     async def release_shipment(self, case_id: str, order_id: str, lines: list[dict[str, Any]], ship_to: str,
                                reserved_qty: float) -> dict[str, Any]:
         """Skip fulfillment (no shortage), then the shipment step as o2c-fulfillment through simulate, submit and execute."""
+        await self.skip_fulfillment(case_id, reserved_qty)
+        return await self.ship(case_id, order_id, lines, ship_to)
+
+    async def skip_fulfillment(self, case_id: str, reserved_qty: float) -> None:
+        """Close the availability step with no shortage; the orchestrator skips the fulfillment step."""
         await self.patch_facts(case_id, {"availability": {"reserved_qty": reserved_qty, "shortage_qty": 0,
                                                           "promised_date": "2026-12-20"}})
         availability = await self.step_of(case_id, "availability")
@@ -463,6 +468,9 @@ class FakeAgent:
         await self.write("tracker", "transition_item", BOSS, item_id=fulfillment["id"], to_status="cancelled",
                          expected_version=fulfillment["version"], outcome="skipped",
                          note="availability.shortage_qty is 0")
+
+    async def ship(self, case_id: str, order_id: str, lines: list[dict[str, Any]], ship_to: str) -> dict[str, Any]:
+        """The shipment step as o2c-fulfillment through simulate, submit and execute."""
         step = await self.open_step(case_id, "shipment")
         step = (await self.write("tracker", "claim_item", FULFILL, item_id=step["id"], lease_minutes=20))["item"]
         await self.write("evidence", "append_decision", FULFILL, case_id=case_id, step_id="shipment",
@@ -599,14 +607,14 @@ class FakeAgent:
                          wake_on=["bank.receipt"])
         return {**step, "case_id": case_id}
 
-    async def receivable_done(self, step: dict[str, Any], case_id: str) -> dict[str, Any]:
-        """Wake the receivable step on the bank.receipt event and complete it."""
+    async def receivable_done(self, step: dict[str, Any], case_id: str, open_twd: float = 220500.0) -> dict[str, Any]:
+        """Wake the receivable step on the bank.receipt event and complete it (default amount: the seeded invoice)."""
         events = (await self.ok("erp", "get_events", {"case_id": case_id, "types": ["bank.receipt"]}))["events"]
         assert len(events) == 1, events
         for status, note in (("in_progress", "woken by bank.receipt"), ("done", "bank receipt arrived")):
             current = await self.step_of(case_id, "receivable")
             if status == "done":
-                await self.patch_facts(case_id, {"ar": {"open_twd": 220500.0, "dunning_level": 0}})
+                await self.patch_facts(case_id, {"ar": {"open_twd": open_twd, "dunning_level": 0}})
             await self.write("tracker", "transition_item", BILLING, item_id=step["id"], to_status=status,
                              expected_version=current["version"], note=note)
             if status == "in_progress":
