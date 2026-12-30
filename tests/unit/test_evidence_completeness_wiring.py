@@ -1,7 +1,8 @@
 """XAIOS-137 AC1: check_step_completeness reads the real tracker and gateway sources.
 
 A step whose action request only has a simulation record is reported incomplete, and ``missing``
-names the evidence the action lacks. Everything lives under ``tmp_path``.
+names the evidence the action lacks. XAIOS-297 AC2: a review stored as a blob is still read, by
+rule R6 and by ``supplier_payment.authorize``. Everything lives under ``tmp_path``.
 """
 
 from __future__ import annotations
@@ -14,6 +15,7 @@ from aios.adapters.tracker.local import LocalTrackerAdapter
 from aios.common import context
 from aios.common.config import load_for_service
 from aios.evidence import chain
+from aios.gateway.actions import supplier_payment_authorize
 from aios.gateway.store import ActionStore
 from aios.servers import evidence
 
@@ -30,6 +32,48 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     context._reset_for_tests()
     yield
     context._reset_for_tests()
+
+
+class _ProposalErp:
+    """The reads ``supplier_payment.authorize`` derives from: one open, unblocked payment proposal."""
+
+    def __init__(self, case_id: str) -> None:
+        self.proposal = {
+            "id": "PP-1", "case_id": case_id, "status": "proposed", "amount_twd": 100, "supplier_id": "S-1",
+            "ap_item_id": "AP-1", "bank_account": "001", "bank_account_changed_at": None,
+        }
+
+    def get_document(self, document_type: str, document_id: str) -> dict[str, object]:
+        invoice = {"id": "INV-1", "payment_block": None}
+        return {"document": self.proposal if document_type == "payment_proposal" else invoice}
+
+    def get_supplier(self, supplier_id: str) -> dict[str, object]:
+        return {"supplier": {"bank_account": "001", "bank_account_changed_at": None, "payment_block": False}}
+
+    def get_ap_items(self) -> dict[str, object]:
+        return {"items": [{"id": "AP-1", "invoice_id": "INV-1"}]}
+
+
+def test_a_long_review_keeps_its_verdict(env: None) -> None:
+    adapter = LocalTrackerAdapter()
+    case_id = adapter.create("case", {"process_id": "p2p", "title": "case"}, "k-case").item["id"]
+    fields = {"process_id": "p2p", "title": "step", "step_id": "payment_proposal", "role": "payables"}
+    adapter.create("step", {**fields, "case_id": case_id}, "k-step")
+    created = {"erp_refs": {"document_id": "PP-1"}}
+    chain.append(case_id, "execution", AGENT, "proposed", created, step_id="payment_proposal")
+    erp = _ProposalErp(case_id)
+    _, check = evidence.make_read_tools(
+        tracker=evidence.StepSource(), gateway=evidence.ActionSource(), processes=load_for_service().processes
+    )
+
+    for verdict, passed in (("pass", True), ("fail", False)):
+        data = {"verdict": verdict, "findings": "f" * (chain.BLOB_THRESHOLD_BYTES + 1)}
+        chain.append(case_id, "independent_review", AGENT, "review", data, step_id="payment_proposal")
+        assert "_blob" in chain.read(case_id)[-1]["data"]
+        rules = [item["rule"] for item in check(case_id=case_id, step_id="payment_proposal")["missing"]]
+        assert "CHAIN" not in rules and ("R6" not in rules) is passed
+        derived = supplier_payment_authorize.derive({"proposal_id": "PP-1"}, erp, {})
+        assert derived["independent_review_passed"] is passed
 
 
 def test_missing_evidence_named(env: None, monkeypatch: pytest.MonkeyPatch) -> None:
