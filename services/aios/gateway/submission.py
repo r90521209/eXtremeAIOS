@@ -5,7 +5,9 @@ that passes writes nothing. The only state change is :func:`expire_request`, whi
 ``simulated`` request older than :data:`SIMULATION_MAX_AGE` into ``expired``.
 
 ``Gateway.precheck_submission`` first calls ``check_not_suspended`` (``SUSPENDED``, no
-``guard_denial``); then the first rule that fails decides:
+``guard_denial``). Step 0 (D74), once the record is loaded and before rule 3: a ``cancelled`` or ``closed``
+case is ``INVALID_STATUS`` (rule ``case_status``, ``case_status`` in the data); ``TRACKER_UNAVAILABLE`` of that
+read is passed on. Then the first rule that fails decides:
 
 ====  =====================  ===================  ==============================================
  #    rule                   code                 refused when

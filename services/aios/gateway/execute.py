@@ -4,7 +4,9 @@ Pre-checks, in this order: the gateway is not suspended (``SUSPENDED``); the inp
 strings (``SCHEMA_VIOLATION``); the record exists (else ``NOT_APPROVED``); the caller is the actor
 who simulated it (``ACTOR_MISMATCH``). Each refusal appends one ``guard_denial`` to the case chain.
 
-Then, by the state of the record:
+Then, by the state of the record (D74: for ``pending_approval`` and ``approved`` the case is read first; a
+``cancelled`` or ``closed`` case is ``INVALID_STATUS`` with a ``guard_denial`` of rule ``case_status`` and
+``case_status`` in its data, and nothing else changes; ``executing``, ``executed`` and final states skip it):
 
 - ``pending_approval``: the approval item is read from the tracker. Undecided: answer
   ``pending_approval``, nothing changes. Rejected: ``denied`` and an ``approval`` record with decision
