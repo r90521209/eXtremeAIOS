@@ -1,0 +1,18 @@
+{"ts":"2026-12-30T11:01:56Z","event":"claim_acquired","ticket":"XAIOS-302","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{}}
+{"ts":"2026-12-30T11:01:57Z","event":"stage_transition","ticket":"XAIOS-302","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"from":"Backlog","to":"Refining"}}
+{"ts":"2026-12-30T11:03:27Z","event":"gate_requested","ticket":"XAIOS-302","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"gate":"G1"}}
+{"ts":"2026-12-30T11:03:28Z","event":"stage_transition","ticket":"XAIOS-302","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"from":"Refining","to":"Awaiting Gate"}}
+{"ts":"2026-12-30T11:13:41Z","event":"gate_decision","ticket":"XAIOS-302","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"gate":"G1","decision":"approved","mode":"auto"}}
+{"ts":"2026-12-30T11:14:09Z","event":"claim_acquired","ticket":"XAIOS-302","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{}}
+{"ts":"2026-12-30T11:14:10Z","event":"stage_transition","ticket":"XAIOS-302","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"from":"Ready","to":"In Progress"}}
+{"ts":"2026-12-30T11:53:12Z","event":"stage_transition","ticket":"XAIOS-302","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"from":"In Progress","to":"Testing"}}
+{"ts":"2026-12-30T12:08:36Z","event":"stage_transition","ticket":"XAIOS-302","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"from":"Testing","to":"In Review"}}
+{"ts":"2026-12-30T12:10:01Z","event":"reopen","ticket":"XAIOS-302","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"from":"In Review","to":"In Progress","reason":"review"}}
+{"ts":"2026-12-30T12:13:20Z","event":"stage_transition","ticket":"XAIOS-302","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"from":"In Progress","to":"In Review"}}
+{"ts":"2026-12-30T12:13:20Z","event":"review_completed","ticket":"XAIOS-302","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"verdict":"approve"}}
+{"ts":"2026-12-30T13:42:30Z","event":"gate_requested","ticket":"XAIOS-302","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"gate":"G2"}}
+{"ts":"2026-12-30T13:42:30Z","event":"stage_transition","ticket":"XAIOS-302","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"from":"In Review","to":"Awaiting Gate"}}
+{"ts":"2026-12-30T13:42:34Z","event":"claim_released","ticket":"XAIOS-302","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{}}
+{"ts":"2026-12-30T13:53:56Z","event":"gate_decision","ticket":"XAIOS-302","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"gate":"G2","decision":"approved","mode":"auto"}}
+{"ts":"2026-12-30T13:53:56Z","event":"merged","ticket":"XAIOS-302","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"pr":347}}
+{"ts":"2026-12-30T13:53:56Z","event":"stage_transition","ticket":"XAIOS-302","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"from":"Awaiting Gate","to":"Done"}}

@@ -1,1 +1,5 @@
 {"ts":"2026-12-30T03:48:18Z","event":"unblocked","ticket":"XAIOS-268","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"reason":"spec-merged"}}
+{"ts":"2026-12-30T11:13:55Z","event":"unblocked","ticket":"XAIOS-268","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{}}
+{"ts":"2026-12-30T11:37:56Z","event":"gate_requested","ticket":"XAIOS-268","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"gate":"G1"}}
+{"ts":"2026-12-30T11:37:56Z","event":"stage_transition","ticket":"XAIOS-268","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"from":"Refining","to":"Awaiting Gate"}}
+{"ts":"2026-12-30T11:49:32Z","event":"gate_decision","ticket":"XAIOS-268","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"gate":"G1","decision":"approved","mode":"auto"}}
