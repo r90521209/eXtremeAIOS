@@ -482,14 +482,23 @@ def _lines_amount(document: dict[str, Any]) -> float:
 
 
 def _shortage_qty(connection: sqlite3.Connection, document: dict[str, Any]) -> float:
-    """Ordered quantity minus the quantity reserved for this order (D51); not live ATP, which changes after a reservation."""
+    """Ordered minus reserved for this order minus shipped in ``released`` shipments, not below 0 (D68).
+
+    Not live ATP, which changes after a reservation.
+    """
     ordered = sum((Decimal(str(line["qty"])) for line in document.get("lines") or []), Decimal(0))
     reserved = sum(
         (Decimal(str(r[0])) for r in connection.execute(
             f"SELECT qty FROM {common.q('reservations')} WHERE order_id = ?", (document["id"],)).fetchall()),
         Decimal(0),
     )
-    return float(ordered - reserved)
+    shipped = sum(
+        (Decimal(str(line["qty"])) for r in connection.execute(
+            f"SELECT lines FROM {common.q('shipments')} WHERE order_id = ? AND status = 'released'",
+            (document["id"],)).fetchall() for line in json.loads(r[0])),
+        Decimal(0),
+    )
+    return float(max(ordered - reserved - shipped, Decimal(0)))
 
 
 @common.tool

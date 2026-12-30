@@ -431,6 +431,7 @@
 - **放棄**：(1) 在證據完整性檢查事後核對：不一致時步驟已經略過，只能擋結案；(2) 接受現況並記錄風險。
 - **來源**：需求方 Boris Lin 2026-12-24 於 XAIOS-188 的決定「A」（留言 11442）。實作為 XAIOS-189。
 - **補註（XAIOS-215，2026-12-28）**：`erp_check` 可帶讀取函式的選用參數。R2R 的 `intercompany_reconciliation`、`consolidation` 略過前，`get_entities` 帶本案的結帳執行編號（案件事實 `cutoff.close_run_id`），`is_group` 只依該結帳執行涵蓋的公司計算，不依 ERP 內全部公司。結帳執行編號是代理可寫的案件事實，所以 ERP 讀取時一併核對該結帳執行屬於本案件，否則 `NOT_FOUND`，略過被拒。不帶參數時行為不變。放棄：(B) 示範重置只載入 E-TW01（會改 RA-1 已合併的示範資料）；(C) 維持現狀並把驗收改為「略過被拒」（與 Epic 不符）。來源：需求方於 XAIOS-215 的決定（留言 11622）。
+- **補註（XAIOS-283，2026-12-30）**：完成步驟時的 ERP 核對（`complete_check`）見 D70，與略過核對分開宣告，錯誤碼不同。
 
 ---
 
@@ -609,6 +610,16 @@
 - **代價**：R5 要讀 hook 記下的鍵（D67），hook 沒寫出紀錄就補不回來，案件無法結案（依 D64 補註處理）；R5 只查有沒有，不查次數與順序；被拒的呼叫仍算。
 - **放棄**：只用呼叫參數對應、模擬與建立項目用較弱的方式（XAIOS-273 選項 A）；另加數量或時間順序檢查（選項 C）；豁免人工核准與轉為等待核准的紀錄（XAIOS-273 決定 2a）；以同一執行、同一項目的任一工具呼叫對應。
 - **來源**：需求方 Boris Lin 2026-12-29 於 XAIOS-273 的決定 1B、3a（留言 11943）；2a 經 XAIOS-280 留言 12051 改為不豁免（A）。
+
+---
+
+## D70 關鍵步驟完成時，tracker 向 ERP 核對（只做 O2C、P2P 的合約步驟）
+
+- **決定**：流程定義的步驟可宣告選用欄位 `complete_check`：一組核對，每筆與 D51 的 `erp_check` 同形（`read` ERP 讀取函式、`args` 其參數、`field` 讀取結果的欄位），另加期望值，二選一：`equals`（字面值）或 `equals_case_id: true`（欄位值必須等於該步驟所屬案件的編號）。`args` 的值可以是字面值，或指向案件事實的 `{fact: case.<群組>.<名稱>}`。步驟轉為 `done` 時，tracker 在原有的動作與 `produces_facts` 檢查之後，自己以唯讀方式向 ERP 讀回每一筆，全部相符才放行；案件事實取不到、ERP 讀不到（含 tracker 沒有接上 ERP）、欄位缺少或不相符，一律回 `EXIT_CRITERIA_EVIDENCE_MISSING`，訊息指出是哪一筆核對。略過（`cancelled` + `skipped`）不受影響，仍依 D51。本版只有兩個步驟宣告：O2C 的 `contract`（`get_document`，`doc_type: contract`，`doc_id` 取案件事實 `case.contract.id`）與 P2P 的 `contract`（`doc_type: purchase_contract`，同一個事實）；各兩筆核對：`document.case_id` 等於本案件、`document.status` 等於 `signed`。設定驗證要求：`read` 是 `contracts/erp.tools.yaml` 的 ERP 讀取工具、`args` 的名稱是該工具的輸入、事實引用在事實結構內、`field` 為路徑、`equals` 與 `equals_case_id` 恰有一個。其他步驟（含 R2R 的 `signoff.signed_at`）不在本決定範圍，之後各自決定。
+- **原因**：XAIOS-267 發現，tracker 完成步驟只檢查動作與「事實有值」，事實是代理自己寫的：代理可以不經 `contract.finalize` 的主管核准、不經簽回，填一個合約編號就完成合約步驟，再以已接受的報價建單（XAIOS-283）。D51 已確立「代理寫的事實要由 ERP 讀回核對」；D63、D64 只保證有做過動作、證據完整，不保證合約真的簽了。
+- **代價**：tracker 完成步驟時多一次 ERP 唯讀依賴（與 D51 相同，只有 tracker 伺服器接上，未接上就拒絕）；每個關鍵步驟要寫設定；測試中「合約未簽就完成步驟」的夾具要先簽回。
+- **放棄**：(A') 把 D63 延伸到合約步驟：只保證做過 `contract.finalize`，不保證已簽回；(B) `sales_order.create` 加不變條件：只擋 O2C 建單，P2P 要另做，合約步驟仍可不實完成；(C) 只記錄風險；同時盤點其他步驟：需求方選擇只做合約步驟。
+- **來源**：需求方 Boris Lin 2026-12-30 於 XAIOS-283 的決定「A，只做合約步驟」（留言 12052）。實作為 XAIOS-286。
 
 ---
 
