@@ -592,6 +592,14 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - 已知限制：`rationale`、`findings` 沒有長度上限（需改契約，另案）；`get_case_evidence` 與 `chain.read` 仍只回傳 blob 參照。
 - 驗收測試：`tests/unit/test_gateway_submit_action.py`（AC1、AC3）、`tests/unit/test_evidence_completeness_wiring.py`（AC2）。
 
+### 呼叫送出前記一筆 tool_intent（XAIOS-296，D72）
+
+- 守衛放行 gateway、tracker 呼叫後、送出前，在暫存區寫一筆 `tool_intent`（`runtime`、`assurance` 模式）；寫不進去時拒絕該呼叫。R5 只在某筆紀錄找不到符合的 `tool_call` 時採用它，且同一 `tool_use_id` 已有 `tool_call` 的 `tool_intent` 不採用。
+- 已知限制：`tool_intent` 只證明守衛放行了代理要送出的呼叫，不證明收到回應；`simulate_action`、`create_item` 只能比案件、步驟（模擬另比動作類型），所以一筆沒有 `tool_call` 的 `tool_intent` 可以涵蓋同一次執行中該步驟同類型的任一筆紀錄。被服務拒絕的呼叫仍有 `tool_call`（錯誤以資料回傳，不是工具失敗）；但工具呼叫本身失敗（例如 MCP 逾時、斷線）時 PostToolUse 可能不觸發，該 `tool_intent` 也算沒有 `tool_call`。守衛逾時另由 XAIOS-299 處理；既有缺項不會因此修復。
+- `tool_use_id` 在 PreToolUse 與 PostToolUse 相同，目前依據的是官方文件（Agent SDK hooks 頁），尚未以真實執行比對；第一次真實執行時要比對 `tool_intent` 與 `tool_call`。
+- `get_case_evidence` 不指定種類時（預設最近 100 筆）也會列出 `tool_intent`，同樣筆數涵蓋的歷史較短；指定種類或步驟時不受影響。
+- 驗收測試：`tests/unit/test_posttool_trace.py`（AC1、AC2）、`tests/unit/test_evidence_completeness_wiring.py`（AC3～AC5）。
+
 ## 垂直切片的順序
 
 需求方 2026-12-05 決定：垂直切片先做 O2C。出處：Jira XAIOS-14；`docs/decisions.md` 的 Q7 已同步改為已決定。

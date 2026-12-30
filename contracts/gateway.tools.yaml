@@ -49,13 +49,13 @@ tools:
     access: write
     input: {actor: string, run_id: string, action_id: string, rationale: string}
     output: {action_id: string, state: "approved | pending_approval", approval_item_id: "string?"}
-    errors: [NOT_SIMULATED, SIMULATION_EXPIRED, AUTONOMY_LEVEL, ACTOR_MISMATCH, SUSPENDED, SEPARATION_OF_DUTIES, SCHEMA_VIOLATION, STEP_NOT_CLAIMED, TRACKER_UNAVAILABLE, ERP_UNAVAILABLE, TIMEOUT, INTERNAL_ERROR]
+    errors: [NOT_SIMULATED, SIMULATION_EXPIRED, AUTONOMY_LEVEL, ACTOR_MISMATCH, SUSPENDED, SEPARATION_OF_DUTIES, INVALID_STATUS, SCHEMA_VIOLATION, STEP_NOT_CLAIMED, TRACKER_UNAVAILABLE, ERP_UNAVAILABLE, TIMEOUT, INTERNAL_ERROR]
     notes: When approval is needed the gateway creates the approval work item and moves the step to awaiting_approval.
   execute_action:
     access: write
     input: {actor: string, run_id: string, action_id: string}
     output: {action_id: string, state: "verified | failed | compensated | pending_approval | denied", erp_refs: object, verification: object}
-    errors: [NOT_APPROVED, ACTOR_MISMATCH, EXPIRED, SUSPENDED, ERP_UNAVAILABLE, TIMEOUT, TRACKER_UNAVAILABLE, INTERNAL_ERROR, SCHEMA_VIOLATION]
+    errors: [NOT_APPROVED, ACTOR_MISMATCH, EXPIRED, SUSPENDED, INVALID_STATUS, ERP_UNAVAILABLE, TIMEOUT, TRACKER_UNAVAILABLE, INTERNAL_ERROR, SCHEMA_VIOLATION]
   get_action:
     access: read
     input: {action_id: string}

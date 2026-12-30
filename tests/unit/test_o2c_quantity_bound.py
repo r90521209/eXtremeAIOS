@@ -12,9 +12,14 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from aios.adapters.erp.mock import db, read_tools, writes
+from aios.adapters.erp.mock import db, read_common, read_tools, writes
 from aios.common import context
-from aios.gateway.actions import shipment_release, stock_reserve
+from aios.gateway.actions import (
+    _common,
+    production_order_create,
+    shipment_release,
+    stock_reserve,
+)
 from aios.tools import demo
 
 REPO = Path(__file__).resolve().parents[2]
@@ -47,13 +52,13 @@ def _rows(statement: str) -> list[Any]:
 class _Order:
     """An open, released order of 10 pieces, with write and gateway-simulation helpers."""
 
-    def __init__(self, writer: writes.MockErpWriter) -> None:
+    def __init__(self, writer: writes.MockErpWriter, ordered: list[dict[str, Any]] = ORDERED) -> None:
         self.writer, self.count = writer, 0
-        quote = self.write("create_quotation", customer_id="C-1001", lines=ORDERED, payment_terms="eom30",
+        quote = self.write("create_quotation", customer_id="C-1001", lines=ordered, payment_terms="eom30",
                            valid_until="2026-12-31")
         with closing(db.connect_readwrite()) as connection, connection:
             connection.execute("UPDATE quotations SET status = 'accepted' WHERE id = ?", (quote,))
-        self.id = self.write("create_sales_order", customer_id="C-1001", source_document_id=quote, lines=ORDERED,
+        self.id = self.write("create_sales_order", customer_id="C-1001", source_document_id=quote, lines=ordered,
                              payment_terms="eom30")
         self.write("set_order_credit_status", order_id=self.id, credit_status="released")
 
@@ -116,3 +121,66 @@ def test_ac2_a_partly_shipped_order_is_bounded_by_the_remaining_quantity(erp: wr
     assert order.ship_failed(5) == ["stock_reserved"]
     assert order.ship_failed(4) == []
     order.ship(4)
+
+
+def _failed(module: Any, payload: dict[str, Any]) -> list[str]:
+    derived = module.derive(payload, read_tools, {})
+    results = module.check_invariants(payload, derived, read_tools, {"fulfillment": {"partial_shipment_allowed": True}})
+    return [r.id for r in results if not r.passed]
+
+
+def test_xaios_302_ac1_a_shipment_read_at_the_limit_is_not_trusted(erp: writes.MockErpWriter) -> None:
+    assert _common.SHIPMENT_READ_LIMIT == read_common.MAX_LIMIT
+    order = _Order(erp)
+    order.reserve(1)
+    payload = {"order_id": order.id, "lines": order.lines(1)}
+    release = {**payload, "partial": False, "ship_to": "Taipei"}
+    production = {"order_id": order.id, "lines": order.lines(9)}  # ordered 10 minus reserved 1
+    # Baseline: with no shipments all three invariants pass, so the failures below come from the read limit alone.
+    assert _failed(stock_reserve, payload) == []
+    assert "stock_reserved" not in _failed(shipment_release, release)
+    assert _failed(production_order_create, production) == []
+    with closing(db.connect_readwrite()) as connection, connection:
+        connection.executemany(
+            "INSERT INTO shipments (id, order_id, case_id, lines, ship_to, status, released_at) "
+            "VALUES (?, ?, ?, '[]', 'Taipei', 'released', '2026-12-01')",
+            [(f"SH-{n:03d}", order.id, CASE) for n in range(100)],
+        )
+    assert _failed(stock_reserve, payload) == ["not_over_reserve"]
+    assert "stock_reserved" in _failed(shipment_release, release)
+    assert _failed(production_order_create, production) == ["quantity_equals_shortage"]
+
+
+def test_xaios_302_ac2_one_shipped_definition_keeps_shortage_and_bounds(erp: writes.MockErpWriter) -> None:
+    other = "P-CN-0802"
+    order = _Order(erp, [*ORDERED, {"product_id": other, "qty": 6, "unit_price": 6.5}])
+    both = lambda a, b: [{"product_id": PRODUCT, "qty": a}, {"product_id": other, "qty": b}]
+    order.write("reserve_stock", order_id=order.id, lines=both(5, 3))
+    order.write("release_shipment", order_id=order.id, lines=both(3, 1), ship_to="Taipei")
+    delivered = order.write("release_shipment", order_id=order.id, lines=both(2, 1), ship_to="Taipei")
+    with closing(db.connect_readwrite()) as connection, connection:
+        connection.execute("UPDATE shipments SET status = 'delivered' WHERE id = ?", (delivered,))
+    # Shipped 5 and 2 (released plus delivered); reservations are consumed: shortage 5 and 3, bound 5 and 4.
+    assert read_tools.get_document("sales_order", order.id)["document"]["shortage_qty"] == 8
+    payload = {"order_id": order.id, "lines": both(5, 3)}
+    assert production_order_create.derive(payload, read_tools, {})["shortage_qty"] == 8
+    assert _failed(production_order_create, payload) == []
+    assert _failed(production_order_create, {**payload, "lines": both(6, 3)}) == ["quantity_equals_shortage"]
+    assert order.reserve_failed(6) == ["not_over_reserve"]
+    assert order.reserve_failed(5) == []
+    with pytest.raises(writes.IntegrityRejected):
+        order.write("reserve_stock", order_id=order.id, lines=order.lines(6))
+    with pytest.raises(writes.IntegrityRejected):
+        order.write("create_production_order", order_id=order.id, lines=both(6, 3), due_date="2027-01-15")
+    order.write("create_production_order", order_id=order.id, lines=both(5, 3), due_date="2027-01-15")
+    # release_shipment: 5 of the product are shipped and 10 ordered; reservation raised (legacy) so only the bound refuses 6.
+    with closing(db.connect_readwrite()) as connection, connection:
+        connection.execute("DELETE FROM reservations WHERE order_id = ? AND product_id = ?", (order.id, PRODUCT))
+        connection.execute("INSERT INTO reservations (id, case_id, order_id, product_id, qty) VALUES ('RSV-LEGACY', ?, ?, ?, 9)",
+                           (CASE, order.id, PRODUCT))
+        connection.execute("UPDATE inventory SET reserved = reserved + 4 WHERE product_id = ?", (PRODUCT,))
+    with pytest.raises(writes.IntegrityRejected):
+        order.ship(6)
+    assert order.ship_failed(6) == ["stock_reserved"]
+    assert order.ship_failed(5) == []
+    order.ship(5)

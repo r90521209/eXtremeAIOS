@@ -43,6 +43,7 @@ ERP 預覽被拒絕時（第 6 步），請求以 `rejected` 儲存，`invariant
 
 ## 3. `submit_action`
 
+0. 向 tracker 讀取案件狀態：`cancelled` 或 `closed` 時回傳 `INVALID_STATUS`，寫 `guard_denial`（`rule: case_status`），不改任何東西；讀不到回傳 `TRACKER_UNAVAILABLE`（D74）。
 1. 動作請求為 `simulated`、未超過 60 分鐘、`actor` 相同。
 2. 自主等級為 L1 則回傳 `AUTONOMY_LEVEL`。
 3. **重新執行衍生與不變條件檢查**（ERP 的狀態可能在模擬後改變）。有變化則轉為 `expired`，要求重新模擬。
@@ -55,6 +56,7 @@ ERP 預覽被拒絕時（第 6 步），請求以 `rejected` 儲存，`invariant
 
 ## 4. `execute_action`
 
+0. 請求狀態為 `pending_approval` 或 `approved` 時，向 tracker 讀取案件狀態：`cancelled` 或 `closed` 時回傳 `INVALID_STATUS`，寫 `guard_denial`（`rule: case_status`），不改請求狀態、不呼叫 ERP；讀不到回傳 `TRACKER_UNAVAILABLE`。`executing`、`executed` 照第 5 點接續，終態照舊回傳（D74）。
 1. `actor` 與送出者相同。
 2. 狀態為 `pending_approval` 時，向 tracker 查核准單：
    - 仍待決 → 回傳 `pending_approval`，不改變任何東西。
