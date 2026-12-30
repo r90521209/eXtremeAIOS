@@ -50,7 +50,7 @@ actions:
       - {id: quote_accepted, rule: referenced quotation has outcome accepted}
       - {id: terms_match_quote, rule: items prices and payment terms equal the quotation}
     compensation: cancel_contract
-    verify: {read: get_document, expect: contract exists with status sent_for_signature}
+    verify: {read: get_document, expect: contract exists for the quotation with status sent_for_signature or signed}
 
   sales_order.create:
     risk: medium

@@ -102,6 +102,7 @@ def verify(payload: Mapping[str, Any], derived: Mapping[str, Any], erp_refs: Map
     contract = read(erp.get_document("contract", erp_refs.get("document_id")), "document")
     if contract is None:
         return VerificationResult(False, "the contract is not in the ERP")
-    if contract.get("quote_id") != payload["quote_id"] or contract.get("status") != "sent_for_signature":
-        return VerificationResult(False, "the contract is not sent for signature for the quotation")
+    if contract.get("quote_id") != payload["quote_id"] or contract.get("status") not in ("sent_for_signature", "signed"):
+        # The customer may sign between the write and the read-back (resume); a cancelled contract is no success.
+        return VerificationResult(False, "the contract is not sent for signature or signed for the quotation")
     return VerificationResult(True)
