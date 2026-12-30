@@ -11,7 +11,9 @@ writers (gateway, tracker, agents; T05, T06) must use exactly these fields.
 
 Rules (``rule`` is one of ``CHAIN``, ``R1``..``R7``):
 
-- CHAIN: the chain is broken (``chain.verify``); nothing else is evaluated.
+- CHAIN: the chain is broken (``chain.verify``), or a record or blob cannot be read after the
+  verification; nothing else is evaluated. ``data`` is always read with its blob expanded
+  (``chain.full_data``, XAIOS-297).
 - R1: ``work_item_change`` with ``data.operation == "claim_item"`` (not needed for a skipped
   step) and one with ``data.to_status == "done"`` or ``to_status == "cancelled"`` with
   ``data.outcome == "skipped"``.
@@ -162,8 +164,9 @@ class CompletenessResult:
 
 
 def _data(record: dict[str, Any]) -> dict[str, Any]:
-    value = record.get("data")
-    return value if isinstance(value, dict) else {}
+    """The record's full data, kept on the record: a blob is read once, and only if a rule looks at it."""
+    record["data"] = chain.full_data(record)
+    return record["data"]
 
 
 def _present(value: Any) -> bool:
@@ -338,6 +341,17 @@ def check_step(
         message = f"證據鏈在第 {verdict.break_line} 行斷裂({verdict.reason}),無法判定完整性"
         return CompletenessResult(False, (("CHAIN", message),))
 
+    try:
+        return _check_records(case_id, step_id, step_cfg, tracker, gateway)
+    except chain.ChainBroken as exc:  # a file damaged or removed after the verification
+        message = f"證據在驗證後無法讀取({exc.message}),無法判定完整性"
+        return CompletenessResult(False, (("CHAIN", message),))
+
+
+def _check_records(
+    case_id: str, step_id: str, step_cfg: Mapping[str, Any], tracker: StepSource, gateway: ActionSource
+) -> CompletenessResult:
+    """Rules R1..R7 on the records of a verified chain."""
     all_records = chain.read(case_id)
     records = [r for r in all_records if r.get("step_id") == step_id]
     item = tracker.step_item(case_id, step_id)
