@@ -8,7 +8,9 @@ cannot be read is a break.
 On a break, in this order: the suspend flag, then one ``exception`` record on the ``_platform``
 chain, then an exception work item of the case. The procedure never writes to the chain of the
 broken case and never creates its file. A break is the same one when case, line, record and reason
-are the same: it is recorded and opened once, across restarts. A failure of the record or the item
+are the same: it is recorded and opened once, across restarts, until a person resumes; a break
+after a resume (the latest ``config_change`` on ``_platform``) is new and gets its own record and
+item (the resume's record id is part of the item key). A failure of the record or the item
 is only reported and is tried again at the next check.
 
 Fail closed: when the flag cannot be written or the action records cannot be listed, this gateway
@@ -25,7 +27,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from aios.common import clock
 from aios.common.context import get_context
@@ -122,10 +124,29 @@ def _write_flag(path: Path, breaks: list[Break]) -> bool:
     return True
 
 
+def _since_resume() -> tuple[str | None, list[dict[str, Any]]]:
+    """``(record id of the most recent resume, the _platform exception records after it)``.
+
+    A resume is the ``config_change`` that :mod:`aios.tools.gate` writes (only it has
+    ``data.removed_flag``; other ``config_change`` records do not count); without one every
+    exception record counts (oldest first, as ``chain.read`` returns them).
+    """
+    resume_id: str | None = None
+    exceptions: list[dict[str, Any]] = []
+    for record in chain.read(PLATFORM_CASE, kinds=["config_change", "exception"]):
+        if record.get("kind") == "config_change":
+            if "removed_flag" not in (record.get("data") or {}):
+                continue  # another change (a restored level, ...), not a resume
+            resume_id, exceptions = record.get("record_id"), []
+        else:
+            exceptions.append(record)
+    return resume_id, exceptions
+
+
 def _record(found: Break) -> None:
-    """The ``_platform`` record of a break, once."""
+    """The ``_platform`` record of a break, once since the last resume."""
     wanted = {"exception_type": _REASON, **asdict(found)}
-    for record in chain.read(PLATFORM_CASE, kinds=["exception"]):
+    for record in _since_resume()[1]:
         data = record.get("data") or {}
         if all(data.get(key) == value for key, value in wanted.items()):
             return
@@ -140,6 +161,8 @@ def _record(found: Break) -> None:
 
 def _open_item(gateway: Gateway, found: Break) -> None:
     where = "the whole file" if found.break_line is None else f"line {found.break_line}"
+    resume_id = _since_resume()[0]  # a break after a resume is a new one: its own work item
+    key = f"{_REASON}:{found.case_id}:{found.break_line}:{found.first_break_at}:{found.reason}"
     gateway.tracker.open_gateway_exception(
         found.case_id,
         _EXCEPTION_TYPE,
@@ -147,7 +170,7 @@ def _open_item(gateway: Gateway, found: Break) -> None:
         f"The evidence chain of this case is broken at {where} (`{found.reason}`). The gateway suspended "
         "all writes of the tenant. Repair the chain, then a person resumes with "
         "`python -m aios.tools.gate resume`.",
-        f"{_REASON}:{found.case_id}:{found.break_line}:{found.first_break_at}:{found.reason}",
+        key if resume_id is None else f"{key}:after:{resume_id}",
         get_context().run_id,
         evidence_case=PLATFORM_CASE,  # never the broken chain
     )

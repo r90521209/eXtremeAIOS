@@ -171,3 +171,32 @@ def test_ac3_only_a_person_resumes_and_only_after_the_chain_is_repaired(sub, cap
     assert change["data"] == {
         "decided_by": "human:ops.duty", "reason": "chain restored from backup", "removed_flag": removed}
     _restart(sub).check_not_suspended("submit_action")
+
+
+def test_xaios293_a_break_after_a_resume_has_its_own_evidence_and_item(sub):
+    _ready(sub)
+    path = _chain_file(sub, sub.case_id)
+    intact = path.read_bytes()
+
+    def broken_evidence() -> list[dict[str, Any]]:
+        return [r for r in _platform("exception") if r["data"]["exception_type"] == "evidence_chain_broken"]
+
+    _tamper(path)
+    _restart(sub)
+    assert len(broken_evidence()) == 1 and len(sub.adapter.search(type="exception")) == 1
+    path.write_bytes(intact)  # repaired, then a person resumes
+    assert gate.main(["resume", "--as", "human:ops.duty", "--reason", "chain restored from backup"]) == 0
+    assert not _flag(sub).exists()
+
+    _tamper(path)  # the same place breaks for the same reason
+    _restart(sub)
+
+    assert _flag(sub).exists()
+    first, second = broken_evidence()
+    assert first["data"] == second["data"] and first["record_id"] != second["record_id"]
+    assert len(sub.adapter.search(type="exception")) == 2
+    chain.append(  # a change that is no resume (a restored level) does not start a new period
+        "_platform", "config_change", {"type": "human", "id": "human:ops.duty"}, "autonomy level restored",
+        data={"decided_by": "human:ops.duty"})
+    _restart(sub)  # not resumed again: nothing more is written or opened
+    assert len(broken_evidence()) == 2 and len(sub.adapter.search(type="exception")) == 2

@@ -20,6 +20,7 @@ from aios.common.errors import ToolError
 from aios.evidence import chain
 from aios.gateway import engine
 from aios.gateway.actions import InvariantResult, VerificationResult
+from aios.tools import gate
 from test_gateway_simulate import ACTION, INVARIANTS, MODULE, SALES
 from test_gateway_submit_action import AGENT_RUN, S, env, sub  # noqa: F401 - fixtures
 from test_gateway_submit_action_human import needs_person
@@ -367,3 +368,32 @@ def test_d62_human_approved_request_is_not_reevaluated(sub):
     sub.downgrade(2)
     assert _call(sub, action_id)["state"] == "verified"
     assert len(writes) == 1
+
+
+def test_xaios293_downgrade_does_not_rebuild_a_missing_case_chain(sub):
+    """D65 note: the evidence goes to ``_platform``; the deleted chain file stays deleted."""
+    sub.tracker.open_gateway_exception = sub.tracker.rules.open_gateway_exception  # type: ignore[attr-defined]
+    sub.double.results = [InvariantResult(INVARIANTS[0], False, "inactive")]
+    for _ in range(5):  # the invariant_violation_spike trigger: five rejected requests
+        assert sub.base.simulate()["state"] == "rejected"
+    path = sub.data_dir / "evidence" / f"{sub.case_id}.jsonl"
+    path.unlink()  # the chain is gone; the gateway starts, suspends itself and evaluates the downgrade
+
+    engine.start(erp=sub.erp, tracker=sub.tracker.rules)
+
+    state = json.loads((sub.data_dir / "gateway" / "autonomy_state.json").read_text(encoding="utf-8"))
+    assert state == {ACTION: 2} and not path.exists()
+    (flag,) = json.loads((sub.data_dir / "gateway" / "suspended.json").read_text(encoding="utf-8"))["breaks"]
+    assert flag["case_id"] == sub.case_id and flag["reason"] == "missing"
+
+    def downgrades() -> list[dict[str, Any]]:
+        return [e for e in chain.read("_platform", kinds=["exception"]) if e["data"]["exception_type"] == "autonomy_downgrade"]
+
+    (evidence,) = downgrades()
+    assert evidence["data"]["case_id"] == sub.case_id and evidence["data"]["action_type"] == ACTION
+    assert evidence["data"]["action_id"] and evidence["data"]["trigger"] == "invariant_violation_spike"
+    assert sorted(i["exception_type"] for i in sub.adapter.search(type="exception")) == [
+        "invariant_rejected", "other"]
+    engine.start(erp=sub.erp, tracker=sub.tracker.rules)  # evaluated again: nothing is rewritten
+    assert len(downgrades()) == 1 and not path.exists()
+    assert gate.main(["resume", "--as", "human:ops.duty", "--reason", "x"]) == 1
