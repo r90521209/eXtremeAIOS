@@ -592,6 +592,14 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - 已知限制：`rationale`、`findings` 沒有長度上限（需改契約，另案）；`get_case_evidence` 與 `chain.read` 仍只回傳 blob 參照。
 - 驗收測試：`tests/unit/test_gateway_submit_action.py`（AC1、AC3）、`tests/unit/test_evidence_completeness_wiring.py`（AC2）。
 
+### 生產完工輸入（XAIOS-268，D66）
+
+- `record_customer_input` 新增類型 `production_completion`（事件 `production.completed`）：同一交易把工單改為 completed，各品項的在庫與保留各增加工單數量，併入該訂單同品項的保留列；數量只取自工單。
+- 指令：`python -m aios.tools.demo customer-input complete-production --case <案號> --production-order <工單編號> --operator <操作者> [--transaction-id <編號>]`。同一編號重送回傳原結果，不重複入庫。
+- 拒絕且不寫任何東西：工單不存在或屬於他案（`NOT_FOUND`）；工單不是 released、訂單不是 open 且信用已放行、保留＋已出貨＋工單數量超過訂購量（`INVALID_STATUS`，整張拒絕）。
+- 已知限制：沒有自動排定（`world.py` 未實作）；不支援部分完工與報廢；不產生生產成本分錄；完工沒有補償；超過訂購量上限時工單停在 released，需由人在步驟逾時後處理。
+- 驗收測試：`tests/integration/test_production_completion.py`（AC1）、`tests/unit/test_production_completion_refused.py`（AC2）。
+
 ### 呼叫送出前記一筆 tool_intent（XAIOS-296，D72）
 
 - 守衛放行 gateway、tracker 呼叫後、送出前，在暫存區寫一筆 `tool_intent`（`runtime`、`assurance` 模式）；寫不進去時拒絕該呼叫。R5 只在某筆紀錄找不到符合的 `tool_call` 時採用它，且同一 `tool_use_id` 已有 `tool_call` 的 `tool_intent` 不採用。
