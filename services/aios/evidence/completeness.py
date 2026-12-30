@@ -11,7 +11,9 @@ writers (gateway, tracker, agents; T05, T06) must use exactly these fields.
 
 Rules (``rule`` is one of ``CHAIN``, ``R1``..``R7``):
 
-- CHAIN: the chain is broken (``chain.verify``); nothing else is evaluated.
+- CHAIN: the chain is broken (``chain.verify``), or a record or blob cannot be read after the
+  verification; nothing else is evaluated. ``data`` is always read with its blob expanded
+  (``chain.full_data``, XAIOS-297).
 - R1: ``work_item_change`` with ``data.operation == "claim_item"`` (not needed for a skipped
   step) and one with ``data.to_status == "done"`` or ``to_status == "cancelled"`` with
   ``data.outcome == "skipped"``.
@@ -44,6 +46,7 @@ in the case's process; the evidence server maps it to an error code (T02-4, not 
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -60,6 +63,8 @@ __all__ = [
     "UnknownStep",
     "check_step",
 ]
+
+_log = logging.getLogger(__name__)
 
 # Platform evidence structure (shared with the writers of these records).
 KIND_WORK_ITEM_CHANGE = "work_item_change"
@@ -162,8 +167,9 @@ class CompletenessResult:
 
 
 def _data(record: dict[str, Any]) -> dict[str, Any]:
-    value = record.get("data")
-    return value if isinstance(value, dict) else {}
+    """The record's full data, kept on the record: a blob is read once, and only if a rule looks at it."""
+    record["data"] = chain.full_data(record)
+    return record["data"]
 
 
 def _present(value: Any) -> bool:
@@ -338,6 +344,18 @@ def check_step(
         message = f"證據鏈在第 {verdict.break_line} 行斷裂({verdict.reason}),無法判定完整性"
         return CompletenessResult(False, (("CHAIN", message),))
 
+    try:
+        return _check_records(case_id, step_id, step_cfg, tracker, gateway)
+    except chain.ChainBroken as exc:  # a file damaged or removed after the verification
+        _log.error("evidence of case %s unreadable after verification: %s", case_id, exc.message)
+        # Fixed text: the error can name a file path of the server, and an agent reads this message.
+        return CompletenessResult(False, (("CHAIN", "證據在驗證後無法讀取,無法判定完整性"),))
+
+
+def _check_records(
+    case_id: str, step_id: str, step_cfg: Mapping[str, Any], tracker: StepSource, gateway: ActionSource
+) -> CompletenessResult:
+    """Rules R1..R7 on the records of a verified chain."""
     all_records = chain.read(case_id)
     records = [r for r in all_records if r.get("step_id") == step_id]
     item = tracker.step_item(case_id, step_id)

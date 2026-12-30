@@ -17,7 +17,7 @@ import pytest
 import test_gateway_simulate as _sim
 from aios.common import context
 from aios.common.errors import ToolError
-from aios.evidence import chain
+from aios.evidence import chain, completeness
 from aios.evidence.completeness import ActionRequest, StepItem
 from aios.tracker.rules import TrackerRules
 from test_gateway_simulate import ACTION, SALES
@@ -203,3 +203,68 @@ class _Actions:
 
 def _tool_call(s: S, name: str) -> None:
     chain.append(s.case_id, "tool_call", {"type": "agent", "id": SALES}, name, data={"tool_name": name})
+
+
+# --- records stored as blobs (XAIOS-297) --------------------------------------------------------------
+LONG = "x" * (chain.BLOB_THRESHOLD_BYTES + 1)
+
+
+def _blob_of(s: S, record: dict[str, Any]) -> Any:
+    """The blob file of a record; fails if the record was stored inline."""
+    return s.data_dir / "evidence" / "blobs" / record["data"]["_blob"]["sha256"]
+
+
+def test_a_long_rationale_is_still_read_as_an_approval(sub, monkeypatch):
+    action_id = sub.simulate()
+    answer = sub.submit(action_id, rationale=LONG)
+    keys = {"step_item_id": sub.step_id, "action_type": ACTION}
+    for tool, args, response in (("simulate_action", keys, {"action_id": action_id}),
+                                 ("submit_action", {"action_id": action_id}, {})):
+        data = {"tool_name": f"mcp__gateway__{tool}", "keys": args, "response_keys": response}
+        chain.append(sub.case_id, "tool_call", {"type": "agent", "id": SALES}, tool, data)
+    (approval,) = sub.evidence("approval")
+    blob = _blob_of(sub, approval)
+
+    def check() -> Any:
+        return completeness.check_step(
+            sub.case_id, "quote", tracker=_Steps(sub), gateway=_Actions(sub), processes=sub.gateway.config.processes
+        )
+
+    assert not {"CHAIN", "R4", "R5"} & {rule for rule, _ in check().missing}
+    assert sub.submit(action_id, rationale=LONG) == answer
+    assert len(sub.evidence("approval")) == 1
+
+    verify = chain.verify
+
+    def removed_after_verification(case_id: str) -> Any:
+        result = verify(case_id)
+        blob.unlink()
+        return result
+
+    content = blob.read_bytes()
+    with monkeypatch.context() as patch:
+        patch.setattr(chain, "verify", removed_after_verification)
+        assert [rule for rule, _ in check().missing] == ["CHAIN"]
+    altered = content.replace(b"auto_by_policy", b"auto_by_nobody")  # valid JSON of the same size
+    assert altered != content
+    for damage in (lambda: blob.write_bytes(altered), blob.unlink):
+        damage()
+        assert [rule for rule, _ in check().missing] == ["CHAIN"]
+        sub.fails(action_id, "CHAIN_BROKEN", rationale=LONG)
+        assert len(sub.evidence("approval")) == 1
+
+
+def test_a_long_simulation_is_still_evidence_at_submit(sub, monkeypatch):
+    action = sub.gateway.actions[ACTION]
+    monkeypatch.setitem(action, "derived", [*action["derived"], "detail"])  # a derived value of any length
+    sub.double.derived = {**sub.double.derived, "detail": LONG}
+    action_id = sub.simulate()
+    (simulation,) = sub.evidence("simulation")
+    assert "_blob" in simulation["data"]
+    assert sub.submit(action_id) == {"action_id": action_id, "state": "approved"}
+
+    lost = sub.simulate(payload={**_sim.PAYLOAD, "valid_until": "2027-01-31"})
+    _blob_of(sub, sub.evidence("simulation")[-1]).unlink()
+    sub.fails(lost, "NOT_SIMULATED")
+    assert sub.record(lost)["state"] == "expired"
+    assert [r["action_id"] for r in sub.evidence("approval")] == [action_id]
