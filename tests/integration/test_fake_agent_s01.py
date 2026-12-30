@@ -23,6 +23,10 @@ def test_s01_runs_to_closed(s01: dict[str, Any]) -> None:
     gaps = {sid: sorted({m["rule"] for m in r["missing"]}) for sid, r in s01["complete"].items()}
     assert gaps == {sid: [] for sid in STEPS}, s01["complete"]
     assert s01["chain"]["ok"] is True
+    calls = [r["data"]["untrusted"] for r in s01["records"] if r["kind"] == "tool_call"]
+    for name, key in (("mcp__tracker__create_item", "item_id"), ("mcp__gateway__simulate_action", "action_id")):
+        keys = [call["response_keys"] for call in calls if call["tool_name"] == name]
+        assert keys and all(found.get(key) for found in keys), (name, keys)
 
 
 def test_s01_erp_documents_agree(s01: dict[str, Any]) -> None:
