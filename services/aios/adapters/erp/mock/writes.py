@@ -771,7 +771,7 @@ class MockErpWriter:
     ) -> dict[str, Any]:
         """Release a production order for the shortage of a released open sales order (XAIOS-248).
 
-        The shortage (ordered minus reserved for this order minus shipped in ``released`` shipments, not below 0;
+        The shortage (ordered minus reserved for this order minus shipped in ``released`` or ``delivered`` shipments, not below 0;
         D68) is computed inside the transaction; ``lines`` must equal it product by product, so a stale or wrong
         quantity is refused. One released order per sales order and product. Stock is not changed.
         """
@@ -806,7 +806,7 @@ class MockErpWriter:
                 if product_id in shortage:
                     shortage[product_id] -= Decimal(str(qty))
             for (shipped,) in connection.execute(
-                "SELECT lines FROM shipments WHERE order_id = ? AND status = 'released'", (order_id,)
+                "SELECT lines FROM shipments WHERE order_id = ? AND status IN ('released', 'delivered')", (order_id,)
             ).fetchall():
                 for product_id, qty in _quantities(json.loads(shipped)).items():
                     if product_id in shortage:
