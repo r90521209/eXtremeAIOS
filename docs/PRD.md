@@ -6140,7 +6140,7 @@ tracker 結案檢查（XAIOS-251）；`test_fake_agent_s04.py`、`test_p2p_purch
 ### 大小
 約 0.5 至 1 個開發日。
 
-## XAIOS-248 Mock ERP: O2C contract.finalize and production_order.create, tables, writes and gateway actions (S1, XAIOS-244 A; after R-A) (G1 approved 2026-12-29; not yet implemented)
+## XAIOS-248 Mock ERP: O2C contract.finalize and production_order.create, tables, writes and gateway actions (S1, XAIOS-244 A; after R-A) (G1 approved; implemented, PR #320)
 （m1/orch-20261212-ce4z 精煉，2026-12-29；原票拆成四張，本票為 S1；依 XAIOS-244 決定 A，留言 11765。排在 R-A（XAIOS-202）之後。）
 使用者故事
 身為示範主線的操作者，我要讓代理能經閘道建立合約與生產工單並讀回驗證，讓超過合約門檻或缺貨的 O2C 案件不再停在「無法執行」。
@@ -6198,7 +6198,7 @@ Scenario: AC2 缺料的訂單建立等量生產工單
 大小
 約 1 個開發日。
 
-## XAIOS-249 P2P purchase contract: table, write, gateway action, signature input and scenario P02 (S1, XAIOS-244 A; after R-A) (G1 approved 2026-12-29; not yet implemented)
+## XAIOS-249 P2P purchase contract: table, write, gateway action, signature input and scenario P02 (S1, XAIOS-244 A; after R-A) (G1 approved; implemented, PR #319)
 （m1/orch-20261212-ce4z 精煉，2026-12-29；原票拆成兩張，本票為 S1；依 XAIOS-244 決定 A，留言 11765。排在 R-A（XAIOS-202）之後。）
 使用者故事
 身為採購主管，我要超過合約門檻的採購案能由閘道建立採購合約、經我核准並記錄供應商簽回，這樣大額採購案能走完整個流程，而且合約內容不會偏離採購單。
@@ -6271,13 +6271,13 @@ Scenario: 偏離採購單或採購單未確認的合約被擋下
 大小
 約 1 個開發日。
 
-## XAIOS-266 O2C compensation cancel_contract and cancel_production_order (S2 of XAIOS-248) (G1 approved 2026-12-29; not yet implemented)
+## XAIOS-266 O2C compensation cancel_contract and cancel_production_order (S2 of XAIOS-248) (G1 approved; implemented, PR #321)
 描述見 Jira XAIOS-266（m1 精煉，自 XAIOS-248／XAIOS-249 拆出）。
 
-## XAIOS-267 O2C customer contract signature input and order from signed contract (S3 of XAIOS-248) (G1 approved 2026-12-29; not yet implemented)
+## XAIOS-267 O2C customer contract signature input and order from signed contract (S3 of XAIOS-248) (G1 approved; implemented, PR #322)
 描述見 Jira XAIOS-267（m1 精煉，自 XAIOS-248／XAIOS-249 拆出）。
 
-## XAIOS-269 P2P compensation cancel_purchase_contract (S2 of XAIOS-249) (G1 approved 2026-12-29; not yet implemented)
+## XAIOS-269 P2P compensation cancel_purchase_contract (S2 of XAIOS-249) (G1 approved; implemented, PR #323)
 描述見 Jira XAIOS-269（m1 精煉，自 XAIOS-248／XAIOS-249 拆出）。
 
 ## XAIOS-256 GRNI accrual (1215): the next close posts the parked reversal (S1, XAIOS-214 Q4 B; after R-A) (G1 approved 2026-12-29; not yet implemented)
@@ -6449,4 +6449,40 @@ XAIOS-253 的 AC2 依賴「目前允許沒有動作的步驟完成」，順序�
 無（需求方決定見 XAIOS-240 留言 11762；規格待 XAIOS-264）。
 大小
 約 1 個開發日。
+
+## XAIOS-284 Contract finalize verify accepts a contract signed before resume (O2C and P2P) (G1 approved 2026-12-30; implemented, PR #324)
+來源：XAIOS-269 審查（m1 留言 12036），lead（m2/orch-20261229-pley）決定另開本票，低優先。
+
+### 背景
+`contract.finalize`（O2C）與 `purchase_contract.finalize`（P2P）的 verify 只接受合約狀態 `sent_for_signature`（`services/aios/gateway/actions/contract_finalize.py` 第 105 行、`purchase_contract_finalize.py` 第 99 行；`config/processes/o2c/actions.yaml` 第 53 行、`p2p/actions.yaml` 第 116 行的 `expect`）。
+若合約已寫入、讀回前中斷，而客戶或供應商在續跑（D56 resume）前就簽回，正確的寫入會被判為 failed；接著補償因合約已 signed 被拒（XAIOS-266、269 依規格），動作停在 failed 並開例外，要人處理。不會默默出錯，但會產生不必要的例外。
+
+### 範圍
+- 兩個 verify 改為接受 `sent_for_signature` 或 `signed`（其他條件不變：合約屬於該報價或採購單）。
+- 兩個 `actions.yaml` 的 `expect` 說明同步改寫。
+- `cancelled` 仍判為失敗。
+
+### 不在範圍
+補償本身的行為（已 signed 拒絕）不改；簽回流程不改。
+
+### 驗收條件（每條一個測試，D45）
+```gherkin
+Scenario Outline: 讀回前合約已被簽回，寫入仍判為成功
+  Given <動作> 已寫入合約，讀回前中斷
+  And 對方在續跑前已簽回（合約狀態 signed）
+  When 閘道續跑該動作
+  Then 動作為 verified，沒有觸發補償，沒有例外
+  Examples: contract.finalize、purchase_contract.finalize
+
+Scenario: 已取消的合約讀回仍判為失敗
+  Given contract.finalize 已寫入合約，讀回前合約被改為 cancelled
+  When 閘道續跑該動作
+  Then 動作不是 verified
+```
+
+### 受影響檔案
+`services/aios/gateway/actions/contract_finalize.py`、`purchase_contract_finalize.py`、`config/processes/o2c/actions.yaml`、`config/processes/p2p/actions.yaml`、測試（新增 2 個）。改 `config/` 後跑 `validate_config.py`。
+
+### 規模
+半個開發日內，不拆分。不需要改規格（`mock-erp.md` 未規定 verify 條件）。
 
