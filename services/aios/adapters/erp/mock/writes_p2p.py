@@ -7,7 +7,8 @@ and (XAIOS-181) :meth:`P2pErpWriter.create_sourcing_event` (``sourcing.shortlist
 (``rfq.issue``; the lines are copied from the requisition), :meth:`P2pErpWriter.award_quote` (``rfq.award``) and
 :meth:`P2pErpWriter.outbox_send_supplier` (``supplier_message.send``; only an outbox row, nothing is sent), and
 (XAIOS-249) :meth:`P2pErpWriter.create_purchase_contract` (``purchase_contract.finalize``; only the order id is
-taken, the contract terms are the order's).
+taken, the contract terms are the order's), plus (XAIOS-269) its compensation
+:meth:`P2pErpWriter.cancel_purchase_contract`.
 Every method takes an idempotency key and ``preview`` and runs through
 :func:`aios.adapters.erp.mock.write_framework.execute` like the O2C writes.
 
@@ -48,6 +49,7 @@ P2P_OPERATIONS = (
     "award_quote",
     "issue_purchase_order",
     "create_purchase_contract",
+    "cancel_purchase_contract",
     "post_goods_receipt",
     "record_inspection_result",
     "register_supplier_invoice",
@@ -412,6 +414,43 @@ class P2pErpWriter(MockErpWriter):
 
         return execute(
             "create_purchase_contract", idempotency_key, request, apply, preview=preview, faults=self._faults
+        )
+
+    def cancel_purchase_contract(
+        self, idempotency_key: str, *, contract_id: str, preview: bool = False
+    ) -> dict[str, Any]:
+        """Compensation of ``create_purchase_contract`` (XAIOS-269).
+
+        Only a contract sent for signature becomes cancelled; a signed, cancelled or missing one is refused.
+        Only ``status`` changes.
+        """
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            _text("contract_id", contract_id)
+            before = connection.execute(
+                "SELECT status FROM purchase_contracts WHERE id = ?", (contract_id,)
+            ).fetchone()
+            if before is None:
+                raise IntegrityRejected("reference", f"purchase contract {contract_id!r} does not exist")
+            if before[0] != "sent_for_signature":
+                raise IntegrityRejected(
+                    "state", f"purchase contract {contract_id!r} is {before[0]!r} and cannot be cancelled"
+                )
+            connection.execute("UPDATE purchase_contracts SET status = 'cancelled' WHERE id = ?", (contract_id,))
+            return {
+                "document_type": "purchase_contract",
+                "document_id": contract_id,
+                "changes": [{"table": "purchase_contracts", "action": "update",
+                             "row": _row(connection, "purchase_contracts", contract_id)}],
+            }
+
+        return execute(
+            "cancel_purchase_contract",
+            idempotency_key,
+            {"contract_id": contract_id},
+            apply,
+            preview=preview,
+            faults=self._faults,
         )
 
     def post_goods_receipt(

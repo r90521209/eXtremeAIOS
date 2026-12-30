@@ -123,6 +123,8 @@ def verify(payload, derived, erp_refs, erp) -> VerificationResult: ...
 | revenue.recognize | 觸發條件依租戶規則從 ERP 單據判定；期間取觸發日所在期間；金額不含稅 |
 | message.send | 收件人必須是 ERP 客戶主檔的聯絡人；內容由範本與變數產生 |
 
+所有 ERP 寫入動作所引用的單據（報價、合約、訂單、出貨單、發票、工單）必須屬於呼叫的案件；不屬於時由 ERP 拒絕：模擬階段的預覽即不通過（`erp_preview`），執行階段寫入時再檢查一次；不產生任何變更（D68）。例外：`message.send` 只發訊息給所引用單據自己的客戶，不改 ERP 單據，只核對客戶。
+
 P2P 的實作要點：
 
 | 動作 | 要點 |

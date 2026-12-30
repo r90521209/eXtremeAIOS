@@ -113,7 +113,7 @@ actions:
       - {id: po_confirmed, rule: purchase order is confirmed by the supplier}
       - {id: terms_match_po, rule: items prices and payment terms equal the purchase order}
     compensation: cancel_purchase_contract
-    verify: {read: get_document, expect: purchase contract exists with status sent_for_signature}
+    verify: {read: get_document, expect: purchase contract exists for the purchase order with status sent_for_signature or signed}
 
   goods_receipt.post:
     risk: medium

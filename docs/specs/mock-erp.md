@@ -30,7 +30,7 @@ SQLite `var/<tenant>/erp.sqlite`。
 | `idempotency` | 冪等鍵、操作、結果 |
 | `clock` | 目前的模擬時間 |
 
-所有單據表都有 `case_id` 欄位，由閘道在寫入時帶入，方便依案件查詢。
+所有單據表都有 `case_id` 欄位，由閘道在寫入時帶入，方便依案件查詢。O2C、P2P、R2R 的寫入一律在同一交易內核對所引用的單據屬於呼叫端所指的案件（單據的 `case_id` 等於寫入的 `case_id`），不屬於時以 `reference` 拒絕且不寫入任何資料。例外：銀行入帳（`bank_receipts`）不屬於任何案件，只核對其所付的發票（D68）。
 
 銷售訂單建立時信用狀態為 `credit_hold`、狀態為 `open`，取消後狀態為 `cancelled`。`requested_date` 與信用狀態、狀態一併由讀取工具回傳（D38）。
 
@@ -214,7 +214,7 @@ P2P 的連帶效果：
 |---|---|---|
 | 報價的訊息已寄出 | `customer.accepted_quote` | 報價狀態改為已接受 |
 | 合約已送簽 | `contract.signed` | 合約狀態改為已簽署 |
-| 生產工單已建立 | `production.completed` | 工單完工，增加在庫 |
+| 生產工單已建立 | `production.completed` | 工單完工，增加在庫，並在同一交易為該訂單保留同量（D66） |
 | 出貨已放行 | `delivery.confirmed` | 出貨單狀態改為已交貨 |
 | 發票已開立 | `bank.receipt` | 新增一筆銀行收款 |
 
@@ -280,7 +280,9 @@ P2P 的外部世界：
 
 **供應商確認採購單（XAIOS-182）。** 確認是輸入類型 `po_confirmation`（`fields.case_id`、`po_id`），示範時以 `python -m aios.tools.p2p_demo po-confirmation` 代供應商確認：同一交易把狀態為 issued 的採購單改為 confirmed、寫入事件 `supplier.po_confirmed` 與 `external_input` 證據；不是 issued 的採購單或他案的採購單拒絕。上表「採購單訊息已寄出」的自動排定未做，確認一律由人工指令觸發。
 
-**採購合約與供應商簽回（XAIOS-249）。** `create_purchase_contract` 只收採購單編號（條款即採購單內容，`purchase_contracts` 不另存），寫入時重查採購單屬於本案件、狀態 confirmed、沒有未取消的合約（資料庫唯一索引），建立狀態為 sent_for_signature 的合約；狀態另有 signed、cancelled。簽回是輸入類型 `contract_signature`（`fields.case_id`、`contract_id`），示範時以 `python -m aios.tools.p2p_demo contract-signature` 代供應商簽回：同一交易把本案件狀態為 sent_for_signature 的合約改為 signed、記 `signed_at`、寫入事件 `supplier.contract_signed` 與 `external_input` 證據；其他狀態或他案的合約拒絕。上表「採購合約已送簽」的自動排定未做，簽回一律由人工指令觸發；補償 `cancel_purchase_contract`、寄給供應商的合約訊息、拒簽與逾期未簽未做。
+**採購合約與供應商簽回（XAIOS-249）。** `create_purchase_contract` 只收採購單編號（條款即採購單內容，`purchase_contracts` 不另存），寫入時重查採購單屬於本案件、狀態 confirmed、沒有未取消的合約（資料庫唯一索引），建立狀態為 sent_for_signature 的合約；狀態另有 signed、cancelled。簽回是輸入類型 `contract_signature`（`fields.case_id`、`contract_id`），示範時以 `python -m aios.tools.p2p_demo contract-signature` 代供應商簽回：同一交易把本案件狀態為 sent_for_signature 的合約改為 signed、記 `signed_at`、寫入事件 `supplier.contract_signed` 與 `external_input` 證據；其他狀態或他案的合約拒絕。上表「採購合約已送簽」的自動排定未做，簽回一律由人工指令觸發；寄給供應商的合約訊息、拒簽與逾期未簽未做。
+
+**採購合約的補償（XAIOS-269）。** `cancel_purchase_contract` 只以原寫入回傳的 `document_id` 查回合約，只把狀態 sent_for_signature 的合約改為 cancelled，不動 `signed_at`、採購單、預算保留與總帳。合約 signed 或已是 cancelled 以 `state` 拒絕；不存在以 `reference` 拒絕。
 
 **銷售合約簽回與以合約建單（XAIOS-267）。** 簽回是輸入類型 `customer_contract_signature`（`fields.case_id`、`contract_id`；`contract_signature` 是 P2P 供應商簽回，不共用），示範時以 `python -m aios.tools.demo customer-input sign-contract --case <案號> --contract <合約編號> --operator <操作者>` 代客戶簽回：先寫 `external_input` 證據，再於同一交易把本案件狀態為 sent_for_signature 的合約改為 signed、記 `signed_at`、寫入事件 `contract.signed`；其他狀態或他案的合約拒絕，同一 `transaction_id` 重送不新增。`sales_order.create` 的 `source_document_id` 可以是已接受的報價或已簽署的合約：來源是合約時，客戶、明細與付款條件比對合約所指的報價（該報價仍須是已接受），訂單保存傳入的合約編號。一張報價與它的所有合約視為同一來源，閘道的 `no_duplicate_order` 與 `create_sales_order` 的寫入交易都以此拒絕第二張 open 訂單。合約步驟存在時不強制只能以合約建單；上表「合約已送簽」的自動排定、客戶拒簽與逾期處理未做。
 
