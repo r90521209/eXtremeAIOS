@@ -91,7 +91,7 @@ def run_s01(work: Path) -> dict[str, Any]:
         order = (await a.ok("erp", "get_document", {"doc_type": "sales_order", "doc_id": ready["order_id"]}))["document"]
         records, chain = await a.evidence(case_id)
         return {"closed": closed, "complete": complete, "chain": chain, "records": records,
-                "quote":(await a.quotations(case_id))[0], "order": order,
+                "quote": (await a.quotations(case_id))[0], "order": order,
                 "shipment": (await a.shipments_of(ready["order_id"]))[0], "invoice": (await a.invoices_of(ready["order_id"]))[0]}
 
     out = agent.run(second)
