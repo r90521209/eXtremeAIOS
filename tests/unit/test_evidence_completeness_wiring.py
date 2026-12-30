@@ -193,6 +193,7 @@ def test_xaios296_ac3_an_execute_action_intent_covers_its_records(env: None, mon
     ]
     execute, keys = "mcp__gateway__execute_action", {"action_id": "act-1"}
     _intent(case_id, execute, " ", keys)  # no tool_use_id: cannot be paired with a tool_call, so never used
+    _intent(case_id, "mcp__gateway__get_action", "toolu_query", keys)  # another tool, same action id
     monkeypatch.setenv("AIOS_RUN_ID", "run-2")
     context._reset_for_tests()
     _intent(case_id, execute, "toolu_other_run", keys)
