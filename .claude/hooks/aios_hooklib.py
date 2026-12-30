@@ -29,6 +29,10 @@ CASE_ID = os.environ.get("AIOS_CASE_ID", "_platform")
 
 AIOS_SERVERS = ("tracker", "erp", "gateway", "evidence")
 MCP_RE = re.compile(r"^mcp__(?P<server>[A-Za-z0-9-]+)__(?P<tool>.+)$")
+# Call arguments kept in `tool_call` and `tool_intent` records; rule R5 matches records by them.
+KEY_NAMES = (
+    "case_id", "item_id", "step_item_id", "action_id", "action_type", "to_status", "doc_type", "doc_id", "subagent_type",
+)
 
 
 def now() -> str:
@@ -39,6 +43,10 @@ def parse_mcp(tool_name: str):
     """Return (server, tool) for an MCP tool name, else (None, None)."""
     m = MCP_RE.match(tool_name or "")
     return (m.group("server"), m.group("tool")) if m else (None, None)
+
+
+def call_keys(tool_input: dict) -> dict:
+    return {k: tool_input.get(k) for k in KEY_NAMES if k in tool_input}
 
 
 def load_roster() -> dict:

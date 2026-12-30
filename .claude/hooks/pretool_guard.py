@@ -25,6 +25,11 @@ and the denial is reported on stderr only. In every mode the guard fails CLOSED 
 G0, exit 2) on input it cannot parse (stdin is read as UTF-8; the input must be an object
 with a non-empty string tool_name and an object or null tool_input), on an internal
 error, and when stderr cannot be written (D27). The guard only ever exits 0 or 2.
+
+In runtime and assurance mode an allowed gateway or tracker call is spooled as one
+`tool_intent` before it is sent, so that evidence rule R5 still has a trace if the
+PostToolUse `tool_call` is lost (D72). If that line cannot be written the call is denied
+(G0).
 """
 from __future__ import annotations
 
@@ -152,6 +157,30 @@ def check(hook_input: dict) -> None:
                     deny(hook_input, "G2", "Only a verifier may append an independent review.")
 
 
+def record_intent(hook_input: dict) -> None:
+    """Spool `tool_intent` for an allowed gateway or tracker call (D72); a no-op outside runtime/assurance.
+
+    Errors are not caught here: the caller turns them into a denial (fail closed).
+    """
+    tool = hook_input["tool_name"]
+    server, mcp_tool = lib.parse_mcp(tool)
+    if server not in ("gateway", "tracker"):
+        return
+    tool_input = hook_input.get("tool_input") or {}
+    keys = lib.call_keys(tool_input)
+    # create_item's item id exists only in the response, so R5 matches the intent by step instead.
+    fields = tool_input.get("fields")
+    if mcp_tool == "create_item" and isinstance(fields, dict) and "step_id" in fields:
+        keys["step_id"] = fields["step_id"]
+    data = {
+        "tool_name": tool,
+        "tool_use_id": hook_input.get("tool_use_id"),
+        "input_hash": lib.digest(tool_input),
+        "keys": keys,
+    }
+    lib.spool("tool_intent", hook_input, tool, data)
+
+
 def read_input() -> dict:
     """Parse the hook input; raise ValueError if it is malformed (D27).
 
@@ -177,6 +206,7 @@ def main() -> None:
         block(G0_PARSE)
     try:
         check(hook_input)
+        record_intent(hook_input)  # last: a denied call must leave only its guard_denial
     except BaseException as exc:  # noqa: BLE001 - internal error: fail closed in every mode
         block(f"DENIED by control G0: guard error ({type(exc).__name__}).")
     sys.exit(0)

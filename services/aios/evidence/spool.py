@@ -17,8 +17,8 @@ How it works:
   check and the append happen under the case lock (``chain._append_once_batch``).
 - A last line without a newline is "still being written": skipped with ``final=False``
   (``pending_partial=True``), recorded as malformed ``truncated`` with ``final=True``.
-- Only kinds a hook writes (``tool_call``, ``guard_denial``) are accepted. Any line that is
-  not a valid spool line is recorded as a ``kind=exception`` record on the ``_platform``
+- Only kinds a hook writes (``tool_call``, ``tool_intent``, ``guard_denial``) are accepted. Any
+  line that is not a valid spool line is recorded as a ``kind=exception`` record on the ``_platform``
   chain (reason, line number, size; never the raw content) and ingestion goes on.
 - Rename (``.ingested``) happens only with ``final=True``, after every line is on the chain
   and only if the file did not grow since it was read (up to 3 rounds, then
@@ -51,7 +51,7 @@ __all__ = ["IngestResult", "ingest"]
 
 _RUN_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")
 _FIELDS = frozenset({"ts", "tenant_id", "case_id", "run_id", "actor", "kind", "summary", "data"})
-_KINDS = frozenset({"tool_call", "guard_denial"})
+_KINDS = frozenset({"tool_call", "tool_intent", "guard_denial"})
 _PLATFORM_CASE = "_platform"
 _PLATFORM_ACTOR = {"type": "service", "id": "evidence-spool", "session_id": None}
 _MAX_ROUNDS = 3
