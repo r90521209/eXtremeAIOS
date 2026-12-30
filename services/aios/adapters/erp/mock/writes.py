@@ -120,6 +120,23 @@ def _result(quotation_id: str, changes: list[dict[str, Any]]) -> dict[str, Any]:
     return {"document_type": "quotation", "document_id": quotation_id, "changes": changes}
 
 
+def _order_bound(connection: sqlite3.Connection, order_id: str, product_id: str) -> tuple[Decimal, Decimal]:
+    """Ordered quantity of the product and quantity already shipped (released or delivered shipments), D71."""
+    ordered = sum(
+        (Decimal(str(line["qty"])) for line in json.loads(
+            connection.execute("SELECT lines FROM sales_orders WHERE id = ?", (order_id,)).fetchone()[0])
+         if line["product_id"] == product_id),
+        Decimal(0),
+    )
+    shipped = sum(
+        (Decimal(str(line["qty"])) for row in connection.execute(
+            "SELECT lines FROM shipments WHERE order_id = ? AND status IN ('released', 'delivered')", (order_id,)
+        ).fetchall() for line in json.loads(row[0]) if line["product_id"] == product_id),
+        Decimal(0),
+    )
+    return ordered, shipped
+
+
 class MockErpWriter:
     """The ERP adapter that can write.
 
@@ -368,6 +385,15 @@ class MockErpWriter:
                     is not None
                 ):
                     raise IntegrityRejected("state", f"order {order_id!r} already has a reservation for {product_id!r}")
+                ordered, shipped = _order_bound(connection, order_id, product_id)
+                held = Decimal(str(connection.execute(
+                    "SELECT COALESCE(SUM(qty), 0) FROM reservations WHERE order_id = ? AND product_id = ?",
+                    (order_id, product_id)).fetchone()[0]))
+                if held + qty + shipped > ordered:
+                    raise IntegrityRejected(
+                        "inventory",
+                        f"reserving {qty} of {product_id!r} (reserved {held}, shipped {shipped}) exceeds the ordered {ordered}",
+                    )
                 stock = connection.execute(
                     "SELECT on_hand, reserved FROM inventory WHERE product_id = ?", (product_id,)
                 ).fetchone()
@@ -422,6 +448,11 @@ class MockErpWriter:
                 wanted[line["product_id"]] = wanted.get(line["product_id"], Decimal(0)) + Decimal(str(line["qty"]))
             changes: list[dict[str, Any]] = []
             for product_id, qty in wanted.items():
+                ordered, shipped = _order_bound(connection, order_id, product_id)
+                if shipped + qty > ordered:
+                    raise IntegrityRejected(
+                        "inventory", f"shipping {qty} of {product_id!r} (shipped {shipped}) exceeds the ordered {ordered}"
+                    )
                 reservation = connection.execute(
                     "SELECT id, qty FROM reservations WHERE order_id = ? AND product_id = ?", (order_id, product_id)
                 ).fetchone()
