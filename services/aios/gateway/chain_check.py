@@ -2,8 +2,8 @@
 
 :func:`check` runs at every gateway start and after every ``execute_action`` that brought a request
 to a final result, when ``downgrade_triggers`` has ``evidence_chain_breaks``. It verifies the chain
-of every case that has an action record. A chain that does not verify, is missing, or cannot be
-read is a break.
+of every case that has an action record. A chain that does not verify, is missing or empty, or
+cannot be read is a break.
 
 On a break, in this order: the suspend flag, then one ``exception`` record on the ``_platform``
 chain, then an exception work item of the case. The procedure never writes to the chain of the
@@ -65,8 +65,8 @@ def _warn(message: str) -> None:
 def _break_of(case_id: str) -> Break | None:
     try:
         result = chain.verify(case_id)
-        # ``verify`` accepts a missing file as an empty chain; for a case with actions it is a break.
-        if result.ok and result.records == 0 and not chain._chain_path(case_id).exists():
+        # ``verify`` accepts a missing or empty file; for a case with actions either is a break.
+        if result.ok and result.records == 0:
             return Break(case_id, None, None, "missing")
     except Exception as exc:  # noqa: BLE001 - a chain that cannot be checked counts as broken
         _warn(f"cannot read the chain of {case_id}: {type(exc).__name__}: {exc}")

@@ -49,9 +49,10 @@ an adapter without that operation: the record stays ``failed`` with an ``excepti
 never tried again. A failed ERP write (``executing -> failed``) is not compensated.
 
 ``verification`` records its UTC time ``at``. A call that brought a request to ``verified``,
-``failed`` or ``compensated`` (also one that then failed on evidence) evaluates the autonomy
-downgrade after the action lock is released (XAIOS-229, :mod:`aios.gateway.downgrade`); a failure
-there is reported on stderr and does not change the answer.
+``failed`` or ``compensated`` (also one that then failed on evidence) checks the evidence chains
+(XAIOS-250, :mod:`aios.gateway.chain_check`) and evaluates the autonomy downgrade (XAIOS-229,
+:mod:`aios.gateway.downgrade`) after the action lock is released; a failure there is reported on
+stderr and does not change the answer.
 
 Known limits, none of them retried: a crash or an evidence write error after ``failed`` is stored and
 before the compensation runs leaves the write uncompensated (a killed process writes no ``exception``

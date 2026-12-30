@@ -80,6 +80,11 @@ def test_ac1_broken_chain_at_start_suspends_once_with_evidence(sub):
     assert [i["id"] for i in sub.adapter.search(type="exception")] == [item["id"]]
     assert path.read_bytes() == broken
 
+    flagged = _flag(sub).read_bytes()
+    sub.base.clock.advance(timedelta(hours=1))
+    _restart(sub)
+    assert _flag(sub).read_bytes() == flagged  # an existing flag keeps its first reason
+
 
 def test_ac2_missing_chain_after_execution_suspends_even_if_flag_cannot_be_written(sub, monkeypatch):
     case_a = sub.adapter.create("case", {"process_id": "o2c", "title": "case-a"}, "case-a").item["id"]
@@ -97,9 +102,11 @@ def test_ac2_missing_chain_after_execution_suspends_even_if_flag_cannot_be_writt
     sub.tracker.open_gateway_exception = sub.tracker.rules.open_gateway_exception  # type: ignore[attr-defined]
     _chain_file(sub, case_a).unlink()
     write = downgrade._write_json
+    recorded_before_flag: list[int] = []
 
     def failing(path: Path, content: Any) -> None:
         if path.name == "suspended.json":
+            recorded_before_flag.append(len(_platform("exception")))
             raise PermissionError("read only")
         write(path, content)
 
@@ -107,7 +114,10 @@ def test_ac2_missing_chain_after_execution_suspends_even_if_flag_cannot_be_writt
         patched.setattr(downgrade, "_write_json", failing)
         assert _call(sub, action_b)["state"] == "verified"
         assert not _flag(sub).exists()
+        assert recorded_before_flag == [0] and _platform("exception")  # the flag is tried first
         _refused(lambda: sub.submit(action_a))
+        with pytest.raises(engine.GatewayStartupError, match="flag is not written"):
+            _restart(sub)
 
     _restart(sub)
 
@@ -116,7 +126,7 @@ def test_ac2_missing_chain_after_execution_suspends_even_if_flag_cannot_be_writt
     assert not _chain_file(sub, case_a).exists()
 
 
-def test_ac3_only_a_person_resumes_and_only_after_the_chain_is_repaired(sub, capsys):
+def test_ac3_only_a_person_resumes_and_only_after_the_chain_is_repaired(sub, capsys, monkeypatch):
     _ready(sub)
     path = _chain_file(sub, sub.case_id)
     intact = path.read_bytes()
@@ -137,9 +147,22 @@ def test_ac3_only_a_person_resumes_and_only_after_the_chain_is_repaired(sub, cap
     assert chain.verify(sub.case_id).ok
     code, error = resume("human:ops.duty")
     assert code == 1 and "records lost" in error
+    path.write_bytes(b"")  # an emptied file is no repair either
+    code, error = resume("human:ops.duty")
+    assert code == 1 and "still broken" in error and "missing" in error
     assert _flag(sub).exists() and _platform("config_change") == []
 
     path.write_bytes(intact)
+
+    def failing(*args: Any, **kwargs: Any) -> None:
+        raise ToolError("TIMEOUT", "locked")
+
+    for broken_call in ("append", "verify"):  # no record: no resume; a chain that cannot be read is broken
+        with monkeypatch.context() as patched:
+            patched.setattr(chain, broken_call, failing)
+            assert resume("human:ops.duty")[0] != 0
+        assert _flag(sub).exists()
+
     removed = _flag(sub).read_text(encoding="utf-8")
     assert resume("human:ops.duty")[0] == 0
 
