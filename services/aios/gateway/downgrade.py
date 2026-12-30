@@ -8,7 +8,8 @@ only (there is no counter file), with the triggers of ``autonomy.yaml`` ``downgr
   false, at ``verification.at`` (older records without it: ``updated_at``);
 - ``invariant_rejections``: ``rejected`` with a failed invariant other than the reserved
   ``erp_preview``, at ``created_at``;
-- ``evidence_chain_breaks`` is not evaluated by this version (XAIOS-250).
+- ``evidence_chain_breaks`` suspends the gateway instead of lowering a level and is evaluated by
+  :mod:`aios.gateway.chain_check`; here its entry is only checked.
 
 A count starts at the later of ``now - window_days`` and the last downgrade of the action
 (``autonomy_downgrade_log.json``, action type to ``{at, trigger}``), so a level a person restored
@@ -55,10 +56,10 @@ from aios.gateway.simulate import ERP_PREVIEW_ID
 if TYPE_CHECKING:
     from aios.gateway.engine import Gateway
 
-__all__ = ["LOG_NAME", "Trigger", "TriggerError", "evaluate", "read_triggers"]
+__all__ = ["CHAIN_METRIC", "LOG_NAME", "Trigger", "TriggerError", "evaluate", "read_triggers"]
 
 LOG_NAME = "autonomy_downgrade_log.json"
-_NOT_EVALUATED = "evidence_chain_breaks"
+CHAIN_METRIC = "evidence_chain_breaks"
 _EXCEPTION_TYPE = "autonomy_downgrade"
 _GATEWAY = {"type": "service", "id": "gateway"}
 _OPERATORS: Mapping[str, Callable[[int, int], bool]] = {"gte": operator.ge, "gt": operator.gt}
@@ -106,7 +107,10 @@ def _integer(value: Any, low: int, high: int | None = None) -> bool:
 
 
 def read_triggers(autonomy: Mapping[str, Any]) -> list[Trigger]:
-    """The triggers this version evaluates, in file order; anything it cannot understand raises."""
+    """The level triggers, in file order; anything that cannot be understood raises.
+
+    An ``evidence_chain_breaks`` entry is checked but not returned; ``window_days`` has no effect on it.
+    """
     entries = autonomy.get("downgrade_triggers")
     if not isinstance(entries, list):
         raise TriggerError("gateway: downgrade_triggers must be a list")
@@ -122,7 +126,16 @@ def read_triggers(autonomy: Mapping[str, Any]) -> list[Trigger]:
         if not isinstance(when, Mapping) or not isinstance(effect, Mapping):
             raise TriggerError(f"{problem}: when and effect must be objects")
         metric = when.get("metric")
-        if metric == _NOT_EVALUATED:
+        if metric == CHAIN_METRIC:
+            if (
+                set(when) - {"window_days"} != {"metric", "op", "value"}
+                or when["op"] != "gte"
+                or type(when["value"]) is not int
+                or when["value"] != 1
+                or dict(effect) != {"suspend": True}
+                or effect["suspend"] is not True
+            ):
+                raise TriggerError(f"{problem}: only op gte, value 1 and effect suspend true are supported")
             continue
         if metric not in _METRICS:
             raise TriggerError(f"{problem}: unknown metric {metric!r}")
