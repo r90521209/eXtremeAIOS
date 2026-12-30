@@ -74,8 +74,7 @@ Goal: reserve what exists, know the shortage, give the customer a date.
 Goal: produce the shortage quantity.
 - Skipped when there is no shortage.
 - Action `production_order.create` for exactly the shortage, due in time for the promised date.
-- Wait for `production.completed`. When woken, reserve the produced quantity with
-  `stock.reserve`, confirm the full order quantity is now reserved.
+- Wait for `production.completed`. When woken, confirm the full order quantity is reserved for the order (the ERP reserves the produced quantity on completion).
 - Produces: `production.order_id`, `production.completed_at`.
 
 ## shipment (fulfillment)

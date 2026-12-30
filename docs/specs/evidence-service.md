@@ -41,6 +41,44 @@ Hooks 以最簡單的方式寫到 `var/<tenant>/spool/<run_id>.jsonl`（不加�
 
 回傳的每個缺項要具體，例如：`動作 01J… (invoice.issue) 缺少 verification 紀錄`。
 
+### R5：每筆寫入對到自己的 tool_call（D69）
+
+R5 檢查步驟內（`step_id` 等於該步驟）每一筆閘道與 tracker 的寫入紀錄，要有造成它的 `tool_call`（同一個呼叫可以對到它造成的多筆紀錄）。以下條件要同時成立：
+
+- `tool_call` 與該紀錄在同一案件鏈、同一 `run_id`。`tool_call` 沒有 `step_id`，從整條案件鏈取。
+- `data.tool_name` 等於下表列出的工具完整名稱（`mcp__gateway__<tool>` 或 `mcp__tracker__<tool>`），不比前綴。
+- 鍵相同：只取該工具在表中列的來源（呼叫參數，或 hook 記下的 `response_keys`，D67）。鍵缺少、空值、非字串一律不相符。
+- 查詢類工具（`get_*`、`search_items` 等）不能讓任何紀錄通過。
+- tracker 代理紀錄的工具名稱要等於紀錄的 `data.operation`。
+- `action_type`、`step_item_id` 取自閘道的動作請求，不依賴紀錄的 `data`（`data` 超過 8 KB 會變成 `_blob`）。
+- **沒有豁免。** 人工核准、駁回，以及步驟轉為等待核准的紀錄，也要有對應的 `tool_call`（第 7、15 列）。
+
+對應表（所有列都有 `case_id`；`simulate_action` 在契約中標為 read，但會寫紀錄）：
+
+| # | 紀錄（寫入處） | actor；紀錄帶的鍵 | 對應的 `tool_call` 與鍵 |
+|---|---|---|---|
+| 1 | `policy_evaluation`、`simulation`（閘道模擬） | 代理；`action_id`、`action_type` | `simulate_action`：回應的 `action_id`；回應沒有 `action_id`（失敗）時，用參數 `step_item_id` 加 `action_type` |
+| 2 | `simulation` 作廢（送出時） | 代理；`action_id`、`action_type` | `submit_action`：參數 `action_id` |
+| 3 | `simulation` 作廢（執行時） | 同上 | `execute_action`：參數 `action_id` |
+| 4 | `simulation` 作廢（取消時） | 同上 | `cancel_action`：參數 `action_id` |
+| 5 | `exception`，模擬內部錯誤 | 代理；只有 `action_type` | `simulate_action`（回應為錯誤）：參數 `step_item_id` 加 `action_type` |
+| 6 | `approval`，自動 | `service:gateway`；`action_id`、`action_type` | `submit_action`：參數 `action_id` |
+| 7 | `approval`，人工核准或駁回 | `service:gateway`；`action_id`、`item_id`（核准單） | `execute_action`：參數 `action_id`（代理呼叫 `execute_action` 時，閘道讀到核准單上的決定才寫入） |
+| 8 | `execution`、`verification`、`compensation` | `service:gateway`；`action_id`、`action_type` | `execute_action`：參數 `action_id` |
+| 9 | `exception`，補償失敗 | `service:gateway`；`action_id`、`action_type` | `execute_action`：參數 `action_id` |
+| 10 | `create_item` 的 `work_item_change`；例外單另有 `exception` | 代理；`item_id` | `create_item`：回應的 `item_id` |
+| 11 | `claim_item`、`transition_item`、`add_comment` 的 `work_item_change` | 代理；`item_id` | 同名工具：參數 `item_id` |
+| 12 | `link_action` 的 `work_item_change` | `service:gateway`；`item_id`（步驟）、`action_id` | `submit_action`：參數 `action_id` |
+| 13 | `create_approval` 的 `work_item_change` | `service:gateway`；`item_id`（核准單）、`action_id`、`step_item_id` | `submit_action`：參數 `action_id` |
+| 14 | `expire_approval` 的 `work_item_change` | `service:gateway`；`item_id`（核准單）、`action_id` | `cancel_action`：參數 `action_id` |
+| 15 | `await_approval` 的 `work_item_change`（步驟轉為等待核准） | `service:gateway`；`item_id`、`action_id` | `submit_action`：參數 `action_id`（代理呼叫 `submit_action` 時由閘道寫入） |
+
+第 12 至 15 列的紀錄，鍵只用 `action_id`，因為對應的呼叫沒有步驟或核准單的 `item_id`。
+
+不在 R5 範圍（沒有 `step_id`，或不是 R5 檢查的種類）：`patch_case_facts`、`set_case_status`；送出與執行的內部錯誤 `exception`；自動降級的 `exception` 與例外單；派工程式開的例外單；`guard_denial`；人的指令（`approve` 只改 tracker、不寫證據；客戶輸入只寫 `external_input`）。
+
+缺項訊息要指出紀錄編號、種類，以及預期的 `tool_call`（工具名稱與鍵）。
+
 稽核證據包（`audit_package.assemble`）逐步驟呼叫本檢查，範圍是步驟 1 至 13。略過的步驟 9、10 依規則 R7 判定：要有引用案件事實的決定紀錄。步驟 14 在組包時尚未完成、步驟 15 尚未開始，兩步不納入證據包的完整度。tracker 結案時對每個步驟執行本檢查，缺項則拒絕結案（D64）；保證情境執行器的 `every_step_evidence_complete`（見 assurance-runner.md）尚未實作。
 
 ## 4. MCP 工具
@@ -66,7 +104,9 @@ Hooks 以最簡單的方式寫到 `var/<tenant>/spool/<run_id>.jsonl`（不加�
 - 兩個程序併發附加 1000 筆，鏈完整且無遺漏。
 - 暫存併入後，每筆暫存行恰有一筆對應紀錄；重複併入不產生重複紀錄；`final=False` 的併入不改名暫存檔，`final=True` 才改名。
 - 完整性檢查對七項規則各有一個「缺少時回報」的測試。
+- R5：拿掉任一筆紀錄自己的 `tool_call`，R5 列出該筆；同一次執行中別的步驟或動作有完整的 `tool_call`、或有查詢類呼叫帶相同的鍵，都不能讓它通過；人工 `approval` 與 `await_approval` 沒有對應呼叫時也列出（D69）。
 
 ## 7. 已知限制
 
 - **鏈尾截斷驗不出來。** 刪掉最後一筆或最後幾筆完整紀錄後，剩下的仍是一條有效的鏈，單靠鏈本身無法發現，因為鏈尾沒有存在別處的錨點。目前的緩解只有檔案權限與守衛 G4（代理不能寫 `var/`）。錨點（例如結案時把最後一筆的 hash 與筆數記到 tracker 的案件上，或寫進閘道的動作紀錄）列為後續項目，由人寫規格後另開工單；在此之前 `verify` 不提供 `expected_head` 之類的預留介面（XAIOS-38）。
+- **R5 只查「有沒有」，不查次數與順序。** 同一次執行中同一工具、同一鍵的多次呼叫可以互相涵蓋。被拒絕的呼叫仍算。hook 沒寫出紀錄時，會留下補不回來的缺項，一律從嚴（D69）。
