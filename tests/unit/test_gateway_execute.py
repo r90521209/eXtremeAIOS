@@ -370,7 +370,7 @@ def test_d62_human_approved_request_is_not_reevaluated(sub):
     assert len(writes) == 1
 
 
-def test_xaios293_downgrade_does_not_rebuild_a_missing_case_chain(sub):
+def test_xaios293_downgrade_does_not_rebuild_a_missing_case_chain(sub, capsys):
     """D65 note: the evidence goes to ``_platform``; the deleted chain file stays deleted."""
     sub.tracker.open_gateway_exception = sub.tracker.rules.open_gateway_exception  # type: ignore[attr-defined]
     sub.double.results = [InvariantResult(INVARIANTS[0], False, "inactive")]
@@ -396,4 +396,6 @@ def test_xaios293_downgrade_does_not_rebuild_a_missing_case_chain(sub):
         "invariant_rejected", "other"]
     engine.start(erp=sub.erp, tracker=sub.tracker.rules)  # evaluated again: nothing is rewritten
     assert len(downgrades()) == 1 and not path.exists()
+    capsys.readouterr()
     assert gate.main(["resume", "--as", "human:ops.duty", "--reason", "x"]) == 1
+    assert sub.case_id in capsys.readouterr().err
