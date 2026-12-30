@@ -79,6 +79,22 @@ properties:
             events: {type: array, minItems: 1, items: {type: string}}
             timeout_days: {type: integer, minimum: 1}
             on_timeout: {enum: [exception]}
+        complete_check:
+          type: array
+          minItems: 1
+          items:
+            type: object
+            required: [read, args, field]
+            additionalProperties: false
+            properties:
+              read: {type: string}
+              args: {type: object}
+              field: {type: string, pattern: "^[a-z0-9_]+(\\.[a-z0-9_]+)*$"}
+              equals: {type: [string, number, boolean]}
+              equals_case_id: {const: true}
+            oneOf:
+              - required: [equals]
+              - required: [equals_case_id]
         verification: {enum: [gateway, independent]}
         produces_facts: {type: array, items: {type: string}}
         exit_criteria: {type: array, minItems: 1, items: {type: string}}

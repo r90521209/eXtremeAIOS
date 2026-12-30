@@ -105,15 +105,27 @@ def test_ac1_signature_marks_the_contract_and_raises_the_event(tmp_path: Path) -
     agent.run(script)
 
 
-async def order_step(a: FakeAgent, contract_step: dict[str, Any], case_id: str, contract_id: str) -> dict[str, Any]:
-    """Close the contract step with the contract facts and claim the order step.
+async def order_step(a: FakeAgent, contract_step: dict[str, Any], case_id: str, contract_id: str,
+                     signed: bool = True) -> dict[str, Any]:
+    """Record the contract facts, close the contract step and claim the order step.
 
-    The tracker only checks that the facts are recorded, so an agent can record ``signed_at`` for a contract the
-    customer has not signed; the gateway must read the contract itself.
+    D70: the tracker refuses to close the contract step before the ERP shows the contract signed. A contract the
+    customer has not signed is therefore played by an order step put into the tracker directly (a fixture shortcut,
+    the contract step stays open): an agent may still record ``signed_at`` and the gateway must read the contract
+    itself.
     """
     await a.patch_facts(case_id, {"contract": {"id": contract_id, "signed_at": "2026-12-01T00:00:00Z"}})
-    await a.finish(contract_step, "done", "contract recorded")
-    step = await a.claim(await a.open_step(case_id, "order"))
+    if signed:
+        await a.finish(contract_step, "done", "contract recorded")
+        step = await a.claim(await a.open_step(case_id, "order"))
+    else:
+        from aios.adapters.tracker.local import LocalTrackerAdapter
+
+        with a.in_context():
+            created = LocalTrackerAdapter().create(
+                "step", {"case_id": case_id, "process_id": "o2c", "step_id": "order", "role": "sales",
+                         "status": "ready"}, f"{case_id}:order").item
+        step = await a.claim(created)
     await a.decide(case_id, "order", "Creating the sales order with the lines and terms of the accepted quotation.")
     return step
 
@@ -155,7 +167,7 @@ def test_ac2_signed_contract_is_a_source_once(tmp_path: Path) -> None:
 
     async def script(a: FakeAgent) -> None:
         contract_step, quote, contract_id = await sent_contract(a, case_id)
-        step = await order_step(a, contract_step, case_id, contract_id)
+        step = await order_step(a, contract_step, case_id, contract_id, signed=False)
         unsigned = await simulate_order(a, case_id, step, quote, contract_id)
         assert unsigned["state"] == "rejected", unsigned
         assert passed(unsigned) == {"source_document_valid": False, "no_duplicate_order": True}
