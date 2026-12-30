@@ -173,7 +173,10 @@ def test_auto_approval(sub):
 
 
 def test_d74_ac2_a_closed_case_cannot_submit_but_an_on_hold_case_can(sub):
-    from test_gateway_submit_action_human import approvals, needs_person  # late: that module imports this one
+    from test_gateway_submit_action_human import (  # late: that module imports this one
+        approvals,
+        needs_person,
+    )
 
     auto = sub.simulate()
     action_id = needs_person(sub)  # the gate asks for a person: a pass here would create an approval item
