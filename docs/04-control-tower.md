@@ -193,7 +193,7 @@ quote.issue:
 2. 至少一筆代理的 `decision`。
 3. 步驟上的每個動作請求各有：`simulation`、`policy_evaluation`、`approval`、`execution`、`verification`。
 4. `approval` 若是人工，記錄了決定者、其角色、決定時間；若是自動，記錄了核准點模式與政策版本。
-5. 每一筆閘道與 tracker 的寫入，都能對到一筆同一 `run_id` 的 `tool_call`。
+5. 每一筆閘道與 tracker 的寫入紀錄，都能逐筆對到造成它的 `tool_call`：同一案件、同一 `run_id`、工具名稱相符、呼叫的鍵（表列的 `action_id`、`item_id`，或模擬失敗時的 `step_item_id` 加 `action_type`）相同。同一個呼叫可以對到它造成的多筆紀錄。查詢類工具不算；鍵取自 hook 記下的呼叫參數與工具回應（`response_keys`），不採信代理自述。沒有任何豁免（D69）。對應表見 `specs/evidence-service.md` 第 3 節。
 6. 流程標示為獨立驗證的步驟，有一筆結論為 `pass` 的 `independent_review`。
 7. 被略過的步驟，有一筆引用了案件事實的 `decision`。
 
