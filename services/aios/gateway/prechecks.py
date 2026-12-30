@@ -90,9 +90,20 @@ class TrackerRules(Protocol):
         ...
 
     def open_gateway_exception(
-        self, case_id: str, exception_type: str, title: str, summary_md: str, key: str, run_id: str
+        self,
+        case_id: str,
+        exception_type: str,
+        title: str,
+        summary_md: str,
+        key: str,
+        run_id: str,
+        *,
+        evidence_case: str | None = None,
     ) -> Mapping[str, Any]:
-        """Open one exception item per ``key`` on the case (autonomy downgrade, XAIOS-229, D56 (4))."""
+        """Open one exception item per ``key`` on the case (XAIOS-229, D56 (4); XAIOS-250).
+
+        ``evidence_case`` names another chain for the item's records (default: the case's own).
+        """
         ...
 
 

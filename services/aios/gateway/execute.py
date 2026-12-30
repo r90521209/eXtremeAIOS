@@ -82,7 +82,7 @@ from aios.common.context import get_context
 from aios.common.errors import ToolError
 from aios.common.filelock import FileLock
 from aios.evidence import chain
-from aios.gateway import downgrade, prechecks, simulate, submission
+from aios.gateway import chain_check, downgrade, prechecks, simulate, submission
 from aios.gateway.store import IllegalTransition, UnknownActionRequest
 
 if TYPE_CHECKING:
@@ -123,7 +123,7 @@ def execute(gateway: Gateway, actor: str, run_id: str, action_id: str) -> dict[s
         error = exc
     finally:
         if before is not None and before not in _STORED_RESULT:
-            _evaluate_downgrade(gateway, action_id)
+            _after_final(gateway, action_id)
     print(f"{TOOL} failed: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
     submission._log_exception(gateway, error, actor, run_id, action_id)
     raise ToolError(
@@ -133,13 +133,22 @@ def execute(gateway: Gateway, actor: str, run_id: str, action_id: str) -> dict[s
     ) from error
 
 
-def _evaluate_downgrade(gateway: Gateway, action_id: str) -> None:
-    """After a call that finished an action; never changes or hides the answer of that call."""
+def _after_final(gateway: Gateway, action_id: str) -> None:
+    """After a call that finished an action; never changes or hides the answer of that call.
+
+    The chain check comes first, before the downgrade can write evidence to a case; a failure of
+    one does not stop the other. A state that cannot be read is checked like a final one.
+    """
     try:
-        if gateway.store.get(action_id)["state"] in _STORED_RESULT:
-            downgrade.evaluate(gateway)
-    except Exception as exc:  # noqa: BLE001 - the next evaluation counts from the records again
-        print(f"autonomy downgrade not evaluated: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+        if gateway.store.get(action_id)["state"] not in _STORED_RESULT:
+            return
+    except Exception as exc:  # noqa: BLE001
+        print(f"state of {action_id} not read: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+    for name, evaluate in (("evidence chain check", chain_check.check), ("autonomy downgrade", downgrade.evaluate)):
+        try:
+            evaluate(gateway)
+        except Exception as exc:  # noqa: BLE001 - the next evaluation starts from the records again
+            print(f"{name} not completed: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
 
 
 def _text(value: Any) -> bool:

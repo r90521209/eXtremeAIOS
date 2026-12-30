@@ -612,13 +612,23 @@ class TrackerRules:
         return {"item": approval}
 
     def open_gateway_exception(
-        self, case_id: str, exception_type: str, title: str, summary_md: str, key: str, run_id: str
+        self,
+        case_id: str,
+        exception_type: str,
+        title: str,
+        summary_md: str,
+        key: str,
+        run_id: str,
+        *,
+        evidence_case: str | None = None,
     ) -> dict[str, Any]:
-        """Gateway-only (autonomy downgrade, D56 (4)): open an exception item; return ``{"item", "created"}``.
+        """Gateway-only (D56 (4), D65): open an exception item; return ``{"item", "created"}``.
 
         Not a tool. It can only create an ``exception`` of a type the process declares, owned by that
         type's default role; the gateway is not one of :data:`SERVICE_IDENTITIES`. Idempotent on
         ``key``: a repeat returns the same item and adds only a missing evidence record.
+        The records go to the case's chain, or to ``evidence_case`` when given (a broken chain is
+        not written to).
         """
         for name, value in (("key", key), ("title", title), ("run_id", run_id)):
             _text(name, value)
@@ -647,7 +657,9 @@ class TrackerRules:
             _GATEWAY_ID,
             run_id,
             recovered=not result.created,
+            data_extra=None if evidence_case is None else {"case_id": case["id"]},
             identity=_GATEWAY_ACTOR,
+            chain_case=evidence_case,
         )
         return {"item": result.item, "created": result.created}
 
@@ -1460,8 +1472,9 @@ class TrackerRules:
         ref_extra: Mapping[str, Any] | None = None,
         data_extra: Mapping[str, Any] | None = None,
         identity: Mapping[str, Any] | None = None,
+        chain_case: str | None = None,
     ) -> None:
-        """Put the records of ``operation`` on the case's chain, skipping those already there."""
+        """Put the records of ``operation`` on the case's chain (or ``chain_case``), skipping those there."""
         data = {
             "operation": operation,
             "item_id": item["id"],
@@ -1496,7 +1509,7 @@ class TrackerRules:
             )
         try:
             chain._append_missing(
-                item["case_id"],
+                chain_case or item["case_id"],
                 [
                     {
                         "kind": kind,
