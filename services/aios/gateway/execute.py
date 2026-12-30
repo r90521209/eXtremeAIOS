@@ -4,7 +4,9 @@ Pre-checks, in this order: the gateway is not suspended (``SUSPENDED``); the inp
 strings (``SCHEMA_VIOLATION``); the record exists (else ``NOT_APPROVED``); the caller is the actor
 who simulated it (``ACTOR_MISMATCH``). Each refusal appends one ``guard_denial`` to the case chain.
 
-Then, by the state of the record:
+Then, by the state of the record (D74: for ``pending_approval`` and ``approved`` the case is read first; a
+``cancelled`` or ``closed`` case is ``INVALID_STATUS`` with a ``guard_denial`` of rule ``case_status`` and
+``case_status`` in its data, and nothing else changes; ``executing``, ``executed`` and final states skip it):
 
 - ``pending_approval``: the approval item is read from the tracker. Undecided: answer
   ``pending_approval``, nothing changes. Rejected: ``denied`` and an ``approval`` record with decision
@@ -157,7 +159,8 @@ def _text(value: Any) -> bool:
 
 
 def _refuse(
-    gateway: Gateway, record: Mapping[str, Any] | None, rule: str, code: str, message: str, run_id: Any, actor: Any
+    gateway: Gateway, record: Mapping[str, Any] | None, rule: str, code: str, message: str, run_id: Any, actor: Any,
+    extra: Mapping[str, Any] | None = None,
 ) -> NoReturn:
     """One ``guard_denial`` on the case chain (best effort), then the refusal."""
     try:
@@ -173,6 +176,7 @@ def _refuse(
                 "actor": prechecks._echo(actor),
                 "run_id": prechecks._echo(run_id),
                 "action_id": record["action_id"] if record else None,
+                **(extra or {}),
             },
             step_id=submission._step_label(gateway, record) if record else None,
             action_id=record["action_id"] if record else None,
@@ -238,12 +242,26 @@ def _execute(gateway: Gateway, record: dict[str, Any], run_id: str) -> dict[str,
         module = simulate._load_module(record["action_type"])
         return _verify(gateway, record, module, record["derived"], run_id)
     if state == "pending_approval":
+        _check_case_status(gateway, record, run_id)
         record = _decide(gateway, record, run_id)
         if record["state"] != "approved":
             return _result(record)
     elif state != "approved":
         _refuse(gateway, record, "state", "NOT_APPROVED", f"the request is in state {state}, not approved.", run_id, actor)
+    else:
+        _check_case_status(gateway, record, run_id)
     return _run(gateway, record, run_id)
+
+
+def _check_case_status(gateway: Gateway, record: Mapping[str, Any], run_id: str) -> None:
+    """D74: no decision and no ERP write on a ``cancelled`` or ``closed`` case; a failed read is raised, not allowed."""
+    case_status = prechecks._closed_case_status(gateway.tracker, record["case_id"])
+    if case_status is not None:
+        _refuse(
+            gateway, record, "case_status", "INVALID_STATUS",
+            f"the case is {case_status}; nothing can be executed on it.", run_id, record["actor"],
+            {"case_status": case_status},
+        )
 
 
 # --- pending_approval: read the decision of the person --------------------------------------------

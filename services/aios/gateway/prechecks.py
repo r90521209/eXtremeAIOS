@@ -193,6 +193,22 @@ def _read_item(tracker: TrackerRules, item_id: str) -> Mapping[str, Any] | None:
         raise
 
 
+CLOSED_CASE_STATUSES = frozenset({"cancelled", "closed"})
+
+
+def _closed_case_status(tracker: TrackerRules, case_id: str) -> str | None:
+    """D74: the status of the action's case if it is ``cancelled`` or ``closed``, else ``None``.
+
+    Any failure of the read (``TRACKER_UNAVAILABLE`` included) is raised, never swallowed, and a reply that
+    is not the case item is a fault: the call must not go on without knowing the status.
+    """
+    item = tracker.get_item(case_id)["item"]
+    if not isinstance(item, Mapping) or item.get("type") != "case" or item.get("id") != case_id:
+        raise TypeError("the tracker did not return the case work item")
+    status = item.get("status")
+    return status if status in CLOSED_CASE_STATUSES else None
+
+
 def _check_step(tracker: TrackerRules, actor: str, case_id: str, step_item_id: str) -> Mapping[str, Any]:
     def refuse(reason: str) -> NoReturn:
         _deny(
