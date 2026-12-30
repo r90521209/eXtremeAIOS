@@ -52,6 +52,7 @@ flowchart LR
 | `actions` | 這一步可請求的動作 | 驗證腳本、閘道 |
 | `skip_when` | 略過條件（以案件事實判定）。門檻數值不寫在流程裡，以 `value_from: rules.<路徑>` 引用租戶的業務規則。每個條件都要宣告 `erp_check`，tracker 略過前依它向 ERP 讀回核對，不一致就不略過（D51） | 主代理、tracker |
 | `waits_for` | 等待的外部事件、逾時天數 | 角色代理、派工程式 |
+| `complete_check` | 選用。完成時的 ERP 核對：一組 `read`、`args`、`field` 加 `equals` 或 `equals_case_id: true`。步驟轉為 `done` 時 tracker 向 ERP 讀回，全部相符才放行，讀不到或不符就拒絕（D70）。目前只有 `contract` 步驟（ERP 中的合約屬於本案件且狀態為 `signed`） | tracker |
 | `verification` | `gateway` 或 `independent` | 主代理 |
 | `produces_facts` | 這一步要寫回案件事實的欄位 | 角色代理 |
 | `exit_criteria` | 完成條件 | 角色代理、驗證代理 |
