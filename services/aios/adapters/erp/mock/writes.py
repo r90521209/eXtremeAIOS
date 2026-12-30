@@ -26,7 +26,12 @@ from decimal import Decimal
 from typing import Any
 
 from aios.adapters.erp.mock import db
-from aios.adapters.erp.mock.shipped import shipped_by_product
+from aios.adapters.erp.mock.shipped import (
+    order_bound,
+    quantities,
+    reserved_for_order,
+    shipped_by_product,
+)
 from aios.adapters.erp.mock.write_framework import (
     DatabaseFailure,
     ErpWriteError,
@@ -83,14 +88,6 @@ def _check_lines(connection: sqlite3.Connection, lines: Any) -> None:
             raise IntegrityRejected("reference", f"lines[{index}]: product {product_id!r} does not exist")
 
 
-def _quantities(lines: list[dict[str, Any]]) -> dict[str, Decimal]:
-    """The quantity of every product over all lines."""
-    totals: dict[str, Decimal] = {}
-    for line in lines:
-        totals[line["product_id"]] = totals.get(line["product_id"], Decimal(0)) + Decimal(str(line["qty"]))
-    return totals
-
-
 def _quotation(connection: sqlite3.Connection, quotation_id: str) -> dict[str, Any] | None:
     cursor = connection.execute(
         "SELECT id, case_id, customer_id, lines, payment_terms, valid_until, status "
@@ -119,17 +116,6 @@ def _document(connection: sqlite3.Connection, table: str, document_id: str) -> d
 
 def _result(quotation_id: str, changes: list[dict[str, Any]]) -> dict[str, Any]:
     return {"document_type": "quotation", "document_id": quotation_id, "changes": changes}
-
-
-def _order_bound(connection: sqlite3.Connection, order_id: str, product_id: str) -> tuple[Decimal, Decimal]:
-    """Ordered quantity of the product and quantity already shipped (released or delivered shipments), D71."""
-    ordered = sum(
-        (Decimal(str(line["qty"])) for line in json.loads(
-            connection.execute("SELECT lines FROM sales_orders WHERE id = ?", (order_id,)).fetchone()[0])
-         if line["product_id"] == product_id),
-        Decimal(0),
-    )
-    return ordered, shipped_by_product(connection, order_id).get(product_id, Decimal(0))
 
 
 class MockErpWriter:
@@ -380,10 +366,8 @@ class MockErpWriter:
                     is not None
                 ):
                     raise IntegrityRejected("state", f"order {order_id!r} already has a reservation for {product_id!r}")
-                ordered, shipped = _order_bound(connection, order_id, product_id)
-                held = Decimal(str(connection.execute(
-                    "SELECT COALESCE(SUM(qty), 0) FROM reservations WHERE order_id = ? AND product_id = ?",
-                    (order_id, product_id)).fetchone()[0]))
+                ordered, shipped = order_bound(connection, order_id, product_id)
+                held = reserved_for_order(connection, order_id, product_id)
                 if held + qty + shipped > ordered:
                     raise IntegrityRejected(
                         "inventory",
@@ -443,7 +427,7 @@ class MockErpWriter:
                 wanted[line["product_id"]] = wanted.get(line["product_id"], Decimal(0)) + Decimal(str(line["qty"]))
             changes: list[dict[str, Any]] = []
             for product_id, qty in wanted.items():
-                ordered, shipped = _order_bound(connection, order_id, product_id)
+                ordered, shipped = order_bound(connection, order_id, product_id)
                 if shipped + qty > ordered:
                     raise IntegrityRejected(
                         "inventory", f"shipping {qty} of {product_id!r} (shipped {shipped}) exceeds the ordered {ordered}"
@@ -824,8 +808,8 @@ class MockErpWriter:
                     "state", f"sales order {order_id!r} is {order[1]!r} with credit status {order[0]!r}, not open and released"
                 )
             _check_lines(connection, lines)
-            wanted = _quantities(lines)
-            shortage = _quantities(json.loads(order[2] or "[]"))
+            wanted = quantities(lines)
+            shortage = quantities(json.loads(order[2] or "[]"))
             for product_id, qty in connection.execute(
                 "SELECT product_id, qty FROM reservations WHERE order_id = ?", (order_id,)
             ).fetchall():
@@ -840,7 +824,7 @@ class MockErpWriter:
             for (other,) in connection.execute(
                 "SELECT lines FROM production_orders WHERE order_id = ? AND status = 'released'", (order_id,)
             ).fetchall():
-                if wanted.keys() & _quantities(json.loads(other)).keys():
+                if wanted.keys() & quantities(json.loads(other)).keys():
                     raise IntegrityRejected("state", f"sales order {order_id!r} has a released production order already")
             production_id = PREVIEW_ID if preview else f"MO-{new_ulid()}"
             produced = [{"product_id": product_id, "qty": float(qty)} for product_id, qty in shortage.items()]
