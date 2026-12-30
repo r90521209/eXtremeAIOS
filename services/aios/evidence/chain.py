@@ -30,6 +30,10 @@ repairs evidence, principle 3):
   latest N, still oldest first. ``limit <= 0`` or a kind not in the schema raises
   ``ValueError``; a missing file gives ``[]``; an unparsable line raises ``ChainBroken``. Blobs
   are not expanded and the chain is not verified. Bytes are read under the lock, parsed outside.
+- ``full_data(record) -> dict``. The ``data`` of a record from ``read``, with a blob read back
+  (XAIOS-297): its hash and size are checked and ``_masked`` is kept. A blob that is missing,
+  unreadable, mismatching or not a JSON object raises ``ChainBroken``; it is never read as empty
+  data. Every reader of ``data`` fields that an agent or a document can make long must use it.
 - ``ChainResult``: frozen dataclass ``ok, records, first_break_at, break_line, reason``.
 - ``ChainBroken``: ``ToolError`` with code ``CHAIN_BROKEN``.
 - Masking (XAIOS-37): before canonicalisation and hashing, every dict key (recursing into
@@ -60,6 +64,7 @@ import logging
 import os
 import re
 import sys
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -78,6 +83,7 @@ __all__ = [
     "ChainBroken",
     "ChainResult",
     "append",
+    "full_data",
     "read",
     "verify",
 ]
@@ -520,21 +526,47 @@ def _check_line(
     return None, claimed
 
 
-def _blob_problem(data: Any) -> str | None:
-    """Check the blob a record references (hash already proven authentic); None if fine."""
-    if not isinstance(data, dict) or set(data) - {"_blob", "_masked"} or "_blob" not in data:
-        return None
-    ref = data["_blob"]
+def _is_blob_ref(data: Any) -> bool:
+    return isinstance(data, dict) and "_blob" in data and not set(data) - _RESERVED_KEYS
+
+
+def _load_blob(ref: Any) -> tuple[str | None, bytes]:
+    """Read the blob of a ``_blob`` reference; return (problem, content), problem None if fine."""
     digest = ref.get("sha256") if isinstance(ref, dict) else None
     if not isinstance(digest, str) or _HASH_RE.fullmatch(digest) is None:
-        return "blob_mismatch"
+        return "blob_mismatch", b""
     try:
         content = (_blobs_dir() / digest).read_bytes()
     except FileNotFoundError:
-        return "blob_missing"
+        return "blob_missing", b""
     if hashlib.sha256(content).hexdigest() != digest or len(content) != ref.get("size"):
-        return "blob_mismatch"
-    return None
+        return "blob_mismatch", b""
+    return None, content
+
+
+def _blob_problem(data: Any) -> str | None:
+    """Check the blob a record references (hash already proven authentic); None if fine."""
+    return _load_blob(data["_blob"])[0] if _is_blob_ref(data) else None
+
+
+def full_data(record: Mapping[str, Any]) -> dict[str, Any]:
+    """The record's ``data`` with a blob read back; a damaged blob is an error, never empty data."""
+    data = record.get("data")
+    if not isinstance(data, dict):
+        return {}
+    if not _is_blob_ref(data):
+        return data
+    where = f"record {record.get('record_id')}"
+    try:
+        problem, content = _load_blob(data["_blob"])
+        if problem is not None:
+            raise ChainBroken(f"{where}: {problem}")
+        loaded = json.loads(content.decode("utf-8"))
+    except (OSError, ValueError, RecursionError) as exc:
+        raise ChainBroken(f"{where}: the blob cannot be read ({type(exc).__name__})") from exc
+    if not isinstance(loaded, dict):
+        raise ChainBroken(f"{where}: the blob is not a JSON object")
+    return {**loaded, "_masked": data["_masked"]} if "_masked" in data else loaded
 
 
 def verify(case_id: str) -> ChainResult:

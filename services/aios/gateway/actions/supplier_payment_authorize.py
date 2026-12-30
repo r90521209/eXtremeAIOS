@@ -40,16 +40,16 @@ def _reviewed(proposal: Mapping[str, Any]) -> bool:
     """The newest review of the proposal step is a pass and is later than the creation of this proposal."""
     records = chain.read(proposal["case_id"], kinds=["execution", "independent_review"])
     created = None
-    review: tuple[int, Any] | None = None
+    review: tuple[int, Mapping[str, Any]] | None = None
     for index, record in enumerate(records):
-        data = record.get("data")
-        data = data if isinstance(data, Mapping) else {}
         if record["kind"] == "execution":
-            if (data.get("erp_refs") or {}).get("document_id") == proposal["id"]:
+            if (chain.full_data(record).get("erp_refs") or {}).get("document_id") == proposal["id"]:
                 created = index
         elif record.get("step_id") == _REVIEWED_STEP:
-            review = (index, data.get("verdict"))
-    return created is not None and review is not None and review[0] > created and review[1] == "pass"
+            review = (index, record)
+    if created is None or review is None or review[0] <= created:
+        return False
+    return chain.full_data(review[1]).get("verdict") == "pass"  # a long review is stored as a blob
 
 
 def derive(payload: Mapping[str, Any], erp: Any, rules: Mapping[str, Any]) -> dict[str, Any]:
