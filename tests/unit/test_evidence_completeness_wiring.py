@@ -57,7 +57,20 @@ def test_missing_evidence_named(env: None) -> None:
             "created_at": "2026-12-11T00:00:00+00:00",
         }
     )
-    chain.append(case["id"], "simulation", AGENT, "simulated", step_id="inquiry", action_id=action_id)
+    simulated = chain.append(case["id"], "simulation", AGENT, "simulated", step_id="inquiry", action_id=action_id)
+    claim = {"operation": "claim_item", "item_id": step["id"]}
+    claimed = chain.append(case["id"], "work_item_change", AGENT, "claim", claim, step_id="inquiry")
+    # Same run: complete calls of another action and step, and query calls carrying this step's ids.
+    mine = {"action_id": action_id, "item_id": step["id"]}
+    for name, keys, response_keys in (
+        ("mcp__gateway__simulate_action", {"step_item_id": "other", "action_type": "message.send"}, {"action_id": "act-2"}),
+        ("mcp__tracker__claim_item", {"item_id": "other"}, {}),
+        ("mcp__gateway__get_action", mine, mine),
+        ("mcp__tracker__get_case", mine, mine),
+        ("mcp__tracker__search_items", mine, mine),
+    ):
+        data = {"tool_name": name, "keys": keys, "response_keys": response_keys}
+        chain.append(case["id"], "tool_call", AGENT, "call", data)
 
     _, check = evidence.make_read_tools(
         tracker=evidence.StepSource(), gateway=evidence.ActionSource(), processes=load_for_service().processes
@@ -68,3 +81,5 @@ def test_missing_evidence_named(env: None) -> None:
     text = " ".join(item["message"] for item in result["missing"])
     for kind in ("policy_evaluation", "approval", "execution", "verification"):
         assert f"動作 {action_id} (message.send) 缺少 {kind} 紀錄" in text
+    unmatched = [item["message"].split()[1] for item in result["missing"] if item["rule"] == "R5"]
+    assert unmatched == [simulated, claimed]
