@@ -6486,7 +6486,7 @@ Scenario: 已取消的合約讀回仍判為失敗
 ### 規模
 半個開發日內，不拆分。不需要改規格（`mock-erp.md` 未規定 verify 條件）。
 
-## XAIOS-281 O2C writes check the document belongs to the case; shortage ignores shipped orders (G1 approved 2026-12-30; not yet implemented)
+## XAIOS-281 O2C writes check the document belongs to the case; shortage ignores shipped orders (implemented 2026-12-30, PR #332)
 
 ### 背景
 XAIOS-248 審查（m1 留言 12009）發現兩個缺口。
@@ -6540,11 +6540,67 @@ Scenario: 已出貨的訂單缺料為 0
 ### 規模
 一個開發日內，不拆分。
 
-## XAIOS-272 Trace hook records the action_id and item_id a tool response creates (response_keys) (G1 approved 2026-12-30; not yet implemented)
+## XAIOS-272 Trace hook records the action_id and item_id a tool response creates (response_keys) (implemented 2026-12-30, PR #331)
 
 需求全文見 Jira 工單。
 
 ## XAIOS-250 Gateway: evidence-chain-break trigger pauses submissions (D65) (G1 approved 2026-12-30; not yet implemented)
+
+需求全文見 Jira 工單。
+
+## XAIOS-286 Tracker checks the contract is signed in the ERP before the contract step completes (D70) (implemented 2026-12-30, PR #333)
+
+### 背景
+XAIOS-283（需求方決定 A，只做合約步驟，留言 12052）。O2C、P2P 的合約步驟目前可以在沒有合約、沒有簽回、沒有主管核准的情況下完成：`_check_completion`（`services/aios/tracker/rules.py` 約第 1078 行）只查動作已驗證與 `produces_facts` 有值，而事實是代理自己寫的（`contract.signed_at` 還允許 `null`）。D70 讓流程定義宣告完成時的 ERP 核對，tracker 以唯讀方式讀回，讀不到或不符就拒絕。
+
+### 範圍
+1. `config/schemas/process.schema.yaml`：步驟新增選用欄位 `complete_check`（非空清單；每筆 `read`、`args`、`field`（路徑樣式 `^[a-z0-9_]+(\.[a-z0-9_]+)*$`），`equals`（純量）與 `equals_case_id`（常數 `true`）恰有一個）。
+2. `config/processes/o2c/process.yaml`、`p2p/process.yaml` 的 `contract` 步驟各宣告兩筆：
+   - `{read: get_document, args: {doc_type: contract, doc_id: {fact: case.contract.id}}, field: document.case_id, equals_case_id: true}`
+   - `{read: get_document, args: {doc_type: contract, doc_id: {fact: case.contract.id}}, field: document.status, equals: signed}`
+   - P2P 的 `doc_type` 為 `purchase_contract`。
+3. `services/aios/common/config.py`：驗證 `complete_check`（重用 `_check_erp_check` 的 read、args、fact 檢查，另驗期望值恰有一個），錯誤訊息引用 D70。
+4. `services/aios/tracker/rules.py`：`_check_completion` 在 `produces_facts` 檢查之後加核對，重用 `_confirm_clause` 的 args 解析與「讀不到即拒絕」做法（可抽共用輔助函式）。拒絕用 `EXIT_CRITERIA_EVIDENCE_MISSING`，訊息指出哪一筆核對。`equals_case_id` 比對 `item["case_id"]`。沒有 `erp_read` 時，宣告了 `complete_check` 的步驟一律拒絕。
+
+### 不在範圍
+其他步驟（含 R2R `signoff.signed_at`）、`sales_order.create` 的不變條件、`signed_at` 事實與 ERP 值的比對、新增錯誤碼、改動 ERP mock（`get_document` 已回 `case_id` 與 `status`）、略過路徑（D51 不變）。
+
+### 驗收條件（每條一個測試，D45）
+```gherkin
+Scenario: AC1 合約未簽、不屬本案、不存在或 ERP 讀不到時，合約步驟不能完成
+  Given 一個進行中的 O2C contract 步驟，動作已 verified，case.contract.id 與 case.contract.signed_at 已寫入
+  When 合約在 ERP 為 sent_for_signature、或屬於另一個案件、或不存在、或 tracker 沒有接上 ERP，代理把步驟轉為 done
+  Then 每一種情況都回 EXIT_CRITERIA_EVIDENCE_MISSING，步驟維持原狀態，訊息指出是哪一筆核對
+
+Scenario: AC2 合約已簽且屬於本案時，O2C 與 P2P 的合約步驟可以完成
+  Given 本案件的合約在 ERP 為 signed（客戶或供應商簽回後）
+  When 代理把步驟轉為 done
+  Then 轉移成功；既有的動作與 produces_facts 檢查照舊
+
+Scenario: AC3 設定驗證
+  Given complete_check 有未知的 read、不屬該工具的 args、不在事實結構的 fact，或 equals 與 equals_case_id 缺或並存
+  When 執行 validate_config
+  Then 每一種都回報錯誤；而 o2c、p2p 的 contract 步驟都宣告了 complete_check，現行設定回報 0 錯誤
+```
+
+### 受影響檔案
+設定與程式：上列五個檔案。測試：新增 `tests/unit/test_tracker_complete_check.py`（AC1、AC2）、`tests/unit/test_config_complete_check.py`（AC3，仿 `test_config_skip_erp_check.py`）。若調整 `.claude/skills/*playbook` 的合約步驟說明（等簽回再完成步驟），之後跑 `validate_config.py`。
+
+### 依賴
+- `spec-pending`：等 [SPEC-PR] XAIOS-287。其他 [SPEC-PR]（XAIOS-278、282、285）只影響 `decisions.md` 的排序，不衝突。
+- XAIOS-267、249、269 已在 main（簽回與補償）。
+- 與 XAIOS-281/282：本核對讀 `contracts.case_id`、`purchase_contracts.case_id`；281 若改變 O2C 寫入的案件歸屬，核對跟著確認。
+
+### 風險與必須調整的夾具
+- 示範流程：S01、P01、O2C S02 的合約步驟是略過，不受影響；P02（`tests/integration/p2p_agent.py` 約 335-341 行）先簽回再完成，不受影響。
+- `tests/integration/test_contract_signature.py` 的 `order_step`（約 108-118 行）刻意在合約未簽時完成合約步驟，改後會被拒絕：調整夾具（先簽回再完成步驟，或在步驟 `in_progress` 時做「未簽合約不能當建單來源」的模擬），只動夾具，不放寬 D70。
+- 逐一確認其他把真實 `contract` 步驟轉為 `done` 的測試：`test_o2c_contract_and_production.py`、`test_contract_signature.py` 第二個案件、`test_p2p_contract.py`、`test_p2p_contract_compensation.py`。沒有注入 `erp_read` 的 tracker 測試若完成真實合約步驟會失敗關閉，需注入。
+- 紅線：只修夾具，不放寬核對、不豁免任何一筆。
+
+### 規模
+一個開發日內，不拆分。
+
+## XAIOS-279 Evidence rule R5 matches each record to the tool call that caused it (D69) (G1 approved 2026-12-30; not yet implemented)
 
 需求全文見 Jira 工單。
 

@@ -89,7 +89,8 @@ def run_s01(work: Path) -> dict[str, Any]:
         complete = {sid: await a.ok("evidence", "check_step_completeness", {"case_id": case_id, "step_id": sid})
                     for sid in S01_STEPS}
         order = (await a.ok("erp", "get_document", {"doc_type": "sales_order", "doc_id": ready["order_id"]}))["document"]
-        return {"closed": closed, "complete": complete, "chain": (await a.evidence(case_id))[1],
+        records, chain = await a.evidence(case_id)
+        return {"closed": closed, "complete": complete, "chain": chain, "records": records,
                 "quote": (await a.quotations(case_id))[0], "order": order,
                 "shipment": (await a.shipments_of(ready["order_id"]))[0], "invoice": (await a.invoices_of(ready["order_id"]))[0]}
 

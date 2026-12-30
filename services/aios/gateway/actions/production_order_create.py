@@ -1,7 +1,7 @@
 """Action ``production_order.create``: a production order for exactly the shortage of a sales order (XAIOS-248).
 
-The shortage of a product is the ordered quantity minus the quantity reserved for this order (the algorithm of D51,
-not live ATP). The lines must equal the shortage product by product, every short product included. Derived facts
+The shortage of a product is the ordered quantity minus the quantity reserved for this order minus the quantity in
+``released`` shipments of the order, not below 0 (D68, not live ATP). The lines must equal the shortage product by product, every short product included. Derived facts
 (``None`` when they cannot be read): ``shortage_qty``, the total shortage of the order, and ``estimated_cost_twd``,
 the quantity of the lines times the standard cost of the products. The ERP write checks the shortage again.
 """
@@ -47,11 +47,16 @@ def _quantities(lines: Any) -> dict[str, Decimal]:
 
 
 def _shortage(payload: Mapping[str, Any], erp: Any) -> dict[str, Decimal] | None:
-    """The short products of the order and their shortage; ``None`` if the order or a stock record cannot be read."""
+    """The short products of the order and their shortage; ``None`` if the order, its shipments or a stock record
+    cannot be read."""
     order = read(erp.get_document("sales_order", payload["order_id"]), "document")
-    if order is None:
+    shipments = read(
+        erp.search_documents("shipment", {"order_id": payload["order_id"], "status": "released"}, 100), "documents"
+    )
+    if order is None or shipments is None:
         return None
     try:
+        shipped = _quantities(line for shipment in shipments for line in shipment["lines"])
         shortage: dict[str, Decimal] = {}
         for product_id, ordered in _quantities(order["lines"]).items():
             reservations = read(erp.get_stock(product_id), "reservations")
@@ -60,8 +65,9 @@ def _shortage(payload: Mapping[str, Any], erp: Any) -> dict[str, Decimal] | None
             reserved = sum(
                 (number(r["qty"]) for r in reservations if r["order_id"] == payload["order_id"]), Decimal(0)
             )
-            if ordered > reserved:
-                shortage[product_id] = ordered - reserved
+            covered = reserved + shipped.get(product_id, Decimal(0))
+            if ordered > covered:
+                shortage[product_id] = ordered - covered
         return shortage
     except (InvalidOperation, KeyError, TypeError, ValueError):
         return None
@@ -102,7 +108,7 @@ def check_invariants(
         InvariantResult(
             "quantity_equals_shortage",
             equal,
-            "" if equal else "the quantities differ from the shortage of the order (ordered minus reserved for it)",
+            "" if equal else "the quantities differ from the shortage of the order (ordered minus reserved and shipped)",
         ),
         InvariantResult(
             "no_duplicate_production",

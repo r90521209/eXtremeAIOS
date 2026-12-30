@@ -35,7 +35,13 @@ from aios.adapters.erp.mock.write_framework import (
     execute,
     parse_fault_config,
 )
-from aios.adapters.erp.mock.writes import OPERATIONS, PREVIEW_ID, MockErpWriter, _text
+from aios.adapters.erp.mock.writes import (
+    OPERATIONS,
+    PREVIEW_ID,
+    MockErpWriter,
+    _check_case,
+    _text,
+)
 from aios.common import clock
 from aios.common.ids import canonical_json, new_ulid
 
@@ -95,10 +101,8 @@ def _of_case(connection: sqlite3.Connection, table: str, document_id: str, case_
     """The document, which must exist and belong to the case that writes."""
     if connection.execute(f"SELECT 1 FROM {table} WHERE id = ?", (document_id,)).fetchone() is None:
         raise IntegrityRejected("reference", f"{document_id!r} does not exist in {table}")
-    record = _row(connection, table, document_id)
-    if record["case_id"] != case_id:
-        raise IntegrityRejected("reference", f"{document_id!r} belongs to another case")
-    return record
+    _check_case(connection, table, document_id, case_id)
+    return _row(connection, table, document_id)
 
 
 class P2pErpWriter(MockErpWriter):

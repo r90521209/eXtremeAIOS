@@ -114,6 +114,7 @@ class MockGatewayErp:
             # Both release decisions end in "released"; the action's invariants decide which one is allowed.
             return self._writer.set_order_credit_status(
                 key,
+                case_id=case_id,
                 order_id=payload.get("order_id"),  # type: ignore[arg-type]
                 credit_status="released",
                 **extra,
