@@ -147,10 +147,11 @@ def test_ac1_failed_read_back_of_contract_is_compensated(gateway: Any, monkeypat
     assert replay == refs
     assert _rows(*tables) == before
 
-    with pytest.raises(IntegrityRejected) as refused:
-        gateway.erp.execute(
-            "cancel_purchase_contract", {"document_type": "purchase_contract", "document_id": "PCT-SIGNED"}, {},
-            case_id="CASE-SIGNED", idempotency_key="signed:compensation",
-        )
-    assert refused.value.check == "state"
-    assert _rows(*tables) == before
+    for document_id, check in (("PCT-SIGNED", "state"), (contract_id, "state"), ("PCT-MISSING", "reference")):
+        with pytest.raises(IntegrityRejected) as refused:
+            gateway.erp.execute(
+                "cancel_purchase_contract", {"document_type": "purchase_contract", "document_id": document_id}, {},
+                case_id=case_id, idempotency_key=f"{document_id}:another-key",
+            )
+        assert refused.value.check == check, document_id
+        assert _rows(*tables) == before
