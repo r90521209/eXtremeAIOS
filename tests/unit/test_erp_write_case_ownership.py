@@ -146,3 +146,6 @@ def test_ac3_a_shipped_order_has_no_shortage(erp: writes.MockErpWriter) -> None:
         produce(shipped_order)
     assert shortage(open_order) == (10, 10)
     produce(open_order)
+    _sql("INSERT INTO reservations (id, case_id, order_id, product_id, qty) VALUES ('RS-1', ?, ?, ?, 3)",
+         OWNER, shipped_order, PRODUCT)
+    assert shortage(shipped_order) == (0, 0)  # covered twice: never below 0
