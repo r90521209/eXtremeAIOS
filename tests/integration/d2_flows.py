@@ -67,7 +67,8 @@ def finish_case(agent: FakeAgent, case_id: str, order_id: str, shipment_id: str,
     receipt_id = agent.payment_rows()["receipts"][0][0]
 
     async def closing(a: FakeAgent) -> dict[str, Any]:
-        await a.receivable_done(ready["step"], case_id)
+        [receivable] = a.ar_items_of(invoice["id"])
+        await a.receivable_done(ready["step"], case_id, receivable["open_twd"])
         paid = await a.apply_payment(case_id, {"receipt_id": receipt_id, "invoice_id": invoice["id"],
                                                "amount_twd": invoice["total_twd"]})
         assert paid["executed"]["state"] == "verified", paid

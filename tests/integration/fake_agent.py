@@ -607,14 +607,14 @@ class FakeAgent:
                          wake_on=["bank.receipt"])
         return {**step, "case_id": case_id}
 
-    async def receivable_done(self, step: dict[str, Any], case_id: str) -> dict[str, Any]:
-        """Wake the receivable step on the bank.receipt event and complete it."""
+    async def receivable_done(self, step: dict[str, Any], case_id: str, open_twd: float = 220500.0) -> dict[str, Any]:
+        """Wake the receivable step on the bank.receipt event and complete it (default amount: the seeded invoice)."""
         events = (await self.ok("erp", "get_events", {"case_id": case_id, "types": ["bank.receipt"]}))["events"]
         assert len(events) == 1, events
         for status, note in (("in_progress", "woken by bank.receipt"), ("done", "bank receipt arrived")):
             current = await self.step_of(case_id, "receivable")
             if status == "done":
-                await self.patch_facts(case_id, {"ar": {"open_twd": 220500.0, "dunning_level": 0}})
+                await self.patch_facts(case_id, {"ar": {"open_twd": open_twd, "dunning_level": 0}})
             await self.write("tracker", "transition_item", BILLING, item_id=step["id"], to_status=status,
                              expected_version=current["version"], note=note)
             if status == "in_progress":
