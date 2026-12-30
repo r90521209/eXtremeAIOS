@@ -62,9 +62,11 @@ def _snapshot(env: Env) -> tuple:
 
 
 def test_ac1_resolve_exception(env):
+    n = len(chain.read(env.case_id))
     assert case.main(["resolve-exception", env.exception_id, "--as", HUMAN, "--resolution", "supplied the data"]) == 0
     item = env.adapter.get(env.exception_id)
     assert (item["status"], item["resolution"]) == ("resolved", "supplied the data")
+    assert len(chain.read(env.case_id)) == n + 1
     record = _changes(env.case_id)[-1]
     assert record["data"]["operation"] == "resolve_exception"
     assert record["data"]["step_id"] == "intake"
@@ -73,8 +75,10 @@ def test_ac1_resolve_exception(env):
 
 
 def test_ac2_cancel_case(env):
+    n = len(chain.read(env.case_id))
     assert case.main(["cancel", env.case_id, "--as", HUMAN, "--reason", "customer withdrew"]) == 0
     assert env.adapter.get(env.case_id)["status"] == "cancelled"
+    assert len(chain.read(env.case_id)) == n + 1
     record = _changes(env.case_id)[-1]
     assert record["data"]["operation"] == "cancel_case"
     assert record["data"]["reason"] == "customer withdrew"
@@ -99,17 +103,21 @@ def test_ac3_bad_actor_or_text_changes_nothing(env):
 def test_ac4_wrong_state_or_missing_item_changes_nothing(env):
     assert case.main(["resolve-exception", env.exception_id, "--as", HUMAN, "--resolution", "done"]) == 0
     assert case.main(["cancel", env.case_id, "--as", HUMAN, "--reason", "stop"]) == 0
-    before = _snapshot(env)
+    closed = env.adapter.create("case", {"process_id": "o2c", "title": "case-2"}, "case-2").item
+    closed = env.adapter.transition(closed["id"], "closed", closed["version"])
+    before = (*_snapshot(env), env.adapter.get(closed["id"])["version"], len(chain.read(closed["id"])))
     bad = [
         ["resolve-exception", env.exception_id, "--as", HUMAN, "--resolution", "again"],  # already resolved
         ["resolve-exception", env.case_id, "--as", HUMAN, "--resolution", "x"],  # not an exception
         ["cancel", env.case_id, "--as", HUMAN, "--reason", "again"],  # already cancelled
+        ["cancel", closed["id"], "--as", HUMAN, "--reason", "x"],  # already closed
         ["cancel", env.exception_id, "--as", HUMAN, "--reason", "x"],  # not a case
         ["cancel", "no-such-case", "--as", HUMAN, "--reason", "x"],
         ["resolve-exception", "no-such-item", "--as", HUMAN, "--resolution", "x"],
     ]
     assert [case.main(argv) for argv in bad] == [1] * len(bad)
-    assert _snapshot(env) == before
+    after = (*_snapshot(env), env.adapter.get(closed["id"])["version"], len(chain.read(closed["id"])))
+    assert after == before
 
 
 def test_ac5_evidence_failure_leaves_tracker_unchanged(env, monkeypatch):
