@@ -1063,20 +1063,26 @@ class TrackerRules:
         if not isinstance(check, Mapping) or self._erp_read is None:
             raise _ErpDisagrees("no erp_check is declared or no ERP is available")
         fact = _dig(facts, str(clause["fact"]).split("."))
+        found = self._read_erp_field(check, facts, case_id)
+        if not _same(found, fact):
+            raise _ErpDisagrees(f"{clause['fact']} is {fact!r} in the case but {found!r} in the ERP")
+
+    def _read_erp_field(self, check: Mapping[str, Any], facts: Mapping[str, Any], case_id: str) -> Any:
+        """Read-only ERP lookup of one ``erp_check``-shaped check; the value at its field, ``None`` when absent."""
+        if self._erp_read is None:
+            raise _ErpDisagrees("no ERP is available")
         args = {}
         for name, value in (check.get("args") or {}).items():
             args[name] = _dig(facts, str(value["fact"]).split(".")) if isinstance(value, Mapping) else value
             if args[name] is None:
                 raise _ErpDisagrees(f"argument {name} of {check.get('read')} is not a case fact yet")
         if check.get("read") in _CASE_SCOPED_ERP_READS:
-            args["case_id"] = case_id  # the skipped item's own case: an agent-written close run id of another case is refused
+            args["case_id"] = case_id  # the item's own case: an agent-written close run id of another case is refused
         try:
             answer = self._erp_read(str(check.get("read")), args)
-        except Exception as exc:  # an unreadable ERP means the skip is refused
+        except Exception as exc:  # an unreadable ERP fails closed
             raise _ErpDisagrees(f"{check.get('read')} failed: {exc!r}") from exc
-        found = _dig(answer if "error" not in answer else {}, str(check.get("field")).split("."))
-        if not _same(found, fact):
-            raise _ErpDisagrees(f"{clause['fact']} is {fact!r} in the case but {found!r} in the ERP")
+        return _dig(answer if "error" not in answer else {}, str(check.get("field")).split("."))
 
     def _check_wake_events(self, item: Mapping[str, Any], wake_on: list[str]) -> None:
         declared = ((self._definition_of(item) or {}).get("waits_for") or {}).get("events", [])
@@ -1108,6 +1114,15 @@ class TrackerRules:
         ]
         if absent:
             missing_evidence(f"record these case facts first: {', '.join(absent)}.")
+        for check in definition.get("complete_check") or []:  # D70: the ERP must agree before the step completes
+            label = f"{check.get('read')} {check.get('field')}"
+            expected = item["case_id"] if check.get("equals_case_id") else check.get("equals")
+            try:
+                found = self._read_erp_field(check, {"case": facts}, item["case_id"])
+            except _ErpDisagrees as exc:
+                missing_evidence(f"the ERP check {label} could not be made ({exc}); the step cannot complete.")
+            if not _same(found, expected):
+                missing_evidence(f"the ERP check {label} failed: expected {expected!r}, the ERP has {found!r}.")
 
     def _state_of(self, action_id: Any) -> str | None:
         """The gateway's state of an action; None (unverified) when it cannot be told."""
