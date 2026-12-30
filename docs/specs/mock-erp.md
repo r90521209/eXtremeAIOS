@@ -202,7 +202,7 @@ P2P 的連帶效果：
 
 每個寫入另有對應的 `preview` 分支：執行相同的計算，回傳將發生的變更，然後回滾交易。
 
-**合約與生產工單（XAIOS-248）。** `create_contract` 只收報價編號與客戶編號（客戶只用來與報價比對；條款即報價內容，`contracts` 不另存），寫入時重查報價存在、屬於該客戶、已接受、沒有未取消的合約（資料庫唯一索引），建立狀態為 sent_for_signature 的合約。`create_production_order` 在同一交易內重查訂單 open 且已放行，重算每個品項的缺料（訂購量減已為該訂單保留量，D51），明細必須逐品項等於缺料，且同一訂單同一品項沒有 released 工單；工單明細寫入交易內算出的缺料，`due_date` 必須是 YYYY-MM-DD 日期；不改庫存。`contract`、`production_order` 可用 `get_document`、`search_documents` 讀取。`outbox_send` 的相關單據可以是合約（客戶取自其報價）。生產完工未做（合約簽回與以合約建單見第 4 節 XAIOS-267）。
+**合約與生產工單（XAIOS-248）。** `create_contract` 只收報價編號與客戶編號（客戶只用來與報價比對；條款即報價內容，`contracts` 不另存），寫入時重查報價存在、屬於該客戶、已接受、沒有未取消的合約（資料庫唯一索引），建立狀態為 sent_for_signature 的合約。`create_production_order` 在同一交易內重查訂單 open 且已放行，重算每個品項的缺料（訂購量減已為該訂單保留量、再減該訂單已出貨量（released 或 delivered），最小為 0，D51、D68），明細必須逐品項等於缺料，且同一訂單同一品項沒有 released 工單；工單明細寫入交易內算出的缺料，`due_date` 必須是 YYYY-MM-DD 日期；不改庫存。`contract`、`production_order` 可用 `get_document`、`search_documents` 讀取。`outbox_send` 的相關單據可以是合約（客戶取自其報價）。生產完工未做（合約簽回與以合約建單見第 4 節 XAIOS-267）。
 
 **合約與生產工單的補償（XAIOS-266）。** `cancel_contract`、`cancel_production_order` 只以原寫入回傳的 `document_id` 查回單據，只改 `status`，不動庫存與 `signed_at`。合約 sent_for_signature、工單 released 改為 cancelled；已是 cancelled 成功且不變；合約 signed、工單 completed 以 `state` 拒絕；單據不存在以 `reference` 拒絕。拒絕時動作停在 `failed` 並開例外，由人處理。
 
