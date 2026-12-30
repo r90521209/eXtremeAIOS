@@ -560,6 +560,14 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - 已知限制（中斷）：`failed` 已寫入、補償執行前當機或證據寫入失敗時，該寫入永遠不會被補償，行程被終止時也不會留下 `exception` 紀錄，之後的呼叫只回傳保存的 `failed`。補償已在 ERP 完成、但寫入 `compensated` 前中斷時，紀錄停在 `failed` 且沒有 `compensation` 證據，人工沖銷前必須先查 ERP。維持在 `executing` 的續行次數不計入 `attempts`。
 - 驗收測試：`tests/unit/test_gateway_execute.py` 的 `test_ac6`、`test_ac7`、`test_ac8`。
 
+### 緊急停止所有寫入（XAIOS-294）
+
+- `python3 -m aios.tools.gate suspend --as human:<id> --reason "…"`：先寫暫停旗標（理由代號 `suspended_by_human`），再於 `_platform` 寫 `config_change`。執行中的閘道不需重啟。證據寫不進去時維持暫停，結束碼 4。不檢查證據鏈與動作紀錄。身分規則與 `resume` 相同，恢復也用 `resume`。
+- 已經暫停時保留原旗標（最早的理由），仍寫一筆 `config_change`（`already_suspended: true`）。
+- 已知限制：已通過暫停檢查的那一次寫入會跑完；設定讀不到（名冊無法核對）、旗標寫不進去或 10 秒內取不到暫停鎖時，指令不會暫停並明說，此時改為停止閘道程序。執行者必須使用與閘道服務相同的 `AIOS_DATA_DIR`、`AIOS_TENANT`，並能寫入該目錄；設成別的目錄時旗標停不到閘道，所以指令會印出租戶與旗標位置供核對。
+- `gate list`、`gate set` 未實作（BACKLOG T10）。
+- 驗收測試：`tests/unit/test_gateway_chain_suspend.py` 的 `test_xaios294_*`。
+
 ### 結案強制檢查證據完整度（XAIOS-251，D64）
 
 - tracker 的 `set_case_status` 轉為 `closed` 時，在原有三項檢查之後，逐步驟（含略過的步驟）呼叫 `completeness.check_step`（CHAIN、R1 至 R7）；檢查前先併入目前 `run_id` 的暫存（`final=False`）。缺項回 `OPEN_ITEMS_REMAIN`，訊息列出步驟與規則；來源未接上、讀不到、證據鏈斷裂一律拒絕。
