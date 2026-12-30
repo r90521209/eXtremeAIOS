@@ -132,6 +132,11 @@ def test_ac3_only_a_person_resumes_and_only_after_the_chain_is_repaired(sub, cap
     assert code == 1 and "still broken" in error
     code, error = resume(SALES)
     assert code == 1 and "human id" in error
+    path.unlink()  # moved away, then started again by another writer: it verifies, but is no repair
+    chain.append(sub.case_id, "exception", {"type": "service", "id": "gateway"}, "a later record")
+    assert chain.verify(sub.case_id).ok
+    code, error = resume("human:ops.duty")
+    assert code == 1 and "records lost" in error
     assert _flag(sub).exists() and _platform("config_change") == []
 
     path.write_bytes(intact)

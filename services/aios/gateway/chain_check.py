@@ -38,13 +38,14 @@ if TYPE_CHECKING:
     from aios.gateway.engine import Gateway
     from aios.gateway.store import ActionStore
 
-__all__ = ["SUSPEND_FLAG_NAME", "Break", "check", "find_breaks", "locked"]
+__all__ = ["SUSPEND_FLAG_NAME", "Break", "check", "find_breaks", "find_lost", "locked"]
 
 SUSPEND_FLAG_NAME = "suspended.json"
 _REASON = "evidence_chain_broken"
 _EXCEPTION_TYPE = "other"  # declared by every process
 _GATEWAY = {"type": "service", "id": "gateway"}
 _LOCK_SECONDS = 10
+_NEVER_SUBMITTED = frozenset({"simulated", "rejected", "expired"})  # may lack a ``simulation`` record
 
 
 @dataclass(frozen=True)
@@ -79,6 +80,23 @@ def find_breaks(store: ActionStore) -> list[Break]:
     """Verify the chain of every case that has an action record; reads only."""
     cases = dict.fromkeys(record["case_id"] for record in store.list_all())
     return [found for found in map(_break_of, cases) if found is not None]
+
+
+def find_lost(store: ActionStore) -> list[Break]:
+    """Cases whose chain lacks the ``simulation`` record of an action that was submitted; reads only.
+
+    A chain that was moved away and started again by a later writer verifies, but has lost these
+    records. A submitted action always has one: a request whose evidence could not be written expires.
+    """
+    actions: dict[str, set[str]] = {}
+    for record in store.list_all():
+        if record["state"] not in _NEVER_SUBMITTED:
+            actions.setdefault(record["case_id"], set()).add(record["action_id"])
+    return [
+        Break(case_id, None, None, "records lost")
+        for case_id, wanted in actions.items()
+        if wanted - {record["action_id"] for record in chain.read(case_id, kinds=["simulation"])}
+    ]
 
 
 @contextmanager

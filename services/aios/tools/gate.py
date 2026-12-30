@@ -1,7 +1,8 @@
 """Human gateway tool: ``python -m aios.tools.gate resume --as human:<id> --reason "..."`` (XAIOS-250, D65).
 
 ``resume`` removes the gateway's suspend flag. It first runs the gateway's evidence chain check and
-refuses while any chain is still broken, missing or unreadable. Then it records a ``config_change``
+refuses while any chain is still broken, missing or unreadable, or was replaced by a new one that
+lacks the records of a submitted action. Then it records a ``config_change``
 on the ``_platform`` chain (who, why, the removed flag) and removes the flag only when that record
 is written. It is not an MCP tool and no service calls it. A gateway that is suspended in memory
 only (the flag could not be written) stays suspended until its process ends.
@@ -57,7 +58,8 @@ def resume(decider: str, reason: str, *, roster: Collection[str] = ()) -> None:
     if not (directory / DB_NAME).is_file():  # ActionStore would create an empty one, with nothing to check
         raise Refused("the action records are missing, so the evidence chains cannot be checked")
     with chain_check.locked():
-        breaks = chain_check.find_breaks(ActionStore())
+        store = ActionStore()
+        breaks = chain_check.find_breaks(store) or chain_check.find_lost(store)
         if breaks:
             found = ", ".join(f"{b.case_id} ({b.reason}, line {b.break_line})" for b in breaks)
             raise Refused(f"evidence chains are still broken: {found}")
