@@ -34,6 +34,10 @@ Rules (``rule`` is one of ``CHAIN``, ``R1``..``R7``):
   is no exemption: a record whose kind or operation is not in the table is a gap. A voided
   simulation does not say which call voided it, so ``submit_action`` or ``execute_action`` is
   accepted (only ``cancel_action`` for a cancellation). R5 checks presence, not count or order.
+  Only for a record no ``tool_call`` matches, a ``tool_intent`` (spooled by the guard before the
+  call, D72) may stand in: same chain, run, tool name and ids, and a ``tool_use_id`` that no
+  ``tool_call`` of the run has. It has no response, so ``simulate_action`` is matched by
+  ``step_item_id`` + ``action_type`` and ``create_item`` by the record's step.
 - R6: only if the step config says ``verification: independent``: the latest
   ``independent_review`` of the step has ``data.verdict == "pass"`` (decision C2).
 - R7: a skipped step (tracker cancelled / outcome skipped, or a skip record in the chain) has a
@@ -70,6 +74,7 @@ _log = logging.getLogger(__name__)
 KIND_WORK_ITEM_CHANGE = "work_item_change"
 KIND_DECISION = "decision"
 KIND_TOOL_CALL = "tool_call"
+KIND_TOOL_INTENT = "tool_intent"
 KIND_REVIEW = "independent_review"
 KIND_APPROVAL = "approval"
 ACTION_KINDS = ("simulation", "policy_evaluation", "approval", "execution", "verification")
@@ -102,7 +107,7 @@ F_DECIDED_BY, F_DECIDER_ROLE, F_DECIDED_AT = "decided_by", "decider_role", "deci
 F_GATE_MODE, F_POLICY_VERSION = "gate_mode", "policy_version"
 GATE_MODES = frozenset(("off", "conditional", "required"))
 F_VERDICT, VERDICT_PASS = "verdict", "pass"
-F_DATA_REFS, F_TOOL_NAME = "data_refs", "tool_name"
+F_DATA_REFS, F_TOOL_NAME, F_TOOL_USE_ID = "data_refs", "tool_name", "tool_use_id"
 VERIFICATION_INDEPENDENT = "independent"
 EXCLUDED_ACTION_STATUSES = frozenset(("rejected", "denied", "expired"))
 SKIPPED_TRACKER_STATUS = frozenset((STATUS_CANCELLED, OUTCOME_SKIPPED))
@@ -324,6 +329,26 @@ def _caused_by(call: _Call, record: dict[str, Any]) -> bool:
     return all(_present(value) and found.get(name) == value for name, value in call.keys)
 
 
+def _intended(call: _Call, record: dict[str, Any]) -> _Call:
+    """The expected call as a ``tool_intent`` can show it (D72).
+
+    ``create_item`` reports its item id only in the response, so the intent is matched by step.
+    ``simulate_action`` needs no change: its argument-keyed call is already among the expected ones.
+    """
+    if call.tool == TRACKER_TOOL_PREFIX + OP_CREATE:
+        return _Call(call.tool, ARGS, (("step_id", record.get("step_id")),))
+    return call
+
+
+def _unanswered(intents: list[dict[str, Any]], calls: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The intents that may stand in: a call that has a ``tool_call`` is judged by that alone (D72)."""
+    answered = [_data(c).get(F_TOOL_USE_ID) for c in calls]
+    return [
+        i for i in intents
+        if _present(_data(i).get(F_TOOL_USE_ID)) and _data(i)[F_TOOL_USE_ID] not in answered
+    ]
+
+
 def check_step(
     case_id: str,
     step_id: str,
@@ -409,15 +434,22 @@ def _check_records(
 
     # R5
     calls: dict[Any, list[dict[str, Any]]] = {}
+    intents: dict[Any, list[dict[str, Any]]] = {}
     for rec in all_records:
         if rec["kind"] == KIND_TOOL_CALL:
             calls.setdefault(rec.get("run_id"), []).append(rec)
+        elif rec["kind"] == KIND_TOOL_INTENT:
+            intents.setdefault(rec.get("run_id"), []).append(rec)
     for rec in records:
         if rec["kind"] not in GATEWAY_KINDS | TRACKER_KINDS:
             continue
         expected = _expected_calls(rec, item, gateway)
         same_run = calls.get(rec.get("run_id"), [])
-        if not any(_caused_by(call, found) for call in expected for found in same_run):
+        if not any(_caused_by(call, found) for call in expected for found in same_run) and not any(
+            _caused_by(_intended(call, rec), found)
+            for call in expected
+            for found in _unanswered(intents.get(rec.get("run_id"), []), same_run)
+        ):
             wanted = " 或 ".join(str(call) for call in expected) or "無(種類或操作不在 R5 對應表)"
             out["R5"].append(
                 f"紀錄 {rec['record_id']} ({rec['kind']}) 對不到同一 run_id ({rec.get('run_id')}) 的 tool_call,"

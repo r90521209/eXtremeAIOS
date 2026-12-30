@@ -15,6 +15,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import uuid
 from collections.abc import Iterator
 from contextlib import AsyncExitStack, closing, contextmanager
 from dataclasses import dataclass, field
@@ -205,30 +206,43 @@ class FakeAgent:
         return anyio.run(go)
 
     async def call(self, server: str, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        tool_use_id = uuid.uuid4().hex
+        if self.trace_tools:
+            self.spool_hook_line(server, name, arguments, tool_use_id)
         result = await self.sessions[server].call_tool(name, arguments)
         assert result.isError is False, result.content
         assert result.structuredContent is not None
         assert json.loads(result.content[0].text) == result.structuredContent  # type: ignore[union-attr]
         if self.trace_tools:
-            self.spool_tool_call(server, name, arguments, [{"type": "text", "text": result.content[0].text}])  # type: ignore[union-attr]
+            self.spool_hook_line(server, name, arguments, tool_use_id, [{"type": "text", "text": result.content[0].text}])  # type: ignore[union-attr]
         return result.structuredContent
 
-    def spool_tool_call(self, server: str, name: str, arguments: dict[str, Any], response: list[dict[str, str]]) -> None:
-        """What the PostToolUse hook does in a real run: spool one ``tool_call`` line with the hook's own code.
+    def spool_hook_line(
+        self, server: str, name: str, arguments: dict[str, Any], tool_use_id: str,
+        response: list[dict[str, str]] | None = None,
+    ) -> None:
+        """What the hooks do in a real run, with their own code: without a response the PreToolUse guard spools
+        ``tool_intent`` before the call, with one the PostToolUse hook spools ``tool_call`` after it.
 
-        The data is assembled by ``.claude/hooks/posttool_trace.build_data`` and written by
-        ``.claude/hooks/aios_hooklib.spool`` (same line format, same spool path); the evidence server
-        ingests it before every read, so rule R5 finds the call. Here the hook mode is runtime for this agent only.
+        Lines are written by ``.claude/hooks/aios_hooklib.spool`` (same line format, same spool path); the
+        evidence server ingests them before every read, so rule R5 finds the call. Here the hook mode is runtime
+        for this agent only.
         """
         lib = _hooklib()
-        hook_input = {"agent_type": arguments.get("actor"), "session_id": None}
+        tool_name = f"mcp__{server}__{name}"
+        hook_input = {"agent_type": arguments.get("actor"), "session_id": None, "tool_name": tool_name,
+                      "tool_input": arguments, "tool_use_id": tool_use_id}
         if isinstance(arguments.get("case_id"), str):
             self.traced_case = arguments["case_id"]
-        data = _load_hook("fake_agent_posttool_trace", "posttool_trace.py").build_data(
-            {"tool_name": f"mcp__{server}__{name}", "tool_input": arguments, "tool_response": response})
         with self.in_context():
             lib.MODE, lib.TENANT, lib.RUN_ID, lib.CASE_ID = "runtime", TENANT, RUN_ID, self.traced_case
-            lib.spool("tool_call", hook_input, f"mcp__{server}__{name}", data)
+            if response is None:
+                guard = _load_hook("fake_agent_pretool_guard", "pretool_guard.py")
+                guard.lib = lib
+                guard.record_intent(hook_input)
+            else:
+                trace = _load_hook("fake_agent_posttool_trace", "posttool_trace.py")
+                lib.spool("tool_call", hook_input, tool_name, trace.build_data({**hook_input, "tool_response": response}))
 
     async def ok(self, server: str, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         result = await self.call(server, name, arguments)
