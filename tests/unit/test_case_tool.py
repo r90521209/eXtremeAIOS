@@ -82,7 +82,7 @@ def test_ac2_cancel_case(env):
 
 
 def test_ac3_bad_actor_or_text_changes_nothing(env):
-    agent = sorted(load_for_service().roster)[0]
+    agent = min(load_for_service().roster)
     before = _snapshot(env)
     bad = [
         ["resolve-exception", env.exception_id, "--as", agent, "--resolution", "x"],
