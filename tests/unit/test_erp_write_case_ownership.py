@@ -155,3 +155,6 @@ def test_ac3_a_shipped_order_has_no_shortage(erp: writes.MockErpWriter) -> None:
     assert shortage(shipped_order) == (0, 0)
     with pytest.raises(writes.IntegrityRejected, match="do not equal the shortage"):
         produce(shipped_order)
+    refused = production_order_create.check_invariants(
+        {"order_id": shipped_order, "lines": lines, "due_date": "2027-01-15"}, {}, read_tools, {})
+    assert [r.id for r in refused if not r.passed] == ["quantity_equals_shortage"]  # the gateway refuses it too
