@@ -12,7 +12,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from aios.gateway.actions import InvariantResult, VerificationResult
-from aios.gateway.actions._common import money, number, read
+from aios.gateway.actions._common import money, number, read, shipped_quantities
 
 __all__ = ["PAYLOAD_SCHEMA", "check_invariants", "derive", "verify"]
 
@@ -49,6 +49,12 @@ def _available(erp: Any, product_id: str, order_id: str) -> Decimal | None:
         return None
     own = sum((number(r["qty"]) for r in stock["reservations"] if r["order_id"] == order_id), Decimal(0))
     return number(value) + own
+
+
+def _held(erp: Any, product_id: str, order_id: str) -> Decimal:
+    """Quantity of the product already reserved for the order (D71)."""
+    reservations = read(erp.get_stock(product_id), "reservations") or []
+    return sum((number(r["qty"]) for r in reservations if r["order_id"] == order_id), Decimal(0))
 
 
 def _wanted(lines: Any) -> dict[str, Decimal]:
@@ -90,15 +96,23 @@ def check_invariants(
             for line in order["lines"]:
                 ordered[line["product_id"]] = ordered.get(line["product_id"], Decimal(0)) + number(line["qty"])
         wanted = _wanted(payload["lines"])
+        shipped = shipped_quantities(erp, payload["order_id"])
+        held = {p: _held(erp, p, payload["order_id"]) for p in wanted}
     except (InvalidOperation, KeyError, TypeError, ValueError):
-        wanted = {}
-    if shortage is None or order is None or not wanted:
+        wanted, shipped, held = {}, None, {}
+    if shortage is None or order is None or not wanted or shipped is None:
         detail = "the stock or the order cannot be determined"
     elif shortage > 0:
         detail = f"the available stock is short by {shortage}"
     else:
-        over = [p for p, q in wanted.items() if q > ordered.get(p, Decimal(0))]
-        detail = f"reserved quantity of {', '.join(over)} exceeds the ordered quantity" if over else ""
+        over = [
+            p for p, q in wanted.items()
+            if held[p] + q + shipped.get(p, Decimal(0)) > ordered.get(p, Decimal(0))
+        ]
+        detail = (
+            f"reserved quantity of {', '.join(over)} plus the quantity already reserved or shipped exceeds the ordered quantity"
+            if over else ""
+        )
     return [released, InvariantResult("not_over_reserve", detail == "", detail)]
 
 

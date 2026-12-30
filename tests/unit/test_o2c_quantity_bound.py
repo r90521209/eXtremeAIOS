@@ -1,0 +1,118 @@
+"""XAIOS-289 (D71): reservation and shipment of an O2C order cannot exceed the ordered quantity.
+
+One test per acceptance criterion (D45): the ERP and the gateway simulation are checked side by side.
+"""
+
+from __future__ import annotations
+
+import shutil
+from collections.abc import Iterator
+from contextlib import closing
+from pathlib import Path
+from typing import Any
+
+import pytest
+from aios.adapters.erp.mock import db, read_tools, writes
+from aios.common import context
+from aios.gateway.actions import shipment_release, stock_reserve
+from aios.tools import demo
+
+REPO = Path(__file__).resolve().parents[2]
+TENANT = "demo-tw-mfg"
+TENANT_DIR = Path("config") / "tenants" / TENANT
+PRODUCT = "P-CN-0401"
+CASE = "CASE-A"
+ORDERED = [{"product_id": PRODUCT, "qty": 10, "unit_price": 12.0}]
+
+
+@pytest.fixture
+def erp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[writes.MockErpWriter]:
+    root = tmp_path / "repo"
+    shutil.copytree(REPO / TENANT_DIR, root / TENANT_DIR)
+    monkeypatch.setattr(db, "REPO_ROOT", root)
+    monkeypatch.setenv("AIOS_TENANT", TENANT)
+    monkeypatch.setenv("AIOS_DATA_DIR", str(tmp_path / "data"))
+    monkeypatch.delenv("AIOS_MODE", raising=False)
+    context._reset_for_tests()
+    assert demo.main(["reset"]) == 0
+    yield writes.MockErpWriter()
+    context._reset_for_tests()
+
+
+def _rows(statement: str) -> list[Any]:
+    with closing(db.connect_readonly()) as connection:
+        return connection.execute(statement).fetchall()
+
+
+class _Order:
+    """An open, released order of 10 pieces, with write and gateway-simulation helpers."""
+
+    def __init__(self, writer: writes.MockErpWriter) -> None:
+        self.writer, self.count = writer, 0
+        quote = self.write("create_quotation", customer_id="C-1001", lines=ORDERED, payment_terms="eom30",
+                           valid_until="2026-12-31")
+        with closing(db.connect_readwrite()) as connection, connection:
+            connection.execute("UPDATE quotations SET status = 'accepted' WHERE id = ?", (quote,))
+        self.id = self.write("create_sales_order", customer_id="C-1001", source_document_id=quote, lines=ORDERED,
+                             payment_terms="eom30")
+        self.write("set_order_credit_status", order_id=self.id, credit_status="released")
+
+    def write(self, operation: str, **arguments: Any) -> str:
+        self.count += 1
+        return getattr(self.writer, operation)(f"k-{self.count}", case_id=CASE, **arguments)["document_id"]
+
+    @staticmethod
+    def lines(qty: int) -> list[dict[str, Any]]:
+        return [{"product_id": PRODUCT, "qty": qty}]
+
+    def reserve(self, qty: int) -> None:
+        self.write("reserve_stock", order_id=self.id, lines=self.lines(qty))
+
+    def ship(self, qty: int) -> None:
+        self.write("release_shipment", order_id=self.id, lines=self.lines(qty), ship_to="Taipei")
+
+    def reserve_failed(self, qty: int) -> list[str]:
+        payload = {"order_id": self.id, "lines": self.lines(qty)}
+        derived = stock_reserve.derive(payload, read_tools, {})
+        return [r.id for r in stock_reserve.check_invariants(payload, derived, read_tools, {}) if not r.passed]
+
+    def ship_failed(self, qty: int) -> list[str]:
+        payload = {"order_id": self.id, "lines": self.lines(qty), "partial": False, "ship_to": "Taipei"}
+        derived = shipment_release.derive(payload, read_tools, {})
+        results = shipment_release.check_invariants(
+            payload, derived, read_tools, {"fulfillment": {"partial_shipment_allowed": True}})
+        return [r.id for r in results if r.id == "stock_reserved" and not r.passed]
+
+
+def test_ac1_a_fully_shipped_order_cannot_be_reserved_again(erp: writes.MockErpWriter) -> None:
+    order = _Order(erp)
+    order.reserve(10)
+    order.ship(10)
+    before = (_rows("SELECT * FROM reservations"), _rows("SELECT * FROM inventory"))
+    with pytest.raises(writes.IntegrityRejected) as refused:
+        order.reserve(10)
+    assert refused.value.check == "inventory"
+    assert (_rows("SELECT * FROM reservations"), _rows("SELECT * FROM inventory")) == before
+    assert order.reserve_failed(10) == ["not_over_reserve"]
+
+
+def test_ac2_a_partly_shipped_order_is_bounded_by_the_remaining_quantity(erp: writes.MockErpWriter) -> None:
+    order = _Order(erp)
+    order.reserve(6)
+    order.ship(6)
+    with pytest.raises(writes.IntegrityRejected) as refused:
+        order.reserve(5)
+    assert refused.value.check == "inventory"
+    assert order.reserve_failed(5) == ["not_over_reserve"]
+    assert order.reserve_failed(4) == []
+    order.reserve(4)
+    # Legacy data: 9 reserved although 6 are shipped, so only the ordered bound can refuse the shipment of 5.
+    with closing(db.connect_readwrite()) as connection, connection:
+        connection.execute("UPDATE reservations SET qty = 9 WHERE order_id = ?", (order.id,))
+        connection.execute("UPDATE inventory SET reserved = reserved + 5 WHERE product_id = ?", (PRODUCT,))
+    with pytest.raises(writes.IntegrityRejected) as too_much:
+        order.ship(5)
+    assert too_much.value.check == "inventory"
+    assert order.ship_failed(5) == ["stock_reserved"]
+    assert order.ship_failed(4) == []
+    order.ship(4)
