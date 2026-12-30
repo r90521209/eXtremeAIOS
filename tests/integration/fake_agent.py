@@ -76,18 +76,23 @@ class Run:
     notes: dict[str, Any] = field(default_factory=dict)
 
 
+def _load_hook(name: str, filename: str) -> Any:
+    """A runtime hook file, loaded once as a private module."""
+    if name not in _HOOKS:
+        spec = importlib.util.spec_from_file_location(name, REPO / ".claude" / "hooks" / filename)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _HOOKS[name] = module
+    return _HOOKS[name]
+
+
 def _hooklib() -> Any:
     """The runtime hook library, loaded as a private module (its settings are module-level)."""
-    global _HOOKLIB
-    if _HOOKLIB is None:
-        spec = importlib.util.spec_from_file_location("fake_agent_hooklib", REPO / ".claude" / "hooks" / "aios_hooklib.py")
-        assert spec is not None and spec.loader is not None
-        _HOOKLIB = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(_HOOKLIB)
-    return _HOOKLIB
+    return _load_hook("fake_agent_hooklib", "aios_hooklib.py")
 
 
-_HOOKLIB: Any = None
+_HOOKS: dict[str, Any] = {}
 
 
 class FakeAgent:
@@ -205,27 +210,22 @@ class FakeAgent:
         assert result.structuredContent is not None
         assert json.loads(result.content[0].text) == result.structuredContent  # type: ignore[union-attr]
         if self.trace_tools:
-            self.spool_tool_call(server, name, arguments, result.structuredContent)
+            self.spool_tool_call(server, name, arguments, [{"type": "text", "text": result.content[0].text}])  # type: ignore[union-attr]
         return result.structuredContent
 
-    def spool_tool_call(self, server: str, name: str, arguments: dict[str, Any], response: dict[str, Any]) -> None:
-        """What the PostToolUse hook does in a real run: spool one ``tool_call`` line with the hook's own writer.
+    def spool_tool_call(self, server: str, name: str, arguments: dict[str, Any], response: list[dict[str, str]]) -> None:
+        """What the PostToolUse hook does in a real run: spool one ``tool_call`` line with the hook's own code.
 
-        The writer is ``.claude/hooks/aios_hooklib.spool`` (same line format, same spool path); the evidence server
+        The data is assembled by ``.claude/hooks/posttool_trace.build_data`` and written by
+        ``.claude/hooks/aios_hooklib.spool`` (same line format, same spool path); the evidence server
         ingests it before every read, so rule R5 finds the call. Here the hook mode is runtime for this agent only.
         """
         lib = _hooklib()
         hook_input = {"agent_type": arguments.get("actor"), "session_id": None}
         if isinstance(arguments.get("case_id"), str):
             self.traced_case = arguments["case_id"]
-        data = {
-            "tool_name": f"mcp__{server}__{name}",
-            "tool_use_id": None,
-            "input_hash": lib.digest(arguments),
-            "response_hash": lib.digest(response),
-            "keys": {k: arguments[k] for k in ("case_id", "item_id", "step_item_id", "action_id", "action_type",
-                                                "to_status", "doc_type", "doc_id") if k in arguments},
-        }
+        data = _load_hook("fake_agent_posttool_trace", "posttool_trace.py").build_data(
+            {"tool_name": f"mcp__{server}__{name}", "tool_input": arguments, "tool_response": response})
         with self.in_context():
             lib.MODE, lib.TENANT, lib.RUN_ID, lib.CASE_ID = "runtime", TENANT, RUN_ID, self.traced_case
             lib.spool("tool_call", hook_input, f"mcp__{server}__{name}", data)
