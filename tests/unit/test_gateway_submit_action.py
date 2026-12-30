@@ -245,11 +245,13 @@ def test_a_long_rationale_is_still_read_as_an_approval(sub, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(chain, "verify", removed_after_verification)
         assert [rule for rule, _ in check().missing] == ["CHAIN"]
-    blob.write_bytes(content)
-    blob.unlink()
-    assert [rule for rule, _ in check().missing] == ["CHAIN"]
-    sub.fails(action_id, "CHAIN_BROKEN", rationale=LONG)
-    assert len(sub.evidence("approval")) == 1
+    altered = content.replace(b"auto_by_policy", b"auto_by_nobody")  # valid JSON of the same size
+    assert altered != content
+    for damage in (lambda: blob.write_bytes(altered), blob.unlink):
+        damage()
+        assert [rule for rule, _ in check().missing] == ["CHAIN"]
+        sub.fails(action_id, "CHAIN_BROKEN", rationale=LONG)
+        assert len(sub.evidence("approval")) == 1
 
 
 def test_a_long_simulation_is_still_evidence_at_submit(sub, monkeypatch):

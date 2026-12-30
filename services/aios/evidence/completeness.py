@@ -46,6 +46,7 @@ in the case's process; the evidence server maps it to an error code (T02-4, not 
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
@@ -62,6 +63,8 @@ __all__ = [
     "UnknownStep",
     "check_step",
 ]
+
+_log = logging.getLogger(__name__)
 
 # Platform evidence structure (shared with the writers of these records).
 KIND_WORK_ITEM_CHANGE = "work_item_change"
@@ -344,8 +347,9 @@ def check_step(
     try:
         return _check_records(case_id, step_id, step_cfg, tracker, gateway)
     except chain.ChainBroken as exc:  # a file damaged or removed after the verification
-        message = f"證據在驗證後無法讀取({exc.message}),無法判定完整性"
-        return CompletenessResult(False, (("CHAIN", message),))
+        _log.error("evidence of case %s unreadable after verification: %s", case_id, exc.message)
+        # Fixed text: the error can name a file path of the server, and an agent reads this message.
+        return CompletenessResult(False, (("CHAIN", "證據在驗證後無法讀取,無法判定完整性"),))
 
 
 def _check_records(

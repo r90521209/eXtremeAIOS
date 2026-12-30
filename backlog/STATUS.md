@@ -579,7 +579,7 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 ### 讀取端解開轉存為 blob 的證據（XAIOS-297）
 
 - 超過 8,192 位元組的 `data` 仍整包轉存為 blob；新增 `chain.full_data(record)` 讀回並核對雜湊與大小，檔案不存在、讀不到、不相符或不是 JSON 物件一律丟出 `ChainBroken`，不當成空的資料。`chain.read` 的行為不變。
-- 改用它的讀取端：`completeness.py`（驗證後才損壞時回 `CHAIN` 缺項）、`supplier_payment.authorize` 的審查檢查、`submit_action` 的模擬證據檢查（損壞時照沒有模擬證據拒絕）與自動核准的 `approval` 查重（損壞時回 `CHAIN_BROKEN`，不多寫一筆）。已寫下的案件也能讀回，不改契約。
+- 改用它的讀取端：`completeness.py`（驗證後才損壞時回 `CHAIN` 缺項）、`supplier_payment.authorize` 的審查檢查、`submit_action` 的模擬證據檢查（損壞時照沒有模擬證據拒絕）與自動核准的 `approval` 查重（損壞時以 `ChainBroken` 停下，不多寫一筆；合約沒有列這個碼，所以代理看到的是 `INTERNAL_ERROR`）。已寫下的案件也能讀回，不改契約。
 - 未改：`chain_check.py`、`downgrade.py`、`tracker/rules.py` 只用紀錄的種類、動作編號或平台寫的短欄位；`customer_input.py` 的 `_record_data` 保留原本的讀法。
 - 已知限制：`rationale`、`findings` 沒有長度上限（需改契約，另案）；`get_case_evidence` 與 `chain.read` 仍只回傳 blob 參照。
 - 驗收測試：`tests/unit/test_gateway_submit_action.py`（AC1、AC3）、`tests/unit/test_evidence_completeness_wiring.py`（AC2）。
