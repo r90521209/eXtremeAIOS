@@ -25,8 +25,13 @@ Rules (``rule`` is one of ``CHAIN``, ``R1``..``R7``):
   missing ``decision``. Approvals of the step with no ``action_id`` get the same field checks
   (message "步驟 <step> 有未綁定動作的 approval 紀錄,缺少 <field>"); a well-formed unbound
   approval is not reported. They are listed after the action-bound R4 items, in chain order.
-- R5: each gateway-written and tracker-written record of the step has a ``tool_call`` with the
-  same ``run_id`` whose ``data.tool_name`` starts with ``mcp__gateway__`` / ``mcp__tracker__``.
+- R5: each gateway-written and tracker-written record of the step has the ``tool_call`` that
+  caused it (D69, table in ``docs/specs/evidence-service.md`` section 3): same case chain, same
+  ``run_id``, the full tool name and the same ids, taken from the call arguments (``data.keys``)
+  or from ``data.response_keys`` (D67). A missing, empty or non-string id never matches. There
+  is no exemption: a record whose kind or operation is not in the table is a gap. A voided
+  simulation does not say which call voided it, so ``submit_action`` or ``execute_action`` is
+  accepted (only ``cancel_action`` for a cancellation). R5 checks presence, not count or order.
 - R6: only if the step config says ``verification: independent``: the latest
   ``independent_review`` of the step has ``data.verdict == "pass"`` (decision C2).
 - R7: a skipped step (tracker cancelled / outcome skipped, or a skip record in the chain) has a
@@ -39,7 +44,7 @@ in the case's process; the evidence server maps it to an error code (T02-4, not 
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Protocol
@@ -65,8 +70,25 @@ KIND_APPROVAL = "approval"
 ACTION_KINDS = ("simulation", "policy_evaluation", "approval", "execution", "verification")
 GATEWAY_KINDS = frozenset((*ACTION_KINDS, "compensation"))
 TRACKER_KINDS = frozenset((KIND_WORK_ITEM_CHANGE, "exception"))
-GATEWAY_TOOL_PREFIX = "mcp__gateway__"
+TOOL_SIMULATE = "mcp__gateway__simulate_action"
+TOOL_SUBMIT = "mcp__gateway__submit_action"
+TOOL_EXECUTE = "mcp__gateway__execute_action"
+TOOL_CANCEL = "mcp__gateway__cancel_action"
 TRACKER_TOOL_PREFIX = "mcp__tracker__"
+# Where a tool_call keeps the ids it can be matched by: call arguments or created ids (D67).
+ARGS, RESPONSE = "keys", "response_keys"
+# Tracker records by ``data.operation``: written by an agent tool of the same name ...
+OP_CREATE = "create_item"
+AGENT_OPERATIONS = frozenset(("claim_item", "transition_item", "add_comment"))
+# ... or by the gateway while the agent calls one of its tools.
+GATEWAY_OPERATIONS = {
+    "link_action": TOOL_SUBMIT,
+    "create_approval": TOOL_SUBMIT,
+    "await_approval": TOOL_SUBMIT,
+    "expire_approval": TOOL_CANCEL,
+}
+EXECUTE_KINDS = frozenset(("execution", "verification", "compensation"))
+STATE_EXPIRED, CANCELLED_REASON = "expired", "cancelled by "
 F_OPERATION, OP_CLAIM = "operation", "claim_item"
 F_TO_STATUS, STATUS_DONE, STATUS_CANCELLED = "to_status", "done", "cancelled"
 F_OUTCOME, OUTCOME_SKIPPED = "outcome", "skipped"
@@ -223,13 +245,77 @@ def _approval_gaps(data: dict[str, Any]) -> list[str]:
     return missing
 
 
-def _tool_calls_by_run(records: Iterable[dict[str, Any]], prefix: str) -> set[Any]:
-    runs: set[Any] = set()
-    for rec in records:
-        name = _data(rec).get(F_TOOL_NAME)
-        if rec["kind"] == KIND_TOOL_CALL and isinstance(name, str) and name.startswith(prefix):
-            runs.add(rec.get("run_id"))
-    return runs
+@dataclass(frozen=True, slots=True)
+class _Call:
+    """A ``tool_call`` that would explain a record: full tool name and the ids it must carry."""
+
+    tool: str
+    source: str  # ARGS or RESPONSE
+    keys: tuple[tuple[str, Any], ...]
+
+    def __str__(self) -> str:
+        ids = ", ".join(f"{self.source}.{name}={value}" for name, value in self.keys)
+        return f"{self.tool} ({ids})"
+
+
+def _expected_calls(rec: dict[str, Any], item: StepItem | None, gateway: ActionSource) -> list[_Call]:
+    """The calls of which one must have caused the record; empty if it is not in the R5 table."""
+    kind, data, aid = rec["kind"], _data(rec), rec.get("action_id")
+    by_action = (("action_id", aid),)
+    if kind in TRACKER_KINDS:
+        operation = data.get(F_OPERATION)
+        if operation == OP_CREATE:
+            return [_Call(TRACKER_TOOL_PREFIX + OP_CREATE, RESPONSE, (("item_id", data.get("item_id")),))]
+        if kind == KIND_WORK_ITEM_CHANGE:
+            if not isinstance(operation, str):
+                return []
+            if operation in AGENT_OPERATIONS:
+                return [_Call(TRACKER_TOOL_PREFIX + operation, ARGS, (("item_id", data.get("item_id")),))]
+            tool = GATEWAY_OPERATIONS.get(operation)
+            return [_Call(tool, ARGS, (("action_id", data.get("action_id")),))] if tool else []
+        # Exceptions of the gateway carry the tool that failed.
+        if data.get("tool") == "execute_action":
+            return [_Call(TOOL_EXECUTE, ARGS, by_action)]
+        if data.get("tool") == "simulate_action":
+            # No request exists, so the action type can only come from the record.
+            keys = (("step_item_id", item.item_id if item else None), ("action_type", data.get("action_type")))
+            return [_Call(TOOL_SIMULATE, ARGS, keys)]
+        return []
+    if kind == "simulation" and data.get("state") == STATE_EXPIRED:
+        reason = data.get("reason")
+        cancelled = isinstance(reason, str) and reason.startswith(CANCELLED_REASON)
+        tools = (TOOL_CANCEL,) if cancelled else (TOOL_SUBMIT, TOOL_EXECUTE)
+        return [_Call(tool, ARGS, by_action) for tool in tools]
+    if kind in ("simulation", "policy_evaluation"):
+        calls = [_Call(TOOL_SIMULATE, RESPONSE, by_action)]
+        request = gateway.get_request(aid) if isinstance(aid, str) else None
+        if request is not None:  # for a failed call, whose response has no action_id
+            keys = (("step_item_id", request.step_item_id), ("action_type", request.action))
+            calls.append(_Call(TOOL_SIMULATE, ARGS, keys))
+        return calls
+    if kind == KIND_APPROVAL:
+        if data.get(F_DECISION) == DECISION_AUTO:
+            return [_Call(TOOL_SUBMIT, ARGS, by_action)]
+        # A person's decision is recorded when the agent calls execute_action.
+        if data.get(F_DECISION) in (DECISION_HUMAN, "rejected"):
+            return [_Call(TOOL_EXECUTE, ARGS, by_action)]
+        return []
+    return [_Call(TOOL_EXECUTE, ARGS, by_action)] if kind in EXECUTE_KINDS else []
+
+
+def _caused_by(call: _Call, record: dict[str, Any]) -> bool:
+    data = _data(record)
+    if data.get(F_TOOL_NAME) != call.tool:
+        return False
+    found = data.get(call.source)
+    if not isinstance(found, dict):
+        return False
+    if call.tool == TOOL_SIMULATE and call.source == ARGS:
+        # step_item_id + action_type only stand in when the response reports no action_id.
+        response = data.get(RESPONSE)
+        if isinstance(response, dict) and "action_id" in response:
+            return False
+    return all(_present(value) and found.get(name) == value for name, value in call.keys)
 
 
 def check_step(
@@ -304,17 +390,21 @@ def check_step(
             )
 
     # R5
-    gateway_runs = _tool_calls_by_run(all_records, GATEWAY_TOOL_PREFIX)
-    tracker_runs = _tool_calls_by_run(all_records, TRACKER_TOOL_PREFIX)
+    calls: dict[Any, list[dict[str, Any]]] = {}
+    for rec in all_records:
+        if rec["kind"] == KIND_TOOL_CALL:
+            calls.setdefault(rec.get("run_id"), []).append(rec)
     for rec in records:
-        if rec["kind"] in GATEWAY_KINDS:
-            runs = gateway_runs
-        elif rec["kind"] in TRACKER_KINDS:
-            runs = tracker_runs
-        else:
+        if rec["kind"] not in GATEWAY_KINDS | TRACKER_KINDS:
             continue
-        if rec.get("run_id") not in runs:
-            out["R5"].append(f"紀錄 {rec['record_id']} ({rec['kind']}) 對不到同一 run_id ({rec.get('run_id')}) 的 tool_call")
+        expected = _expected_calls(rec, item, gateway)
+        same_run = calls.get(rec.get("run_id"), [])
+        if not any(_caused_by(call, found) for call in expected for found in same_run):
+            wanted = " 或 ".join(str(call) for call in expected) or "無(種類或操作不在 R5 對應表)"
+            out["R5"].append(
+                f"紀錄 {rec['record_id']} ({rec['kind']}) 對不到同一 run_id ({rec.get('run_id')}) 的 tool_call,"
+                f"預期 {wanted}"
+            )
 
     # R6
     if step_cfg.get("verification") == VERIFICATION_INDEPENDENT:
