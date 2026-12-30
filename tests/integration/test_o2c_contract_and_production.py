@@ -129,6 +129,40 @@ async def produce(a: FakeAgent, case_id: str, step: dict[str, Any], order_id: st
                                   "due_date": DUE})
 
 
+def test_xaios281_production_order_for_another_cases_order_is_refused(tmp_path: Path) -> None:
+    agent = FakeAgent(tmp_path).for_customer("C-1001", 30000, "eom30")
+    agent.reset_erp()
+    agent.product = "P-SW-1201"  # no stock: the whole order is short
+    owner_case, other_case = agent.create_case("owner of the order"), agent.create_case("another case")
+
+    async def script(a: FakeAgent) -> dict[str, Any]:
+        async def at_fulfillment(case_id: str) -> tuple[str, dict[str, Any]]:
+            order_id = await released_order(a, case_id, 2.7)
+            availability = await a.open_step(case_id, "availability")
+            await a.write("tracker", "claim_item", FULFILL, item_id=availability["id"], lease_minutes=20)
+            return order_id, await fulfillment_step(a, case_id, 0, 30000)
+
+        order_id, owner_step = await at_fulfillment(owner_case)
+        _, other_step = await at_fulfillment(other_case)
+        foreign = await produce(a, other_case, other_step, order_id, "P-SW-1201", 30000)
+        none_made = sql(a, "SELECT COUNT(*) FROM production_orders")
+        own = await produce(a, owner_case, owner_step, order_id, "P-SW-1201", 30000)
+        assert own["state"] == "simulated", own
+        await a.write("gateway", "submit_action", FULFILL, action_id=own["action_id"],
+                      rationale="Produce the shortage of the order.")
+        executed = await a.call("gateway", "execute_action",
+                                {"actor": FULFILL, "run_id": "r-t", "action_id": own["action_id"]})
+        return {"foreign": foreign, "none_made": none_made, "own": own, "executed": executed}
+
+    out = agent.run(script)
+    assert out["foreign"]["state"] == "rejected", out["foreign"]
+    assert passed(out["foreign"]) == {"quantity_equals_shortage": True, "no_duplicate_production": True,
+                                      "erp_preview": False}
+    assert out["none_made"] == [(0,)]
+    assert passed(out["own"])["no_duplicate_production"] is True
+    assert out["executed"].get("state") == "verified", out["executed"]
+
+
 def test_ac2_production_order_equals_the_shortage(tmp_path: Path) -> None:
     agent = FakeAgent(tmp_path).for_customer("C-1001", 20000, "eom30")
     agent.reset_erp()
