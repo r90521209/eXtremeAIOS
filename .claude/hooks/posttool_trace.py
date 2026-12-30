@@ -44,7 +44,8 @@ def response_keys(server: str | None, response: object) -> dict[str, str]:
         found = {"action_id": body.get("action_id"), "item_id": item.get("id") if isinstance(item, dict) else None}
     except Exception:
         return {}
-    return {k: v for k, v in found.items() if isinstance(v, str) and 0 < len(v) <= MAX_ID_LENGTH}
+    # ASCII only: a lone surrogate would make the spool write fail and lose the whole record.
+    return {k: v for k, v in found.items() if isinstance(v, str) and 0 < len(v) <= MAX_ID_LENGTH and v.isascii()}
 
 
 def build_data(hook_input: dict) -> dict:
