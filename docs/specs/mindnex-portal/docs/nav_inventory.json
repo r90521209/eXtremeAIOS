@@ -1,0 +1,2925 @@
+{
+ "roles": [
+  [
+   "BOD",
+   "董事會（唯讀）"
+  ],
+  [
+   "Chairman",
+   "董事長"
+  ],
+  [
+   "CEO",
+   "AI CEO 執行長"
+  ],
+  [
+   "CSO",
+   "AI CSO 策略長"
+  ],
+  [
+   "CFO",
+   "AI CFO 財務長"
+  ],
+  [
+   "COO",
+   "AI COO 營運長"
+  ],
+  [
+   "CHRO",
+   "AI CHRO 人資長"
+  ],
+  [
+   "CSuO",
+   "AI CSuO 永續長"
+  ],
+  [
+   "CIO",
+   "AI CIO 資訊長"
+  ],
+  [
+   "CTO",
+   "AI CTO 技術長"
+  ],
+  [
+   "CISO",
+   "AI CISO 資安長"
+  ],
+  [
+   "CRO",
+   "AI CRO 風險長"
+  ],
+  [
+   "CCO",
+   "AI CCO 法遵長"
+  ],
+  [
+   "CLO",
+   "AI CLO 法務長"
+  ],
+  [
+   "CGO",
+   "AI CGO 治理長"
+  ],
+  [
+   "CAO",
+   "AI CAO 稽核長"
+  ],
+  [
+   "REV",
+   "覆核人員 李○○"
+  ],
+  [
+   "OPR",
+   "AI Operator（AI 經辦人員）陳○○"
+  ],
+  [
+   "ADM",
+   "系統管理員"
+  ]
+ ],
+ "nav": {
+  "BOD": [
+   {
+    "section": "AI 企業治理",
+    "items": [
+     {
+      "id": "dash",
+      "label": "職務儀表板"
+     },
+     {
+      "id": "exec",
+      "label": "AI 高階職能"
+     },
+     {
+      "id": "thr",
+      "label": "門檻建議器"
+     },
+     {
+      "id": "actions",
+      "label": "行動追蹤"
+     },
+     {
+      "id": "proc:P-D01",
+      "label": "P-D01 公司治理"
+     }
+    ]
+   }
+  ],
+  "Chairman": [
+   {
+    "section": "我的工作台",
+    "items": [
+     {
+      "id": "ws",
+      "label": "待辦與核准"
+     }
+    ]
+   },
+   {
+    "section": "AI 企業治理",
+    "items": [
+     {
+      "id": "dash",
+      "label": "職務儀表板"
+     },
+     {
+      "id": "exec",
+      "label": "AI 高階職能"
+     },
+     {
+      "id": "thr",
+      "label": "門檻建議器"
+     },
+     {
+      "id": "actions",
+      "label": "行動追蹤"
+     },
+     {
+      "id": "proc:P-D01",
+      "label": "P-D01 公司治理"
+     },
+     {
+      "id": "proc:P-D02",
+      "label": "P-D02 風險管理"
+     },
+     {
+      "id": "proc:P-D03",
+      "label": "P-D03 法規遵循"
+     },
+     {
+      "id": "proc:P-D04",
+      "label": "P-D04 內控稽核"
+     },
+     {
+      "id": "proc:P-D05",
+      "label": "P-D05 資安治理"
+     },
+     {
+      "id": "proc:P-D06",
+      "label": "P-D06 永續 ESG"
+     },
+     {
+      "id": "tower",
+      "label": "AI 控制塔"
+     },
+     {
+      "id": "assure",
+      "label": "AI 確信管理"
+     },
+     {
+      "id": "auto",
+      "label": "AI 自主管理"
+     },
+     {
+      "id": "aipol",
+      "label": "AI 政策合規"
+     },
+     {
+      "id": "merge",
+      "label": "角色合併"
+     },
+     {
+      "id": "authset",
+      "label": "授權與核准"
+     },
+     {
+      "id": "sod",
+      "label": "職務分離"
+     }
+    ]
+   },
+   {
+    "section": "AI 營運平台",
+    "items": [
+     {
+      "id": "aopHome",
+      "label": "營運總覽"
+     },
+     {
+      "id": "intake",
+      "label": "單據收件"
+     },
+     {
+      "id": "txflow",
+      "label": "交易執行"
+     },
+     {
+      "id": "mail",
+      "label": "信件中心"
+     },
+     {
+      "id": "proc:P-B01",
+      "label": "P-B01 訂單至收款"
+     },
+     {
+      "id": "proc:P-B02",
+      "label": "P-B02 採購至付款"
+     },
+     {
+      "id": "proc:P-B03",
+      "label": "P-B03 供應鏈管理"
+     },
+     {
+      "id": "proc:P-B05",
+      "label": "P-B05 生產製造"
+     },
+     {
+      "id": "proc:P-B06",
+      "label": "P-B06 庫存管理"
+     },
+     {
+      "id": "proc:P-B09",
+      "label": "P-B09 品質管理"
+     },
+     {
+      "id": "proc:P-C01",
+      "label": "P-C01 整合報導"
+     },
+     {
+      "id": "proc:P-C02",
+      "label": "P-C02 人力資源"
+     },
+     {
+      "id": "proc:P-C05",
+      "label": "P-C05 IT 服務管理"
+     },
+     {
+      "id": "trace",
+      "label": "資料串連"
+     },
+     {
+      "id": "human",
+      "label": "人力配置"
+     },
+     {
+      "id": "agents",
+      "label": "Agent 名冊"
+     },
+     {
+      "id": "factory",
+      "label": "AI 營運廠房"
+     }
+    ]
+   },
+   {
+    "section": "服務與帳務",
+    "items": [
+     {
+      "id": "plan",
+      "label": "已訂服務"
+     },
+     {
+      "id": "accept",
+      "label": "導入驗收"
+     },
+     {
+      "id": "sla",
+      "label": "支援與 SLA"
+     },
+     {
+      "id": "fees",
+      "label": "費用用量"
+     },
+     {
+      "id": "notice",
+      "label": "通知收件人"
+     }
+    ]
+   }
+  ],
+  "CEO": [
+   {
+    "section": "我的工作台",
+    "items": [
+     {
+      "id": "ws",
+      "label": "待辦與核准"
+     }
+    ]
+   },
+   {
+    "section": "AI 企業治理",
+    "items": [
+     {
+      "id": "dash",
+      "label": "職務儀表板"
+     },
+     {
+      "id": "exec",
+      "label": "AI 高階職能"
+     },
+     {
+      "id": "thr",
+      "label": "門檻建議器"
+     },
+     {
+      "id": "actions",
+      "label": "行動追蹤"
+     },
+     {
+      "id": "proc:P-D01",
+      "label": "P-D01 公司治理"
+     },
+     {
+      "id": "proc:P-D02",
+      "label": "P-D02 風險管理"
+     },
+     {
+      "id": "proc:P-D03",
+      "label": "P-D03 法規遵循"
+     },
+     {
+      "id": "proc:P-D04",
+      "label": "P-D04 內控稽核"
+     },
+     {
+      "id": "proc:P-D05",
+      "label": "P-D05 資安治理"
+     },
+     {
+      "id": "proc:P-D06",
+      "label": "P-D06 永續 ESG"
+     },
+     {
+      "id": "tower",
+      "label": "AI 控制塔"
+     },
+     {
+      "id": "assure",
+      "label": "AI 確信管理"
+     },
+     {
+      "id": "auto",
+      "label": "AI 自主管理"
+     },
+     {
+      "id": "aipol",
+      "label": "AI 政策合規"
+     },
+     {
+      "id": "authset",
+      "label": "授權與核准"
+     },
+     {
+      "id": "sod",
+      "label": "職務分離"
+     }
+    ]
+   },
+   {
+    "section": "AI 營運平台",
+    "items": [
+     {
+      "id": "aopHome",
+      "label": "營運總覽"
+     },
+     {
+      "id": "intake",
+      "label": "單據收件"
+     },
+     {
+      "id": "txflow",
+      "label": "交易執行"
+     },
+     {
+      "id": "mail",
+      "label": "信件中心"
+     },
+     {
+      "id": "proc:P-B01",
+      "label": "P-B01 訂單至收款"
+     },
+     {
+      "id": "proc:P-B02",
+      "label": "P-B02 採購至付款"
+     },
+     {
+      "id": "proc:P-B03",
+      "label": "P-B03 供應鏈管理"
+     },
+     {
+      "id": "proc:P-B05",
+      "label": "P-B05 生產製造"
+     },
+     {
+      "id": "proc:P-B06",
+      "label": "P-B06 庫存管理"
+     },
+     {
+      "id": "proc:P-B09",
+      "label": "P-B09 品質管理"
+     },
+     {
+      "id": "proc:P-C01",
+      "label": "P-C01 整合報導"
+     },
+     {
+      "id": "proc:P-C02",
+      "label": "P-C02 人力資源"
+     },
+     {
+      "id": "proc:P-C05",
+      "label": "P-C05 IT 服務管理"
+     },
+     {
+      "id": "trace",
+      "label": "資料串連"
+     },
+     {
+      "id": "human",
+      "label": "人力配置"
+     },
+     {
+      "id": "agents",
+      "label": "Agent 名冊"
+     },
+     {
+      "id": "factory",
+      "label": "AI 營運廠房"
+     }
+    ]
+   },
+   {
+    "section": "AI 基礎設施",
+    "items": [
+     {
+      "id": "afeHome",
+      "label": "基礎總覽"
+     },
+     {
+      "id": "sup",
+      "label": "MDM-01 供應商"
+     },
+     {
+      "id": "bank",
+      "label": "MDM-02 銀行帳戶"
+     },
+     {
+      "id": "omd",
+      "label": "MDM-03 其他主檔"
+     },
+     {
+      "id": "idm",
+      "label": "身分存取"
+     },
+     {
+      "id": "bgauth",
+      "label": "例外存取"
+     },
+     {
+      "id": "export",
+      "label": "資料保存"
+     }
+    ]
+   },
+   {
+    "section": "服務與帳務",
+    "items": [
+     {
+      "id": "plan",
+      "label": "已訂服務"
+     },
+     {
+      "id": "accept",
+      "label": "導入驗收"
+     },
+     {
+      "id": "sla",
+      "label": "支援與 SLA"
+     },
+     {
+      "id": "fees",
+      "label": "費用用量"
+     },
+     {
+      "id": "notice",
+      "label": "通知收件人"
+     }
+    ]
+   }
+  ],
+  "CSO": [
+   {
+    "section": "我的工作台",
+    "items": [
+     {
+      "id": "ws",
+      "label": "待辦與核准"
+     }
+    ]
+   },
+   {
+    "section": "AI 企業治理",
+    "items": [
+     {
+      "id": "dash",
+      "label": "職務儀表板"
+     },
+     {
+      "id": "exec",
+      "label": "AI 高階職能"
+     },
+     {
+      "id": "thr",
+      "label": "門檻建議器"
+     },
+     {
+      "id": "actions",
+      "label": "行動追蹤"
+     },
+     {
+      "id": "proc:P-D01",
+      "label": "P-D01 公司治理"
+     },
+     {
+      "id": "proc:P-D02",
+      "label": "P-D02 風險管理"
+     },
+     {
+      "id": "proc:P-D03",
+      "label": "P-D03 法規遵循"
+     },
+     {
+      "id": "proc:P-D04",
+      "label": "P-D04 內控稽核"
+     },
+     {
+      "id": "proc:P-D05",
+      "label": "P-D05 資安治理"
+     },
+     {
+      "id": "proc:P-D06",
+      "label": "P-D06 永續 ESG"
+     }
+    ]
+   },
+   {
+    "section": "AI 營運平台",
+    "items": [
+     {
+      "id": "aopHome",
+      "label": "營運總覽"
+     },
+     {
+      "id": "intake",
+      "label": "單據收件"
+     },
+     {
+      "id": "txflow",
+      "label": "交易執行"
+     },
+     {
+      "id": "mail",
+      "label": "信件中心"
+     },
+     {
+      "id": "proc:P-B01",
+      "label": "P-B01 訂單至收款"
+     },
+     {
+      "id": "proc:P-B02",
+      "label": "P-B02 採購至付款"
+     },
+     {
+      "id": "proc:P-B03",
+      "label": "P-B03 供應鏈管理"
+     },
+     {
+      "id": "proc:P-B05",
+      "label": "P-B05 生產製造"
+     },
+     {
+      "id": "proc:P-B06",
+      "label": "P-B06 庫存管理"
+     },
+     {
+      "id": "proc:P-B09",
+      "label": "P-B09 品質管理"
+     },
+     {
+      "id": "proc:P-C01",
+      "label": "P-C01 整合報導"
+     },
+     {
+      "id": "proc:P-C02",
+      "label": "P-C02 人力資源"
+     },
+     {
+      "id": "proc:P-C05",
+      "label": "P-C05 IT 服務管理"
+     },
+     {
+      "id": "trace",
+      "label": "資料串連"
+     },
+     {
+      "id": "human",
+      "label": "人力配置"
+     },
+     {
+      "id": "agents",
+      "label": "Agent 名冊"
+     },
+     {
+      "id": "factory",
+      "label": "AI 營運廠房"
+     }
+    ]
+   }
+  ],
+  "CFO": [
+   {
+    "section": "我的工作台",
+    "items": [
+     {
+      "id": "ws",
+      "label": "待辦與核准"
+     }
+    ]
+   },
+   {
+    "section": "AI 企業治理",
+    "items": [
+     {
+      "id": "dash",
+      "label": "職務儀表板"
+     },
+     {
+      "id": "exec",
+      "label": "AI 高階職能"
+     },
+     {
+      "id": "thr",
+      "label": "門檻建議器"
+     },
+     {
+      "id": "actions",
+      "label": "行動追蹤"
+     },
+     {
+      "id": "proc:P-D01",
+      "label": "P-D01 公司治理"
+     },
+     {
+      "id": "proc:P-D02",
+      "label": "P-D02 風險管理"
+     },
+     {
+      "id": "proc:P-D03",
+      "label": "P-D03 法規遵循"
+     },
+     {
+      "id": "proc:P-D04",
+      "label": "P-D04 內控稽核"
+     },
+     {
+      "id": "proc:P-D05",
+      "label": "P-D05 資安治理"
+     },
+     {
+      "id": "proc:P-D06",
+      "label": "P-D06 永續 ESG"
+     },
+     {
+      "id": "tower",
+      "label": "AI 控制塔"
+     },
+     {
+      "id": "assure",
+      "label": "AI 確信管理"
+     },
+     {
+      "id": "auto",
+      "label": "AI 自主管理"
+     },
+     {
+      "id": "aipol",
+      "label": "AI 政策合規"
+     },
+     {
+      "id": "authset",
+      "label": "授權與核准"
+     },
+     {
+      "id": "sod",
+      "label": "職務分離"
+     }
+    ]
+   },
+   {
+    "section": "AI 營運平台",
+    "items": [
+     {
+      "id": "aopHome",
+      "label": "營運總覽"
+     },
+     {
+      "id": "intake",
+      "label": "單據收件"
+     },
+     {
+      "id": "txflow",
+      "label": "交易執行"
+     },
+     {
+      "id": "mail",
+      "label": "信件中心"
+     },
+     {
+      "id": "proc:P-B01",
+      "label": "P-B01 訂單至收款"
+     },
+     {
+      "id": "proc:P-B02",
+      "label": "P-B02 採購至付款"
+     },
+     {
+      "id": "proc:P-B03",
+      "label": "P-B03 供應鏈管理"
+     },
+     {
+      "id": "proc:P-B05",
+      "label": "P-B05 生產製造"
+     },
+     {
+      "id": "proc:P-B06",
+      "label": "P-B06 庫存管理"
+     },
+     {
+      "id": "proc:P-B09",
+      "label": "P-B09 品質管理"
+     },
+     {
+      "id": "proc:P-C01",
+      "label": "P-C01 整合報導"
+     },
+     {
+      "id": "proc:P-C02",
+      "label": "P-C02 人力資源"
+     },
+     {
+      "id": "proc:P-C05",
+      "label": "P-C05 IT 服務管理"
+     },
+     {
+      "id": "trace",
+      "label": "資料串連"
+     },
+     {
+      "id": "human",
+      "label": "人力配置"
+     },
+     {
+      "id": "agents",
+      "label": "Agent 名冊"
+     },
+     {
+      "id": "factory",
+      "label": "AI 營運廠房"
+     }
+    ]
+   },
+   {
+    "section": "AI 基礎設施",
+    "items": [
+     {
+      "id": "afeHome",
+      "label": "基礎總覽"
+     },
+     {
+      "id": "sup",
+      "label": "MDM-01 供應商"
+     },
+     {
+      "id": "bank",
+      "label": "MDM-02 銀行帳戶"
+     },
+     {
+      "id": "omd",
+      "label": "MDM-03 其他主檔"
+     },
+     {
+      "id": "idm",
+      "label": "身分存取"
+     },
+     {
+      "id": "bgauth",
+      "label": "例外存取"
+     },
+     {
+      "id": "export",
+      "label": "資料保存"
+     },
+     {
+      "id": "erp",
+      "label": "INT-01 ERP 連線"
+     },
+     {
+      "id": "map",
+      "label": "INT-02 資料同步"
+     },
+     {
+      "id": "mon",
+      "label": "INT-03 整合監控"
+     }
+    ]
+   },
+   {
+    "section": "服務與帳務",
+    "items": [
+     {
+      "id": "plan",
+      "label": "已訂服務"
+     },
+     {
+      "id": "accept",
+      "label": "導入驗收"
+     },
+     {
+      "id": "sla",
+      "label": "支援與 SLA"
+     },
+     {
+      "id": "fees",
+      "label": "費用用量"
+     },
+     {
+      "id": "notice",
+      "label": "通知收件人"
+     }
+    ]
+   }
+  ],
+  "COO": [
+   {
+    "section": "我的工作台",
+    "items": [
+     {
+      "id": "ws",
+      "label": "待辦與核准"
+     }
+    ]
+   },
+   {
+    "section": "AI 企業治理",
+    "items": [
+     {
+      "id": "dash",
+      "label": "職務儀表板"
+     },
+     {
+      "id": "exec",
+      "label": "AI 高階職能"
+     },
+     {
+      "id": "thr",
+      "label": "門檻建議器"
+     },
+     {
+      "id": "actions",
+      "label": "行動追蹤"
+     },
+     {
+      "id": "proc:P-D01",
+      "label": "P-D01 公司治理"
+     },
+     {
+      "id": "proc:P-D02",
+      "label": "P-D02 風險管理"
+     },
+     {
+      "id": "proc:P-D03",
+      "label": "P-D03 法規遵循"
+     },
+     {
+      "id": "proc:P-D04",
+      "label": "P-D04 內控稽核"
+     },
+     {
+      "id": "proc:P-D05",
+      "label": "P-D05 資安治理"
+     },
+     {
+      "id": "proc:P-D06",
+      "label": "P-D06 永續 ESG"
+     }
+    ]
+   },
+   {
+    "section": "AI 營運平台",
+    "items": [
+     {
+      "id": "aopHome",
+      "label": "營運總覽"
+     },
+     {
+      "id": "intake",
+      "label": "單據收件"
+     },
+     {
+      "id": "txflow",
+      "label": "交易執行"
+     },
+     {
+      "id": "mail",
+      "label": "信件中心"
+     },
+     {
+      "id": "proc:P-B01",
+      "label": "P-B01 訂單至收款"
+     },
+     {
+      "id": "proc:P-B02",
+      "label": "P-B02 採購至付款"
+     },
+     {
+      "id": "proc:P-B03",
+      "label": "P-B03 供應鏈管理"
+     },
+     {
+      "id": "proc:P-B05",
+      "label": "P-B05 生產製造"
+     },
+     {
+      "id": "proc:P-B06",
+      "label": "P-B06 庫存管理"
+     },
+     {
+      "id": "proc:P-B09",
+      "label": "P-B09 品質管理"
+     },
+     {
+      "id": "proc:P-C01",
+      "label": "P-C01 整合報導"
+     },
+     {
+      "id": "proc:P-C02",
+      "label": "P-C02 人力資源"
+     },
+     {
+      "id": "proc:P-C05",
+      "label": "P-C05 IT 服務管理"
+     },
+     {
+      "id": "trace",
+      "label": "資料串連"
+     },
+     {
+      "id": "human",
+      "label": "人力配置"
+     },
+     {
+      "id": "agents",
+      "label": "Agent 名冊"
+     },
+     {
+      "id": "factory",
+      "label": "AI 營運廠房"
+     }
+    ]
+   },
+   {
+    "section": "AI 基礎設施",
+    "items": [
+     {
+      "id": "afeHome",
+      "label": "基礎總覽"
+     },
+     {
+      "id": "sup",
+      "label": "MDM-01 供應商"
+     },
+     {
+      "id": "bank",
+      "label": "MDM-02 銀行帳戶"
+     },
+     {
+      "id": "omd",
+      "label": "MDM-03 其他主檔"
+     },
+     {
+      "id": "idm",
+      "label": "身分存取"
+     },
+     {
+      "id": "bgauth",
+      "label": "例外存取"
+     },
+     {
+      "id": "export",
+      "label": "資料保存"
+     }
+    ]
+   },
+   {
+    "section": "服務與帳務",
+    "items": [
+     {
+      "id": "plan",
+      "label": "已訂服務"
+     },
+     {
+      "id": "accept",
+      "label": "導入驗收"
+     },
+     {
+      "id": "sla",
+      "label": "支援與 SLA"
+     },
+     {
+      "id": "notice",
+      "label": "通知收件人"
+     }
+    ]
+   }
+  ],
+  "CHRO": [
+   {
+    "section": "我的工作台",
+    "items": [
+     {
+      "id": "ws",
+      "label": "待辦與核准"
+     }
+    ]
+   },
+   {
+    "section": "AI 企業治理",
+    "items": [
+     {
+      "id": "dash",
+      "label": "職務儀表板"
+     },
+     {
+      "id": "exec",
+      "label": "AI 高階職能"
+     },
+     {
+      "id": "thr",
+      "label": "門檻建議器"
+     },
+     {
+      "id": "actions",
+      "label": "行動追蹤"
+     },
+     {
+      "id": "proc:P-D01",
+      "label": "P-D01 公司治理"
+     },
+     {
+      "id": "proc:P-D02",
+      "label": "P-D02 風險管理"
+     },
+     {
+      "id": "proc:P-D03",
+      "label": "P-D03 法規遵循"
+     },
+     {
+      "id": "proc:P-D04",
+      "label": "P-D04 內控稽核"
+     },
+     {
+      "id": "proc:P-D05",
+      "label": "P-D05 資安治理"
+     },
+     {
+      "id": "proc:P-D06",
+      "label": "P-D06 永續 ESG"
+     }
+    ]
+   },
+   {
+    "section": "AI 營運平台",
+    "items": [
+     {
+      "id": "aopHome",
+      "label": "營運總覽"
+     },
+     {
+      "id": "intake",
+      "label": "單據收件"
+     },
+     {
+      "id": "txflow",
+      "label": "交易執行"
+     },
+     {
+      "id": "mail",
+      "label": "信件中心"
+     },
+     {
+      "id": "proc:P-B01",
+      "label": "P-B01 訂單至收款"
+     },
+     {
+      "id": "proc:P-B02",
+      "label": "P-B02 採購至付款"
+     },
+     {
+      "id": "proc:P-B03",
+      "label": "P-B03 供應鏈管理"
+     },
+     {
+      "id": "proc:P-B05",
+      "label": "P-B05 生產製造"
+     },
+     {
+      "id": "proc:P-B06",
+      "label": "P-B06 庫存管理"
+     },
+     {
+      "id": "proc:P-B09",
+      "label": "P-B09 品質管理"
+     },
+     {
+      "id": "proc:P-C01",
+      "label": "P-C01 整合報導"
+     },
+     {
+      "id": "proc:P-C02",
+      "label": "P-C02 人力資源"
+     },
+     {
+      "id": "proc:P-C05",
+      "label": "P-C05 IT 服務管理"
+     },
+     {
+      "id": "trace",
+      "label": "資料串連"
+     },
+     {
+      "id": "human",
+      "label": "人力配置"
+     },
+     {
+      "id": "agents",
+      "label": "Agent 名冊"
+     },
+     {
+      "id": "factory",
+      "label": "AI 營運廠房"
+     }
+    ]
+   }
+  ],
+  "CSuO": [
+   {
+    "section": "我的工作台",
+    "items": [
+     {
+      "id": "ws",
+      "label": "待辦與核准"
+     }
+    ]
+   },
+   {
+    "section": "AI 企業治理",
+    "items": [
+     {
+      "id": "dash",
+      "label": "職務儀表板"
+     },
+     {
+      "id": "exec",
+      "label": "AI 高階職能"
+     },
+     {
+      "id": "thr",
+      "label": "門檻建議器"
+     },
+     {
+      "id": "actions",
+      "label": "行動追蹤"
+     },
+     {
+      "id": "proc:P-D01",
+      "label": "P-D01 公司治理"
+     },
+     {
+      "id": "proc:P-D02",
+      "label": "P-D02 風險管理"
+     },
+     {
+      "id": "proc:P-D03",
+      "label": "P-D03 法規遵循"
+     },
+     {
+      "id": "proc:P-D04",
+      "label": "P-D04 內控稽核"
+     },
+     {
+      "id": "proc:P-D05",
+      "label": "P-D05 資安治理"
+     },
+     {
+      "id": "proc:P-D06",
+      "label": "P-D06 永續 ESG"
+     }
+    ]
+   },
+   {
+    "section": "AI 營運平台",
+    "items": [
+     {
+      "id": "aopHome",
+      "label": "營運總覽"
+     },
+     {
+      "id": "intake",
+      "label": "單據收件"
+     },
+     {
+      "id": "txflow",
+      "label": "交易執行"
+     },
+     {
+      "id": "mail",
+      "label": "信件中心"
+     },
+     {
+      "id": "proc:P-B01",
+      "label": "P-B01 訂單至收款"
+     },
+     {
+      "id": "proc:P-B02",
+      "label": "P-B02 採購至付款"
+     },
+     {
+      "id": "proc:P-B03",
+      "label": "P-B03 供應鏈管理"
+     },
+     {
+      "id": "proc:P-B05",
+      "label": "P-B05 生產製造"
+     },
+     {
+      "id": "proc:P-B06",
+      "label": "P-B06 庫存管理"
+     },
+     {
+      "id": "proc:P-B09",
+      "label": "P-B09 品質管理"
+     },
+     {
+      "id": "proc:P-C01",
+      "label": "P-C01 整合報導"
+     },
+     {
+      "id": "proc:P-C02",
+      "label": "P-C02 人力資源"
+     },
+     {
+      "id": "proc:P-C05",
+      "label": "P-C05 IT 服務管理"
+     },
+     {
+      "id": "trace",
+      "label": "資料串連"
+     },
+     {
+      "id": "human",
+      "label": "人力配置"
+     },
+     {
+      "id": "agents",
+      "label": "Agent 名冊"
+     },
+     {
+      "id": "factory",
+      "label": "AI 營運廠房"
+     }
+    ]
+   }
+  ],
+  "CIO": [
+   {
+    "section": "我的工作台",
+    "items": [
+     {
+      "id": "ws",
+      "label": "待辦與核准"
+     }
+    ]
+   },
+   {
+    "section": "AI 企業治理",
+    "items": [
+     {
+      "id": "dash",
+      "label": "職務儀表板"
+     },
+     {
+      "id": "exec",
+      "label": "AI 高階職能"
+     },
+     {
+      "id": "thr",
+      "label": "門檻建議器"
+     },
+     {
+      "id": "actions",
+      "label": "行動追蹤"
+     },
+     {
+      "id": "proc:P-D01",
+      "label": "P-D01 公司治理"
+     },
+     {
+      "id": "proc:P-D02",
+      "label": "P-D02 風險管理"
+     },
+     {
+      "id": "proc:P-D03",
+      "label": "P-D03 法規遵循"
+     },
+     {
+      "id": "proc:P-D04",
+      "label": "P-D04 內控稽核"
+     },
+     {
+      "id": "proc:P-D05",
+      "label": "P-D05 資安治理"
+     },
+     {
+      "id": "proc:P-D06",
+      "label": "P-D06 永續 ESG"
+     },
+     {
+      "id": "tower",
+      "label": "AI 控制塔"
+     },
+     {
+      "id": "assure",
+      "label": "AI 確信管理"
+     },
+     {
+      "id": "auto",
+      "label": "AI 自主管理"
+     },
+     {
+      "id": "aipol",
+      "label": "AI 政策合規"
+     }
+    ]
+   },
+   {
+    "section": "AI 營運平台",
+    "items": [
+     {
+      "id": "aopHome",
+      "label": "營運總覽"
+     },
+     {
+      "id": "intake",
+      "label": "單據收件"
+     },
+     {
+      "id": "txflow",
+      "label": "交易執行"
+     },
+     {
+      "id": "mail",
+      "label": "信件中心"
+     },
+     {
+      "id": "proc:P-B01",
+      "label": "P-B01 訂單至收款"
+     },
+     {
+      "id": "proc:P-B02",
+      "label": "P-B02 採購至付款"
+     },
+     {
+      "id": "proc:P-B03",
+      "label": "P-B03 供應鏈管理"
+     },
+     {
+      "id": "proc:P-B05",
+      "label": "P-B05 生產製造"
+     },
+     {
+      "id": "proc:P-B06",
+      "label": "P-B06 庫存管理"
+     },
+     {
+      "id": "proc:P-B09",
+      "label": "P-B09 品質管理"
+     },
+     {
+      "id": "proc:P-C01",
+      "label": "P-C01 整合報導"
+     },
+     {
+      "id": "proc:P-C02",
+      "label": "P-C02 人力資源"
+     },
+     {
+      "id": "proc:P-C05",
+      "label": "P-C05 IT 服務管理"
+     },
+     {
+      "id": "trace",
+      "label": "資料串連"
+     },
+     {
+      "id": "human",
+      "label": "人力配置"
+     },
+     {
+      "id": "agents",
+      "label": "Agent 名冊"
+     },
+     {
+      "id": "factory",
+      "label": "AI 營運廠房"
+     }
+    ]
+   },
+   {
+    "section": "AI 基礎設施",
+    "items": [
+     {
+      "id": "afeHome",
+      "label": "基礎總覽"
+     },
+     {
+      "id": "sup",
+      "label": "MDM-01 供應商"
+     },
+     {
+      "id": "bank",
+      "label": "MDM-02 銀行帳戶"
+     },
+     {
+      "id": "omd",
+      "label": "MDM-03 其他主檔"
+     },
+     {
+      "id": "idm",
+      "label": "身分存取"
+     },
+     {
+      "id": "bgauth",
+      "label": "例外存取"
+     },
+     {
+      "id": "export",
+      "label": "資料保存"
+     },
+     {
+      "id": "erp",
+      "label": "INT-01 ERP 連線"
+     },
+     {
+      "id": "map",
+      "label": "INT-02 資料同步"
+     },
+     {
+      "id": "mon",
+      "label": "INT-03 整合監控"
+     }
+    ]
+   },
+   {
+    "section": "服務與帳務",
+    "items": [
+     {
+      "id": "plan",
+      "label": "已訂服務"
+     },
+     {
+      "id": "accept",
+      "label": "導入驗收"
+     },
+     {
+      "id": "sla",
+      "label": "支援與 SLA"
+     },
+     {
+      "id": "notice",
+      "label": "通知收件人"
+     }
+    ]
+   }
+  ],
+  "CTO": [
+   {
+    "section": "我的工作台",
+    "items": [
+     {
+      "id": "ws",
+      "label": "待辦與核准"
+     }
+    ]
+   },
+   {
+    "section": "AI 企業治理",
+    "items": [
+     {
+      "id": "dash",
+      "label": "職務儀表板"
+     },
+     {
+      "id": "exec",
+      "label": "AI 高階職能"
+     },
+     {
+      "id": "thr",
+      "label": "門檻建議器"
+     },
+     {
+      "id": "actions",
+      "label": "行動追蹤"
+     },
+     {
+      "id": "proc:P-D01",
+      "label": "P-D01 公司治理"
+     },
+     {
+      "id": "proc:P-D02",
+      "label": "P-D02 風險管理"
+     },
+     {
+      "id": "proc:P-D03",
+      "label": "P-D03 法規遵循"
+     },
+     {
+      "id": "proc:P-D04",
+      "label": "P-D04 內控稽核"
+     },
+     {
+      "id": "proc:P-D05",
+      "label": "P-D05 資安治理"
+     },
+     {
+      "id": "proc:P-D06",
+      "label": "P-D06 永續 ESG"
+     },
+     {
+      "id": "tower",
+      "label": "AI 控制塔"
+     },
+     {
+      "id": "assure",
+      "label": "AI 確信管理"
+     },
+     {
+      "id": "auto",
+      "label": "AI 自主管理"
+     },
+     {
+      "id": "aipol",
+      "label": "AI 政策合規"
+     }
+    ]
+   },
+   {
+    "section": "AI 營運平台",
+    "items": [
+     {
+      "id": "aopHome",
+      "label": "營運總覽"
+     },
+     {
+      "id": "intake",
+      "label": "單據收件"
+     },
+     {
+      "id": "txflow",
+      "label": "交易執行"
+     },
+     {
+      "id": "mail",
+      "label": "信件中心"
+     },
+     {
+      "id": "proc:P-B01",
+      "label": "P-B01 訂單至收款"
+     },
+     {
+      "id": "proc:P-B02",
+      "label": "P-B02 採購至付款"
+     },
+     {
+      "id": "proc:P-B03",
+      "label": "P-B03 供應鏈管理"
+     },
+     {
+      "id": "proc:P-B05",
+      "label": "P-B05 生產製造"
+     },
+     {
+      "id": "proc:P-B06",
+      "label": "P-B06 庫存管理"
+     },
+     {
+      "id": "proc:P-B09",
+      "label": "P-B09 品質管理"
+     },
+     {
+      "id": "proc:P-C01",
+      "label": "P-C01 整合報導"
+     },
+     {
+      "id": "proc:P-C02",
+      "label": "P-C02 人力資源"
+     },
+     {
+      "id": "proc:P-C05",
+      "label": "P-C05 IT 服務管理"
+     },
+     {
+      "id": "trace",
+      "label": "資料串連"
+     },
+     {
+      "id": "human",
+      "label": "人力配置"
+     },
+     {
+      "id": "agents",
+      "label": "Agent 名冊"
+     },
+     {
+      "id": "factory",
+      "label": "AI 營運廠房"
+     }
+    ]
+   },
+   {
+    "section": "AI 基礎設施",
+    "items": [
+     {
+      "id": "afeHome",
+      "label": "基礎總覽"
+     },
+     {
+      "id": "idm",
+      "label": "身分存取"
+     },
+     {
+      "id": "bgauth",
+      "label": "例外存取"
+     },
+     {
+      "id": "export",
+      "label": "資料保存"
+     }
+    ]
+   }
+  ],
+  "CISO": [
+   {
+    "section": "我的工作台",
+    "items": [
+     {
+      "id": "ws",
+      "label": "待辦與核准"
+     }
+    ]
+   },
+   {
+    "section": "AI 企業治理",
+    "items": [
+     {
+      "id": "dash",
+      "label": "職務儀表板"
+     },
+     {
+      "id": "exec",
+      "label": "AI 高階職能"
+     },
+     {
+      "id": "thr",
+      "label": "門檻建議器"
+     },
+     {
+      "id": "actions",
+      "label": "行動追蹤"
+     },
+     {
+      "id": "proc:P-D01",
+      "label": "P-D01 公司治理"
+     },
+     {
+      "id": "proc:P-D02",
+      "label": "P-D02 風險管理"
+     },
+     {
+      "id": "proc:P-D03",
+      "label": "P-D03 法規遵循"
+     },
+     {
+      "id": "proc:P-D04",
+      "label": "P-D04 內控稽核"
+     },
+     {
+      "id": "proc:P-D05",
+      "label": "P-D05 資安治理"
+     },
+     {
+      "id": "proc:P-D06",
+      "label": "P-D06 永續 ESG"
+     },
+     {
+      "id": "tower",
+      "label": "AI 控制塔"
+     },
+     {
+      "id": "assure",
+      "label": "AI 確信管理"
+     },
+     {
+      "id": "auto",
+      "label": "AI 自主管理"
+     },
+     {
+      "id": "aipol",
+      "label": "AI 政策合規"
+     }
+    ]
+   },
+   {
+    "section": "AI 營運平台",
+    "items": [
+     {
+      "id": "aopHome",
+      "label": "營運總覽"
+     },
+     {
+      "id": "intake",
+      "label": "單據收件"
+     },
+     {
+      "id": "txflow",
+      "label": "交易執行"
+     },
+     {
+      "id": "mail",
+      "label": "信件中心"
+     },
+     {
+      "id": "proc:P-B01",
+      "label": "P-B01 訂單至收款"
+     },
+     {
+      "id": "proc:P-B02",
+      "label": "P-B02 採購至付款"
+     },
+     {
+      "id": "proc:P-B03",
+      "label": "P-B03 供應鏈管理"
+     },
+     {
+      "id": "proc:P-B05",
+      "label": "P-B05 生產製造"
+     },
+     {
+      "id": "proc:P-B06",
+      "label": "P-B06 庫存管理"
+     },
+     {
+      "id": "proc:P-B09",
+      "label": "P-B09 品質管理"
+     },
+     {
+      "id": "proc:P-C01",
+      "label": "P-C01 整合報導"
+     },
+     {
+      "id": "proc:P-C02",
+      "label": "P-C02 人力資源"
+     },
+     {
+      "id": "proc:P-C05",
+      "label": "P-C05 IT 服務管理"
+     },
+     {
+      "id": "trace",
+      "label": "資料串連"
+     },
+     {
+      "id": "human",
+      "label": "人力配置"
+     },
+     {
+      "id": "agents",
+      "label": "Agent 名冊"
+     },
+     {
+      "id": "factory",
+      "label": "AI 營運廠房"
+     }
+    ]
+   },
+   {
+    "section": "AI 基礎設施",
+    "items": [
+     {
+      "id": "afeHome",
+      "label": "基礎總覽"
+     },
+     {
+      "id": "idm",
+      "label": "身分存取"
+     },
+     {
+      "id": "bgauth",
+      "label": "例外存取"
+     },
+     {
+      "id": "export",
+      "label": "資料保存"
+     },
+     {
+      "id": "erp",
+      "label": "INT-01 ERP 連線"
+     },
+     {
+      "id": "map",
+      "label": "INT-02 資料同步"
+     },
+     {
+      "id": "mon",
+      "label": "INT-03 整合監控"
+     }
+    ]
+   }
+  ],
+  "CRO": [
+   {
+    "section": "我的工作台",
+    "items": [
+     {
+      "id": "ws",
+      "label": "待辦與核准"
+     }
+    ]
+   },
+   {
+    "section": "AI 企業治理",
+    "items": [
+     {
+      "id": "dash",
+      "label": "職務儀表板"
+     },
+     {
+      "id": "exec",
+      "label": "AI 高階職能"
+     },
+     {
+      "id": "thr",
+      "label": "門檻建議器"
+     },
+     {
+      "id": "actions",
+      "label": "行動追蹤"
+     },
+     {
+      "id": "proc:P-D01",
+      "label": "P-D01 公司治理"
+     },
+     {
+      "id": "proc:P-D02",
+      "label": "P-D02 風險管理"
+     },
+     {
+      "id": "proc:P-D03",
+      "label": "P-D03 法規遵循"
+     },
+     {
+      "id": "proc:P-D04",
+      "label": "P-D04 內控稽核"
+     },
+     {
+      "id": "proc:P-D05",
+      "label": "P-D05 資安治理"
+     },
+     {
+      "id": "proc:P-D06",
+      "label": "P-D06 永續 ESG"
+     },
+     {
+      "id": "tower",
+      "label": "AI 控制塔"
+     },
+     {
+      "id": "assure",
+      "label": "AI 確信管理"
+     },
+     {
+      "id": "auto",
+      "label": "AI 自主管理"
+     },
+     {
+      "id": "aipol",
+      "label": "AI 政策合規"
+     },
+     {
+      "id": "authset",
+      "label": "授權與核准"
+     },
+     {
+      "id": "sod",
+      "label": "職務分離"
+     }
+    ]
+   },
+   {
+    "section": "AI 營運平台",
+    "items": [
+     {
+      "id": "aopHome",
+      "label": "營運總覽"
+     },
+     {
+      "id": "intake",
+      "label": "單據收件"
+     },
+     {
+      "id": "txflow",
+      "label": "交易執行"
+     },
+     {
+      "id": "mail",
+      "label": "信件中心"
+     },
+     {
+      "id": "proc:P-B01",
+      "label": "P-B01 訂單至收款"
+     },
+     {
+      "id": "proc:P-B02",
+      "label": "P-B02 採購至付款"
+     },
+     {
+      "id": "proc:P-B03",
+      "label": "P-B03 供應鏈管理"
+     },
+     {
+      "id": "proc:P-B05",
+      "label": "P-B05 生產製造"
+     },
+     {
+      "id": "proc:P-B06",
+      "label": "P-B06 庫存管理"
+     },
+     {
+      "id": "proc:P-B09",
+      "label": "P-B09 品質管理"
+     },
+     {
+      "id": "proc:P-C01",
+      "label": "P-C01 整合報導"
+     },
+     {
+      "id": "proc:P-C02",
+      "label": "P-C02 人力資源"
+     },
+     {
+      "id": "proc:P-C05",
+      "label": "P-C05 IT 服務管理"
+     },
+     {
+      "id": "trace",
+      "label": "資料串連"
+     },
+     {
+      "id": "human",
+      "label": "人力配置"
+     },
+     {
+      "id": "agents",
+      "label": "Agent 名冊"
+     },
+     {
+      "id": "factory",
+      "label": "AI 營運廠房"
+     }
+    ]
+   },
+   {
+    "section": "AI 基礎設施",
+    "items": [
+     {
+      "id": "afeHome",
+      "label": "基礎總覽"
+     },
+     {
+      "id": "sup",
+      "label": "MDM-01 供應商"
+     },
+     {
+      "id": "bank",
+      "label": "MDM-02 銀行帳戶"
+     },
+     {
+      "id": "omd",
+      "label": "MDM-03 其他主檔"
+     },
+     {
+      "id": "idm",
+      "label": "身分存取"
+     },
+     {
+      "id": "bgauth",
+      "label": "例外存取"
+     },
+     {
+      "id": "export",
+      "label": "資料保存"
+     }
+    ]
+   }
+  ],
+  "CCO": [
+   {
+    "section": "我的工作台",
+    "items": [
+     {
+      "id": "ws",
+      "label": "待辦與核准"
+     }
+    ]
+   },
+   {
+    "section": "AI 企業治理",
+    "items": [
+     {
+      "id": "dash",
+      "label": "職務儀表板"
+     },
+     {
+      "id": "exec",
+      "label": "AI 高階職能"
+     },
+     {
+      "id": "thr",
+      "label": "門檻建議器"
+     },
+     {
+      "id": "actions",
+      "label": "行動追蹤"
+     },
+     {
+      "id": "proc:P-D01",
+      "label": "P-D01 公司治理"
+     },
+     {
+      "id": "proc:P-D02",
+      "label": "P-D02 風險管理"
+     },
+     {
+      "id": "proc:P-D03",
+      "label": "P-D03 法規遵循"
+     },
+     {
+      "id": "proc:P-D04",
+      "label": "P-D04 內控稽核"
+     },
+     {
+      "id": "proc:P-D05",
+      "label": "P-D05 資安治理"
+     },
+     {
+      "id": "proc:P-D06",
+      "label": "P-D06 永續 ESG"
+     }
+    ]
+   },
+   {
+    "section": "AI 營運平台",
+    "items": [
+     {
+      "id": "aopHome",
+      "label": "營運總覽"
+     },
+     {
+      "id": "intake",
+      "label": "單據收件"
+     },
+     {
+      "id": "txflow",
+      "label": "交易執行"
+     },
+     {
+      "id": "mail",
+      "label": "信件中心"
+     },
+     {
+      "id": "proc:P-B01",
+      "label": "P-B01 訂單至收款"
+     },
+     {
+      "id": "proc:P-B02",
+      "label": "P-B02 採購至付款"
+     },
+     {
+      "id": "proc:P-B03",
+      "label": "P-B03 供應鏈管理"
+     },
+     {
+      "id": "proc:P-B05",
+      "label": "P-B05 生產製造"
+     },
+     {
+      "id": "proc:P-B06",
+      "label": "P-B06 庫存管理"
+     },
+     {
+      "id": "proc:P-B09",
+      "label": "P-B09 品質管理"
+     },
+     {
+      "id": "proc:P-C01",
+      "label": "P-C01 整合報導"
+     },
+     {
+      "id": "proc:P-C02",
+      "label": "P-C02 人力資源"
+     },
+     {
+      "id": "proc:P-C05",
+      "label": "P-C05 IT 服務管理"
+     },
+     {
+      "id": "trace",
+      "label": "資料串連"
+     },
+     {
+      "id": "human",
+      "label": "人力配置"
+     },
+     {
+      "id": "agents",
+      "label": "Agent 名冊"
+     },
+     {
+      "id": "factory",
+      "label": "AI 營運廠房"
+     }
+    ]
+   },
+   {
+    "section": "AI 基礎設施",
+    "items": [
+     {
+      "id": "afeHome",
+      "label": "基礎總覽"
+     },
+     {
+      "id": "sup",
+      "label": "MDM-01 供應商"
+     },
+     {
+      "id": "bank",
+      "label": "MDM-02 銀行帳戶"
+     },
+     {
+      "id": "omd",
+      "label": "MDM-03 其他主檔"
+     },
+     {
+      "id": "idm",
+      "label": "身分存取"
+     },
+     {
+      "id": "bgauth",
+      "label": "例外存取"
+     },
+     {
+      "id": "export",
+      "label": "資料保存"
+     }
+    ]
+   }
+  ],
+  "CLO": [
+   {
+    "section": "我的工作台",
+    "items": [
+     {
+      "id": "ws",
+      "label": "待辦與核准"
+     }
+    ]
+   },
+   {
+    "section": "AI 企業治理",
+    "items": [
+     {
+      "id": "dash",
+      "label": "職務儀表板"
+     },
+     {
+      "id": "exec",
+      "label": "AI 高階職能"
+     },
+     {
+      "id": "thr",
+      "label": "門檻建議器"
+     },
+     {
+      "id": "actions",
+      "label": "行動追蹤"
+     },
+     {
+      "id": "proc:P-D01",
+      "label": "P-D01 公司治理"
+     },
+     {
+      "id": "proc:P-D02",
+      "label": "P-D02 風險管理"
+     },
+     {
+      "id": "proc:P-D03",
+      "label": "P-D03 法規遵循"
+     },
+     {
+      "id": "proc:P-D04",
+      "label": "P-D04 內控稽核"
+     },
+     {
+      "id": "proc:P-D05",
+      "label": "P-D05 資安治理"
+     },
+     {
+      "id": "proc:P-D06",
+      "label": "P-D06 永續 ESG"
+     }
+    ]
+   },
+   {
+    "section": "AI 營運平台",
+    "items": [
+     {
+      "id": "aopHome",
+      "label": "營運總覽"
+     },
+     {
+      "id": "intake",
+      "label": "單據收件"
+     },
+     {
+      "id": "txflow",
+      "label": "交易執行"
+     },
+     {
+      "id": "mail",
+      "label": "信件中心"
+     },
+     {
+      "id": "proc:P-B01",
+      "label": "P-B01 訂單至收款"
+     },
+     {
+      "id": "proc:P-B02",
+      "label": "P-B02 採購至付款"
+     },
+     {
+      "id": "proc:P-B03",
+      "label": "P-B03 供應鏈管理"
+     },
+     {
+      "id": "proc:P-B05",
+      "label": "P-B05 生產製造"
+     },
+     {
+      "id": "proc:P-B06",
+      "label": "P-B06 庫存管理"
+     },
+     {
+      "id": "proc:P-B09",
+      "label": "P-B09 品質管理"
+     },
+     {
+      "id": "proc:P-C01",
+      "label": "P-C01 整合報導"
+     },
+     {
+      "id": "proc:P-C02",
+      "label": "P-C02 人力資源"
+     },
+     {
+      "id": "proc:P-C05",
+      "label": "P-C05 IT 服務管理"
+     },
+     {
+      "id": "trace",
+      "label": "資料串連"
+     },
+     {
+      "id": "human",
+      "label": "人力配置"
+     },
+     {
+      "id": "agents",
+      "label": "Agent 名冊"
+     },
+     {
+      "id": "factory",
+      "label": "AI 營運廠房"
+     }
+    ]
+   }
+  ],
+  "CGO": [
+   {
+    "section": "我的工作台",
+    "items": [
+     {
+      "id": "ws",
+      "label": "待辦與核准"
+     }
+    ]
+   },
+   {
+    "section": "AI 企業治理",
+    "items": [
+     {
+      "id": "dash",
+      "label": "職務儀表板"
+     },
+     {
+      "id": "exec",
+      "label": "AI 高階職能"
+     },
+     {
+      "id": "thr",
+      "label": "門檻建議器"
+     },
+     {
+      "id": "actions",
+      "label": "行動追蹤"
+     },
+     {
+      "id": "proc:P-D01",
+      "label": "P-D01 公司治理"
+     },
+     {
+      "id": "proc:P-D02",
+      "label": "P-D02 風險管理"
+     },
+     {
+      "id": "proc:P-D03",
+      "label": "P-D03 法規遵循"
+     },
+     {
+      "id": "proc:P-D04",
+      "label": "P-D04 內控稽核"
+     },
+     {
+      "id": "proc:P-D05",
+      "label": "P-D05 資安治理"
+     },
+     {
+      "id": "proc:P-D06",
+      "label": "P-D06 永續 ESG"
+     },
+     {
+      "id": "merge",
+      "label": "角色合併"
+     }
+    ]
+   },
+   {
+    "section": "AI 營運平台",
+    "items": [
+     {
+      "id": "aopHome",
+      "label": "營運總覽"
+     },
+     {
+      "id": "intake",
+      "label": "單據收件"
+     },
+     {
+      "id": "txflow",
+      "label": "交易執行"
+     },
+     {
+      "id": "mail",
+      "label": "信件中心"
+     },
+     {
+      "id": "proc:P-B01",
+      "label": "P-B01 訂單至收款"
+     },
+     {
+      "id": "proc:P-B02",
+      "label": "P-B02 採購至付款"
+     },
+     {
+      "id": "proc:P-B03",
+      "label": "P-B03 供應鏈管理"
+     },
+     {
+      "id": "proc:P-B05",
+      "label": "P-B05 生產製造"
+     },
+     {
+      "id": "proc:P-B06",
+      "label": "P-B06 庫存管理"
+     },
+     {
+      "id": "proc:P-B09",
+      "label": "P-B09 品質管理"
+     },
+     {
+      "id": "proc:P-C01",
+      "label": "P-C01 整合報導"
+     },
+     {
+      "id": "proc:P-C02",
+      "label": "P-C02 人力資源"
+     },
+     {
+      "id": "proc:P-C05",
+      "label": "P-C05 IT 服務管理"
+     },
+     {
+      "id": "trace",
+      "label": "資料串連"
+     },
+     {
+      "id": "human",
+      "label": "人力配置"
+     },
+     {
+      "id": "agents",
+      "label": "Agent 名冊"
+     },
+     {
+      "id": "factory",
+      "label": "AI 營運廠房"
+     }
+    ]
+   }
+  ],
+  "CAO": [
+   {
+    "section": "我的工作台",
+    "items": [
+     {
+      "id": "ws",
+      "label": "待辦與核准"
+     }
+    ]
+   },
+   {
+    "section": "AI 企業治理",
+    "items": [
+     {
+      "id": "dash",
+      "label": "職務儀表板"
+     },
+     {
+      "id": "exec",
+      "label": "AI 高階職能"
+     },
+     {
+      "id": "thr",
+      "label": "門檻建議器"
+     },
+     {
+      "id": "actions",
+      "label": "行動追蹤"
+     },
+     {
+      "id": "proc:P-D01",
+      "label": "P-D01 公司治理"
+     },
+     {
+      "id": "proc:P-D02",
+      "label": "P-D02 風險管理"
+     },
+     {
+      "id": "proc:P-D03",
+      "label": "P-D03 法規遵循"
+     },
+     {
+      "id": "proc:P-D04",
+      "label": "P-D04 內控稽核"
+     },
+     {
+      "id": "proc:P-D05",
+      "label": "P-D05 資安治理"
+     },
+     {
+      "id": "proc:P-D06",
+      "label": "P-D06 永續 ESG"
+     },
+     {
+      "id": "tower",
+      "label": "AI 控制塔"
+     },
+     {
+      "id": "assure",
+      "label": "AI 確信管理"
+     },
+     {
+      "id": "auto",
+      "label": "AI 自主管理"
+     },
+     {
+      "id": "aipol",
+      "label": "AI 政策合規"
+     }
+    ]
+   },
+   {
+    "section": "AI 營運平台",
+    "items": [
+     {
+      "id": "aopHome",
+      "label": "營運總覽"
+     },
+     {
+      "id": "intake",
+      "label": "單據收件"
+     },
+     {
+      "id": "txflow",
+      "label": "交易執行"
+     },
+     {
+      "id": "mail",
+      "label": "信件中心"
+     },
+     {
+      "id": "proc:P-B01",
+      "label": "P-B01 訂單至收款"
+     },
+     {
+      "id": "proc:P-B02",
+      "label": "P-B02 採購至付款"
+     },
+     {
+      "id": "proc:P-B03",
+      "label": "P-B03 供應鏈管理"
+     },
+     {
+      "id": "proc:P-B05",
+      "label": "P-B05 生產製造"
+     },
+     {
+      "id": "proc:P-B06",
+      "label": "P-B06 庫存管理"
+     },
+     {
+      "id": "proc:P-B09",
+      "label": "P-B09 品質管理"
+     },
+     {
+      "id": "proc:P-C01",
+      "label": "P-C01 整合報導"
+     },
+     {
+      "id": "proc:P-C02",
+      "label": "P-C02 人力資源"
+     },
+     {
+      "id": "proc:P-C05",
+      "label": "P-C05 IT 服務管理"
+     },
+     {
+      "id": "trace",
+      "label": "資料串連"
+     },
+     {
+      "id": "human",
+      "label": "人力配置"
+     },
+     {
+      "id": "agents",
+      "label": "Agent 名冊"
+     },
+     {
+      "id": "factory",
+      "label": "AI 營運廠房"
+     }
+    ]
+   },
+   {
+    "section": "AI 基礎設施",
+    "items": [
+     {
+      "id": "afeHome",
+      "label": "基礎總覽"
+     },
+     {
+      "id": "sup",
+      "label": "MDM-01 供應商"
+     },
+     {
+      "id": "bank",
+      "label": "MDM-02 銀行帳戶"
+     },
+     {
+      "id": "omd",
+      "label": "MDM-03 其他主檔"
+     },
+     {
+      "id": "idm",
+      "label": "身分存取"
+     },
+     {
+      "id": "bgauth",
+      "label": "例外存取"
+     },
+     {
+      "id": "export",
+      "label": "資料保存"
+     },
+     {
+      "id": "erp",
+      "label": "INT-01 ERP 連線"
+     },
+     {
+      "id": "map",
+      "label": "INT-02 資料同步"
+     },
+     {
+      "id": "mon",
+      "label": "INT-03 整合監控"
+     }
+    ]
+   },
+   {
+    "section": "服務與帳務",
+    "items": [
+     {
+      "id": "plan",
+      "label": "已訂服務"
+     },
+     {
+      "id": "accept",
+      "label": "導入驗收"
+     },
+     {
+      "id": "sla",
+      "label": "支援與 SLA"
+     },
+     {
+      "id": "fees",
+      "label": "費用用量"
+     },
+     {
+      "id": "notice",
+      "label": "通知收件人"
+     }
+    ]
+   }
+  ],
+  "REV": [
+   {
+    "section": "我的工作台",
+    "items": [
+     {
+      "id": "ws",
+      "label": "待辦與核准"
+     }
+    ]
+   },
+   {
+    "section": "AI 營運平台",
+    "items": [
+     {
+      "id": "aopHome",
+      "label": "營運總覽"
+     },
+     {
+      "id": "intake",
+      "label": "單據收件"
+     },
+     {
+      "id": "txflow",
+      "label": "交易執行"
+     },
+     {
+      "id": "mail",
+      "label": "信件中心"
+     },
+     {
+      "id": "proc:P-B01",
+      "label": "P-B01 訂單至收款"
+     },
+     {
+      "id": "proc:P-B02",
+      "label": "P-B02 採購至付款"
+     },
+     {
+      "id": "trace",
+      "label": "資料串連"
+     },
+     {
+      "id": "human",
+      "label": "人力配置"
+     },
+     {
+      "id": "agents",
+      "label": "Agent 名冊"
+     },
+     {
+      "id": "factory",
+      "label": "AI 營運廠房"
+     }
+    ]
+   },
+   {
+    "section": "AI 基礎設施",
+    "items": [
+     {
+      "id": "sup",
+      "label": "MDM-01 供應商"
+     },
+     {
+      "id": "bank",
+      "label": "MDM-02 銀行帳戶"
+     },
+     {
+      "id": "omd",
+      "label": "MDM-03 其他主檔"
+     }
+    ]
+   }
+  ],
+  "OPR": [
+   {
+    "section": "我的工作台",
+    "items": [
+     {
+      "id": "ws",
+      "label": "待辦與核准"
+     }
+    ]
+   },
+   {
+    "section": "AI 營運平台",
+    "items": [
+     {
+      "id": "aopHome",
+      "label": "營運總覽"
+     },
+     {
+      "id": "intake",
+      "label": "單據收件"
+     },
+     {
+      "id": "txflow",
+      "label": "交易執行"
+     },
+     {
+      "id": "mail",
+      "label": "信件中心"
+     },
+     {
+      "id": "proc:P-B01",
+      "label": "P-B01 訂單至收款"
+     },
+     {
+      "id": "proc:P-B02",
+      "label": "P-B02 採購至付款"
+     },
+     {
+      "id": "trace",
+      "label": "資料串連"
+     },
+     {
+      "id": "human",
+      "label": "人力配置"
+     },
+     {
+      "id": "agents",
+      "label": "Agent 名冊"
+     },
+     {
+      "id": "factory",
+      "label": "AI 營運廠房"
+     }
+    ]
+   },
+   {
+    "section": "AI 基礎設施",
+    "items": [
+     {
+      "id": "sup",
+      "label": "MDM-01 供應商"
+     },
+     {
+      "id": "bank",
+      "label": "MDM-02 銀行帳戶"
+     },
+     {
+      "id": "omd",
+      "label": "MDM-03 其他主檔"
+     }
+    ]
+   }
+  ],
+  "ADM": [
+   {
+    "section": "我的工作台",
+    "items": [
+     {
+      "id": "ws",
+      "label": "待辦與核准"
+     }
+    ]
+   },
+   {
+    "section": "AI 基礎設施",
+    "items": [
+     {
+      "id": "afeHome",
+      "label": "基礎總覽"
+     },
+     {
+      "id": "idm",
+      "label": "身分存取"
+     },
+     {
+      "id": "bgauth",
+      "label": "例外存取"
+     },
+     {
+      "id": "export",
+      "label": "資料保存"
+     },
+     {
+      "id": "erp",
+      "label": "INT-01 ERP 連線"
+     },
+     {
+      "id": "map",
+      "label": "INT-02 資料同步"
+     },
+     {
+      "id": "mon",
+      "label": "INT-03 整合監控"
+     }
+    ]
+   },
+   {
+    "section": "服務與帳務",
+    "items": [
+     {
+      "id": "plan",
+      "label": "已訂服務"
+     },
+     {
+      "id": "accept",
+      "label": "導入驗收"
+     },
+     {
+      "id": "sla",
+      "label": "支援與 SLA"
+     },
+     {
+      "id": "notice",
+      "label": "通知收件人"
+     }
+    ]
+   }
+  ]
+ },
+ "pages": [
+  "merge",
+  "aopHome",
+  "ws",
+  "intake",
+  "txflow",
+  "mail",
+  "human",
+  "exec",
+  "dash",
+  "actions",
+  "thr",
+  "tower",
+  "assure",
+  "auto",
+  "aipol",
+  "sod",
+  "authset",
+  "proc",
+  "transform",
+  "trace",
+  "agents",
+  "factory",
+  "afeHome",
+  "sup",
+  "bank",
+  "omd",
+  "idm",
+  "bgauth",
+  "export",
+  "erp",
+  "map",
+  "mon",
+  "plan",
+  "accept",
+  "sla",
+  "fees",
+  "notice"
+ ]
+}
