@@ -129,6 +129,14 @@ ERP 沒有遷移機制：後續切片新增資料表時，以 `demo reset` 重�
 - 參照代號是 `<版本編號>:<鍵>`，鍵為 `<報表>.<行>`（比較值與差異加 `.comparison`、`.change`）或 `tie_outs.<名稱>.left`／`right`；可用 `get_financial_statements` 解析。
 - 一份計算（`calculate_statements`）、一份內容雜湊（`statements_content_hash`）、一份總帳位置（`gl_position`，可在寫入交易內呼叫），都在 `read_tools.py`。寫入與補償：`generate_financial_statements`、`discard_statements_version`。
 
+**XAIOS-222（RA-4b 揭露資料）實作的部分**：
+
+- `disclosure_packages`（案件、結帳執行、報表版本、期間、公司、附表、敘述段落、解析到的參照與值、未結事項、內容雜湊、狀態 active／discarded、時間）。寫入與補償：`create_disclosure_package`、`discard_disclosure_package`（重複作廢不改任何東西）。寫入函式在交易內自己算附表；報表版本不是最新的 active、總帳位置與版本記錄的不同、或內容雜湊與閘道算的不同時拒絕。
+- 讀取 `get_disclosure_schedule(schedule, statements_version_id)`：公司與期間取自報表版本，回傳附表當下的各行（`line`、`value`）與參照。參照代號是 `<版本編號>:schedules.<附表>.<行>`。`get_gl_position` 只給閘道用。
+- 一份附表計算（`disclosure_schedule`）、一份內容組成（`calculate_disclosure`，可在寫入交易內呼叫）、一份內容雜湊（`disclosure_content_hash`），都在 `read_tools.py`。雜湊涵蓋報表版本編號與其內容雜湊、附表、敘述、引用到的值與未結事項，不含套件編號與時間。
+- 附表的行：帳齡兩張為 `not_due`、`overdue_1_30`、`overdue_31_60`、`overdue_61_90`、`overdue_over_90`、`total`（天數 = 期末日 − 到期日；只計發票日在期末以前、仍有未收未付金額的項目）。`fixed_asset_movement` 為 `cost_`／`accumulated_depreciation_` 加 `beginning`、`movement`、`ending`，以及 `net_ending`。`related_party_balances_and_transactions` 的科目取自 `intercompany_pairs`，行為 `receivable_`／`payable_` 加 `ending`、`period_debit`、`period_credit`。`revenue_by_product` 只有 `total`（4101 本期貸減借），`entries` 列出分錄編號。
+- `get_document` 的 `disclosure_package` 把敘述的標題與內文包成不可信文字。
+
 沒有公司欄位的表（`ar_items`、`ap_items`、`stock_p2p`、`invoices`、`supplier_invoices`）屬於母公司 E-TW01。統制科目是 `control_for` 指向該子帳且啟用的科目，餘額取截至該期間的累計，資產為借減貸、負債為貸減借。驗證規則的定義（含 `round_amount_above_materiality`＝金額大於 `materiality_twd` 且為 1,000 的倍數、`posted_outside_business_days`＝ERP 模擬時鐘的日期落在週六或週日）見 `services/aios/gateway/actions/journal_batch_validate.py` 的模組說明。
 
 子帳的來源（子帳關帳使用）：應收＝`ar_items.open_twd` 合計；應付＝`ap_items.open_twd` 合計；存貨＝`stock_p2p` 各存放狀態數量 × 品項標準成本；固定資產＝`fixed_assets.cost_twd` 合計。O2C 的 `customers.ar_open_twd` 是信用管理用的主檔數字，不是子帳。

@@ -25,9 +25,15 @@ from aios.common.errors import ToolError
 from aios.common.ids import canonical_json
 
 __all__ = [
+    "REFERENCE_PATTERN",
+    "SCHEDULE_NAMES",
     "STATEMENT_NAMES",
     "account_mapping",
+    "calculate_disclosure",
     "calculate_statements",
+    "disclosure_content",
+    "disclosure_content_hash",
+    "disclosure_schedule",
     "find_customers",
     "find_products",
     "find_suppliers",
@@ -44,11 +50,13 @@ __all__ = [
     "get_company_site",
     "get_credit_status",
     "get_customer",
+    "get_disclosure_schedule",
     "get_document",
     "get_entities",
     "get_events",
     "get_financial_statements",
     "get_gl_entries",
+    "get_gl_position",
     "get_journal",
     "get_journal_templates",
     "get_material",
@@ -114,6 +122,8 @@ _DOC_COLUMNS = {
     "reconciliation_certificates": "id, case_id, close_run_id, entity_id, account_id, gl_balance_twd, "  # XAIOS-205
     "supporting_balance_twd, reconciling_items, reconciling_items_twd, unexplained_difference_twd, oldest_item_days, "
     "status, certified_at",
+    "disclosure_packages": "id, case_id, close_run_id, statements_version_id, period, entity_id, schedules, "  # XAIOS-222
+    "narrative_sections, refs, open_items, content_hash, status, prepared_at",
 }
 _SUPPLIER_COLUMNS = "id, name, contact_name, contact_email, payment_terms, approved_for, status, purchasing_block"
 # get_supplier is read only by the gateway (contract: undeclared) and adds the vendor master's payment data.
@@ -151,12 +161,18 @@ def _document(row: sqlite3.Row) -> dict[str, Any]:
     if "recipient" in record and record["customer_id"] is None:
         del record["customer_id"]
     for column in ("lines", "supplier_ids", "attachment", "match_result", "entities", "items", "missing_items",
-                   "journals", "errors", "warnings", "reconciling_items"):
+                   "journals", "errors", "warnings", "reconciling_items", "schedules", "narrative_sections", "refs",
+                   "open_items"):
         if record.get(column) is not None:
             try:
                 record[column] = json.loads(record[column])
             except ValueError as exc:
                 raise ToolError("INTERNAL_ERROR", f"document {record['id']} has unreadable {column}") from exc
+    # disclosure narrative is the agent's free text (XAIOS-222): untrusted, like variance explanations
+    if "narrative_sections" in record:
+        record["narrative_sections"] = [
+            {key: common.untrusted(value) for key, value in section.items()} for section in record["narrative_sections"]
+        ]
     # free text derived from the requester's words, or written by a supplier (the note of a quote or an inbound invoice)
     for column in ("justification", "single_source_justification", "note"):
         if isinstance(record.get(column), str):
@@ -1404,6 +1420,221 @@ def gl_position(connection: sqlite3.Connection, period: str, entities: list[str]
             ).fetchone()
             position.append({"entity_id": entity, "scope": scope, "entry_count": count, "max_seq": highest})
     return position
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# R2R disclosure package (XAIOS-222). ONE schedule calculation and ONE content hash, shared by the read tool, the
+# write (inside its transaction) and the gateway; the sign-off (XAIOS-207) recomputes with the same functions.
+# ---------------------------------------------------------------------------------------------------------------
+SCHEDULE_NAMES = (
+    "receivables_aging",
+    "payables_aging",
+    "fixed_asset_movement",
+    "related_party_balances_and_transactions",
+    "revenue_by_product",
+)
+REFERENCE_PATTERN = re.compile(r"\{\{ref:([^{}]*)\}\}")
+_NO_PRODUCT_DIMENSION = "無產品維度"
+_REVENUE_ACCOUNT = "4101"
+# Days past due at the period end -> line; the last one takes everything older.
+_AGING_LINES = (("not_due", 0), ("overdue_1_30", 30), ("overdue_31_60", 60), ("overdue_61_90", 90))
+_AGING_OLDEST = "overdue_over_90"
+# Open items with the due date and the date of the invoice they come from (both subledgers belong to the parent).
+_AGING_SOURCES = {
+    "receivables_aging": "SELECT a.open_twd, i.due_date, i.issued_at FROM main.ar_items a "
+    "LEFT JOIN main.invoices i ON i.id = a.invoice_id WHERE a.open_twd <> 0",
+    "payables_aging": "SELECT a.open_twd, a.due_date, s.invoice_date FROM main.ap_items a "
+    "LEFT JOIN main.supplier_invoices s ON s.id = a.invoice_id WHERE a.open_twd <> 0",
+}
+
+
+def _category(connection: sqlite3.Connection, account: str) -> str:
+    row = connection.execute("SELECT category FROM main.gl_accounts WHERE id = ?", (account,)).fetchone()
+    if row is None:
+        raise ToolError("NOT_FOUND", f"account {common.shown(account)} of a disclosure schedule does not exist")
+    return str(row[0])
+
+
+def _aging_lines(connection: sqlite3.Connection, name: str, period: str, entity: str) -> dict[str, Decimal]:
+    end = _period_end(period)
+    lines = {line: Decimal(0) for line in (*(line for line, _ in _AGING_LINES), _AGING_OLDEST)}
+    # not _is_parent: a write transaction reads plain tuples, not named rows
+    role = connection.execute("SELECT role FROM main.entities WHERE id = ?", (entity,)).fetchone()
+    if role is None:
+        raise ToolError("NOT_FOUND", f"entity {common.shown(entity)} not found")
+    if role[0] == "parent":
+        for amount, due, dated in connection.execute(_AGING_SOURCES[name]).fetchall():
+            try:
+                if date.fromisoformat(dated[:10]) > end:
+                    continue  # invoiced after the period: not in the ledger balance of the period end either
+                days = (end - date.fromisoformat(due[:10])).days
+            except (TypeError, ValueError) as exc:  # never guess a bucket
+                raise ToolError("NOT_FOUND", f"an open item of {name} has no readable invoice or due date") from exc
+            bucket = next((line for line, limit in _AGING_LINES if days <= limit), _AGING_OLDEST)
+            lines[bucket] += Decimal(str(amount))
+    lines["total"] = sum(lines.values(), Decimal(0))
+    return lines
+
+
+def _fixed_asset_lines(connection: sqlite3.Connection, period: str, entity: str) -> dict[str, Decimal]:
+    before = _previous_period(period)
+    lines: dict[str, Decimal] = {}
+    # 1609 is a contra asset: shown with its credit balance as a positive number.
+    for label, account, sign in (("cost", "1600", 1), ("accumulated_depreciation", "1609", -1)):
+        category = _category(connection, account)
+        begin = sign * _balance(connection, account, category, entity, before)
+        end = sign * _balance(connection, account, category, entity, period)
+        lines.update({f"{label}_beginning": begin, f"{label}_movement": end - begin, f"{label}_ending": end})
+    lines["net_ending"] = lines["cost_ending"] - lines["accumulated_depreciation_ending"]
+    return lines
+
+
+def _related_party_lines(connection: sqlite3.Connection, period: str, entity: str) -> dict[str, Decimal]:
+    pairs = connection.execute(
+        "SELECT receivable_account, payable_account FROM main.intercompany_pairs WHERE entity_a = ? OR entity_b = ?",
+        (entity, entity),
+    ).fetchall()
+    if not pairs:
+        raise ToolError("NOT_FOUND", "the intercompany accounts of the entity cannot be read")
+    lines: dict[str, Decimal] = {}
+    for label, column in (("receivable", 0), ("payable", 1)):
+        ending = debits = credits_ = Decimal(0)
+        for account in sorted({pair[column] for pair in pairs}):
+            ending += _balance(connection, account, _category(connection, account), entity, period)
+            for debit, credit in connection.execute(
+                "SELECT debit, credit FROM main.gl_entries WHERE account_id = ? AND entity_id = ? AND period = ?",
+                (account, entity, period),
+            ):
+                debits += Decimal(str(debit))
+                credits_ += Decimal(str(credit))
+        lines.update({f"{label}_ending": ending, f"{label}_period_debit": debits, f"{label}_period_credit": credits_})
+    return lines
+
+
+def disclosure_schedule(
+    connection: sqlite3.Connection, name: str, period: str, entity: str, version_id: str
+) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+    """One schedule from the ledger and subledgers now, and its ``{ref, key, value}`` references.
+
+    A reference id is ``<statements version id>:schedules.<schedule>.<line>``. A schedule without rows totals 0;
+    data that cannot be read raises ``ToolError``. Callable inside a write transaction.
+    """
+    notes: list[str] = []
+    open_items: list[str] = []
+    entries: list[str] | None = None
+    if name in _AGING_SOURCES:
+        lines = _aging_lines(connection, name, period, entity)
+    elif name == "fixed_asset_movement":
+        lines = _fixed_asset_lines(connection, period, entity)
+    elif name == "related_party_balances_and_transactions":
+        lines = _related_party_lines(connection, period, entity)
+    elif name == "revenue_by_product":
+        _category(connection, _REVENUE_ACCOUNT)
+        rows = connection.execute(
+            "SELECT entry_no, debit, credit FROM main.gl_entries WHERE account_id = ? AND entity_id = ? AND period = ?",
+            (_REVENUE_ACCOUNT, entity, period),
+        ).fetchall()
+        lines = {"total": sum((Decimal(str(c)) - Decimal(str(d)) for _, d, c in rows), Decimal(0))}
+        entries = sorted({row[0] for row in rows})
+        notes, open_items = [_NO_PRODUCT_DIMENSION], [_NO_PRODUCT_DIMENSION]
+    else:
+        raise ToolError("NOT_FOUND", f"disclosure schedule {common.shown(name)} not found; one of {', '.join(SCHEDULE_NAMES)}")
+    schedule: dict[str, Any] = {
+        "schedule": name,
+        "statements_version_id": version_id,
+        "period": period,
+        "entity_id": entity,
+        "lines": [{"line": line, "value": _amount(value)} for line, value in lines.items()],
+        "notes": notes,
+        "open_items": open_items,
+    }
+    if entries is not None:
+        schedule["entries"] = entries  # the ledger entries the row is made of
+    references = [
+        {"ref": f"{version_id}:{key}", "key": key, "value": item["value"]}
+        for item in schedule["lines"]
+        for key in (f"schedules.{name}.{item['line']}",)
+    ]
+    return schedule, references
+
+
+def disclosure_content(
+    *,
+    version_id: str,
+    statements_hash: str,
+    period: str,
+    entity_id: str,
+    statement_refs: list[dict[str, Any]],
+    schedules: list[tuple[dict[str, Any], list[dict[str, Any]]]],
+    narrative_sections: list[dict[str, str]],
+) -> dict[str, Any]:
+    """The content of a disclosure package; ``references`` holds the figures the narrative cites, with their values."""
+    known = {r["ref"]: r["value"] for r in [*statement_refs, *(r for _, refs in schedules for r in refs)]}
+    cited = {
+        ref
+        for section in narrative_sections
+        for field in (section["title"], section["text"])
+        for ref in REFERENCE_PATTERN.findall(field)
+        if ref in known
+    }
+    ordered = sorted((schedule for schedule, _ in schedules), key=lambda s: SCHEDULE_NAMES.index(s["schedule"]))
+    return {
+        "statements_version_id": version_id,
+        "statements_content_hash": statements_hash,
+        "period": period,
+        "entity_id": entity_id,
+        "schedules": ordered,
+        "narrative_sections": [{"title": s["title"], "text": s["text"]} for s in narrative_sections],
+        "references": [{"ref": ref, "value": known[ref]} for ref in sorted(cited)],
+        "open_items": [f"{s['schedule']}: {item}" for s in ordered for item in s["open_items"]],
+    }
+
+
+def calculate_disclosure(
+    connection: sqlite3.Connection, version_id: str, schedule_ids: list[str], narrative_sections: list[dict[str, str]]
+) -> dict[str, Any]:
+    """The disclosure content as the ledger gives it now, on the caller's connection (also inside a write)."""
+    row = connection.execute(
+        "SELECT period, entity_id, content_hash, refs FROM main.statements_versions WHERE id = ?", (version_id,)
+    ).fetchone()
+    if row is None:
+        raise ToolError("NOT_FOUND", "no such statements version")
+    period, entity, statements_hash, refs = row
+    return disclosure_content(
+        version_id=version_id, statements_hash=statements_hash, period=period, entity_id=entity,
+        statement_refs=json.loads(refs),
+        schedules=[disclosure_schedule(connection, name, period, entity, version_id) for name in schedule_ids],
+        narrative_sections=narrative_sections,
+    )
+
+
+def disclosure_content_hash(content: dict[str, Any]) -> str:
+    """SHA-256 of the statements version, schedules, narrative and cited figures; no package id or time."""
+    return hashlib.sha256(canonical_json(content).encode("utf-8")).hexdigest()
+
+
+@common.tool
+def get_disclosure_schedule(schedule: Any, statements_version_id: Any) -> dict[str, Any]:
+    """One disclosure schedule of the period and entity of a statements version, computed from the books now."""
+    name = common.check_str("schedule", schedule)
+    version_id = common.check_str("statements_version_id", statements_version_id)
+    with closing(_connect()) as connection:
+        row = connection.execute(
+            "SELECT period, entity_id FROM main.statements_versions WHERE id = ?", (version_id,)
+        ).fetchone()
+        if row is None:
+            raise ToolError("NOT_FOUND", "no such statements version")
+        schedule, references = disclosure_schedule(connection, name, row["period"], row["entity_id"], version_id)
+    return {"schedule": schedule, "references": references}
+
+
+@common.tool
+def get_gl_position(period: Any, entity_id: Any) -> dict[str, Any]:
+    """The ledger position of :func:`gl_position` now (not a contract tool: read only by the gateway)."""
+    text = _period(period)
+    entity = common.check_str("entity_id", entity_id)
+    with closing(_connect()) as connection:
+        return {"position": gl_position(connection, text, [entity])}
 
 
 @common.tool

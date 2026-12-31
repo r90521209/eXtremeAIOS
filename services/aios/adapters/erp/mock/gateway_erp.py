@@ -459,6 +459,21 @@ class MockGatewayErp:
             return self._writer.discard_statements_version(  # type: ignore[attr-defined]
                 key, version_id=payload.get("document_id"), **extra
             )
+        if erp_op == "create_disclosure_package":
+            # The schedules are computed inside the write; the content hash is the gateway's derived fact.
+            return self._writer.create_disclosure_package(  # type: ignore[attr-defined]
+                key,
+                case_id=case_id,
+                statements_version_id=payload.get("statements_version_id"),
+                schedule_ids=payload.get("schedule_ids"),
+                narrative_sections=payload.get("narrative_sections"),
+                content_hash=derived["content_hash"],
+                **extra,
+            )
+        if erp_op == "discard_disclosure_package":  # compensation of create_disclosure_package
+            return self._writer.discard_disclosure_package(  # type: ignore[attr-defined]
+                key, package_id=payload.get("document_id"), **extra
+            )
         if erp_op == "revoke_reconciliation_certificate":  # compensation of record_reconciliation_certificate
             return self._writer.revoke_reconciliation_certificate(  # type: ignore[attr-defined]
                 key, certificate_id=payload.get("document_id"), **extra
@@ -646,6 +661,12 @@ class MockGatewayErp:
 
     def get_financial_statements(self, version_id: Any = None, period: Any = None) -> dict[str, Any]:
         return read_tools.get_financial_statements(version_id, period)
+
+    def get_disclosure_schedule(self, schedule: Any, statements_version_id: Any) -> dict[str, Any]:
+        return read_tools.get_disclosure_schedule(schedule, statements_version_id)
+
+    def get_gl_position(self, period: Any, entity_id: Any) -> dict[str, Any]:
+        return read_tools.get_gl_position(period, entity_id)
 
     def get_document(self, doc_type: Any, doc_id: Any) -> dict[str, Any]:
         return read_tools.get_document(doc_type, doc_id)
