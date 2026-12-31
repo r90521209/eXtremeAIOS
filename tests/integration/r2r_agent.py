@@ -883,7 +883,11 @@ class R2rScriptedRun(R2rAgent):
             return True
         records = (await self.ok("evidence", "get_case_evidence", {
             "case_id": case_id, "step_id": step_id, "kinds": ["independent_review"]}))["records"]
-        if records or await self.verify_step(case_id, step_id) != "fail":
+        # Only a recorded pass spares the review: after a fail (a run that died before it stopped the case, or a case a
+        # person reopened) the figures are derived again.
+        if records and records[-1]["data"]["untrusted"].get("verdict") == "pass":
+            return True
+        if await self.verify_step(case_id, step_id) != "fail":
             return True
         await self.open_failure(case_id, step_id)
         await self.write("evidence", "append_decision", R2R_BOSS, case_id=case_id, step_id=step_id,
@@ -917,7 +921,10 @@ class R2rScriptedRun(R2rAgent):
 
     async def orchestrate(self, case_id: str) -> str:
         """The main loop: repeat until nothing more can advance; returns the outcome of the run."""
-        for step in (await self.ok("tracker", "get_case", {"case_id": case_id}))["steps"]:
+        before = await self.ok("tracker", "get_case", {"case_id": case_id})
+        if before["case"]["status"] != "open":
+            return "blocked"
+        for step in before["steps"]:
             if not await self.reviewed(case_id, step["step_id"]):  # an earlier run stopped before the review
                 return "blocked"
         while True:
