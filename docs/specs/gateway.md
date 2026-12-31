@@ -17,7 +17,7 @@
 - 第 2 點的核准點模式檢查，閘道**一律執行**，不受租戶 `autonomy.enforce_ceiling` 影響；`validate_config` 的行為不變。比對的是設定檔等級；執行期降級使模式超出有效等級時仍可啟動，由第 5 節視為 `required`。
 - ERP 轉接器與 tracker 規則層是兩個注入點，缺任一個即拒絕啟動。本層不定義憑證機制。
 - 動作目錄、名冊、核准點、自主等級、業務規則任一檔案為空時拒絕啟動。
-- `autonomy_state.json` 是一個 JSON 物件，「動作類型 → 1 至 5 的整數」。檔案不存在代表沒有降級；內容讀不懂（不是合法 JSON、重複的鍵、等級超出範圍、目錄中不存在的動作類型）時拒絕啟動，啟動後的查詢則失敗，不退回設定檔等級。每次查詢重新讀取。
+- `autonomy_state.json` 是一個 JSON 物件，「動作類型 → 1 至 5 的整數」。檔案不存在代表沒有降級；內容讀不懂（不是合法 JSON、重複的鍵、等級超出範圍、目錄中不存在的動作類型）時拒絕啟動，啟動後的查詢則失敗，不退回設定檔等級。每次查詢重新讀取。檔案由閘道在降級時寫入（見 docs/05-assurance-autonomy.md 第 5 節），人只會刪除或調高項目；閘道不會調高。
 - 暫停旗標只看是否存在（空檔、損毀皆算），每次呼叫重新檢查；契約中不是 `access: read` 的工具一律受其限制。
 
 ## 2. `simulate_action`
@@ -43,6 +43,7 @@ ERP 預覽被拒絕時（第 6 步），請求以 `rejected` 儲存，`invariant
 
 ## 3. `submit_action`
 
+0. 向 tracker 讀取案件狀態：`cancelled` 或 `closed` 時回傳 `INVALID_STATUS`，寫 `guard_denial`（`rule: case_status`），不改任何東西；讀不到回傳 `TRACKER_UNAVAILABLE`（D74）。
 1. 動作請求為 `simulated`、未超過 60 分鐘、`actor` 相同。
 2. 自主等級為 L1 則回傳 `AUTONOMY_LEVEL`。
 3. **重新執行衍生與不變條件檢查**（ERP 的狀態可能在模擬後改變）。有變化則轉為 `expired`，要求重新模擬。
@@ -55,6 +56,7 @@ ERP 預覽被拒絕時（第 6 步），請求以 `rejected` 儲存，`invariant
 
 ## 4. `execute_action`
 
+0. 請求狀態為 `pending_approval` 或 `approved` 時，向 tracker 讀取案件狀態：`cancelled` 或 `closed` 時回傳 `INVALID_STATUS`，寫 `guard_denial`（`rule: case_status`），不改請求狀態、不呼叫 ERP；讀不到回傳 `TRACKER_UNAVAILABLE`。`executing`、`executed` 照第 5 點接續，終態照舊回傳（D74）。
 1. `actor` 與送出者相同。
 2. 狀態為 `pending_approval` 時，向 tracker 查核准單：
    - 仍待決 → 回傳 `pending_approval`，不改變任何東西。
@@ -62,14 +64,14 @@ ERP 預覽被拒絕時（第 6 步），請求以 `rejected` 儲存，`invariant
    - 已核准 → 檢查決定者具備 `approver_role`、不是送出者使用的身分、核准單上的 `payload_hash` 與動作請求相同。通過則轉為 `approved` 並寫 `approval` 證據；不通過則寫 `guard_denial`，回傳 `NOT_APPROVED`。
 3. 狀態為 `verified` → 直接回傳既有結果（冪等）。
 4. 狀態為 `approved`：
-   1. 再跑一次不變條件。失敗則轉為 `expired` 並回傳。
+   1. 核准紀錄的 `decision` 為 `auto_by_policy` 時，先以目前的有效自主等級（含 `autonomy_state.json`）重新評估核准點；現在需要人工核准，則不寫 ERP，轉為 `expired`，寫 `guard_denial`（`rule: autonomy`），回傳 `EXPIRED`（要求重新模擬，重新送出時走人工核准）。人工核准的請求不重新評估（D62）。接著再跑一次不變條件。失敗則轉為 `expired` 並回傳。
    2. 轉為 `executing`。
    3. 以 `action_id` 為冪等鍵呼叫 ERP 轉接器的 `erp_op`。可重試的錯誤依政策重試。動作模組若匯出 `approval_facts(record)`（目前只有 `supplier_payment.authorize`），其回傳值併入本次寫入的衍生事實，用來讓 ERP 記錄核准的人；來源只有閘道自己的動作紀錄。
    4. 轉為 `executed`，寫 `execution` 證據（含 ERP 回傳的單據編號）。
    5. 呼叫動作模組的 `verify(payload, derived, erp_refs, erp)`：讀回比對。
    6. 通過 → `verified`，寫 `verification` 證據。
-   7. 不通過 → `failed`；若有補償操作則執行並轉為 `compensated`，寫 `compensation` 證據；更新降級計數。
-5. 狀態為 `executing`（前一次執行中斷）：以相同冪等鍵重試 `erp_op`，然後接續。
+   7. 不通過 → `failed`，`verification` 記錄含 `at`（UTC 時間）；若有補償操作則執行並轉為 `compensated`，寫 `compensation` 證據；然後依 docs/05-assurance-autonomy.md 第 5 節評估降級（失敗次數每次從動作紀錄重新數，沒有計數器）。
+5. 狀態為 `executing`（前一次執行中斷）：以相同冪等鍵重試 `erp_op`，然後接續。狀態為 `executed`（已寫入、尚未讀回）：不呼叫 ERP 寫入，只用請求中已存的 `execution.erp_refs` 重新執行第 4 點第 5 至 7 步的讀回、轉移與補償。
 
 ## 5. 核准點評估
 
@@ -116,12 +118,14 @@ def verify(payload, derived, erp_refs, erp) -> VerificationResult: ...
 | quote.issue | 單價取自 ERP 價目表的數量級距；折扣率 = 1 − 報價單價／牌價；毛利率用標準成本 |
 | sales_order.create | 逐行比對來源單據；`deviates_from_quote` 任何差異即為真 |
 | credit.decide | 曝險 = 未收應收 + 本單金額；`release` 需在額度內且無超過門檻的逾期 |
-| stock.reserve | 可用量 = 在庫 − 已保留（不含本單既有的保留） |
-| shipment.release | 出貨量不超過本單已保留量；地址比對 ERP 登記地址；執行前重查信用狀態 |
+| stock.reserve | 可用量 = 在庫 − 已保留（不含本單既有的保留）；本單該品項的保留量加已出貨量（released 或 delivered）不得超過訂購量（D71） |
+| shipment.release | 出貨量不超過本單已保留量，且該品項已出貨量加本次出貨量不得超過訂購量（D71）；地址比對 ERP 登記地址；執行前重查信用狀態 |
 | invoice.issue | 金額完全由閘道計算；一張出貨單只能開一次 |
 | payment.apply | 付款人、金額、參考號三者皆符合時信心為 1.0，否則依不符項目降低 |
 | revenue.recognize | 觸發條件依租戶規則從 ERP 單據判定；期間取觸發日所在期間；金額不含稅 |
 | message.send | 收件人必須是 ERP 客戶主檔的聯絡人；內容由範本與變數產生 |
+
+所有 ERP 寫入動作所引用的單據（報價、合約、訂單、出貨單、發票、工單）必須屬於呼叫的案件；不屬於時由 ERP 拒絕：模擬階段的預覽即不通過（`erp_preview`），執行階段寫入時再檢查一次；不產生任何變更（D68）。例外：`message.send` 只發訊息給所引用單據自己的客戶，不改 ERP 單據，只核對客戶。
 
 P2P 的實作要點：
 
@@ -152,19 +156,29 @@ R2R 的實作要點：
 | journal.park | 範本分錄的明細與金額完全由閘道依計算基礎產生，忽略代理提供的任何金額；手工分錄才採用代理提供的明細，並標示 `is_manual` |
 | journal_batch.validate | 規則集取自租戶設定，分為錯誤與警告；報告記錄每張分錄的內容雜湊 |
 | journal_batch.post | 逐張比對內容雜湊與驗證報告；整批在單一 ERP 交易中過帳；職責分離比對的是同一結帳執行中 `journal.park` 的行為者 |
-| account_reconciliation.certify | 未解釋差額 = 總帳餘額 − 佐證餘額 − 所選調節項目合計；調節項目必須是該科目該公司的未結項目 |
-| adjusting_journal.post | 金額取自計算基礎或已認證的調節項目；`shifts_revenue_or_expense_between_periods` 在分錄碰到損益科目且其基礎文件日期不在本期時為真；應計類型自動帶迴轉日 |
+| account_reconciliation.certify | 未解釋差額 = 總帳餘額 − 佐證餘額 − 所選調節項目合計；調節項目必須是該科目該公司 `open_items` 中的項目，其金額正負號與「總帳餘額 − 佐證餘額」同向（佐證已有、總帳尚未入帳者為負數）；項目天數 = 期末日 − 項目日期。佐證餘額由閘道依租戶對帳清單的來源讀 ERP 計算：`bank_statement` = 該公司銀行對帳單的期初餘額明細，加上本期截至期末的明細（存入為正、扣款為負）；四個子帳來源同子帳關帳；`goods_received_not_invoiced_report` = 該期間該公司已收貨未到票計算基礎的金額；`contract_liability_schedule` = 合約負債明細表該公司截至期末的合計。來源查詢成功、沒有資料列時，佐證餘額為 0；來源不存在、查詢失敗、權限不足時不得視為 0：`balances_from_erp` 不通過，模擬階段拒絕（D59） |
+| adjusting_journal.post | 金額取自計算基礎或已認證的調節項目；`shifts_revenue_or_expense_between_periods` 在分錄碰到損益科目且其基礎文件日期不在本期時為真；應計類型自動帶迴轉日；已收貨未到票（`goods_received_not_invoiced`）借 1215 暫估存貨－未開票收貨（GRNI Inventory Accrual，非統制科目）、貸 2179 暫估應付，金額為該計算基礎合計，不得借記 1210 等統制科目（D59） |
 | intercompany.certify | 兩邊餘額各自從該公司的帳讀取，不採用報表包或確認函中的數字作為餘額 |
-| financial_statements.generate | 比較期間（`comparison_period`）為選用；示範不帶，因此沒有重大差異。差異說明中的文字要掃描是否含直接輸入的金額；每個說明必須引用至少一個存在的分錄、單據或案件 |
-| disclosure_package.prepare | 解析敘述中的每個 `{{ref:…}}`；無法解析的參照與直接輸入的金額皆不通過。金額的判定方式：連續數字（含千分位）搭配貨幣或百分比符號，或五位以上的數字；日期、期間、單據編號、條文編號不算。中文數字：先把全形字元轉為半形；連續兩個以上的中文數字字元（零一二三四五六七八九十百千萬億兩等），後面接「元」「圓」「％」「萬」「億」，視為金額 |
-| financial_statements.sign_off | 內容雜湊涵蓋報表版本與揭露資料；不變條件包含：財務報表步驟的獨立驗證通過、案件無未解決例外、無未說明的重大差異 |
-| audit_package.assemble | 證據索引涵蓋步驟 1 至 13 的每一步（含略過的步驟 9、10，依規則 R7 判定：要有引用案件事實的決定紀錄），逐步驟呼叫 `check_step`；`evidence_completeness_pct` = 完整的步驟數 ÷ 13 × 100。步驟 14（本動作自己）與步驟 15 不在範圍內，由案件結案時的既有檢查 `every_step_evidence_complete` 負責。完整度未達 100% 依政策送會計主管 |
-| financial_report.publish | 比對內容雜湊等於簽核紀錄；衍生事實 `late_postings_since_signoff`（簽核後新增的過帳，基準見 mock-erp.md「簽核時的總帳位置」），不變條件 `nothing_posted_since_signoff`，與 period.lock 同名同義。不通過時模擬階段拒絕，開 `verification_failed` 例外（見 14-r2r-process.md 第 8 節），不產生已發布的報告 |
+| financial_statements.generate | 要不要比較、比較哪一期由租戶政策 `close.comparison` 決定（`none`、`prior_period`、`prior_year_same_period`），閘道依政策與案件的 `close.period` 算出應有的比較期間；不變條件 `comparison_matches_policy`：政策為 `none` 時 payload 不得帶 `comparison_period`，其他值時必須帶且等於算出的期間，不一致在模擬階段拒絕（D57）。示範政策為 `none`，因此沒有重大差異。差異說明中的文字要掃描是否含直接輸入的金額；每個說明必須引用至少一個存在的分錄、單據或案件 |
+| disclosure_package.prepare | 解析敘述中的每個 `{{ref:…}}`；無法解析的參照與直接輸入的金額皆不通過。金額的判定方式：連續數字（含千分位）搭配貨幣或百分比符號，或五位以上的數字；日期、期間、單據編號、條文編號不算。中文數字：先把全形字元轉為半形；連續兩個以上的中文數字字元（零一二三四五六七八九十百千萬億兩等），後面接「元」「圓」「％」「萬」「億」，視為金額。數字一致（`cross_document_consistent`，D61）：引用報表行的數字必須等於該報表版本的值；引用附表或科目餘額的數字必須等於 ERP 當下重算的值，而且範圍內各公司的總帳位置（範圍同簽核）與報表版本產生時記錄的相同；報表版本產生後帳有任何變動就不通過 |
+| financial_statements.sign_off | 內容雜湊涵蓋報表版本與揭露資料；不變條件包含：財務報表步驟的獨立驗證通過、案件無未解決例外、無未說明的重大差異、範圍內每家公司 1215 截至該期間的餘額等於該期已收貨未到票計算基礎的金額（`grni_accrual_agrees`；任一邊讀不到即不通過，D76） |
+| audit_package.assemble | 證據索引涵蓋步驟 1 至 13 的每一步（含略過的步驟 9、10，依規則 R7 判定：要有引用案件事實的決定紀錄），逐步驟呼叫 `check_step`；未略過的步驟若沒有至少一個狀態為 verified、且屬於該步驟宣告的動作，即使 `check_step` 無缺項也算不完整（`check_step` 會略過 rejected、denied、expired 的請求；tracker 目前允許沒有動作的步驟完成，由 XAIOS-252 修正，D58）；`evidence_completeness_pct` = 完整的步驟數 ÷ 13 × 100。衍生事實 `journals_without_trail` = 範圍內各公司本期在 ERP journals 表中已過帳、但證據軌跡不完整的分錄數：範本與手工分錄要同時有狀態為 verified 且證據齊全的編製動作（`journal.park`）與過帳動作（`journal_batch.post`），調整分錄要有 `adjusting_journal.post`；直接寫入總帳 `gl_entries` 的分錄不計入（已知限制）。不變條件 `journals_have_trail`：該數必須為 0，否則模擬階段拒絕，不能由人核准放行，案件停在步驟 14 等人處理（D58）。步驟 14（本動作自己）與步驟 15 不在範圍內。目前結案時沒有任何檢查強制這兩步的證據完整度（tracker 結案只檢查步驟狀態、待決核准與未解決例外）；`every_step_evidence_complete` 是保證情境執行器的檢查，執行器尚未實作。本版由 RA-6 的測試檢查全部 15 步，記為已知限制；結案時強制檢查另開票處理（XAIOS-251，D55 補註）。完整度未達 100% 依政策送會計主管 |
+| financial_report.publish | 比對內容雜湊等於簽核紀錄；衍生事實 `late_postings_since_signoff`（簽核後過帳到該期間，或任何更早的期間，基準見 mock-erp.md「簽核時的總帳位置」，D60），不變條件 `nothing_posted_since_signoff`，與 period.lock 同名同義。不通過時模擬階段拒絕，開 `verification_failed` 例外（見 14-r2r-process.md 第 8 節），不產生已發布的報告 |
 | period.lock | 之後閘道對該期間的所有寫入動作在模擬階段即回絕 |
 
-「直接輸入的金額」的判定規則會有誤判。規格要求偏向誤擋（寧可把非金額當成金額擋下，由代理改用參照或由人核准），不可漏放。判定規則要有獨立的測試資料集，含中文數字寫法與全形數字。測試資料集放在資料檔，由一個驗收測試逐筆檢查。
+XAIOS-205 的實作說明：
+
+- `account_reconciliation.certify`：總帳餘額讀 `get_account_balance`，佐證餘額讀只給閘道用的 `get_reconciliation_support`，來源名稱取自租戶對帳清單，代理不能提供或影響任何餘額。讀取錯誤使 `balances_from_erp` 不通過；ERP 暫時無法使用（`ERP_UNAVAILABLE`、`TIMEOUT`）時原樣回報，已核准的請求維持不變，可以重試。`items_exist` 也檢查方向：每個項目的正負號必須與「總帳餘額 − 佐證餘額」相同，該差額為 0 時不得選任何項目，避免正負項目互相抵銷湊出差額。`ledger_posted` = 本結帳執行本期有已過帳的批次，且本期沒有暫存分錄；結帳執行與期間狀態的檢查也在這一條。
+- `adjusting_journal.post`：只實作 `goods_received_not_invoiced`。借貸科目只寫在 `gateway/actions/adjusting_journal_post.py` 的 `ADJUSTMENT_ACCOUNTS`。清單外的類型不通過 `type_allowed`；清單內未實作的三種類型不通過 `amount_from_basis`。`rationale_present` 要求理由含基礎文件編號。`reconciliation_certificate_id` 可為空，給了就必須是本結帳執行、同公司的有效憑證。核准單的效果預覽另附 `approval_facts`（基礎文件、金額、`exceeds_materiality`、`shifts_revenue_or_expense_between_periods`），並含過帳分錄與暫存迴轉分錄。
+
+「直接輸入的金額」的判定規則會有誤判。規格要求偏向誤擋（寧可把非金額當成金額擋下，由代理改用參照或由人核准），不可漏放。判定規則要有獨立的測試資料集，含中文數字寫法與全形數字。測試資料集放在資料檔，由一個驗收測試逐筆檢查。已知限制（D61）：沒有貨幣符號、沒有千分位、四位以下的純阿拉伯數字（例如「營收 5000」），以及單一中文數字加「元」「圓」（例如「五元」），不視為金額、不擋；會計主管核准揭露資料（必須人工）時會看到全文。帶有幣別文字的數字（例如 `500 US dollars`、`USD: 500`、`500新台幣`、`新台幣總額 500`、`USD amount: 500`、`500 法郎`、`500 CNH`）不在這條限制內，仍須擋下。但掃描器以列舉的幣別寫法辨識，列舉外的寫法（例如 `Rs. 500`、`RM500`、`kr 500`、`500 zł`、`500 BTC`、`500 in Hong Kong dollars`、`USD around 500`、`Amount (USD, approx.) : 500`）可能漏放，列為已知限制，由會計主管核准揭露資料時檢視全文；之後不再逐一追加寫法（D75）。
 
 依產品別的營收附表（`revenue_by_product`）：示範資料沒有產品維度（營收只有 4101 一個科目），附表只列一行，參照 4101 的分錄，並註明「無產品維度」；此項列為揭露的未結事項（open item），不是錯誤。
+
+XAIOS-248 的實作說明：
+
+- `contract.finalize`：payload 為 `quote_id`、`customer_id`、`terms`（`payment_terms`，每行 `product_id`、`qty`、`unit_price`，不接受其他欄位）。`quote_accepted` 查報價存在、屬於該客戶且狀態 accepted；`terms_match_quote` 逐行比對品項、數量、單價與付款條件（不比行序）。衍生事實 `deviates_from_quote` 由閘道計算，報價讀不到時為空值。ERP 寫入不採用 payload 的條款。
+- `production_order.create`：payload 為 `order_id`、`lines`（`product_id`、`qty`）、`due_date`。缺料 = 訂購量 − 已為該訂單保留量 − 該訂單已出貨量（狀態 released 或 delivered 的出貨單明細），最小為 0（D51、D68）。`quantity_equals_shortage` 要求明細逐品項等於缺料，所有缺料品項都要列入；`no_duplicate_production` 要求同一訂單同一品項沒有 released 工單。衍生事實 `shortage_qty` 是整張訂單的缺料合計，`estimated_cost_twd` 是明細數量 × `std_cost_twd`；讀不到時為空值。
 
 ## 7. 儲存
 
@@ -201,7 +215,7 @@ SQLite `var/<tenant>/gateway/actions.sqlite`，一張表存動作請求（結構
   - 進入 `pending_approval`：`approval.item_id`（核准單編號）必填，`decision`、`decided_by`、`decided_at` 必須為空。
   - 進入 `approved`：`decided_by` 必須是非空字串，`decided_at` 必須是含時區的時間。自 `simulated` 進入者，`decision` 只能是 `auto_by_policy`、`item_id` 為空，且 `gate.approval_required` 為 `false`；自 `pending_approval` 進入者，`decision` 只能是 `approved`，且 `item_id` 與進入 `pending_approval` 時相同。
   - 進入 `denied`：`decision` 必須是 `rejected`，`decided_by`、`decided_at` 必須有值。
-- 執行與驗證紀錄必須和狀態一致（XAIOS-114）：進入 `executing` 時 `execution.idempotency_key` 必填；`execution.idempotency_key` 一旦有值就必須等於 `action_id`；進入 `verified` 時 `verification.passed` 必須為 `true`；自 `executed` 轉為 `failed` 時必須為 `false`；自 `executing` 轉為 `failed` 時不得帶 `verification`。
+- 執行與驗證紀錄必須和狀態一致（XAIOS-114）：進入 `executing` 時 `execution.idempotency_key` 必填；`execution.idempotency_key` 一旦有值就必須等於 `action_id`；進入 `verified` 時 `verification.passed` 必須為 `true`；自 `executed` 轉為 `failed` 時必須為 `false`；自 `executing` 轉為 `failed` 時不得帶 `verification`。驗證完成時 `verification.at` 必填（含時區的時間）。
 - 儲存層不寫證據：由執行各個轉移的操作（模擬、送出、執行、取消）在轉移後寫入，並負責涵蓋「每次狀態變更都有證據」。
 
 ## 8. 驗收
@@ -210,6 +224,7 @@ SQLite `var/<tenant>/gateway/actions.sqlite`，一張表存動作請求（結構
 - 以下各項各有一個整合測試證明被拒：未模擬就送出；未核准就執行；內容在核准後被改；自己核准自己；不具角色的人核准；冒用他人 `actor`；名冊外的動作；非自己持有的步驟；L1 動作送出；暫停期間送出。
 - 同一 `action_id` 併發執行兩次，ERP 只有一筆寫入。
 - 執行中斷後重試，結果與一次完成相同。
-- 驗證失敗會觸發補償與降級計數。
+- 驗證失敗會觸發補償（動作有宣告補償時），並使該動作降為 L2：`autonomy_state.json` 寫入、寫一筆 `exception` 證據、tracker 開一個例外工作項；降級後被人恢復的動作，不因降級之前的失敗再次降級。
+- 停在 `executed` 的請求，重新執行時只重跑讀回，ERP 不再有第二次寫入。
 - 所選流程的每個動作（O2C 13 個，P2P 17 個，R2R 16 個）各有：正常路徑測試、每條不變條件的違反測試。
 - `autonomy_cap`：等級超過上限時拒絕啟動。`separation_of_duties`：同一代理在同一案件執行兩邊動作時被拒（以直接呼叫服務的測試證明，不依賴名冊檢查）。

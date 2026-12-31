@@ -50,7 +50,7 @@ actions:
       - {id: quote_accepted, rule: referenced quotation has outcome accepted}
       - {id: terms_match_quote, rule: items prices and payment terms equal the quotation}
     compensation: cancel_contract
-    verify: {read: get_document, expect: contract exists with status sent_for_signature}
+    verify: {read: get_document, expect: contract exists for the quotation with status sent_for_signature or signed}
 
   sales_order.create:
     risk: medium
@@ -84,7 +84,7 @@ actions:
     derived: [available_qty, shortage_qty]
     invariants:
       - {id: order_released, rule: order credit status is released}
-      - {id: not_over_reserve, rule: reserved quantity <= available quantity and <= ordered quantity}
+      - {id: not_over_reserve, rule: reserved quantity <= available quantity and existing reservation + this quantity + shipped quantity <= ordered quantity}
     compensation: release_reservation
     verify: {read: get_stock, expect: reservation exists for the order with the requested quantities}
 
@@ -107,7 +107,7 @@ actions:
     payload: [order_id, lines, partial, ship_to]
     derived: [credit_status, reserved_qty]
     invariants:
-      - {id: stock_reserved, rule: shipped quantity <= quantity reserved for this order}
+      - {id: stock_reserved, rule: shipped quantity <= quantity reserved for this order and already shipped + this quantity <= ordered quantity}
       - {id: ship_to_is_customer_address, rule: ship_to equals a registered address of the customer}
       - {id: partial_policy, rule: partial shipment only if tenant allows it}
     compensation: null

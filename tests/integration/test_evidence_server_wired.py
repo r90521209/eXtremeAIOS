@@ -44,8 +44,24 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, s
     context._reset_for_tests()
 
 
-def _seed_verified_step() -> str:
-    """A step of the o2c process whose one action is verified and whose evidence is complete."""
+def _call_record(case_id: str, tool: str, keys: dict[str, str], response_keys: dict[str, str] | None = None) -> None:
+    data = {"tool_name": f"mcp__{tool}", "keys": keys, "response_keys": response_keys or {}}
+    chain.append(case_id, "tool_call", AGENT, tool, data)
+
+
+def _approval(case_id: str, action_id: str) -> str:
+    """A person's approval, written by the gateway."""
+    data = {"decision": "approved", "decided_by": "human:sales.mgr", "decider_role": "sales_manager", "decided_at": AT}
+    return chain.append(case_id, "approval", GATEWAY, "approval", data, "inquiry", action_id)
+
+
+def _gateway_change(case_id: str, operation: str, item_id: str, action_id: str) -> str:
+    data = {"operation": operation, "item_id": item_id, "action_id": action_id}
+    return chain.append(case_id, "work_item_change", GATEWAY, operation, data, "inquiry")
+
+
+def _seed_verified_step() -> tuple[str, str]:
+    """A step of the o2c process whose one action, approved by a person, is verified with complete evidence."""
     adapter = LocalTrackerAdapter()
     case = adapter.create("case", {"process_id": "o2c", "title": "case"}, "k-case").item
     step = adapter.create(
@@ -77,30 +93,36 @@ def _seed_verified_step() -> str:
     run = {"idempotency_key": aid}
     store.transition(aid, "approved", "executing", {"execution": run})
     store.transition(aid, "executing", "executed", {"execution": run})
-    store.transition(aid, "executed", "verified", {"verification": {"passed": True}})
+    store.transition(aid, "executed", "verified", {"verification": {"passed": True, "at": AT}})
 
     cid = case["id"]
     change = {"item_type": "step", "actor": "sales-agent", "run_id": RUN_ID}
-    chain.append(cid, "tool_call", AGENT, "gateway call", {"tool_name": "mcp__gateway__simulate_action"}, "inquiry")
-    chain.append(cid, "tool_call", AGENT, "tracker call", {"tool_name": "mcp__tracker__claim_item"}, "inquiry")
+    _call_record(cid, "gateway__simulate_action", {}, {"action_id": aid})
+    for operation in ("claim_item", "transition_item"):
+        _call_record(cid, f"tracker__{operation}", {"item_id": step["id"]})
+    for gateway_tool in ("submit_action", "execute_action"):
+        _call_record(cid, f"gateway__{gateway_tool}", {"action_id": aid})
     for status, operation in (("in_progress", "claim_item"), ("done", "transition_item")):
-        data = {**change, "operation": operation, "to_status": status}
+        data = {**change, "operation": operation, "item_id": step["id"], "to_status": status}
         chain.append(cid, "work_item_change", AGENT, operation, data, "inquiry")
     chain.append(cid, "decision", AGENT, "chose to send", {"alternatives_considered": []}, "inquiry")
-    approval = {"decision": "auto_by_policy", "gate_mode": "off", "policy_version": "v1"}
     for kind, data in (
         ("simulation", {}),
         ("policy_evaluation", {}),
-        ("approval", approval),
+        ("simulation", {"state": "expired", "reason": "older than 60 minutes at submit"}),
         ("execution", {}),
         ("verification", {"passed": True}),
     ):
         chain.append(cid, kind, GATEWAY, kind, data, "inquiry", aid)
-    return cid
+    _approval(cid, aid)
+    _gateway_change(cid, "link_action", step["id"], aid)
+    _gateway_change(cid, "create_approval", "approval-1", aid)
+    _gateway_change(cid, "await_approval", step["id"], aid)
+    return cid, step["id"]
 
 
 def test_complete_true_via_subprocess(env: dict[str, str]) -> None:
-    case_id = _seed_verified_step()
+    case_id, step_item_id = _seed_verified_step()
     server_env = {k: v for k, v in os.environ.items() if not k.startswith("AIOS_")}
     server_env.update(env, PYTHONPATH=str(REPO / "services"), PYTHONIOENCODING="utf-8")
     params = StdioServerParameters(command=sys.executable, args=["-m", "aios.servers.evidence"], env=server_env)
@@ -113,3 +135,8 @@ def test_complete_true_via_subprocess(env: dict[str, str]) -> None:
                 return result.structuredContent
 
     assert anyio.run(call) == {"complete": True, "missing": []}
+
+    # Another action of the step, never submitted or executed by a call: no exemption (D69).
+    orphans = [_gateway_change(case_id, "await_approval", step_item_id, "act-2"), _approval(case_id, "act-2")]
+    result = anyio.run(call)
+    assert [m["message"].split()[1] for m in result["missing"] if m["rule"] == "R5"] == orphans

@@ -72,12 +72,15 @@ DOC_TABLES: dict[str, str] = {
     "invoice": "invoices",
     "reconciliation": "reconciliations",
     "revenue_report": "revenue_reports",
+    "contract": "contracts",  # XAIOS-248
+    "production_order": "production_orders",
     "purchase_requisition": "purchase_requisitions",  # P2P (XAIOS-180)
     "budget_commitment": "budget_commitments",
     "sourcing_event": "sourcing_events",  # P2P (XAIOS-181)
     "rfq": "rfqs",
     "supplier_quote": "supplier_quotes",
     "purchase_order": "purchase_orders",  # P2P (XAIOS-182)
+    "purchase_contract": "purchase_contracts",  # P2P (XAIOS-249)
     "delivery_note": "delivery_notes",  # P2P (XAIOS-183)
     "goods_receipt": "goods_receipts",
     "inspection_report": "inspection_reports",
@@ -90,6 +93,7 @@ DOC_TABLES: dict[str, str] = {
     "data_certificate": "data_certificates",
     "validation_report": "validation_reports",  # R2R (XAIOS-204)
     "subledger_close": "subledger_status",
+    "reconciliation_certificate": "reconciliation_certificates",  # R2R (XAIOS-205)
 }
 
 # Fixed filter whitelist per doc_type. Column names are written here, never taken from callers.
@@ -101,12 +105,15 @@ FILTER_KEYS: dict[str, tuple[str, ...]] = {
     "invoice": ("case_id", "order_id", "shipment_id", "status"),
     "reconciliation": ("case_id", "order_id", "status"),
     "revenue_report": ("case_id", "period", "status"),
+    "contract": ("case_id", "quote_id", "status"),  # XAIOS-248
+    "production_order": ("case_id", "order_id", "status"),
     "purchase_requisition": ("case_id", "requester_id", "cost_center", "status"),
     "budget_commitment": ("case_id", "cost_center", "requisition_id", "status"),
     "sourcing_event": ("case_id", "requisition_id"),
     "rfq": ("case_id", "sourcing_event_id", "status"),
     "supplier_quote": ("case_id", "rfq_id", "supplier_id"),
     "purchase_order": ("case_id", "requisition_id", "rfq_id", "supplier_id", "status"),
+    "purchase_contract": ("case_id", "po_id", "status"),  # P2P (XAIOS-249)
     "delivery_note": ("case_id", "po_id", "supplier_id"),
     "goods_receipt": ("case_id", "po_id", "delivery_note_id", "status"),
     "inspection_report": ("case_id", "receipt_id", "result"),
@@ -119,6 +126,7 @@ FILTER_KEYS: dict[str, tuple[str, ...]] = {
     "data_certificate": ("case_id", "close_run_id"),
     "validation_report": ("case_id", "close_run_id", "status"),  # R2R (XAIOS-204)
     "subledger_close": ("case_id", "close_run_id", "subledger", "entity_id", "period", "status"),
+    "reconciliation_certificate": ("case_id", "close_run_id", "entity_id", "account_id", "status"),
 }
 
 

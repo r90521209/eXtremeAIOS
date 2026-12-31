@@ -3,12 +3,24 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
+from datetime import date, timedelta
 from decimal import Decimal
 from typing import Any
 
 from aios.gateway.actions._common import number, read
 
-__all__ = ["SEARCH_LIMIT", "close_run", "close_settings", "line_total", "parked", "previous_period", "tenant_list"]
+__all__ = [
+    "SEARCH_LIMIT",
+    "close_run",
+    "close_settings",
+    "line_total",
+    "next_period",
+    "not_closing",
+    "parked",
+    "period_end",
+    "previous_period",
+    "tenant_list",
+]
 
 SEARCH_LIMIT = 100  # search_journals returns at most this many; a full page may hide more, so it counts as unknown
 
@@ -46,6 +58,24 @@ def line_total(lines: list[Mapping[str, Any]], side: str) -> Decimal:
 def previous_period(period: str) -> str:
     year, month = int(period[:4]), int(period[5:])
     return f"{year - 1}-12" if month == 1 else f"{year}-{month - 1:02d}"
+
+
+def next_period(period: str) -> str:
+    year, month = int(period[:4]), int(period[5:])
+    return f"{year + (month == 12)}-{month % 12 + 1:02d}"
+
+
+def period_end(period: str) -> date:
+    """The last calendar day of ``period``."""
+    return date.fromisoformat(f"{next_period(period)}-01") - timedelta(days=1)
+
+
+def not_closing(erp: Any, run: Mapping[str, Any], entity: str) -> str:
+    """Why the period of ``entity`` is not closing under the run (``""`` when it is)."""
+    periods = read(erp.get_period(run["period"], entity), "periods")
+    if not periods or periods[0]["status"] != "closing" or periods[0]["close_run_id"] != run["id"]:
+        return f"the period {run['period']} of {entity} is not closing under this run"
+    return ""
 
 
 def close_settings(rules: Mapping[str, Any]) -> Mapping[str, Any]:

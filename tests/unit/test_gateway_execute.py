@@ -8,6 +8,7 @@ Everything lives in ``tmp_path``.
 # ruff: noqa: F811  (the fixtures `sub` and `env` are imported and used as arguments)
 from __future__ import annotations
 
+import json
 import sys
 from collections.abc import Callable
 from datetime import timedelta
@@ -17,8 +18,10 @@ import pytest
 from aios.common import clock
 from aios.common.errors import ToolError
 from aios.evidence import chain
+from aios.gateway import engine
 from aios.gateway.actions import InvariantResult, VerificationResult
-from test_gateway_simulate import INVARIANTS, MODULE, SALES
+from aios.tools import gate
+from test_gateway_simulate import ACTION, INVARIANTS, MODULE, SALES
 from test_gateway_submit_action import AGENT_RUN, S, env, sub  # noqa: F401 - fixtures
 from test_gateway_submit_action_human import needs_person
 
@@ -77,7 +80,7 @@ def test_ac1_approved_action_is_executed_and_verified(sub):
     assert result == {
         "action_id": action_id, "state": "verified",
         "erp_refs": {"document_type": "quotation", "document_id": "Q-1"},
-        "verification": {"passed": True, "detail": ""}}
+        "verification": {"passed": True, "detail": "", "at": clock.now().isoformat()}}
     assert writes == [{"erp_op": "create_quotation", "key": action_id, "case_id": sub.case_id}]
     assert sub.history(action_id)[-4:] == [
         ("pending_approval", "approved"), ("approved", "executing"), ("executing", "executed"), ("executed", "verified")]
@@ -86,6 +89,30 @@ def test_ac1_approved_action_is_executed_and_verified(sub):
     (verification,) = sub.evidence("verification")
     assert verification["data"]["passed"] is True
     assert chain.verify(sub.case_id).ok
+
+
+def _set_case(sub: S, status: str) -> None:
+    sub.adapter.transition(sub.case_id, status, sub.adapter.get(sub.case_id)["version"])
+
+
+def test_d74_ac1_a_cancelled_case_executes_nothing(sub):
+    writes = _install(sub)
+    auto = sub.simulate()
+    assert sub.submit(auto)["state"] == "approved"
+    pending = _ready(sub)
+    _decide(sub)  # the person approved the approval item before the case was cancelled
+    _set_case(sub, "cancelled")
+    before = sub.snapshot()
+    for action_id, state in ((auto, "approved"), (pending, "pending_approval")):
+        with pytest.raises(ToolError) as caught:
+            _call(sub, action_id)
+        assert caught.value.code == "INVALID_STATUS"
+        assert sub.record(action_id)["state"] == state
+    assert writes == [] and len(sub.evidence("approval")) == 1  # only the auto approval of submit; no decision written
+    denials = sub.evidence("guard_denial")
+    assert [(d["action_id"], d["data"]["rule"], d["data"]["case_status"]) for d in denials] == [
+        (auto, "case_status", "cancelled"), (pending, "case_status", "cancelled")]
+    assert len(sub.snapshot()[1]) == len(before[1]) + 2
 
 
 def test_ac2_pending_stays_until_a_qualified_decider_approves(sub):
@@ -260,10 +287,159 @@ def test_ac8_failed_compensation_stays_failed(sub):
         assert first["state"] == "failed" and sub.record(action_id)["state"] == "failed", name
         assert [w["erp_op"] for w in writes] == ["create_quotation", "cancel_quotation"], name
         assert sub.evidence("compensation") == [], name
-        (exception,) = sub.evidence("exception")
+        # The failed read-back also lowers the autonomy level (XAIOS-229), which has its own exception records.
+        # Only that record is left out: this tracker double opens no work item, so there is no other one.
+        (exception,) = [
+            e for e in sub.evidence("exception") if e["data"].get("exception_type") != "autonomy_downgrade"
+        ]
         assert exception["action_id"] == action_id, name
         assert exception["data"]["idempotency_key"] == f"{action_id}:compensation", name
         evidence = sub.evidence()
         assert _call(sub, action_id) == first, name
         assert len(writes) == 2 and sub.evidence() == evidence, name
         assert chain.verify(sub.case_id).ok, name
+
+
+def test_ac9_executed_is_resumed_with_the_read_back_only(sub, monkeypatch):
+    writes = _install(sub)
+    action_id = _ready(sub)
+    _decide(sub)
+    module = sys.modules[MODULE]
+    verify = module.verify
+
+    def killed(payload: Any, derived: Any, refs: Any, erp: Any) -> VerificationResult:
+        raise _Killed()
+
+    def unavailable(payload: Any, derived: Any, refs: Any, erp: Any) -> VerificationResult:
+        raise ToolError("ERP_UNAVAILABLE", "down")
+
+    monkeypatch.setattr(module, "verify", killed)  # the process dies after the write, before the read-back is stored
+    with pytest.raises(_Killed):
+        _call(sub, action_id)
+    assert sub.record(action_id)["state"] == "executed" and len(writes) == 1
+    monkeypatch.setattr(module, "verify", unavailable)  # the ERP cannot be asked for the read-back
+    with pytest.raises(ToolError) as caught:
+        _call(sub, action_id)
+    assert caught.value.code == "ERP_UNAVAILABLE"
+    assert sub.record(action_id)["state"] == "executed" and len(writes) == 1
+    monkeypatch.setattr(module, "verify", verify)
+    sub.double.calls.clear()
+    result = _call(sub, action_id)
+    assert result["state"] == "verified" and result["erp_refs"] == {"document_type": "quotation", "document_id": "Q-1"}
+    assert len(writes) == 1 and sub.double.calls == []  # no second write, nothing derived or checked again
+    assert sub.history(action_id)[-2:] == [("executing", "executed"), ("executed", "verified")]
+    assert len(sub.evidence("execution")) == 1 and len(sub.evidence("verification")) == 1
+    assert chain.verify(sub.case_id).ok
+
+
+def test_d74_ac3_an_executed_request_is_read_back_on_a_cancelled_case(sub, monkeypatch):
+    writes = _install(sub)
+    action_id = _ready(sub)
+    _decide(sub)
+    module = sys.modules[MODULE]
+    verify = module.verify
+
+    def killed(payload: Any, derived: Any, refs: Any, erp: Any) -> VerificationResult:
+        raise _Killed()
+
+    monkeypatch.setattr(module, "verify", killed)
+    with pytest.raises(_Killed):
+        _call(sub, action_id)
+    assert sub.record(action_id)["state"] == "executed"
+    monkeypatch.setattr(module, "verify", verify)
+    _set_case(sub, "cancelled")
+    assert _call(sub, action_id)["state"] == "verified"
+    assert len(writes) == 1 and sub.evidence("guard_denial") == []
+
+
+def test_a_read_back_failure_lowers_autonomy_and_a_restored_level_stays(sub):
+    """XAIOS-229: the downgrade after execute, then a person deletes the entry and it is counted again."""
+    sub.tracker.open_gateway_exception = sub.tracker.rules.open_gateway_exception  # type: ignore[attr-defined]
+    assert sub.gateway.autonomy["grants"][ACTION]["level"] == 3
+    _install(sub, passed=False, compensation=lambda: None)
+    action_id = _ready(sub)
+    _decide(sub)
+    assert _call(sub, action_id)["state"] == "compensated"
+
+    state_path = sub.data_dir / "gateway" / "autonomy_state.json"
+
+    def downgrade_evidence() -> list[dict[str, Any]]:
+        return [e for e in sub.evidence("exception") if e["data"].get("exception_type") == "autonomy_downgrade"]
+
+    assert json.loads(state_path.read_text(encoding="utf-8")) == {ACTION: 2}
+    assert len(downgrade_evidence()) == 1
+    (item,) = sub.adapter.search(type="exception")
+    assert item["status"] == "open" and item["case_id"] == sub.case_id
+
+    state_path.write_text("{}", encoding="utf-8")  # the person restores the level
+    sub.base.clock.advance(timedelta(hours=1))  # the failure stays inside the 7 day window
+    engine.start(erp=sub.erp, tracker=sub.tracker.rules)  # a gateway start evaluates again
+
+    assert json.loads(state_path.read_text(encoding="utf-8")) == {}
+    assert len(downgrade_evidence()) == 1
+    assert [i["id"] for i in sub.adapter.search(type="exception")] == [item["id"]]
+
+
+# --- D62 (XAIOS-259): an approval given by policy is evaluated again at execute -------------------------
+def test_d62_auto_approved_request_expires_after_downgrade(sub):
+    writes = _install(sub)
+    action_id = sub.simulate()
+    sub.submit(action_id)
+    assert sub.record(action_id)["approval"]["decision"] == "auto_by_policy"
+    sub.downgrade(2)
+    before = len(sub.evidence("guard_denial"))
+    with pytest.raises(ToolError) as caught:
+        _call(sub, action_id)
+    assert caught.value.code == "EXPIRED"
+    assert sub.record(action_id)["state"] == "expired" and writes == []
+    denials = sub.evidence("guard_denial")
+    assert len(denials) == before + 1 and denials[-1]["data"]["rule"] == "autonomy"
+    assert chain.verify(sub.case_id).ok
+
+
+def test_d62_auto_approved_request_executes_without_downgrade(sub):
+    writes = _install(sub)
+    action_id = sub.simulate()
+    sub.submit(action_id)
+    assert _call(sub, action_id)["state"] == "verified"
+    assert len(writes) == 1
+
+
+def test_d62_human_approved_request_is_not_reevaluated(sub):
+    writes = _install(sub)
+    action_id = _ready(sub)
+    _decide(sub)
+    sub.downgrade(2)
+    assert _call(sub, action_id)["state"] == "verified"
+    assert len(writes) == 1
+
+
+def test_xaios293_downgrade_does_not_rebuild_a_missing_case_chain(sub, capsys):
+    """D65 note: the evidence goes to ``_platform``; the deleted chain file stays deleted."""
+    sub.tracker.open_gateway_exception = sub.tracker.rules.open_gateway_exception  # type: ignore[attr-defined]
+    sub.double.results = [InvariantResult(INVARIANTS[0], False, "inactive")]
+    for _ in range(5):  # the invariant_violation_spike trigger: five rejected requests
+        assert sub.base.simulate()["state"] == "rejected"
+    path = sub.data_dir / "evidence" / f"{sub.case_id}.jsonl"
+    path.unlink()  # the chain is gone; the gateway starts, suspends itself and evaluates the downgrade
+
+    engine.start(erp=sub.erp, tracker=sub.tracker.rules)
+
+    state = json.loads((sub.data_dir / "gateway" / "autonomy_state.json").read_text(encoding="utf-8"))
+    assert state == {ACTION: 2} and not path.exists()
+    (flag,) = json.loads((sub.data_dir / "gateway" / "suspended.json").read_text(encoding="utf-8"))["breaks"]
+    assert flag["case_id"] == sub.case_id and flag["reason"] == "missing"
+
+    def downgrades() -> list[dict[str, Any]]:
+        return [e for e in chain.read("_platform", kinds=["exception"]) if e["data"]["exception_type"] == "autonomy_downgrade"]
+
+    (evidence,) = downgrades()
+    assert evidence["data"]["case_id"] == sub.case_id and evidence["data"]["action_type"] == ACTION
+    assert evidence["data"]["action_id"] and evidence["data"]["trigger"] == "invariant_violation_spike"
+    assert sorted(i["exception_type"] for i in sub.adapter.search(type="exception")) == [
+        "invariant_rejected", "other"]
+    engine.start(erp=sub.erp, tracker=sub.tracker.rules)  # evaluated again: nothing is rewritten
+    assert len(downgrades()) == 1 and not path.exists()
+    capsys.readouterr()
+    assert gate.main(["resume", "--as", "human:ops.duty", "--reason", "x"]) == 1
+    assert sub.case_id in capsys.readouterr().err

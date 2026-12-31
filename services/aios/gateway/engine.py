@@ -9,12 +9,16 @@ fixed so that nothing is created on disk for a gateway that must not run:
 3. the gateway's own checks, which do not depend on tenant switches: the five documents are
    not empty, and every approval gate mode is allowed at the configured autonomy level even
    when ``autonomy.enforce_ceiling`` is false (D34);
-4. the runtime downgrade state can be read;
-5. the action store is opened.
+4. the runtime downgrade state can be read and ``downgrade_triggers`` can be understood;
+5. the action store is opened;
+6. the evidence chains are checked (XAIOS-250, :mod:`aios.gateway.chain_check`); a gateway that
+   must be suspended but cannot write the flag does not start;
+7. the autonomy downgrade is evaluated (XAIOS-229, :mod:`aios.gateway.downgrade`).
 
 Suspend flag: while ``<data root>/<tenant>/gateway/suspended.json`` exists, whatever it
 contains, every gateway tool that is not declared ``access: read`` in the contract fails with
-``SUSPENDED``. It is looked up on every call. The gateway never writes or removes it here.
+``SUSPENDED``. It is looked up on every call. The evidence chain check writes it; the gateway
+never removes it (a person does, with :mod:`aios.tools.gate`).
 """
 
 from __future__ import annotations
@@ -31,7 +35,16 @@ import yaml
 from aios.common.config import REPO_ROOT, Config, ConfigInvalid, load_for_service
 from aios.common.context import get_context
 from aios.common.errors import ToolError
-from aios.gateway import execute, policy, prechecks, simulate, submission, submit
+from aios.gateway import (
+    chain_check,
+    downgrade,
+    execute,
+    policy,
+    prechecks,
+    simulate,
+    submission,
+    submit,
+)
 from aios.gateway.prechecks import TrackerRules, _is_text
 from aios.gateway.store import ActionStore, IllegalTransition, UnknownActionRequest
 
@@ -45,7 +58,7 @@ __all__ = [
     "start_or_exit",
 ]
 
-SUSPEND_FLAG_NAME = "suspended.json"
+SUSPEND_FLAG_NAME = chain_check.SUSPEND_FLAG_NAME
 
 
 class ErpAdapter(Protocol):
@@ -175,6 +188,7 @@ class Gateway:
         self.business_rules: Mapping[str, Any] = config.tenant["business_rules"]
         self._read_tools = read_tools
         self._state_dir = get_context().data_dir / "gateway"
+        self.suspended = False  # set when the flag could not be written; holds until the process ends
 
     def effective_level(self, action_type: str) -> int:
         """The level that applies now. Raises AutonomyStateError if the state cannot be read."""
@@ -313,12 +327,13 @@ class Gateway:
         """
         if tool in self._read_tools:
             return
-        try:
-            os.lstat(self._state_dir / SUSPEND_FLAG_NAME)
-        except FileNotFoundError:
-            return
-        except OSError:
-            pass
+        if not self.suspended:
+            try:
+                os.lstat(self._state_dir / SUSPEND_FLAG_NAME)
+            except FileNotFoundError:
+                return
+            except OSError:
+                pass
         raise ToolError(
             "SUSPENDED",
             f"The action gateway is suspended; {tool} was not performed. "
@@ -350,7 +365,14 @@ def start(
         policy.read_autonomy_state(
             get_context().data_dir / "gateway" / policy.AUTONOMY_STATE_NAME, actions
         )
-        return Gateway(config, ActionStore(base), _read_tools(base), erp, tracker)
+        downgrade.read_triggers(config.tenant["autonomy"])
+        gateway = Gateway(config, ActionStore(base), _read_tools(base), erp, tracker)
+        if not chain_check.check(gateway):
+            raise GatewayStartupError(["gateway: an evidence chain check failed and the suspend flag is not written"])
+        downgrade.evaluate(gateway)
+        return gateway
+    except downgrade.TriggerError as exc:
+        raise GatewayStartupError([str(exc)]) from exc
     except GatewayStartupError:
         raise
     except ConfigInvalid as exc:

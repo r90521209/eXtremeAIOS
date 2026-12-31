@@ -21,6 +21,10 @@ Commands:
     Stands in for the supplier confirming the case's issued purchase order (input type ``po_confirmation``, one
     ``external_input`` record). The order becomes confirmed and the event ``supplier.po_confirmed`` wakes the case.
 
+``contract-signature --case CASE --contract PCT-...``
+    Stands in for the supplier returning the signed purchase contract (input type ``contract_signature``, one
+    ``external_input`` record). The contract becomes signed and the event ``supplier.contract_signed`` wakes the case.
+
 ``goods-delivery --case CASE --po PO-...``
     Stands in for the supplier delivering the case's confirmed purchase order in full (input type
     ``goods_delivery``, one ``external_input`` record). A delivery note is created and the event
@@ -137,6 +141,19 @@ def _cmd_po_confirmation(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_contract_signature(args: argparse.Namespace) -> int:
+    source = {
+        "type": "demo_operator",
+        "entered_by": args.operator,
+        "transaction_id": args.transaction_id or f"demo-{uuid.uuid4().hex}",
+    }
+    result = record_customer_input("contract_signature", {"case_id": args.case, "contract_id": args.contract}, source)
+    if "error" in result:
+        return _fail(str(result["error"]["message"]))
+    print(f"{result['related_document_id']}: signed by the supplier")
+    return EXIT_OK
+
+
 def _cmd_goods_delivery(args: argparse.Namespace) -> int:
     source = {
         "type": "demo_operator",
@@ -246,6 +263,13 @@ def _parser() -> argparse.ArgumentParser:
     confirmation.add_argument("--operator", default="demo-operator")
     confirmation.add_argument("--transaction-id")
     confirmation.set_defaults(run=_cmd_po_confirmation)
+    signature = sub.add_parser("contract-signature", help="the supplier signs the case's purchase contract")
+    signature.add_argument("--data-dir", dest="data_dir", help="data root of the services (sets AIOS_DATA_DIR)")
+    signature.add_argument("--case", required=True)
+    signature.add_argument("--contract", required=True)
+    signature.add_argument("--operator", default="demo-operator")
+    signature.add_argument("--transaction-id")
+    signature.set_defaults(run=_cmd_contract_signature)
     delivery = sub.add_parser("goods-delivery", help="the supplier delivers the case's confirmed purchase order in full")
     delivery.add_argument("--data-dir", dest="data_dir", help="data root of the services (sets AIOS_DATA_DIR)")
     delivery.add_argument("--case", required=True)

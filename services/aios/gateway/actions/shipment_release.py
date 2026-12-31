@@ -14,7 +14,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from aios.gateway.actions import InvariantResult, VerificationResult
-from aios.gateway.actions._common import number, read, unwrap
+from aios.gateway.actions._common import number, read, shipped_quantities, unwrap
 
 __all__ = ["PAYLOAD_SCHEMA", "check_invariants", "derive", "verify"]
 
@@ -84,17 +84,27 @@ def derive(payload: Mapping[str, Any], erp: Any, rules: Mapping[str, Any]) -> di
 def _stock_reserved(payload: Mapping[str, Any], erp: Any) -> InvariantResult:
     try:
         short = []
+        shipped = shipped_quantities(erp, payload["order_id"])
+        order = _order(payload, erp)
+        if shipped is None or order is None:
+            return InvariantResult("stock_reserved", False, "the shipped quantity of the order cannot be determined")
+        ordered = _wanted(order["lines"])
         for product_id, qty in _wanted(payload["lines"]).items():
             reserved = _reserved(erp, payload["order_id"], product_id)
             if reserved is None:
                 return InvariantResult("stock_reserved", False, "the reservation of the order cannot be determined")
             if qty > reserved:
                 short.append(f"{product_id}: shipping {qty}, reserved {reserved}")
+            elif shipped.get(product_id, Decimal(0)) + qty > ordered.get(product_id, Decimal(0)):
+                short.append(
+                    f"{product_id}: shipping {qty}, already shipped {shipped.get(product_id, Decimal(0))}, "
+                    f"ordered {ordered.get(product_id, Decimal(0))}"
+                )
     except (InvalidOperation, KeyError, TypeError, ValueError):
         return InvariantResult("stock_reserved", False, "the shipped quantities cannot be determined")
     if short:
         return InvariantResult(
-            "stock_reserved", False, "shipped quantity exceeds the reserved quantity (" + "; ".join(short) + ")"
+            "stock_reserved", False, "shipped quantity exceeds the reserved or the ordered quantity (" + "; ".join(short) + ")"
         )
     return InvariantResult("stock_reserved", True)
 

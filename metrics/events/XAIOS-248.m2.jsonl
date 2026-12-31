@@ -1,0 +1,11 @@
+{"ts":"2026-12-29T12:38:30Z","event":"gate_requested","ticket":"XAIOS-248","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"gate":"G1"}}
+{"ts":"2026-12-29T12:38:30Z","event":"stage_transition","ticket":"XAIOS-248","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"from":"Refining","to":"Awaiting Gate"}}
+{"ts":"2026-12-29T12:48:34Z","event":"gate_decision","ticket":"XAIOS-248","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"gate":"G1","decision":"approved","mode":"auto"}}
+{"ts":"2026-12-29T12:48:34Z","event":"stage_transition","ticket":"XAIOS-248","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"from":"Awaiting Gate","to":"Ready"}}
+{"ts":"2026-12-29T13:38:01Z","event":"claim_reaped","ticket":"XAIOS-248","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"holder":"m1"}}
+{"ts":"2026-12-29T21:18:02Z","event":"gate_requested","ticket":"XAIOS-248","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"gate":"G2"}}
+{"ts":"2026-12-29T21:18:02Z","event":"stage_transition","ticket":"XAIOS-248","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"from":"In Review","to":"Awaiting Gate"}}
+{"ts":"2026-12-29T21:28:55Z","event":"gate_decision","ticket":"XAIOS-248","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"gate":"G2","decision":"approved","mode":"auto"}}
+{"ts":"2026-12-29T21:28:56Z","event":"merged","ticket":"XAIOS-248","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"pr":320}}
+{"ts":"2026-12-29T21:28:56Z","event":"stage_transition","ticket":"XAIOS-248","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"from":"Awaiting Gate","to":"Done"}}
+{"ts":"2026-12-29T22:17:48Z","event":"claim_reaped","ticket":"XAIOS-248","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"holder":"m1"}}

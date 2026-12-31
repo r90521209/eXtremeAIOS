@@ -55,12 +55,16 @@ def test_p01_runs_to_closed_with_one_human_approval_and_the_contract_skipped(p01
 
 @pytest.mark.xdist_group("p2p-pa7")
 def test_p01_every_step_has_complete_evidence_and_the_chain_verifies(p01: dict[str, Any]) -> None:
-    # R5 (tool_call records from the runtime hooks) is produced only by real agents; every other rule must hold.
-    gaps = {sid: sorted({m["rule"] for m in r["missing"]} - {"R5"}) for sid, r in p01["complete"].items()}
+    gaps = {sid: sorted({m["rule"] for m in r["missing"]}) for sid, r in p01["complete"].items()}
     assert gaps == {sid: [] for sid in P2P_STEPS}
     reviews = {r["step_id"] for r in p01["records"] if r["kind"] == "independent_review"}
     assert set(INDEPENDENT_STEPS) <= reviews
     assert p01["chain"]["ok"] is True
+    # R5 has no exemption (D69): the records of the human approval are there and matched their calls.
+    written = [(r["kind"], r["data"]["untrusted"]) for r in p01["records"]]
+    operations = {data.get("operation") for kind, data in written if kind == "work_item_change"}
+    assert {"create_approval", "await_approval"} <= operations
+    assert [data["decision"] for kind, data in written if kind == "approval" and "decided_by" in data] == ["approved"]
 
 
 @pytest.mark.xdist_group("p2p-pa7")

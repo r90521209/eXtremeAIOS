@@ -5,7 +5,9 @@ that passes writes nothing. The only state change is :func:`expire_request`, whi
 ``simulated`` request older than :data:`SIMULATION_MAX_AGE` into ``expired``.
 
 ``Gateway.precheck_submission`` first calls ``check_not_suspended`` (``SUSPENDED``, no
-``guard_denial``); then the first rule that fails decides:
+``guard_denial``). Step 0 (D74), once the record is loaded and before rule 3: a ``cancelled`` or ``closed``
+case is ``INVALID_STATUS`` (rule ``case_status``, ``case_status`` in the data); ``TRACKER_UNAVAILABLE`` of that
+read is passed on. Then the first rule that fails decides:
 
 ====  =====================  ===================  ==============================================
  #    rule                   code                 refused when
@@ -67,6 +69,7 @@ from aios.gateway.prechecks import (
     PLATFORM_CASE,
     Denied,
     _check_step,
+    _closed_case_status,
     _echo,
     _is_text,
     _read_item,
@@ -160,23 +163,22 @@ def is_pending(record: Mapping[str, Any]) -> bool:
 def _evidence_problem(record: Mapping[str, Any]) -> str | None:
     """Why the record's case chain does not prove the simulation, or ``None`` when it does.
 
-    Only this action's own records in the record's own case chain count. A read failure is not
-    caught here: it is the gateway's fault and becomes ``INTERNAL_ERROR``.
+    Only this action's own records in the record's own case chain count. A damaged blob proves
+    nothing and is a problem like missing evidence; a chain that cannot be read is not caught here:
+    it is the gateway's fault and becomes ``INTERNAL_ERROR``.
     """
     action_id = record["action_id"]
-    found = [
-        r
-        for r in chain.read(record["case_id"], kinds=["policy_evaluation", "simulation"])
-        if r.get("action_id") == action_id and isinstance(r.get("data"), Mapping)
-    ]
-    if not any(
-        r["kind"] == "policy_evaluation" and r["data"].get("action_type") == record["action_type"] for r in found
-    ):
+    records = chain.read(record["case_id"], kinds=["policy_evaluation", "simulation"])
+    try:
+        found = [(r["kind"], chain.full_data(r)) for r in records if r.get("action_id") == action_id]
+    except chain.ChainBroken as exc:
+        return f"the simulation evidence cannot be read: {exc.message}"
+    if not any(kind == "policy_evaluation" and data.get("action_type") == record["action_type"] for kind, data in found):
         return "no policy_evaluation evidence for this action"
     hashes = {
-        r["data"].get("payload_hash")
-        for r in found
-        if r["kind"] == "simulation" and r["data"].get("state") == "simulated"
+        data.get("payload_hash")
+        for kind, data in found
+        if kind == "simulation" and data.get("state") == "simulated"
     }
     if not hashes:
         return "no simulation evidence for this action"
@@ -206,6 +208,14 @@ def _check(gateway: Gateway, actor: Any, run_id: Any, action_id: Any, rationale:
         _deny("exists", "NOT_SIMULATED", "there is no simulation with this action_id; simulate the action first.")
     if record["actor"] != actor:
         _deny("actor", "ACTOR_MISMATCH", "this action was simulated by another actor; submit only your own.")
+    case_status = _closed_case_status(gateway.tracker, record["case_id"])  # step 0 (D74), before every other rule
+    if case_status is not None:
+        _deny(
+            "case_status",
+            "INVALID_STATUS",
+            f"the case is {case_status}; nothing can be submitted on it.",
+            {"case_status": case_status},
+        )
     if record["state"] == "expired":
         _deny("state", "SIMULATION_EXPIRED", "the simulation has expired; simulate again.")
     if is_auto_approved(record) or is_pending(record):

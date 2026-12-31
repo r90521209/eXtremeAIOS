@@ -5,12 +5,13 @@ server imports it. A preview runs the real operation inside a transaction that i
 the database, including its idempotency table, is left exactly as it was. The idempotency key of a
 preview is never recorded.
 
-``create_quotation``, ``create_sales_order``, ``set_order_credit_status``, ``reserve_stock``, ``release_shipment``, ``issue_invoice``, ``apply_payment``, ``close_reconciliation``, ``post_revenue_journal``, ``publish_revenue_report`` and ``outbox_send`` are wired, and the P2P writes ``create_purchase_requisition``, ``create_budget_commitment``, ``create_sourcing_event``, ``issue_rfq``, ``award_quote``, ``issue_purchase_order``, ``post_goods_receipt``, ``record_inspection_result``, ``register_supplier_invoice``, ``release_invoice_match``, ``post_supplier_invoice``, ``create_payment_proposal``, ``authorize_payment_proposal``, ``send_bank_payment``, ``close_payment_reconciliation`` and ``outbox_send`` to a supplier; any other ``erp_op`` is a fault (``ValueError``) and the
+``create_quotation``, ``create_sales_order``, ``set_order_credit_status``, ``reserve_stock``, ``release_shipment``, ``issue_invoice``, ``apply_payment``, ``close_reconciliation``, ``post_revenue_journal``, ``publish_revenue_report``, ``create_contract``, ``create_production_order`` and ``outbox_send`` are wired, and the P2P writes ``create_purchase_requisition``, ``create_budget_commitment``, ``create_sourcing_event``, ``issue_rfq``, ``award_quote``, ``issue_purchase_order``, ``create_purchase_contract``, ``post_goods_receipt``, ``record_inspection_result``, ``register_supplier_invoice``, ``release_invoice_match``, ``post_supplier_invoice``, ``create_payment_proposal``, ``authorize_payment_proposal``, ``send_bank_payment``, ``close_payment_reconciliation`` and ``outbox_send`` to a supplier; any other ``erp_op`` is a fault (``ValueError``) and the
 gateway answers ``INTERNAL_ERROR``. An ERP that refuses the data (:class:`IntegrityRejected`)
 becomes :class:`~aios.gateway.simulate.PreviewRejected`; a database that cannot be used becomes
 ``ERP_UNAVAILABLE``.
 
-The wired compensations (XAIOS-220: the six R2R ones at the end of :meth:`MockGatewayErp._write`) get the
+The wired compensations (XAIOS-220 and XAIOS-205: the eight R2R ones; XAIOS-266: ``cancel_contract`` and
+``cancel_production_order``; XAIOS-269: ``cancel_purchase_contract``; all in :meth:`MockGatewayErp._write`) get the
 references of the original write as their payload; its ``document_id`` is the id each of them undoes.
 Any other declared compensation has no function here and is a fault like any unknown ``erp_op``.
 """
@@ -33,6 +34,7 @@ from aios.adapters.erp.mock.write_framework import (
 from aios.adapters.erp.mock.writes import MockErpWriter
 from aios.adapters.erp.mock.writes_r2r import R2rErpWriter
 from aios.common.errors import ToolError
+from aios.gateway.actions.adjusting_journal_post import ADJUSTMENT_ACCOUNTS
 from aios.gateway.simulate import PreviewRejected
 
 __all__ = ["MockGatewayErp"]
@@ -112,6 +114,7 @@ class MockGatewayErp:
             # Both release decisions end in "released"; the action's invariants decide which one is allowed.
             return self._writer.set_order_credit_status(
                 key,
+                case_id=case_id,
                 order_id=payload.get("order_id"),  # type: ignore[arg-type]
                 credit_status="released",
                 **extra,
@@ -183,6 +186,25 @@ class MockGatewayErp:
                 total_twd=Decimal(str(derived["report_total_twd"])),
                 **extra,
             )
+        if erp_op == "create_contract":
+            # payload["terms"] is only checked by the action; the contract's terms are the quotation's.
+            return self._writer.create_contract(
+                key,
+                case_id=case_id,
+                quote_id=payload.get("quote_id"),  # type: ignore[arg-type]
+                customer_id=payload.get("customer_id"),  # type: ignore[arg-type]
+                **extra,
+            )
+        if erp_op == "create_production_order":
+            # The write computes the shortage itself and refuses lines that differ from it.
+            return self._writer.create_production_order(
+                key,
+                case_id=case_id,
+                order_id=payload.get("order_id"),  # type: ignore[arg-type]
+                lines=payload.get("lines"),  # type: ignore[arg-type]
+                due_date=payload.get("due_date"),  # type: ignore[arg-type]
+                **extra,
+            )
         if erp_op == "create_purchase_requisition":
             # The estimate is the gateway's derived fact (quantity times ERP price), never the payload.
             return self._writer.create_purchase_requisition(
@@ -237,6 +259,14 @@ class MockGatewayErp:
                 rfq_id=payload.get("rfq_id"),  # type: ignore[arg-type]
                 quote_id=payload.get("quote_id"),  # type: ignore[arg-type]
                 delivery_site_id=payload.get("delivery_address"),  # type: ignore[arg-type]
+                **extra,
+            )
+        if erp_op == "create_purchase_contract":
+            # payload["terms"] is only checked by the action; the contract's terms are the order's.
+            return self._writer.create_purchase_contract(
+                key,
+                case_id=case_id,
+                po_id=payload.get("po_id"),  # type: ignore[arg-type]
                 **extra,
             )
         if erp_op == "post_goods_receipt":
@@ -389,6 +419,32 @@ class MockGatewayErp:
                 validation_report_id=payload.get("validation_report_id"),
                 **extra,
             )
+        if erp_op == "record_reconciliation_certificate":
+            # Every balance is the gateway's derived fact, never the payload.
+            return self._writer.record_reconciliation_certificate(  # type: ignore[attr-defined]
+                key,
+                case_id=case_id,
+                close_run_id=payload.get("close_run_id"),
+                entity_id=payload.get("entity_id"),
+                account_id=payload.get("account_id"),
+                reconciling_item_ids=payload.get("reconciling_item_ids"),
+                gl_balance_twd=derived["gl_balance_twd"],
+                supporting_balance_twd=derived["supporting_balance_twd"],
+                reconciling_items_twd=derived["reconciling_items_twd"],
+                unexplained_difference_twd=derived["unexplained_difference_twd"],
+                oldest_item_days=derived["oldest_item_days"],
+                **extra,
+            )
+        if erp_op == "post_adjusting_journal":
+            return self._post_adjusting_journal(payload, derived, case_id, key, extra)
+        if erp_op == "revoke_reconciliation_certificate":  # compensation of record_reconciliation_certificate
+            return self._writer.revoke_reconciliation_certificate(  # type: ignore[attr-defined]
+                key, certificate_id=payload.get("document_id"), **extra
+            )
+        if erp_op == "reverse_adjusting_journal":  # compensation of post_adjusting_journal
+            return self._writer.reverse_adjusting_journal(  # type: ignore[attr-defined]
+                key, journal_id=payload.get("document_id"), **extra
+            )
         if erp_op == "delete_parked_journal":  # compensation of park_journal
             return self._writer.delete_parked_journal(  # type: ignore[attr-defined]
                 key, journal_id=payload.get("document_id"), **extra
@@ -413,6 +469,16 @@ class MockGatewayErp:
             return self._writer.revoke_data_certificate(  # type: ignore[attr-defined]
                 key, certificate_id=payload.get("document_id"), **extra
             )
+        if erp_op == "cancel_purchase_contract":  # compensation of create_purchase_contract
+            return self._writer.cancel_purchase_contract(  # type: ignore[attr-defined]
+                key, contract_id=payload.get("document_id"), **extra
+            )
+        if erp_op == "cancel_contract":  # compensation of create_contract
+            return self._writer.cancel_contract(key, contract_id=payload.get("document_id"), **extra)  # type: ignore[arg-type]
+        if erp_op == "cancel_production_order":  # compensation of create_production_order
+            return self._writer.cancel_production_order(
+                key, production_order_id=payload.get("document_id"), **extra  # type: ignore[arg-type]
+            )
         if erp_op == "outbox_send" and "to_supplier_id" in payload:  # supplier_message.send
             return self._writer.outbox_send_supplier(
                 key,
@@ -435,6 +501,31 @@ class MockGatewayErp:
             )
         verb = "preview" if preview else "write"
         raise ValueError(f"the mock ERP has no {verb} for {erp_op}")
+
+    def _post_adjusting_journal(
+        self, payload: Mapping[str, Any], derived: Mapping[str, Any], case_id: str, key: str, extra: dict[str, Any]
+    ) -> Mapping[str, Any]:
+        """The accounts come from the gateway action. A preview also carries what the approver has to judge."""
+        debit_account, credit_account = ADJUSTMENT_ACCOUNTS[str(payload.get("adjustment_type"))]
+        result = self._writer.post_adjusting_journal(  # type: ignore[attr-defined]
+            key,
+            case_id=case_id,
+            close_run_id=payload.get("close_run_id"),
+            entity_id=payload.get("entity_id"),
+            adjustment_type=payload.get("adjustment_type"),
+            basis_document_id=payload.get("basis_document_id"),
+            amount_twd=derived["amount_twd"],
+            auto_reversal_date=derived["auto_reversal_date"],
+            debit_account=debit_account,
+            credit_account=credit_account,
+            **extra,
+        )
+        if not extra.get("preview"):
+            return result
+        shown = ("exceeds_materiality", "shifts_revenue_or_expense_between_periods")
+        facts = {"basis_document_id": payload.get("basis_document_id"), "amount_twd": str(derived["amount_twd"]),
+                 **{name: derived[name] for name in shown}}
+        return {**result, "approval_facts": facts}
 
     def today(self) -> date:
         """The date of the simulated clock (the system date when the tenant runs a real clock)."""
@@ -515,6 +606,12 @@ class MockGatewayErp:
 
     def get_subledger_summary(self, subledger: Any, period: Any, entity_id: Any) -> dict[str, Any]:
         return read_tools.get_subledger_summary(subledger, period, entity_id)
+
+    def get_account_balance(self, account_id: Any, period: Any, entity_id: Any) -> dict[str, Any]:
+        return read_tools.get_account_balance(account_id, period, entity_id)
+
+    def get_reconciliation_support(self, source: Any, period: Any, entity_id: Any) -> dict[str, Any]:
+        return read_tools.get_reconciliation_support(source, period, entity_id)
 
     def get_gl_account(self, account_id: Any) -> dict[str, Any]:
         return read_tools.get_gl_account(account_id)

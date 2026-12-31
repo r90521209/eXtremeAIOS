@@ -205,6 +205,29 @@ def _check_erp_check(ck: _Check, where: str, clause: dict, facts_schema: dict, e
             ck.err(f"{where}: erp_check arg '{name}' must be a literal or {{fact: case.<group>.<name>}} in the facts schema")
 
 
+def _check_complete_check(ck: _Check, step: str, index: int, check: Any, facts_schema: dict, erp_inputs: dict) -> None:
+    """D70: a completion check reads the ERP and compares one field with exactly one expected value."""
+    where = f"{step}: complete_check[{index}]"
+    if not isinstance(check, dict):
+        ck.err(f"{where} must be a mapping (D70)")
+        return
+    read, args = check.get("read"), check.get("args")
+    if read not in erp_inputs:
+        ck.err(f"{where} read '{read}' is not an ERP tool in contracts/erp.tools.yaml (D70)")
+    if not isinstance(args, dict) or not isinstance(check.get("field"), str) or not check["field"]:
+        ck.err(f"{where} needs args (a mapping) and field (a path in the read result) (D70)")
+    else:
+        for name, value in args.items():
+            if read in erp_inputs and name not in erp_inputs[read]:
+                ck.err(f"{where} arg '{name}' is not an input of ERP tool '{read}' (D70)")
+            if isinstance(value, dict) and not (
+                set(value) == {"fact"} and _fact_in_schema(value["fact"], facts_schema)
+            ):
+                ck.err(f"{where} arg '{name}' must be a literal or {{fact: case.<group>.<name>}} in the facts schema (D70)")
+    if ("equals" in check) == ("equals_case_id" in check):
+        ck.err(f"{where} needs exactly one of equals and equals_case_id (D70)")
+
+
 def validate_processes(ck: _Check, platform: dict):
     processes = {}
     for p in platform.get("processes") or []:
@@ -263,6 +286,8 @@ def validate_processes(ck: _Check, platform: dict):
                     if parts[2] not in props:
                         ck.err(f"{pid}.{s['id']}: skip_when fact '{clause['fact']}' is not in the facts schema")
                 _check_erp_check(ck, f"{pid}.{s['id']}", clause, facts_schema, erp_inputs)
+            for index, check in enumerate(s.get("complete_check") or []):
+                _check_complete_check(ck, f"{pid}.{s['id']}", index, check, facts_schema, erp_inputs)
         _check_acyclic(ck, pid, steps)
         for a in action_ids - used_actions:
             ck.warn(f"{pid}: action '{a}' is not used by any step")

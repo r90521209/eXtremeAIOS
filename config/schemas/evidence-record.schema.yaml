@@ -20,7 +20,7 @@ properties:
       id: {type: string}
       session_id: {type: [string, "null"]}
   kind:
-    enum: [run_started, run_finished, tool_call, work_item_change, decision, simulation,
+    enum: [run_started, run_finished, tool_call, tool_intent, work_item_change, decision, simulation,
            policy_evaluation, approval, execution, verification, compensation, exception,
            independent_review, config_change, guard_denial, external_input]
   action_id: {type: [string, "null"]}

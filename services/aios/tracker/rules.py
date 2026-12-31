@@ -78,10 +78,10 @@ from jsonschema import Draft202012Validator, FormatChecker
 
 from aios.adapters.tracker.base import CaseNotOpen, TrackerAdapter
 from aios.common import clock, conditions
-from aios.common.context import REPO_ROOT
+from aios.common.context import REPO_ROOT, get_context
 from aios.common.errors import ToolError
 from aios.common.ids import idempotency_key as content_key
-from aios.evidence import chain
+from aios.evidence import chain, completeness, spool
 
 __all__ = ["SERVICE_IDENTITIES", "SERVICE_PREFIX", "Denied", "TrackerRules"]
 
@@ -100,6 +100,8 @@ _INITIAL_STATUS: Mapping[str, str] = {"step": "ready", "exception": "open"}
 _RESUMES = frozenset({("waiting", "in_progress"), ("awaiting_approval", "in_progress")})
 # Gateway action states that do not count against completing a step (D37).
 _IGNORED_ACTION_STATES = frozenset({"rejected", "denied", "expired"})
+# ERP reads that take the owning case id; the tracker adds it itself on a skip check (D51, XAIOS-215), never from facts.
+_CASE_SCOPED_ERP_READS = frozenset({"get_entities"})
 _ECHO_MAX = 200  # how much of a caller's actor / run_id is copied into a denial record
 # Technical bound on re-reading after another writer got in first, not a business threshold.
 _CLAIM_ATTEMPTS = 5
@@ -291,11 +293,14 @@ class TrackerRules:
         business_rules: Mapping[str, Any] | None = None,
         action_state: Callable[[str], str] | None = None,
         erp_read: Callable[[str, Mapping[str, Any]], Mapping[str, Any]] | None = None,
+        evidence_sources: tuple[Any, Any] | None = None,
         root: Path | None = None,
         case_transitions: Mapping[str, list[str]] | None = None,
     ) -> None:
         self._adapter = adapter
         self._erp_read = erp_read  # D51: read-only, in-process; without it no step may be skipped (fail closed)
+        # D64: (completeness StepSource, ActionSource); without them no case may be closed (fail closed)
+        self._evidence_sources = evidence_sources
         self._roster = roster
         self._processes = processes
         self._business_rules = business_rules
@@ -606,6 +611,58 @@ class TrackerRules:
             )
         return {"item": approval}
 
+    def open_gateway_exception(
+        self,
+        case_id: str,
+        exception_type: str,
+        title: str,
+        summary_md: str,
+        key: str,
+        run_id: str,
+        *,
+        evidence_case: str | None = None,
+    ) -> dict[str, Any]:
+        """Gateway-only (D56 (4), D65): open an exception item; return ``{"item", "created"}``.
+
+        Not a tool. It can only create an ``exception`` of a type the process declares, owned by that
+        type's default role; the gateway is not one of :data:`SERVICE_IDENTITIES`. Idempotent on
+        ``key``: a repeat returns the same item and adds only a missing evidence record.
+        The records go to the case's chain, or to ``evidence_case`` when given (a broken chain is
+        not written to).
+        """
+        for name, value in (("key", key), ("title", title), ("run_id", run_id)):
+            _text(name, value)
+        if not _is_storable(summary_md):
+            _deny("input", "SCHEMA_VIOLATION", "summary_md must be a string.")
+        case, process = self._case_and_process(case_id)
+        declared = {kind["id"]: kind for kind in process["proc"]["exception_types"]}
+        if exception_type not in declared:
+            _deny("input", "SCHEMA_VIOLATION", f"exception_type must be one of: {', '.join(declared)}.")
+        stored = {
+            "case_id": case["id"],
+            "process_id": case["process_id"],
+            "exception_type": exception_type,
+            "owner_role": declared[exception_type]["default_owner_role"],
+            "title": title,
+            "summary_md": summary_md,
+            "status": _INITIAL_STATUS["exception"],
+        }
+        result = self._adapter.create(
+            "exception", stored, content_key("tracker.exception", {"case_id": case["id"], "key": key})
+        )
+        # As in _replayed: the record describes the creation, whatever happened to the item since.
+        self._write_evidence(
+            "create_item",
+            {**result.item, "status": _INITIAL_STATUS["exception"], "outcome": None},
+            _GATEWAY_ID,
+            run_id,
+            recovered=not result.created,
+            data_extra=None if evidence_case is None else {"case_id": case["id"]},
+            identity=_GATEWAY_ACTOR,
+            chain_case=evidence_case,
+        )
+        return {"item": result.item, "created": result.created}
+
     def decider_holds_role(self, decider: Any, role: Any) -> bool:
         """Gateway-only: is ``decider`` a human (not an agent service account) who holds ``role``?"""
         if not _is_text(decider) or not _is_text(role) or decider in self._roster:
@@ -836,6 +893,31 @@ class TrackerRules:
         open_items += [f"exception {item['id']} is open" for item in exceptions]
         if open_items:
             _deny("close", "OPEN_ITEMS_REMAIN", f"the case cannot be closed yet: {'; '.join(open_items)}.")
+        self._check_evidence_complete(case, process)
+
+    def _check_evidence_complete(self, case: Mapping[str, Any], process: Mapping[str, Any]) -> None:
+        """D64: every step, skipped ones included, must pass the completeness check (CHAIN, R1..R7).
+
+        The current run's spool is folded into the chains first so the last tool_call records count.
+        Sources that are not wired, cannot be read or a broken chain refuse the close (fail closed).
+        """
+        if self._evidence_sources is None:
+            _deny("close", "OPEN_ITEMS_REMAIN", "the case cannot be closed: its evidence completeness cannot be checked (no sources).")
+        step_source, action_source = self._evidence_sources
+        gaps: list[str] = []
+        try:
+            spool.ingest(get_context().run_id, final=False)
+            for step_id in process["steps"]:
+                result = completeness.check_step(
+                    case["id"], step_id, tracker=step_source, gateway=action_source, processes=self._processes
+                )
+                gaps += [f"step {step_id}: {rule} {message}" for rule, message in result.missing]
+                if not result.complete and not result.missing:
+                    gaps.append(f"step {step_id}: not complete")
+        except Exception as exc:  # noqa: BLE001 - any failure to check refuses the close
+            _deny("close", "OPEN_ITEMS_REMAIN", f"the case cannot be closed: its evidence completeness cannot be checked ({type(exc).__name__}: {exc}).")
+        if gaps:
+            _deny("close", "OPEN_ITEMS_REMAIN", f"the case cannot be closed yet, evidence is incomplete: {'; '.join(gaps)}.")
 
     # --- transition_item ---------------------------------------------------------------
     def transition_item(
@@ -959,7 +1041,7 @@ class TrackerRules:
         if (item["status"], to_status) == ("ready", "cancelled") and condition is not None:
             facts = {"case": self._case_facts(item["case_id"])}
             try:
-                self._confirm_with_erp(condition, facts)  # D51: before the condition, the ERP must agree with the facts
+                self._confirm_with_erp(condition, facts, item["case_id"])  # D51: the ERP must agree with the facts first
                 plain = {mode: [{k: v for k, v in c.items() if k != "erp_check"} for c in clauses]
                          for mode, clauses in condition.items()}
                 holds = conditions.evaluate(plain, facts, on_missing=False, rules=self._business_rules).result
@@ -968,31 +1050,39 @@ class TrackerRules:
         if not holds:
             _deny("skip", "INVALID_TRANSITION", "this step may not be skipped; carry it out.")
 
-    def _confirm_with_erp(self, condition: Any, facts: Mapping[str, Any]) -> None:
+    def _confirm_with_erp(self, condition: Any, facts: Mapping[str, Any], case_id: str) -> None:
         """Every clause's ``erp_check`` is read from the ERP and must equal the case fact (D51); else ``_ErpDisagrees``."""
         if not isinstance(condition, Mapping) or len(condition) != 1:
             raise _ErpDisagrees("the condition is malformed")
         for clauses in condition.values():
             for clause in clauses if isinstance(clauses, list) else ():
-                self._confirm_clause(clause, facts)
+                self._confirm_clause(clause, facts, case_id)
 
-    def _confirm_clause(self, clause: Any, facts: Mapping[str, Any]) -> None:
+    def _confirm_clause(self, clause: Any, facts: Mapping[str, Any], case_id: str) -> None:
         check = clause.get("erp_check") if isinstance(clause, Mapping) else None
         if not isinstance(check, Mapping) or self._erp_read is None:
             raise _ErpDisagrees("no erp_check is declared or no ERP is available")
         fact = _dig(facts, str(clause["fact"]).split("."))
+        found = self._read_erp_field(check, facts, case_id)
+        if not _same(found, fact):
+            raise _ErpDisagrees(f"{clause['fact']} is {fact!r} in the case but {found!r} in the ERP")
+
+    def _read_erp_field(self, check: Mapping[str, Any], facts: Mapping[str, Any], case_id: str) -> Any:
+        """Read-only ERP lookup of one ``erp_check``-shaped check; the value at its field, ``None`` when absent."""
+        if self._erp_read is None:
+            raise _ErpDisagrees("no ERP is available")
         args = {}
         for name, value in (check.get("args") or {}).items():
             args[name] = _dig(facts, str(value["fact"]).split(".")) if isinstance(value, Mapping) else value
             if args[name] is None:
                 raise _ErpDisagrees(f"argument {name} of {check.get('read')} is not a case fact yet")
+        if check.get("read") in _CASE_SCOPED_ERP_READS:
+            args["case_id"] = case_id  # the item's own case: an agent-written close run id of another case is refused
         try:
             answer = self._erp_read(str(check.get("read")), args)
-        except Exception as exc:  # an unreadable ERP means the skip is refused
+        except Exception as exc:  # an unreadable ERP fails closed
             raise _ErpDisagrees(f"{check.get('read')} failed: {exc!r}") from exc
-        found = _dig(answer if "error" not in answer else {}, str(check.get("field")).split("."))
-        if not _same(found, fact):
-            raise _ErpDisagrees(f"{clause['fact']} is {fact!r} in the case but {found!r} in the ERP")
+        return _dig(answer if "error" not in answer else {}, str(check.get("field")).split("."))
 
     def _check_wake_events(self, item: Mapping[str, Any], wake_on: list[str]) -> None:
         declared = ((self._definition_of(item) or {}).get("waits_for") or {}).get("events", [])
@@ -1024,6 +1114,15 @@ class TrackerRules:
         ]
         if absent:
             missing_evidence(f"record these case facts first: {', '.join(absent)}.")
+        for check in definition.get("complete_check") or []:  # D70: the ERP must agree before the step completes
+            label = f"{check.get('read')} {check.get('field')}"
+            expected = item["case_id"] if check.get("equals_case_id") else check.get("equals")
+            try:
+                found = self._read_erp_field(check, {"case": facts}, item["case_id"])
+            except _ErpDisagrees as exc:
+                missing_evidence(f"the ERP check {label} could not be made ({exc}); the step cannot complete.")
+            if not _same(found, expected):
+                missing_evidence(f"the ERP check {label} failed: expected {expected!r}, the ERP has {found!r}.")
 
     def _state_of(self, action_id: Any) -> str | None:
         """The gateway's state of an action; None (unverified) when it cannot be told."""
@@ -1388,8 +1487,9 @@ class TrackerRules:
         ref_extra: Mapping[str, Any] | None = None,
         data_extra: Mapping[str, Any] | None = None,
         identity: Mapping[str, Any] | None = None,
+        chain_case: str | None = None,
     ) -> None:
-        """Put the records of ``operation`` on the case's chain, skipping those already there."""
+        """Put the records of ``operation`` on the case's chain (or ``chain_case``), skipping those there."""
         data = {
             "operation": operation,
             "item_id": item["id"],
@@ -1424,7 +1524,7 @@ class TrackerRules:
             )
         try:
             chain._append_missing(
-                item["case_id"],
+                chain_case or item["case_id"],
                 [
                     {
                         "kind": kind,

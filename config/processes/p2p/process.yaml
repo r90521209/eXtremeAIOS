@@ -117,6 +117,9 @@ steps:
           value_from: rules.procurement.contract_skip_when_amount_twd_lte
           erp_check: {read: get_document, args: {doc_type: purchase_order, doc_id: {fact: case.po.id}}, field: document.amount_twd}
     waits_for: {events: [supplier.contract_signed], timeout_days: 14, on_timeout: exception}
+    complete_check:
+      - {read: get_document, args: {doc_type: purchase_contract, doc_id: {fact: case.contract.id}}, field: document.case_id, equals_case_id: true}
+      - {read: get_document, args: {doc_type: purchase_contract, doc_id: {fact: case.contract.id}}, field: document.status, equals: signed}
     verification: gateway
     produces_facts: [contract.id, contract.signed_at]
     exit_criteria:

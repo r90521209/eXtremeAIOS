@@ -19,6 +19,7 @@ from typing import Any
 
 from aios.adapters.erp.mock import db, sim_clock
 from aios.adapters.erp.mock import read_common as common
+from aios.adapters.erp.mock.shipped import shipped_by_product
 from aios.common.errors import ToolError
 from aios.common.ids import canonical_json
 
@@ -26,6 +27,7 @@ __all__ = [
     "find_customers",
     "find_products",
     "find_suppliers",
+    "get_account_balance",
     "get_ap_items",
     "get_ar_items",
     "get_atp",
@@ -48,6 +50,7 @@ __all__ = [
     "get_period",
     "get_price",
     "get_product",
+    "get_reconciliation_support",
     "get_requester",
     "get_stock",
     "get_subledger_summary",
@@ -71,6 +74,8 @@ _DOC_COLUMNS = {
     "invoices": "id, invoice_no, order_id, shipment_id, case_id, subtotal_twd, tax_twd, total_twd, due_date, status, issued_at",
     "reconciliations": "id, order_id, case_id, status, difference_twd, closed_at",
     "revenue_reports": "id, period, case_id, total_twd, status, published_at",
+    "contracts": "id, case_id, quote_id, status, signed_at",  # XAIOS-248
+    "production_orders": "id, case_id, order_id, lines, due_date, status",
     "purchase_requisitions": "id, case_id, requester_id, cost_center, lines, needed_by, justification, estimated_amount_twd, status",
     "budget_commitments": "id, case_id, cost_center, requisition_id, amount_twd, status",
     "sourcing_events": "id, case_id, requisition_id, supplier_ids, single_source_justification",
@@ -78,6 +83,7 @@ _DOC_COLUMNS = {
     "supplier_quotes": "id, case_id, rfq_id, supplier_id, lines, delivery_date, payment_terms, valid_until, received_at, note",
     "purchase_orders": "id, case_id, requisition_id, rfq_id, quote_id, supplier_id, lines, amount_twd, payment_terms, "
     "delivery_address, promised_date, status, open_qty",
+    "purchase_contracts": "id, case_id, po_id, status, signed_at",  # P2P (XAIOS-249)
     "delivery_notes": "id, case_id, po_id, supplier_id, lines, delivered_at",
     "goods_receipts": "id, case_id, po_id, delivery_note_id, lines, status, received_at",
     "inspection_reports": "id, case_id, receipt_id, result, lines, accepted_qty, rejected_qty, recommendation, decision",
@@ -94,6 +100,9 @@ _DOC_COLUMNS = {
     "validation_reports": "id, case_id, close_run_id, journals, errors, warnings, status, validated_at",  # XAIOS-204
     "subledger_status": "id, case_id, close_run_id, subledger, entity_id, period, status, total_twd, "
     "control_account_id, control_account_balance_twd, closed_at",
+    "reconciliation_certificates": "id, case_id, close_run_id, entity_id, account_id, gl_balance_twd, "  # XAIOS-205
+    "supporting_balance_twd, reconciling_items, reconciling_items_twd, unexplained_difference_twd, oldest_item_days, "
+    "status, certified_at",
 }
 _SUPPLIER_COLUMNS = "id, name, contact_name, contact_email, payment_terms, approved_for, status, purchasing_block"
 # get_supplier is read only by the gateway (contract: undeclared) and adds the vendor master's payment data.
@@ -131,7 +140,7 @@ def _document(row: sqlite3.Row) -> dict[str, Any]:
     if "recipient" in record and record["customer_id"] is None:
         del record["customer_id"]
     for column in ("lines", "supplier_ids", "attachment", "match_result", "entities", "items", "missing_items",
-                   "journals", "errors", "warnings"):
+                   "journals", "errors", "warnings", "reconciling_items"):
         if record.get(column) is not None:
             try:
                 record[column] = json.loads(record[column])
@@ -474,14 +483,18 @@ def _lines_amount(document: dict[str, Any]) -> float:
 
 
 def _shortage_qty(connection: sqlite3.Connection, document: dict[str, Any]) -> float:
-    """Ordered quantity minus the quantity reserved for this order (D51); not live ATP, which changes after a reservation."""
+    """Ordered minus reserved for this order minus shipped in ``released`` or ``delivered`` shipments, not below 0 (D68).
+
+    Not live ATP, which changes after a reservation.
+    """
     ordered = sum((Decimal(str(line["qty"])) for line in document.get("lines") or []), Decimal(0))
     reserved = sum(
         (Decimal(str(r[0])) for r in connection.execute(
             f"SELECT qty FROM {common.q('reservations')} WHERE order_id = ?", (document["id"],)).fetchall()),
         Decimal(0),
     )
-    return float(ordered - reserved)
+    shipped = sum(shipped_by_product(connection, document["id"]).values(), Decimal(0))
+    return float(max(ordered - reserved - shipped, Decimal(0)))
 
 
 @common.tool
@@ -550,7 +563,10 @@ def get_ap_items(supplier_id: Any = None, invoice_id: Any = None, only_open: Any
 
 @common.tool
 def get_bank_statement_lines(since: Any = None, payment_id: Any = None, direction: Any = None) -> dict[str, Any]:
-    """Bank statement lines (P2P, XAIOS-185). ``reference`` is the payment id; no account number is returned."""
+    """Bank statement lines (P2P, XAIOS-185). ``reference`` is the payment id; no account number is returned.
+
+    ``line_type`` is ``transaction`` or ``opening_balance``; an opening balance is not a payment or receipt.
+    """
     after = common.check_optional_str("since", since)
     payment = common.check_optional_str("payment_id", payment_id)
     side = common.check_optional_str("direction", direction)
@@ -560,7 +576,7 @@ def get_bank_statement_lines(since: Any = None, payment_id: Any = None, directio
             clauses += f" AND {condition}"
             values.append(value)
     sql = (
-        "SELECT id, case_id, direction, amount_twd, reference, date "
+        "SELECT id, case_id, direction, amount_twd, reference, date, line_type "
         f"FROM main.bank_statement_lines WHERE 1 = 1{clauses} ORDER BY date, id"
     )
     with closing(_connect()) as connection:
@@ -704,17 +720,28 @@ def _twd(value: Any) -> float:
 
 
 @common.tool
-def get_entities() -> dict[str, Any]:
+def get_entities(close_run_id: Any = None, case_id: Any = None) -> dict[str, Any]:
     """Legal entities with ownership and the intercompany account pairs.
 
-    ``is_group`` is true when the ERP holds more than one entity (a consolidation is possible).
+    ``is_group`` is true when the ERP holds more than one entity (a consolidation is possible). With
+    ``close_run_id`` only the entities of that close run are listed and ``is_group`` counts them (D51, XAIOS-215).
+    A close run that does not exist, or that does not belong to ``case_id`` when that is given, is ``NOT_FOUND``.
     """
+    run_id = common.check_optional_str("close_run_id", close_run_id)
+    owner = common.check_optional_str("case_id", case_id)
     with closing(_connect()) as connection:
+        scope = None
+        if run_id is not None:
+            run = connection.execute("SELECT case_id, entities FROM main.close_runs WHERE id = ?", (run_id,)).fetchone()
+            if run is None or (owner is not None and run["case_id"] != owner):
+                raise ToolError("NOT_FOUND", f"close run {common.shown(run_id)} not found")
+            scope = set(json.loads(run["entities"]))
         entities = [
             dict(r)
             for r in connection.execute(
                 "SELECT id, name, role, currency, owned_by, ownership_pct FROM main.entities ORDER BY id"
             )
+            if scope is None or r["id"] in scope
         ]
         pairs = [
             dict(r)
@@ -722,6 +749,7 @@ def get_entities() -> dict[str, Any]:
                 "SELECT entity_a, entity_b, receivable_account, payable_account FROM main.intercompany_pairs "
                 "ORDER BY entity_a, entity_b"
             )
+            if scope is None or (r["entity_a"] in scope and r["entity_b"] in scope)
         ]
     return {"entities": entities, "intercompany_pairs": pairs, "is_group": len(entities) > 1}
 
@@ -802,7 +830,8 @@ def _checklist_items(connection: sqlite3.Connection, period: str, entities: list
     covered = {
         r[0]
         for r in connection.execute(
-            f"SELECT DISTINCT entity_id FROM main.bank_statement_lines WHERE date >= ? AND entity_id IN ({marks})",
+            "SELECT DISTINCT entity_id FROM main.bank_statement_lines "
+            f"WHERE line_type = 'transaction' AND date >= ? AND entity_id IN ({marks})",
             (end, *entities),
         )
     }
@@ -871,9 +900,14 @@ def get_close_checklist(close_run_id: Any) -> dict[str, Any]:
 # ---------------------------------------------------------------------------------------------------------------
 _JOURNAL_COLUMNS = (
     "id, case_id, close_run_id, entity_id, period, template_id, lines, amount_twd, status, basis_document_id, "
-    "supporting_document_id, batch_id"
+    "supporting_document_id, batch_id, adjustment_type, auto_reversal_date, reverses_journal_id"
 )
-_HASHED_COLUMNS = tuple(c for c in _JOURNAL_COLUMNS.split(", ") if c not in ("status", "batch_id"))
+# Set only on adjusting journals and their reversals (XAIOS-205): hashed when present, so the hash of every other
+# journal stays what it was.
+_ADJUSTING_COLUMNS = ("adjustment_type", "auto_reversal_date", "reverses_journal_id")
+_HASHED_COLUMNS = tuple(
+    c for c in _JOURNAL_COLUMNS.split(", ") if c not in ("status", "batch_id", *_ADJUSTING_COLUMNS)
+)
 # Documents of the parent's subledger dated in the period without their ledger posting (as close.initiate counts them).
 _UNPOSTED = {
     "receivables": "SELECT COUNT(*) FROM main.invoices i WHERE substr(i.issued_at, 1, 7) = ? AND NOT EXISTS "
@@ -885,6 +919,7 @@ _UNPOSTED = {
 def journal_content_hash(journal: dict[str, Any]) -> str:
     """SHA-256 of what a journal books (not its status or batch); ``lines`` is the parsed array."""
     content = {column: journal[column] for column in _HASHED_COLUMNS}
+    content.update({column: journal[column] for column in _ADJUSTING_COLUMNS if journal.get(column) is not None})
     return hashlib.sha256(canonical_json(content).encode("utf-8")).hexdigest()
 
 
@@ -998,14 +1033,7 @@ def get_subledger_summary(subledger: Any, period: Any, entity_id: Any) -> dict[s
         ).fetchall()
         if len(accounts) != 1:
             raise ToolError("NOT_FOUND", f"subledger {name} has no single active control account")
-        debit, credit = connection.execute(
-            "SELECT COALESCE(SUM(debit), 0), COALESCE(SUM(credit), 0) FROM main.gl_entries "
-            "WHERE account_id = ? AND entity_id = ? AND period <= ?",
-            (accounts[0]["id"], entity, text),
-        ).fetchone()
-        balance = Decimal(str(debit)) - Decimal(str(credit))
-        if accounts[0]["category"] not in ("asset", "expense"):
-            balance = -balance
+        balance = _balance(connection, accounts[0]["id"], accounts[0]["category"], entity, text)
         total = _subledger_total(connection, name, entity, parent)
         unposted = 0
         if parent and name in _UNPOSTED:
@@ -1022,6 +1050,110 @@ def get_subledger_summary(subledger: Any, period: Any, entity_id: Any) -> dict[s
         "status": row["status"] if row else "open",
         "close_run_id": row["close_run_id"] if row and row["status"] == "closed" else None,  # the run that closed it
     }
+
+
+@common.tool
+def get_account_balance(account_id: Any, period: Any, entity_id: Any) -> dict[str, Any]:
+    """Ledger balance of one account and entity up to ``period``, and its open items dated up to the period end.
+
+    The balance is signed by the account category, as in :func:`get_subledger_summary`.
+    """
+    key = common.check_str("account_id", account_id)
+    text = _period(period)
+    entity = common.check_str("entity_id", entity_id)
+    with closing(_connect()) as connection:
+        if connection.execute("SELECT 1 FROM main.entities WHERE id = ?", (entity,)).fetchone() is None:
+            raise ToolError("NOT_FOUND", f"entity {common.shown(entity)} not found")
+        account = connection.execute("SELECT category FROM main.gl_accounts WHERE id = ?", (key,)).fetchone()
+        if account is None:
+            raise ToolError("NOT_FOUND", f"account {common.shown(key)} not found")
+        balance = _balance(connection, key, account["category"], entity, text)
+        items = connection.execute(
+            "SELECT id, account_id, entity_id, amount_twd, date, source_document_id FROM main.open_items "
+            "WHERE account_id = ? AND entity_id = ? AND date <= ? ORDER BY date, id",
+            (key, entity, _period_end(text).isoformat()),
+        ).fetchall()
+    return {"balance": _twd(balance), "open_items": [dict(r) for r in items]}
+
+
+# The reconciliation sources of the tenant list that are a subledger, and its name.
+_SUBLEDGER_SOURCES = {
+    "receivables_subledger": "receivables",
+    "payables_subledger": "payables",
+    "inventory_subledger": "inventory",
+    "fixed_asset_register": "fixed_assets",
+}
+
+
+def _bank_balance(connection: sqlite3.Connection, period: str, entity: str) -> Decimal:
+    """Opening balance dated the day before the period, plus the transactions of the period up to its end.
+
+    Without such an opening balance (also when there is no statement at all) the balance cannot be computed and
+    NOT_FOUND is raised: a missing statement is not evidence of 0.
+    """
+    first = date(int(period[:4]), int(period[5:]), 1)
+    opening_date = (first - timedelta(days=1)).isoformat()
+    lines = connection.execute(
+        "SELECT direction, amount_twd, date, line_type FROM main.bank_statement_lines WHERE entity_id = ?", (entity,)
+    ).fetchall()
+    openings = [r for r in lines if r["line_type"] == "opening_balance" and r["date"] == opening_date]
+    if not openings:
+        raise ToolError("NOT_FOUND", f"there is no bank statement opening balance dated {opening_date}")
+    end = _period_end(period).isoformat()
+    moves = [r for r in lines if r["line_type"] == "transaction" and first.isoformat() <= r["date"][:10] <= end]
+    return sum(
+        (Decimal(str(r["amount_twd"])) * (1 if r["direction"] == "credit" else -1) for r in (*openings, *moves)),
+        Decimal(0),
+    )
+
+
+@common.tool
+def get_reconciliation_support(source: Any, period: Any, entity_id: Any) -> dict[str, Any]:
+    """Balance of one supporting source of the reconciliation list, outside the general ledger (gateway only).
+
+    A contract liability schedule without rows is 0 (D59); an unknown source, a source that cannot be read, a
+    missing bank statement and a missing goods-received-not-invoiced report are errors.
+    """
+    name = common.check_str("source", source)
+    text = _period(period)
+    entity = common.check_str("entity_id", entity_id)
+    with closing(_connect()) as connection:
+        parent = _is_parent(connection, entity)
+        if name == "bank_statement":
+            balance = _bank_balance(connection, text, entity)
+        elif name in _SUBLEDGER_SOURCES:
+            if not parent and name != "fixed_asset_register":  # these documents carry no entity: they are the parent's
+                raise ToolError("NOT_FOUND", f"there is no {name} of {common.shown(entity)}")
+            balance = _subledger_total(connection, _SUBLEDGER_SOURCES[name], entity, parent)
+        elif name == "goods_received_not_invoiced_report":
+            rows = connection.execute(
+                "SELECT amount_twd FROM main.calculation_bases "
+                "WHERE basis_type = 'goods_received_not_invoiced' AND period = ? AND entity_id = ?",
+                (text, entity),
+            ).fetchall()
+            if not rows:  # a period without such goods has a report of 0; a missing report proves nothing
+                raise ToolError("NOT_FOUND", f"there is no goods-received-not-invoiced report for {text} of {entity}")
+            balance = sum((Decimal(str(r[0])) for r in rows), Decimal(0))
+        elif name == "contract_liability_schedule":
+            rows = connection.execute(
+                "SELECT amount_twd FROM main.contract_liability_schedule WHERE entity_id = ? AND period <= ?",
+                (entity, text),
+            ).fetchall()
+            balance = sum((Decimal(str(r[0])) for r in rows), Decimal(0))
+        else:
+            raise ToolError("NOT_FOUND", f"reconciliation source {common.shown(name)} not found")
+    return {"balance_twd": _twd(balance)}
+
+
+def _balance(connection: sqlite3.Connection, account: str, category: str, entity: str, period: str) -> Decimal:
+    """Cumulative balance up to ``period``: debit minus credit for assets and expenses, credit minus debit otherwise."""
+    debit, credit = connection.execute(
+        "SELECT COALESCE(SUM(debit), 0), COALESCE(SUM(credit), 0) FROM main.gl_entries "
+        "WHERE account_id = ? AND entity_id = ? AND period <= ?",
+        (account, entity, period),
+    ).fetchone()
+    balance = Decimal(str(debit)) - Decimal(str(credit))
+    return balance if category in ("asset", "expense") else -balance
 
 
 @common.tool

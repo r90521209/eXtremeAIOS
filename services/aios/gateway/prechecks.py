@@ -89,6 +89,23 @@ class TrackerRules(Protocol):
         """Move the pending approval of a cancelled action to ``expired`` (never to any other status)."""
         ...
 
+    def open_gateway_exception(
+        self,
+        case_id: str,
+        exception_type: str,
+        title: str,
+        summary_md: str,
+        key: str,
+        run_id: str,
+        *,
+        evidence_case: str | None = None,
+    ) -> Mapping[str, Any]:
+        """Open one exception item per ``key`` on the case (XAIOS-229, D56 (4); XAIOS-250).
+
+        ``evidence_case`` names another chain for the item's records (default: the case's own).
+        """
+        ...
+
 
 def link_step(tracker: TrackerRules, step_item_id: str, action_id: str, run_id: str) -> Mapping[str, Any]:
     """The gateway's one way to call the tracker internals; they live behind this module on purpose.
@@ -174,6 +191,22 @@ def _read_item(tracker: TrackerRules, item_id: str) -> Mapping[str, Any] | None:
         if exc.code in _NO_SUCH_ITEM:
             return None
         raise
+
+
+CLOSED_CASE_STATUSES = frozenset({"cancelled", "closed"})
+
+
+def _closed_case_status(tracker: TrackerRules, case_id: str) -> str | None:
+    """D74: the status of the action's case if it is ``cancelled`` or ``closed``, else ``None``.
+
+    Any failure of the read (``TRACKER_UNAVAILABLE`` included) is raised, never swallowed, and a reply that
+    is not the case item is a fault: the call must not go on without knowing the status.
+    """
+    item = tracker.get_item(case_id)["item"]
+    if not isinstance(item, Mapping) or item.get("type") != "case" or item.get("id") != case_id:
+        raise TypeError("the tracker did not return the case work item")
+    status = item.get("status")
+    return status if status in CLOSED_CASE_STATUSES else None
 
 
 def _check_step(tracker: TrackerRules, actor: str, case_id: str, step_item_id: str) -> Mapping[str, Any]:

@@ -2,8 +2,9 @@
 
 One method per ``erp_op`` and ``compensation`` of config/processes/o2c/actions.yaml; so far those
 of ``quote.issue``: :meth:`MockErpWriter.create_quotation` and
-:meth:`MockErpWriter.cancel_quotation`, plus :meth:`MockErpWriter.create_sales_order`
-(``sales_order.create``), :meth:`MockErpWriter.set_order_credit_status` (``credit.decide``), :meth:`MockErpWriter.reserve_stock` (``stock.reserve``), :meth:`MockErpWriter.release_shipment` (``shipment.release``), :meth:`MockErpWriter.issue_invoice` (``invoice.issue``), :meth:`MockErpWriter.apply_payment` (``payment.apply``), :meth:`MockErpWriter.close_reconciliation` (``reconciliation.close``) and :meth:`MockErpWriter.outbox_send` (``message.send``; it only writes an
+:meth:`MockErpWriter.cancel_quotation`, plus the compensations :meth:`MockErpWriter.cancel_contract` and
+:meth:`MockErpWriter.cancel_production_order`, and the writes :meth:`MockErpWriter.create_sales_order`
+(``sales_order.create``), :meth:`MockErpWriter.set_order_credit_status` (``credit.decide``), :meth:`MockErpWriter.reserve_stock` (``stock.reserve``), :meth:`MockErpWriter.release_shipment` (``shipment.release``), :meth:`MockErpWriter.issue_invoice` (``invoice.issue``), :meth:`MockErpWriter.apply_payment` (``payment.apply``), :meth:`MockErpWriter.close_reconciliation` (``reconciliation.close``), :meth:`MockErpWriter.create_contract` (``contract.finalize``), :meth:`MockErpWriter.create_production_order` (``production_order.create``) and :meth:`MockErpWriter.outbox_send` (``message.send``; it only writes an
 outbox row, the recipient comes from the customer master, nothing is sent). Every method takes an idempotency key and ``preview``, and
 runs through :func:`aios.adapters.erp.mock.write_framework.execute` (see there for guarantees).
 
@@ -20,10 +21,17 @@ from __future__ import annotations
 import json
 import sqlite3
 from collections.abc import Mapping
+from datetime import date
 from decimal import Decimal
 from typing import Any
 
 from aios.adapters.erp.mock import db
+from aios.adapters.erp.mock.shipped import (
+    order_bound,
+    quantities,
+    reserved_for_order,
+    shipped_by_product,
+)
 from aios.adapters.erp.mock.write_framework import (
     DatabaseFailure,
     ErpWriteError,
@@ -49,7 +57,7 @@ __all__ = [
     "MockErpWriter",
 ]
 
-OPERATIONS = ("create_quotation", "cancel_quotation", "create_sales_order", "set_order_credit_status", "reserve_stock", "release_shipment", "issue_invoice", "apply_payment", "close_reconciliation", "post_revenue_journal", "publish_revenue_report", "outbox_send")
+OPERATIONS = ("create_quotation", "cancel_quotation", "create_sales_order", "set_order_credit_status", "reserve_stock", "release_shipment", "issue_invoice", "apply_payment", "close_reconciliation", "post_revenue_journal", "publish_revenue_report", "create_contract", "cancel_contract", "create_production_order", "cancel_production_order", "outbox_send")
 PREVIEW_ID = "PREVIEW"
 
 
@@ -57,6 +65,13 @@ def _text(name: str, value: Any) -> str:
     if not isinstance(value, str) or not value.strip():
         raise IntegrityRejected("input", f"{name} must be a non-empty string, got {value!r}")
     return value
+
+
+def _check_case(connection: sqlite3.Connection, table: str, document_id: str, case_id: str) -> None:
+    """Refuse a document of another case (D68); a missing document is left to the caller's own check."""
+    row = connection.execute(f"SELECT case_id FROM {table} WHERE id = ?", (document_id,)).fetchone()
+    if row is not None and row[0] != case_id:
+        raise IntegrityRejected("reference", f"{document_id!r} belongs to another case")
 
 
 def _check_lines(connection: sqlite3.Connection, lines: Any) -> None:
@@ -205,7 +220,11 @@ class MockErpWriter:
         requested_date: str | None = None,
         preview: bool = False,
     ) -> dict[str, Any]:
-        """Create an open, credit-held sales order from an accepted quotation of the same customer."""
+        """Create an open, credit-held sales order from an accepted quotation or signed contract of the same customer.
+
+        A contract stands for its quotation (XAIOS-267): the quotation and all its contracts are one source, so only
+        one of them can have an open order. The order keeps the id it was given.
+        """
         request = {
             "case_id": case_id,
             "customer_id": customer_id,
@@ -225,27 +244,33 @@ class MockErpWriter:
                 raise IntegrityRejected("reference", f"customer {customer_id!r} does not exist")
             if row[0] != "active":
                 raise IntegrityRejected("state", f"customer {customer_id!r} is {row[0]!r}, not active")
-            source = _quotation(connection, source_document_id)
+            quote_id = source_document_id
+            # The source named by the caller, contract or quotation, must be this case's.
+            _check_case(connection, "contracts", source_document_id, case_id)
+            _check_case(connection, "quotations", source_document_id, case_id)
+            contract = connection.execute(
+                "SELECT quote_id, status FROM contracts WHERE id = ?", (source_document_id,)
+            ).fetchone()
+            if contract is not None:
+                if contract[1] != "signed":
+                    raise IntegrityRejected("state", f"contract {source_document_id!r} is {contract[1]!r}, not signed")
+                quote_id = contract[0]
+            source = _quotation(connection, quote_id)
             if source is None:
-                raise IntegrityRejected("reference", f"quotation {source_document_id!r} does not exist")
+                raise IntegrityRejected("reference", f"quotation or contract {source_document_id!r} does not exist")
             if source["customer_id"] != customer_id:
-                raise IntegrityRejected(
-                    "reference", f"quotation {source_document_id!r} belongs to another customer"
-                )
+                raise IntegrityRejected("reference", f"quotation {quote_id!r} belongs to another customer")
             if source["status"] != "accepted":
-                raise IntegrityRejected(
-                    "state", f"quotation {source_document_id!r} is {source['status']!r}, not accepted"
-                )
+                raise IntegrityRejected("state", f"quotation {quote_id!r} is {source['status']!r}, not accepted")
             if (
                 connection.execute(
-                    "SELECT 1 FROM sales_orders WHERE source_document_id = ? AND status = 'open'",
-                    (source_document_id,),
+                    "SELECT 1 FROM sales_orders WHERE status = 'open' AND (source_document_id = ? "
+                    "OR source_document_id IN (SELECT id FROM contracts WHERE quote_id = ?))",
+                    (quote_id, quote_id),
                 ).fetchone()
                 is not None
             ):
-                raise IntegrityRejected(
-                    "state", f"quotation {source_document_id!r} already has an open sales order"
-                )
+                raise IntegrityRejected("state", f"quotation {quote_id!r} already has an open sales order")
             _check_lines(connection, lines)
             order_id = PREVIEW_ID if preview else f"SO-{new_ulid()}"
             connection.execute(
@@ -274,11 +299,12 @@ class MockErpWriter:
         )
 
     def set_order_credit_status(
-        self, idempotency_key: str, *, order_id: str, credit_status: str, preview: bool = False
+        self, idempotency_key: str, *, case_id: str, order_id: str, credit_status: str, preview: bool = False
     ) -> dict[str, Any]:
         """Release a credit-held open sales order (``credit_hold`` to ``released``); releasing a released order is a no-op."""
 
         def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            _text("case_id", case_id)
             _text("order_id", order_id)
             if credit_status != "released":
                 raise IntegrityRejected("input", f"credit_status must be 'released', got {credit_status!r}")
@@ -287,6 +313,7 @@ class MockErpWriter:
             ).fetchone()
             if row is None:
                 raise IntegrityRejected("reference", f"sales order {order_id!r} does not exist")
+            _check_case(connection, "sales_orders", order_id, case_id)
             if row[1] != "open":
                 raise IntegrityRejected("state", f"sales order {order_id!r} is {row[1]!r}, not open")
             result = {"document_type": "sales_order", "document_id": order_id}
@@ -303,7 +330,7 @@ class MockErpWriter:
         return execute(
             "set_order_credit_status",
             idempotency_key,
-            {"order_id": order_id, "credit_status": credit_status},
+            {"case_id": case_id, "order_id": order_id, "credit_status": credit_status},
             apply,
             preview=preview,
             faults=self._faults,
@@ -323,6 +350,7 @@ class MockErpWriter:
             ).fetchone()
             if order is None:
                 raise IntegrityRejected("reference", f"sales order {order_id!r} does not exist")
+            _check_case(connection, "sales_orders", order_id, case_id)
             if order[1] != "open" or order[0] != "released":
                 raise IntegrityRejected(
                     "state", f"sales order {order_id!r} is {order[1]!r} with credit status {order[0]!r}, not open and released"
@@ -338,6 +366,13 @@ class MockErpWriter:
                     is not None
                 ):
                     raise IntegrityRejected("state", f"order {order_id!r} already has a reservation for {product_id!r}")
+                ordered, shipped = order_bound(connection, order_id, product_id)
+                held = reserved_for_order(connection, order_id, product_id)
+                if held + qty + shipped > ordered:
+                    raise IntegrityRejected(
+                        "inventory",
+                        f"reserving {qty} of {product_id!r} (reserved {held}, shipped {shipped}) exceeds the ordered {ordered}",
+                    )
                 stock = connection.execute(
                     "SELECT on_hand, reserved FROM inventory WHERE product_id = ?", (product_id,)
                 ).fetchone()
@@ -381,6 +416,7 @@ class MockErpWriter:
             ).fetchone()
             if order is None:
                 raise IntegrityRejected("reference", f"sales order {order_id!r} does not exist")
+            _check_case(connection, "sales_orders", order_id, case_id)
             if order[1] != "open" or order[0] != "released":
                 raise IntegrityRejected(
                     "state", f"sales order {order_id!r} is {order[1]!r} with credit status {order[0]!r}, not open and released"
@@ -391,6 +427,11 @@ class MockErpWriter:
                 wanted[line["product_id"]] = wanted.get(line["product_id"], Decimal(0)) + Decimal(str(line["qty"]))
             changes: list[dict[str, Any]] = []
             for product_id, qty in wanted.items():
+                ordered, shipped = order_bound(connection, order_id, product_id)
+                if shipped + qty > ordered:
+                    raise IntegrityRejected(
+                        "inventory", f"shipping {qty} of {product_id!r} (shipped {shipped}) exceeds the ordered {ordered}"
+                    )
                 reservation = connection.execute(
                     "SELECT id, qty FROM reservations WHERE order_id = ? AND product_id = ?", (order_id, product_id)
                 ).fetchone()
@@ -466,6 +507,7 @@ class MockErpWriter:
             shipment = connection.execute("SELECT order_id FROM shipments WHERE id = ?", (shipment_id,)).fetchone()
             if shipment is None:
                 raise IntegrityRejected("reference", f"shipment {shipment_id!r} does not exist")
+            _check_case(connection, "shipments", shipment_id, case_id)
             if shipment[0] != order_id:
                 raise IntegrityRejected("reference", f"shipment {shipment_id!r} belongs to another order")
             if connection.execute("SELECT 1 FROM invoices WHERE shipment_id = ?", (shipment_id,)).fetchone() is not None:
@@ -518,6 +560,7 @@ class MockErpWriter:
             receipt = connection.execute("SELECT unapplied_twd FROM bank_receipts WHERE id = ?", (receipt_id,)).fetchone()
             if receipt is None:
                 raise IntegrityRejected("reference", f"bank receipt {receipt_id!r} does not exist")
+            _check_case(connection, "invoices", invoice_id, case_id)  # a bank receipt belongs to no case (D68)
             item = connection.execute("SELECT id, open_twd FROM ar_items WHERE invoice_id = ?", (invoice_id,)).fetchone()
             if item is None:
                 raise IntegrityRejected("reference", f"invoice {invoice_id!r} has no AR item")
@@ -575,6 +618,7 @@ class MockErpWriter:
             difference = Decimal(str(difference_twd))
             if connection.execute("SELECT 1 FROM sales_orders WHERE id = ?", (order_id,)).fetchone() is None:
                 raise IntegrityRejected("reference", f"order {order_id!r} does not exist")
+            _check_case(connection, "sales_orders", order_id, case_id)
             if connection.execute("SELECT 1 FROM reconciliations WHERE order_id = ?", (order_id,)).fetchone() is not None:
                 raise IntegrityRejected("state", f"order {order_id!r} is reconciled already")
             clock = connection.execute("SELECT sim_time FROM clock WHERE id = 1").fetchone()
@@ -619,6 +663,7 @@ class MockErpWriter:
             invoice = connection.execute("SELECT subtotal_twd FROM invoices WHERE id = ?", (invoice_id,)).fetchone()
             if invoice is None:
                 raise IntegrityRejected("reference", f"invoice {invoice_id!r} does not exist")
+            _check_case(connection, "invoices", invoice_id, case_id)
             if amount <= 0 or amount != Decimal(str(invoice[0])).quantize(Decimal("0.01")):
                 raise IntegrityRejected("input", "amount_twd must equal the invoice amount excluding VAT")
             if connection.execute("SELECT 1 FROM gl_entries WHERE reference_id = ?", (invoice_id,)).fetchone() is not None:
@@ -686,6 +731,189 @@ class MockErpWriter:
 
         return execute("publish_revenue_report", idempotency_key, request, apply, preview=preview, faults=self._faults)
 
+    def create_contract(
+        self, idempotency_key: str, *, case_id: str, quote_id: str, customer_id: str, preview: bool = False
+    ) -> dict[str, Any]:
+        """Send the contract of an accepted quotation for signature (XAIOS-248); one live contract per quotation.
+
+        The terms are the quotation's; ``customer_id`` is only compared with the quotation's customer.
+        """
+        request = {"case_id": case_id, "quote_id": quote_id, "customer_id": customer_id}
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            for name in ("case_id", "quote_id", "customer_id"):
+                _text(name, request[name])
+            quote = _quotation(connection, quote_id)
+            if quote is None:
+                raise IntegrityRejected("reference", f"quotation {quote_id!r} does not exist")
+            _check_case(connection, "quotations", quote_id, case_id)
+            if quote["customer_id"] != customer_id:
+                raise IntegrityRejected("reference", f"quotation {quote_id!r} belongs to another customer")
+            if quote["status"] != "accepted":
+                raise IntegrityRejected("state", f"quotation {quote_id!r} is {quote['status']!r}, not accepted")
+            if connection.execute(
+                "SELECT 1 FROM contracts WHERE quote_id = ? AND status <> 'cancelled'", (quote_id,)
+            ).fetchone() is not None:
+                raise IntegrityRejected("state", f"quotation {quote_id!r} has a contract already")
+            contract_id = PREVIEW_ID if preview else f"CT-{new_ulid()}"
+            connection.execute(
+                "INSERT INTO contracts (id, case_id, quote_id, status) VALUES (?, ?, ?, 'sent_for_signature')",
+                (contract_id, case_id, quote_id),
+            )
+            row = _document(connection, "contracts", contract_id)
+            return {
+                "document_type": "contract",
+                "document_id": contract_id,
+                "changes": [{"table": "contracts", "action": "insert", "row": row}],
+            }
+
+        return execute("create_contract", idempotency_key, request, apply, preview=preview, faults=self._faults)
+
+    def create_production_order(
+        self,
+        idempotency_key: str,
+        *,
+        case_id: str,
+        order_id: str,
+        lines: list[dict[str, Any]],
+        due_date: str,
+        preview: bool = False,
+    ) -> dict[str, Any]:
+        """Release a production order for the shortage of a released open sales order (XAIOS-248).
+
+        The shortage (ordered minus reserved for this order minus shipped in ``released`` or ``delivered`` shipments, not below 0;
+        D68) is computed inside the transaction; ``lines`` must equal it product by product, so a stale or wrong
+        quantity is refused. One released order per sales order and product. Stock is not changed.
+        """
+        request = {"case_id": case_id, "order_id": order_id, "lines": lines, "due_date": due_date}
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            _text("case_id", case_id)
+            _text("order_id", order_id)
+            try:
+                # fromisoformat also reads "20270115" and "2027-W03-5"; only the YYYY-MM-DD form is stored.
+                standard = date.fromisoformat(_text("due_date", due_date)).isoformat() == due_date
+            except ValueError:
+                standard = False
+            if not standard:
+                raise IntegrityRejected("input", f"due_date must be a date YYYY-MM-DD, got {due_date!r}")
+            order = connection.execute(
+                "SELECT credit_status, status, lines FROM sales_orders WHERE id = ?", (order_id,)
+            ).fetchone()
+            if order is None:
+                raise IntegrityRejected("reference", f"sales order {order_id!r} does not exist")
+            _check_case(connection, "sales_orders", order_id, case_id)
+            if order[1] != "open" or order[0] != "released":
+                raise IntegrityRejected(
+                    "state", f"sales order {order_id!r} is {order[1]!r} with credit status {order[0]!r}, not open and released"
+                )
+            _check_lines(connection, lines)
+            wanted = quantities(lines)
+            shortage = quantities(json.loads(order[2] or "[]"))
+            for product_id, qty in connection.execute(
+                "SELECT product_id, qty FROM reservations WHERE order_id = ?", (order_id,)
+            ).fetchall():
+                if product_id in shortage:
+                    shortage[product_id] -= Decimal(str(qty))
+            for product_id, qty in shipped_by_product(connection, order_id).items():
+                if product_id in shortage:
+                    shortage[product_id] -= qty
+            shortage = {product_id: qty for product_id, qty in shortage.items() if qty > 0}
+            if wanted != shortage:
+                raise IntegrityRejected("quantity", f"the lines do not equal the shortage of sales order {order_id!r}")
+            for (other,) in connection.execute(
+                "SELECT lines FROM production_orders WHERE order_id = ? AND status = 'released'", (order_id,)
+            ).fetchall():
+                if wanted.keys() & quantities(json.loads(other)).keys():
+                    raise IntegrityRejected("state", f"sales order {order_id!r} has a released production order already")
+            production_id = PREVIEW_ID if preview else f"MO-{new_ulid()}"
+            produced = [{"product_id": product_id, "qty": float(qty)} for product_id, qty in shortage.items()]
+            connection.execute(
+                "INSERT INTO production_orders (id, case_id, order_id, lines, due_date, status) "
+                "VALUES (?, ?, ?, ?, ?, 'released')",
+                (production_id, case_id, order_id, canonical_json(produced), due_date),
+            )
+            row = _document(connection, "production_orders", production_id)
+            return {
+                "document_type": "production_order",
+                "document_id": production_id,
+                "changes": [{"table": "production_orders", "action": "insert", "row": row}],
+            }
+
+        return execute("create_production_order", idempotency_key, request, apply, preview=preview, faults=self._faults)
+
+    def cancel_contract(
+        self, idempotency_key: str, *, contract_id: str, preview: bool = False
+    ) -> dict[str, Any]:
+        """Compensation of ``create_contract``.
+
+        A contract sent for signature becomes cancelled; an already cancelled one succeeds without a
+        change; a signed one is refused. Only ``status`` changes.
+        """
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            _text("contract_id", contract_id)
+            before = connection.execute("SELECT status FROM contracts WHERE id = ?", (contract_id,)).fetchone()
+            if before is None:
+                raise IntegrityRejected("reference", f"contract {contract_id!r} does not exist")
+            changes: list[dict[str, Any]] = []
+            if before[0] != "cancelled":
+                if before[0] != "sent_for_signature":
+                    raise IntegrityRejected(
+                        "state", f"contract {contract_id!r} is {before[0]!r} and cannot be cancelled"
+                    )
+                connection.execute("UPDATE contracts SET status = 'cancelled' WHERE id = ?", (contract_id,))
+                row = _document(connection, "contracts", contract_id)
+                changes.append({"table": "contracts", "action": "update", "row": row})
+            return {"document_type": "contract", "document_id": contract_id, "changes": changes}
+
+        return execute(
+            "cancel_contract",
+            idempotency_key,
+            {"contract_id": contract_id},
+            apply,
+            preview=preview,
+            faults=self._faults,
+        )
+
+    def cancel_production_order(
+        self, idempotency_key: str, *, production_order_id: str, preview: bool = False
+    ) -> dict[str, Any]:
+        """Compensation of ``create_production_order``.
+
+        A released production order becomes cancelled; an already cancelled one succeeds without a
+        change; a completed one is refused. Only ``status`` changes; stock is not touched.
+        """
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            _text("production_order_id", production_order_id)
+            before = connection.execute(
+                "SELECT status FROM production_orders WHERE id = ?", (production_order_id,)
+            ).fetchone()
+            if before is None:
+                raise IntegrityRejected("reference", f"production order {production_order_id!r} does not exist")
+            changes: list[dict[str, Any]] = []
+            if before[0] != "cancelled":
+                if before[0] != "released":
+                    raise IntegrityRejected(
+                        "state", f"production order {production_order_id!r} is {before[0]!r} and cannot be cancelled"
+                    )
+                connection.execute(
+                    "UPDATE production_orders SET status = 'cancelled' WHERE id = ?", (production_order_id,)
+                )
+                row = _document(connection, "production_orders", production_order_id)
+                changes.append({"table": "production_orders", "action": "update", "row": row})
+            return {"document_type": "production_order", "document_id": production_order_id, "changes": changes}
+
+        return execute(
+            "cancel_production_order",
+            idempotency_key,
+            {"production_order_id": production_order_id},
+            apply,
+            preview=preview,
+            faults=self._faults,
+        )
+
     def outbox_send(
         self,
         idempotency_key: str,
@@ -722,10 +950,12 @@ class MockErpWriter:
                 raise IntegrityRejected("state", f"customer {to_customer_id!r} has no contact_email")
             if related_document_id is not None:
                 related = None
-                # The O2C steps send messages about quotations, orders, shipments and invoices
-                # (docs/02-o2c-process.md); the last two carry their customer through the order (XAIOS-174).
+                # The O2C steps send messages about quotations, contracts, orders, shipments and invoices
+                # (docs/02-o2c-process.md); a contract carries its customer through the quotation (XAIOS-248),
+                # shipments and invoices through the order (XAIOS-174).
                 for query in (
                     "SELECT customer_id FROM quotations WHERE id = ?",
+                    "SELECT q.customer_id FROM contracts c JOIN quotations q ON q.id = c.quote_id WHERE c.id = ?",
                     "SELECT customer_id FROM sales_orders WHERE id = ?",
                     "SELECT o.customer_id FROM shipments s JOIN sales_orders o ON o.id = s.order_id WHERE s.id = ?",
                     "SELECT o.customer_id FROM invoices i JOIN sales_orders o ON o.id = i.order_id WHERE i.id = ?",

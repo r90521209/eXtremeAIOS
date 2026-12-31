@@ -9,11 +9,13 @@ the data directory given by the caller (never the repository's ``var/``).
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import sqlite3
 import subprocess
 import sys
+import uuid
 from collections.abc import Iterator
 from contextlib import AsyncExitStack, closing, contextmanager
 from dataclasses import dataclass, field
@@ -57,10 +59,11 @@ def tool(env: dict[str, str], module: str, *args: str) -> subprocess.CompletedPr
     )
 
 
-def quote_payload(price: float, customer: str = CUSTOMER, qty: int = QTY, terms: str = TERMS) -> dict[str, Any]:
+def quote_payload(price: float, customer: str = CUSTOMER, qty: int = QTY, terms: str = TERMS,
+                  product: str = PRODUCT) -> dict[str, Any]:
     return {
         "customer_id": customer,
-        "lines": [{"product_id": PRODUCT, "qty": qty, "unit_price": price}],
+        "lines": [{"product_id": product, "qty": qty, "unit_price": price}],
         "payment_terms": terms,
         "valid_until": (clock.now() + timedelta(days=14)).date().isoformat(),
     }
@@ -74,8 +77,34 @@ class Run:
     notes: dict[str, Any] = field(default_factory=dict)
 
 
+def _load_hook(name: str, filename: str) -> Any:
+    """A runtime hook file, loaded once as a private module."""
+    if name not in _HOOKS:
+        spec = importlib.util.spec_from_file_location(name, REPO / ".claude" / "hooks" / filename)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        _HOOKS[name] = module
+    return _HOOKS[name]
+
+
+def _hooklib() -> Any:
+    """The runtime hook library, loaded as a private module (its settings are module-level)."""
+    return _load_hook("fake_agent_hooklib", "aios_hooklib.py")
+
+
+_HOOKS: dict[str, Any] = {}
+
+
 class FakeAgent:
     """One data directory, four MCP sessions and the step-protocol script."""
+
+    # Spool a ``tool_call`` line for every MCP call, like the runtime hook (rule R5); runs that must end with
+    # complete evidence (S01, P01) switch it on.
+    trace_tools = False
+    traced_case = "_platform"
+    # The product of the scripted quote; a class attribute, so agents built without ``__init__`` have it too.
+    product = PRODUCT
 
     def __init__(self, tmp_path: Path, gateway_command: list[str] | None = None) -> None:
         self.tmp_path = tmp_path
@@ -116,12 +145,12 @@ class FakeAgent:
                     os.environ[key] = value
             context._reset_for_tests()
 
-    def create_case(self, title: str) -> str:
+    def create_case(self, title: str, inquiry: dict[str, str] | None = None) -> str:
         """The tracker contract has no tool that creates a case: the test setup does it, in this process."""
         from aios.adapters.tracker.local import LocalTrackerAdapter
 
         with self.in_context():
-            facts = {"inquiry": {"raw_text": "Quote 1000 pcs P-CN-0401 please.", "channel": "email"}}
+            facts = {"inquiry": inquiry or {"raw_text": "Quote 1000 pcs P-CN-0401 please.", "channel": "email"}}
             return LocalTrackerAdapter().create("case", {"process_id": "o2c", "title": title, "facts": facts}, title).item["id"]
 
     def inject_decision(self, approval_id: str, decider: str) -> None:
@@ -177,11 +206,43 @@ class FakeAgent:
         return anyio.run(go)
 
     async def call(self, server: str, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        tool_use_id = uuid.uuid4().hex
+        if self.trace_tools:
+            self.spool_hook_line(server, name, arguments, tool_use_id)
         result = await self.sessions[server].call_tool(name, arguments)
         assert result.isError is False, result.content
         assert result.structuredContent is not None
         assert json.loads(result.content[0].text) == result.structuredContent  # type: ignore[union-attr]
+        if self.trace_tools:
+            self.spool_hook_line(server, name, arguments, tool_use_id, [{"type": "text", "text": result.content[0].text}])  # type: ignore[union-attr]
         return result.structuredContent
+
+    def spool_hook_line(
+        self, server: str, name: str, arguments: dict[str, Any], tool_use_id: str,
+        response: list[dict[str, str]] | None = None,
+    ) -> None:
+        """What the hooks do in a real run, with their own code: without a response the PreToolUse guard spools
+        ``tool_intent`` before the call, with one the PostToolUse hook spools ``tool_call`` after it.
+
+        Lines are written by ``.claude/hooks/aios_hooklib.spool`` (same line format, same spool path); the
+        evidence server ingests them before every read, so rule R5 finds the call. Here the hook mode is runtime
+        for this agent only.
+        """
+        lib = _hooklib()
+        tool_name = f"mcp__{server}__{name}"
+        hook_input = {"agent_type": arguments.get("actor"), "session_id": None, "tool_name": tool_name,
+                      "tool_input": arguments, "tool_use_id": tool_use_id}
+        if isinstance(arguments.get("case_id"), str):
+            self.traced_case = arguments["case_id"]
+        with self.in_context():
+            lib.MODE, lib.TENANT, lib.RUN_ID, lib.CASE_ID = "runtime", TENANT, RUN_ID, self.traced_case
+            if response is None:
+                guard = _load_hook("fake_agent_pretool_guard", "pretool_guard.py")
+                guard.lib = lib
+                guard.record_intent(hook_input)
+            else:
+                trace = _load_hook("fake_agent_posttool_trace", "posttool_trace.py")
+                lib.spool("tool_call", hook_input, tool_name, trace.build_data({**hook_input, "tool_response": response}))
 
     async def ok(self, server: str, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         result = await self.call(server, name, arguments)
@@ -214,9 +275,9 @@ class FakeAgent:
                                expected_version=current["version"], note=note, **extra)
         return out["item"]
 
-    async def patch_facts(self, case_id: str, patch: dict[str, Any]) -> None:
+    async def patch_facts(self, case_id: str, patch: dict[str, Any], actor: str = SALES) -> None:
         case = (await self.ok("tracker", "get_case", {"case_id": case_id}))["case"]
-        await self.write("tracker", "patch_case_facts", SALES, case_id=case_id, patch=patch,
+        await self.write("tracker", "patch_case_facts", actor, case_id=case_id, patch=patch,
                          expected_version=case["version"])
 
     async def decide(self, case_id: str, step_id: str, summary: str) -> None:
@@ -227,25 +288,26 @@ class FakeAgent:
         await self.ok("tracker", "get_case", {"case_id": case_id})
         step = await self.claim(step)
         customer = (await self.ok("erp", "get_customer", {"customer_id": self.customer}))["customer"]
-        product = (await self.ok("erp", "get_product", {"product_id": PRODUCT}))["product"]
+        product = (await self.ok("erp", "get_product", {"product_id": self.product}))["product"]
         await self.decide(case_id, "inquiry", f"Customer {customer['id']} is active and product {product['id']} exists; "
                           f"the inquiry for {self.qty} pcs is complete, so no message to the customer is needed.")
         await self.patch_facts(case_id, {"inquiry": {
-            "customer_id": self.customer, "items": [{"product_id": PRODUCT, "qty": self.qty}],
+            "customer_id": self.customer, "items": [{"product_id": self.product, "qty": self.qty}],
             "requested_date": None, "is_complete": True}})
-        await self.finish(step, "done", f"customer {self.customer}, product {PRODUCT}, qty {self.qty}")
+        await self.finish(step, "done", f"customer {self.customer}, product {self.product}, qty {self.qty}")
 
     async def submit_quote(self, case_id: str, price: float) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
         """quote step up to ``submit_action``; return the claimed step, the simulation and the submission."""
         step = await self.claim(await self.open_step(case_id, "quote"))
-        listed = await self.ok("erp", "get_price", {"product_id": PRODUCT, "qty": self.qty, "customer_id": self.customer})
-        await self.decide(case_id, "quote", f"ERP list price for {self.qty} pcs of {PRODUCT} is {listed['unit_price']}; "
+        listed = await self.ok("erp", "get_price", {"product_id": self.product, "qty": self.qty, "customer_id": self.customer})
+        await self.decide(case_id, "quote", f"ERP list price for {self.qty} pcs of {self.product} is {listed['unit_price']}; "
                           f"quoting {price} to {self.customer} on {self.terms}.")
         simulated = await self.write("gateway", "simulate_action", SALES, case_id=case_id, step_item_id=step["id"],
-                                     action_type="quote.issue", payload=quote_payload(price, self.customer, self.qty, self.terms))
+                                     action_type="quote.issue",
+                                     payload=quote_payload(price, self.customer, self.qty, self.terms, self.product))
         assert simulated["state"] == "simulated", simulated
         submitted = await self.write("gateway", "submit_action", SALES, action_id=simulated["action_id"],
-                                     rationale=f"Quote {self.qty} pcs {PRODUCT} to {self.customer} at {price} "
+                                     rationale=f"Quote {self.qty} pcs {self.product} to {self.customer} at {price} "
                                                f"(list {listed['unit_price']}), payment terms {self.terms}.")
         return step, simulated, submitted
 
@@ -392,6 +454,11 @@ class FakeAgent:
     async def release_shipment(self, case_id: str, order_id: str, lines: list[dict[str, Any]], ship_to: str,
                                reserved_qty: float) -> dict[str, Any]:
         """Skip fulfillment (no shortage), then the shipment step as o2c-fulfillment through simulate, submit and execute."""
+        await self.skip_fulfillment(case_id, reserved_qty)
+        return await self.ship(case_id, order_id, lines, ship_to)
+
+    async def skip_fulfillment(self, case_id: str, reserved_qty: float) -> None:
+        """Close the availability step with no shortage; the orchestrator skips the fulfillment step."""
         await self.patch_facts(case_id, {"availability": {"reserved_qty": reserved_qty, "shortage_qty": 0,
                                                           "promised_date": "2026-12-20"}})
         availability = await self.step_of(case_id, "availability")
@@ -401,6 +468,9 @@ class FakeAgent:
         await self.write("tracker", "transition_item", BOSS, item_id=fulfillment["id"], to_status="cancelled",
                          expected_version=fulfillment["version"], outcome="skipped",
                          note="availability.shortage_qty is 0")
+
+    async def ship(self, case_id: str, order_id: str, lines: list[dict[str, Any]], ship_to: str) -> dict[str, Any]:
+        """The shipment step as o2c-fulfillment through simulate, submit and execute."""
         step = await self.open_step(case_id, "shipment")
         step = (await self.write("tracker", "claim_item", FULFILL, item_id=step["id"], lease_minutes=20))["item"]
         await self.write("evidence", "append_decision", FULFILL, case_id=case_id, step_id="shipment",
@@ -537,14 +607,14 @@ class FakeAgent:
                          wake_on=["bank.receipt"])
         return {**step, "case_id": case_id}
 
-    async def receivable_done(self, step: dict[str, Any], case_id: str) -> dict[str, Any]:
-        """Wake the receivable step on the bank.receipt event and complete it."""
+    async def receivable_done(self, step: dict[str, Any], case_id: str, open_twd: float = 220500.0) -> dict[str, Any]:
+        """Wake the receivable step on the bank.receipt event and complete it (default amount: the seeded invoice)."""
         events = (await self.ok("erp", "get_events", {"case_id": case_id, "types": ["bank.receipt"]}))["events"]
         assert len(events) == 1, events
         for status, note in (("in_progress", "woken by bank.receipt"), ("done", "bank receipt arrived")):
             current = await self.step_of(case_id, "receivable")
             if status == "done":
-                await self.patch_facts(case_id, {"ar": {"open_twd": 220500.0, "dunning_level": 0}})
+                await self.patch_facts(case_id, {"ar": {"open_twd": open_twd, "dunning_level": 0}})
             await self.write("tracker", "transition_item", BILLING, item_id=step["id"], to_status=status,
                              expected_version=current["version"], note=note)
             if status == "in_progress":

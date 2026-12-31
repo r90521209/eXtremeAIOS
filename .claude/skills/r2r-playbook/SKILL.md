@@ -90,8 +90,11 @@ Goal: the validated batch in the ledger, all or nothing, trial balance balanced.
 ## account_reconciliation (reconciliation)
 
 Goal: each listed account explained against something outside the general ledger.
-- Reconciliation list from tenant rules. Per entity and account: `get_account_balance`, the
-  supporting source (bank statement, subledger, schedule), and the open items.
+- Reconciliation list from tenant rules. Per entity and account: `get_account_balance` (the
+  ledger balance and the open items). Look at the supporting source (bank statement, subledger,
+  schedule) to understand a difference; the gateway reads that balance itself, you never give
+  one. An opening balance line of a bank statement is not a payment or receipt.
+- Reconcile only after the batch of the period is posted.
 - Select the open items that explain the difference and action
   `account_reconciliation.certify`. The gateway computes the unexplained remainder.
 - Unexplained difference or old reconciling items go to a human. An item you cannot trace to
@@ -105,7 +108,11 @@ Goal: each listed account explained against something outside the general ledger
 Goal: the period carries its own costs and income, and documented errors are corrected.
 - Allowed types from tenant rules (for example goods received not invoiced, unbilled
   revenue, expense accrual, correction from reconciliation). For each due type and entity:
-  find the basis (`get_calculation_basis`) and action `adjusting_journal.post`.
+  find the basis (`get_calculation_basis`) and action `adjusting_journal.post`. The rationale
+  must name the basis document id. The gateway decides amount and accounts, and parks the
+  reversal in the next period.
+- Only `goods_received_not_invoiced` is implemented. For another type that is due, open an
+  exception; do not try a different type to get it booked.
 - Corrections cite the reconciliation certificate that documents the cause.
 - Every adjusting journal goes to a human in the default policy. Write the rationale for
   someone who will be asked about it by an auditor: what, why this period, which basis.
@@ -115,7 +122,10 @@ Goal: the period carries its own costs and income, and documented errors are cor
 ## intercompany_reconciliation (reconciliation)
 
 Goal: both sides of every intercompany balance agree before they are eliminated.
-- Skipped for a single entity. Otherwise, per entity pair: `get_intercompany_balances`.
+- Skipped for a single entity. Before cancelling the step with `outcome=skipped`, record
+  `append_decision` citing `close.is_group` and `cutoff.close_run_id`; the tracker then checks the
+  close run's scope in the ERP (`get_entities`) and refuses the skip if it disagrees. Otherwise,
+  per entity pair: `get_intercompany_balances`.
   Wait for `intercompany.confirmation_received` if the counterparty has not confirmed.
 - Action `intercompany.certify`. A mismatch goes to a human; if denied or unresolved, open
   `intercompany_mismatch` with both balances and the documents on each side.
@@ -126,7 +136,8 @@ Goal: both sides of every intercompany balance agree before they are eliminated.
 ## consolidation (reporting)
 
 Goal: one balanced consolidated trial balance with intercompany items eliminated.
-- Skipped for a single entity. Action `consolidation.run`. The ERP computes eliminations.
+- Skipped for a single entity, recorded the same way as above (`append_decision` citing
+  `close.is_group` and `cutoff.close_run_id`, then `outcome=skipped`). Action `consolidation.run`. The ERP computes eliminations.
 - Simulation rejected because an entity is not ready: do not run a partial consolidation;
   return and let the orchestrator see the dependency.
 - Unexplained elimination difference: human approval; if denied, `consolidation_imbalance`.

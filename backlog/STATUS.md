@@ -269,6 +269,20 @@ lead 以 `--act-as "m2 lead rehearsal"` 用真實代理完整跑一次，最後�
 
 D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
 
+## O2C 腳本化 S01（含合約）與 S03（含生產）跑到結案（XAIOS-271）
+
+`tests/integration/test_fake_agent_s01_s03.py` 兩個測試（假代理，不花模型費用）：
+
+- S01 照情境原文 20,000 件（210,000 元）：合約經業務主管核准、客戶簽回後，以合約編號建單，到結案。
+- S03：P-SW-1201 30,000 件無庫存，建生產工單、工廠完工、全數出貨，到結案。
+
+腳本尚未涵蓋：
+
+- 不對客戶送任何通知（`message.send`）。
+- 出貨步驟不等 `delivery.confirmed` 就完成，確認收貨在開立發票後才輸入；案件的 `shipment.delivered_at` 因此填的是出貨時間（沿用原 S01 腳本）。
+- 跳過步驟的決策與獨立審查由腳本寫入固定內容，不代表真實代理或驗證者的判斷（沿用原 S01 腳本）。
+- 部分出貨、補償、合約逾期未簽；真實代理執行（XAIOS-172）；業主示範指令 `run_d2_demo.py` 未加這兩個情境。
+
 ## P-A（P2P 假代理跑完 P01）
 
 里程碑 Epic XAIOS-179。P2P 的人工輸入走同一個結構化輸入函式（D31，只新增輸入類型）；P2P 的人工指令在新模組 `services/aios/tools/p2p_demo.py`，O2C 的 `tools/demo.py` 不加指令（共用程式的例外見下表）。
@@ -492,6 +506,10 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 | `.claude/skills/r2r-playbook/SKILL.md`、`.claude/agents/r2r-journals.md`（XAIOS-204） | 分錄編製的說明：手工分錄本切片不支援，開例外 | 原文說手工分錄會送人工核准，與實作不符 |
 | `docs/specs/mock-erp.md`（XAIOS-204） | 三張新表、五個讀取工具、四個寫入與補償 | 規格與實作一致 |
 | `config/processes/r2r/actions.yaml`（XAIOS-217） | `close.initiate` 新增不變條件 `payload_matches_case_scope`：payload 的期間與公司要等於案件事實 `close.period`、`close.entities`（公司以集合比對） | 代理要求的結帳範圍原本不與案件核對 |
+| `services/aios/adapters/erp/mock/schema.sql`、`seed.py`、`seed.yaml`（XAIOS-205） | `bank_statement_lines` 新增 `line_type`；`journals` 新增 `adjustment_type`、`auto_reversal_date`、`reverses_journal_id`；新增 `open_items`、`contract_liability_schedule`、`reconciliation_certificates`；科目 1215、期初餘額明細、未結項目一筆 | 科目對帳與暫估（D59） |
+| `services/aios/adapters/erp/mock/read_tools.py`、`read_common.py`、`contracts/erp.tools.yaml`、`tests/contract/test_erp_server.py`（XAIOS-205） | `get_account_balance` 改為公開；新增只給閘道用的 `get_reconciliation_support`；銀行明細回傳類型；結帳檢查清單只以交易明細判定銀行對帳單涵蓋期末 | 佐證餘額由閘道讀；期初餘額不是收付款 |
+| `services/aios/gateway/actions/payment_reconciliation_close.py`（XAIOS-205） | 銀行扣款只計 `transaction` 類型的明細 | 同上 |
+| `services/aios/adapters/erp/mock/writes_r2r.py`、`gateway_erp.py`（XAIOS-205） | 兩個寫入與兩個補償及其分派；批次只取本期的暫存分錄 | 下期的迴轉分錄不可混入本期批次 |
 
 ### XAIOS-203（RA-1 開帳與資料蒐集）
 
@@ -500,7 +518,7 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - 補償已實作：`cancel_close_run`（執行改為 cancelled、期間回到 open）、`revoke_data_certificate`（資料證明改為 revoked，`data_certificates` 新增 `status`）；依 `erp_op` 名稱由閘道轉接分派。
 - 「不適用」判定更嚴（lead 審查）：案件事實可被角色代理以 `patch_case_facts` 修改，所以 `subsidiary_packages` 只有在 `close.is_group` 為 false **且** ERP 的結帳執行（由閘道在 `close.initiate` 記錄）剛好只涵蓋一家公司時才不適用；`fx_rates` 同樣以 ERP 結帳執行的公司判定，不看案件。
 - 資料蒐集不進入 `waiting`：期末銀行明細已在期間資料裡、沒有子公司，ERP 事件 `bank.statement_loaded` 等尚未排定（`waits_for` 只限制 `wake_on` 可填的事件）。
-- 已知限制（RA-6 要處理）：`get_entities.is_group` 在 ERP 有兩家公司時為 true，案件事實 `close.is_group` 為 false，所以步驟 9、10 的略過（D51 核對）會被拒；契約的 `get_entities` 沒有參數能限定範圍。
+- 已知限制（已由 XAIOS-206 解除）：~~`get_entities.is_group` 在 ERP 有兩家公司時為 true……~~ `get_entities` 現在可帶 `close_run_id`，只依該結帳執行的公司計算（見 XAIOS-206 一節）。
 - 驗收測試：`tests/integration/test_r2r_open_and_data.py`，四個測試對應四條驗收條件。
 
 ### XAIOS-204（RA-2 經常性分錄與總帳過帳）
@@ -513,6 +531,29 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - 分錄表沒有「編製者」欄位：編製與過帳的身分由閘道的動作紀錄佐證。事實 `journals.parked_batch_id` 在暫存時還沒有批次編號，填結帳執行編號。
 - 已知限制：取消結帳執行不會一併處理它的暫存分錄與子帳狀態，重開結帳前要先以補償刪除暫存分錄、重開子帳。過帳只接受由同一個結帳執行關閉的子帳，所以遺留的關帳狀態不會被沿用。
 - 驗收測試：`tests/integration/test_r2r_journals_posting.py`，四個測試對應四條驗收條件。
+
+### XAIOS-205（RA-3 科目對帳與暫估）
+
+- 新增閘道動作 `account_reconciliation.certify`、`adjusting_journal.post`（各有衍生事實、不變條件、讀回驗證）。
+- 補償已實作（未另寫測試，D45）：`revoke_reconciliation_certificate`、`reverse_adjusting_journal`。
+- `tests/integration/r2r_agent.py` 提供 `account_reconciliation`、`accruals_adjustments`，XAIOS-208 沿用。
+- 已知限制：
+  - 只實作 `goods_received_not_invoiced`；`unbilled_revenue`、`expense_accrual`、`correction_from_reconciliation` 的規格沒有借貸科目，模擬階段拒絕。
+  - 跨期迴轉的驗證、下期批次納入迴轉分錄、1215 列入對帳清單、收到發票後的沖轉：XAIOS-256。
+  - 子帳來源的佐證餘額是子帳目前的合計，不依期末日切分（與子帳關帳相同）。
+  - 同一科目可再次認證，舊憑證不自動撤銷。
+  - 銀行佐證只要求有期初餘額明細，不檢查明細涵蓋到期末；涵蓋與否由步驟 2 的資料認證把關（缺漏要人核准）。
+  - ERP 寫入憑證時不重算總帳與佐證餘額；閘道在執行前重算，兩者之間的過帳不會被發現。
+  - 調整分錄引用的對帳憑證只留在閘道的動作紀錄，分錄本身不存。
+  - 暫估的借貸科目寫在程式（`ADJUSTMENT_ACCOUNTS`），不在租戶設定。
+  - 報表的科目對應（XAIOS-228）、關係人對帳（XAIOS-206）未實作。
+
+### XAIOS-206（RA-4a-1 略過關係人對帳與合併報表）
+
+- ERP 讀取 `get_entities` 新增選用參數 `close_run_id`、`case_id`：給 `close_run_id` 時只回該結帳執行的公司，`is_group` 依範圍內公司數；結帳執行不存在或不屬於 `case_id` 回 `NOT_FOUND`。不給參數行為不變。
+- tracker 在略過檢查時自行帶入被略過項目的 `case_id`（不來自案件事實，代理改不到）；`process.yaml` 步驟 9、10 的 `erp_check` 引數為 `close_run_id: {fact: case.cutoff.close_run_id}`。沒帶 `case_id` 的 MCP 呼叫不做擁有權核對（唯讀的公司範圍資料，控制在 tracker）。
+- `tests/integration/r2r_agent.py` 新增 `open_r2r_step`、`skip_when_single_entity`（略過前先 `append_decision` 引用 `close.is_group`、`cutoff.close_run_id`，否則 R2、R7 不通過）、`set_close_run_fact`、`seed_foreign_close_run`（測試設定）。
+- 驗收測試：`tests/integration/test_r2r_skip_scope.py`。財務報表（XAIOS-228）、揭露、簽核不在本票。
 
 ### XAIOS-217（RA-1b 結帳範圍等於案件範圍）
 
@@ -527,10 +568,60 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
   - 未寫入：中斷發生在寫入之前，比照 `approved` 重算衍生事實與不變條件；全部相同且通過才寫入，否則不寫入，轉為 `failed`，`execution` 證據記原因。理由是 D52：付款凍結等檢查只在不變條件裡，中斷期間被凍結的付款不可送出。
   - 查詢或重算遇到 `ERP_UNAVAILABLE`、`TIMEOUT`、`TRACKER_UNAVAILABLE`，或續行的寫入遇到 `ERP_UNAVAILABLE`、`TIMEOUT` 時維持 `executing`，可再呼叫。查詢或重算的其他故障也不寫入、維持 `executing`；寫入的其他錯誤轉為 `failed`。
 - 補償：讀回驗證失敗且動作目錄宣告 `compensation` 時，以冪等鍵 `<action_id>:compensation` 呼叫一次，成功轉為 `compensated` 並寫 `compensation` 證據。模擬 ERP 轉接器把原寫入的 `document_id` 對應到六個 R2R 補償各自的編號。ERP 寫入本身失敗不做補償。
-- 已知限制：自動降級尚未實作、停在 `executed` 的請求不會續行（XAIOS-221）；目錄宣告了補償但轉接器沒有對應 ERP 函式，或補償失敗時，動作維持 `failed` 並寫 `exception` 紀錄，不自動重試。
+- 自動降級已由 XAIOS-229（D56）實作（`services/aios/gateway/downgrade.py`）；「證據鏈斷裂」觸發由 XAIOS-250（D65）實作（`services/aios/gateway/chain_check.py`，恢復指令 `services/aios/tools/gate.py resume`）。斷鏈暫停的已知限制：鏈尾截斷偵測不到（XAIOS-38）；鏈檔被刪後若在下次檢查前又有人寫入，也偵測不到；暫停後才重建的鏈，恢復指令以「每個已送出的動作在鏈上都有 `simulation` 紀錄」擋下，但案件若只有未送出、被拒絕或逾期的動作就分辨不出來（XAIOS-293 起，自動降級不再重建缺檔、空檔或驗證不過的案件鏈：證據改寫 `_platform`，含案件編號與請求編號，所以這類重建只剩閘道以外的寫入者）；`_platform` 不屬於有動作紀錄的案件，不在檢查範圍；執行中途因證據寫入失敗而停在 `executing` 或 `executed` 的請求不算終態，要到下次啟動或下次執行終態才檢查；旗標寫入前已通過暫停檢查的呼叫會跑完；鎖逾時也會造成暫停，需要人恢復；同一次檢查之後若另有自動降級，降級紀錄在案件鏈缺檔、為空或驗證不過時改寫 `_platform`，不會建立缺少的鏈檔（XAIOS-293）；斷裂的查重只看最近一次恢復（`_platform` 的 `config_change`）之後的紀錄，例外單冪等鍵帶該恢復紀錄的 id，所以恢復之後同一案件再次斷裂（位置與理由相同）會再暫停、多寫一筆證據並開第二張例外單，恢復之前同一處不重複。自動降級的已知限制：不變條件拒絕只在閘道啟動與執行之後計數，不在模擬當下；降級開的例外單在人處理前會擋住該案件結案；證據寫入失敗而例外單已開、同時另一案件較晚寫入的請求也計入時，重試可能多開一張例外單，等級不受影響。
+- 已知限制（已由 XAIOS-259 解除，D62）：降級後，已由政策自動核准但尚未執行的請求在 `execute_action` 寫入前以目前的有效等級重新評估核准點；現在需要人工核准則轉為 `expired`、寫 `guard_denial`（`rule: autonomy`）、回 `EXPIRED`。人工核准的請求不重新評估。測試：`tests/unit/test_gateway_execute.py` 的 `test_d62_*`。
+- 已知限制：目錄宣告了補償但轉接器沒有對應 ERP 函式，或補償失敗時，動作維持 `failed` 並寫 `exception` 紀錄，不自動重試。停在 `executed` 的請求再次呼叫 `execute_action` 時只重跑讀回與補償，不再寫 ERP（XAIOS-230，已解除）。
 - 已知限制（中斷）：`failed` 已寫入、補償執行前當機或證據寫入失敗時，該寫入永遠不會被補償，行程被終止時也不會留下 `exception` 紀錄，之後的呼叫只回傳保存的 `failed`。補償已在 ERP 完成、但寫入 `compensated` 前中斷時，紀錄停在 `failed` 且沒有 `compensation` 證據，人工沖銷前必須先查 ERP。維持在 `executing` 的續行次數不計入 `attempts`。
 - 已知限制（直接輸入金額掃描，XAIOS-238）：掃描器不擋沒有任何貨幣標記、也沒有分隔符號的四位數以下裸數字（例如「營收 5000」、`1234 5678`）；核准時控制人看得到完整文字（XAIOS-234 Q2 A，Eric 2026-12-29）。
 - 驗收測試：`tests/unit/test_gateway_execute.py` 的 `test_ac6`、`test_ac7`、`test_ac8`。
+
+### 緊急停止所有寫入（XAIOS-294）
+
+- `python3 -m aios.tools.gate suspend --as human:<id> --reason "…"`：先寫暫停旗標（理由代號 `suspended_by_human`），再於 `_platform` 寫 `config_change`。執行中的閘道不需重啟。證據寫不進去時維持暫停，結束碼 4。不檢查證據鏈與動作紀錄。身分規則與 `resume` 相同，恢復也用 `resume`。
+- 已經暫停時保留原旗標（最早的理由），仍寫一筆 `config_change`（`already_suspended: true`）。
+- 已知限制：已通過暫停檢查的那一次寫入會跑完；設定讀不到（名冊無法核對）、旗標寫不進去或 10 秒內取不到暫停鎖時，指令不會暫停並明說，此時改為停止閘道程序。執行者必須使用與閘道服務相同的 `AIOS_DATA_DIR`、`AIOS_TENANT`，並能寫入該目錄；設成別的目錄時旗標停不到閘道，所以指令會印出租戶與旗標位置供核對。
+- `gate list`、`gate set` 未實作（BACKLOG T10）。
+- 驗收測試：`tests/unit/test_gateway_chain_suspend.py` 的 `test_xaios294_*`。
+
+### 結案強制檢查證據完整度（XAIOS-251，D64）
+
+- tracker 的 `set_case_status` 轉為 `closed` 時，在原有三項檢查之後，逐步驟（含略過的步驟）呼叫 `completeness.check_step`（CHAIN、R1 至 R7）；檢查前先併入目前 `run_id` 的暫存（`final=False`）。缺項回 `OPEN_ITEMS_REMAIN`，訊息列出步驟與規則；來源未接上、讀不到、證據鏈斷裂一律拒絕。
+- 步驟與動作來源由 `TrackerRules(evidence_sources=(StepSource, ActionSource))` 注入（比照 D51）；`servers/tracker.py` 與 `dispatcher/run.py` 兩處建構都已接上。`StepSource`、`ActionSource` 搬到 `services/aios/evidence/sources.py`，證據伺服器改為匯入。
+- 已知限制已解除：XAIOS-240 補註（D55）所記「tracker 結案不檢查證據完整度」。證據規則 R1 至 R7 本身未改。
+- 驗收測試：`tests/unit/test_tracker_close_evidence.py`；O2C、P2P 的回歸為 `test_fake_agent_s01`、`test_p2p_flows`。
+
+### R5 逐筆對應 tool_call（XAIOS-279，D69）
+
+- `completeness.check_step` 的 R5 依 `docs/specs/evidence-service.md` 第 3 節對應表逐筆對應（同一案件鏈、同一 `run_id`、工具完整名稱、相同的 `action_id` 或 `item_id`），沒有豁免；不在表內的種類或操作一律列為缺項。
+- 作廢的 `simulation` 紀錄沒有記下是哪個呼叫造成的：原因以 `cancelled by ` 開頭者只接受 `cancel_action`，其他接受 `submit_action` 或 `execute_action`。
+- 模擬內部錯誤的 `exception` 沒有動作請求，`action_type` 只能取自紀錄的 `data`，`step_item_id` 取自該步驟的工單。
+- 已知限制：R5 只查「有沒有」不查次數與順序，同一次執行中同一工具、同一鍵的多次呼叫可互相涵蓋。
+- 已知限制：被拒的呼叫仍算（認領紀錄的補寫需要它）。
+- 已知限制：hook 沒寫出紀錄，或補寫紀錄發生在沒有鍵的呼叫（案件已非 open 時 `create_item` 被拒而補寫建立紀錄），會留下無法補救的缺項（從嚴）；該案件因此不能結案（D64），需由人處理。
+
+### 讀取端解開轉存為 blob 的證據（XAIOS-297）
+
+- 超過 8,192 位元組的 `data` 仍整包轉存為 blob；新增 `chain.full_data(record)` 讀回並核對雜湊與大小，檔案不存在、讀不到、不相符或不是 JSON 物件一律丟出 `ChainBroken`，不當成空的資料。`chain.read` 的行為不變。
+- 改用它的讀取端：`completeness.py`（驗證後才損壞時回 `CHAIN` 缺項）、`supplier_payment.authorize` 的審查檢查、`submit_action` 的模擬證據檢查（損壞時照沒有模擬證據拒絕）與自動核准的 `approval` 查重（損壞時以 `ChainBroken` 停下，不多寫一筆；合約沒有列這個碼，所以代理看到的是 `INTERNAL_ERROR`）。已寫下的案件也能讀回，不改契約。
+- 未改：`chain_check.py`、`downgrade.py`、`tracker/rules.py` 只用紀錄的種類、動作編號或平台寫的短欄位；`customer_input.py` 的 `_record_data` 保留原本的讀法。
+- 已知限制：`rationale`、`findings` 沒有長度上限（需改契約，另案）；`get_case_evidence` 與 `chain.read` 仍只回傳 blob 參照。
+- 驗收測試：`tests/unit/test_gateway_submit_action.py`（AC1、AC3）、`tests/unit/test_evidence_completeness_wiring.py`（AC2）。
+
+### 生產完工輸入（XAIOS-268，D66）
+
+- `record_customer_input` 新增類型 `production_completion`（事件 `production.completed`）：同一交易把工單改為 completed，各品項的在庫與保留各增加工單數量，併入該訂單同品項的保留列；數量只取自工單。
+- 指令：`python -m aios.tools.demo customer-input complete-production --case <案號> --production-order <工單編號> --operator <操作者> [--transaction-id <編號>]`。同一編號重送回傳原結果，不重複入庫。
+- 拒絕且不寫任何東西：工單不存在或屬於他案（`NOT_FOUND`）；工單不是 released、訂單不是 open 且信用已放行、保留＋已出貨＋工單數量超過訂購量（`INVALID_STATUS`，整張拒絕）。
+- 已知限制：沒有自動排定（`world.py` 未實作）；不支援部分完工與報廢；不產生生產成本分錄；完工沒有補償；超過訂購量上限時工單停在 released，需由人在步驟逾時後處理。
+- 驗收測試：`tests/integration/test_production_completion.py`（AC1）、`tests/unit/test_production_completion_refused.py`（AC2）。
+
+### 呼叫送出前記一筆 tool_intent（XAIOS-296，D72）
+
+- 守衛放行 gateway、tracker 呼叫後、送出前，在暫存區寫一筆 `tool_intent`（`runtime`、`assurance` 模式）；寫不進去時拒絕該呼叫。R5 只在某筆紀錄找不到符合的 `tool_call` 時採用它，且同一 `tool_use_id` 已有 `tool_call` 的 `tool_intent` 不採用。
+- 已知限制：`tool_intent` 只證明守衛放行了代理要送出的呼叫，不證明收到回應；`simulate_action`、`create_item` 只能比案件、步驟（模擬另比動作類型），所以一筆沒有 `tool_call` 的 `tool_intent` 可以涵蓋同一次執行中該步驟同類型的任一筆紀錄。被服務拒絕的呼叫仍有 `tool_call`（錯誤以資料回傳，不是工具失敗）；但工具呼叫本身失敗（例如 MCP 逾時、斷線）時 PostToolUse 可能不觸發，該 `tool_intent` 也算沒有 `tool_call`。守衛逾時另由 XAIOS-299 處理；既有缺項不會因此修復。
+- `tool_use_id` 在 PreToolUse 與 PostToolUse 相同，目前依據的是官方文件（Agent SDK hooks 頁），尚未以真實執行比對；第一次真實執行時要比對 `tool_intent` 與 `tool_call`。
+- `get_case_evidence` 不指定種類時（預設最近 100 筆）也會列出 `tool_intent`，同樣筆數涵蓋的歷史較短；指定種類或步驟時不受影響。
+- 驗收測試：`tests/unit/test_posttool_trace.py`（AC1、AC2）、`tests/unit/test_evidence_completeness_wiring.py`（AC3～AC5）。
 
 ## 垂直切片的順序
 

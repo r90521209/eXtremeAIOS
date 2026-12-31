@@ -4,7 +4,9 @@ Pre-checks, in this order: the gateway is not suspended (``SUSPENDED``); the inp
 strings (``SCHEMA_VIOLATION``); the record exists (else ``NOT_APPROVED``); the caller is the actor
 who simulated it (``ACTOR_MISMATCH``). Each refusal appends one ``guard_denial`` to the case chain.
 
-Then, by the state of the record:
+Then, by the state of the record (D74: for ``pending_approval`` and ``approved`` the case is read first; a
+``cancelled`` or ``closed`` case is ``INVALID_STATUS`` with a ``guard_denial`` of rule ``case_status`` and
+``case_status`` in its data, and nothing else changes; ``executing``, ``executed`` and final states skip it):
 
 - ``pending_approval``: the approval item is read from the tracker. Undecided: answer
   ``pending_approval``, nothing changes. Rejected: ``denied`` and an ``approval`` record with decision
@@ -13,7 +15,9 @@ Then, by the state of the record:
   ``action_id`` must be the record's, and ``decided_by``, ``decided_at`` and the decision must be there
   and consistent. Pass: ``approved`` and an ``approval`` record; fail: ``NOT_APPROVED`` and a
   ``guard_denial``. The call then goes on as ``approved``.
-- ``approved`` (the stored approval is checked again, the status alone is not trusted): the derived
+- ``approved`` (the stored approval is checked again, the status alone is not trusted; an approval
+  ``auto_by_policy`` is void if the approval gate, evaluated with the level that applies now, asks for a
+  person: the request expires, no ERP call, ``guard_denial`` rule ``autonomy``, D62): the derived
   values and the invariants are computed again; a change expires the request (``EXPIRED``). Then the
   compare-and-set ``approved -> executing`` (this is how an approval is consumed once), the ERP write
   with ``action_id`` as idempotency key, ``executed`` and an ``execution`` record with the document
@@ -33,14 +37,24 @@ Then, by the state of the record:
   stays ``executing``. Another fault of the question or the checks writes nothing and leaves it
   ``executing`` too (``INTERNAL_ERROR``); another error of the write ends in ``failed``.
 - ``verified``, ``failed``, ``compensated``: the stored result, no ERP call, no evidence.
-  ``denied``: state ``denied``. ``expired``: ``EXPIRED``. Any other state (``simulated``, ``rejected``,
-  ``executed``): ``NOT_APPROVED``; a request left in ``executed`` is not resumed (XAIOS-221).
+  ``denied``: state ``denied``. ``expired``: ``EXPIRED``. Any other state (``simulated``, ``rejected``):
+  ``NOT_APPROVED``.
+- ``executed`` (written, not yet read back): the stored approval is checked, then only the read-back
+  and what follows it run, with the stored ``execution.erp_refs`` and ``derived`` (D56): no ERP write,
+  no new derivation, no invariants. ``ERP_UNAVAILABLE`` or ``TIMEOUT`` of the read-back is passed on and
+  the record stays ``executed``.
 
 A failed read-back (``executed -> failed``) of an action whose catalog entry declares a
 ``compensation`` calls that ``erp_op`` once, with the references of the original write and the key
 ``<action_id>:compensation``. Success: ``compensated`` and a ``compensation`` record. Any error, also
 an adapter without that operation: the record stays ``failed`` with an ``exception`` record and it is
 never tried again. A failed ERP write (``executing -> failed``) is not compensated.
+
+``verification`` records its UTC time ``at``. A call that brought a request to ``verified``,
+``failed`` or ``compensated`` (also one that then failed on evidence) checks the evidence chains
+(XAIOS-250, :mod:`aios.gateway.chain_check`) and evaluates the autonomy downgrade (XAIOS-229,
+:mod:`aios.gateway.downgrade`) after the action lock is released; a failure there is reported on
+stderr and does not change the answer.
 
 Known limits, none of them retried: a crash or an evidence write error after ``failed`` is stored and
 before the compensation runs leaves the write uncompensated (a killed process writes no ``exception``
@@ -66,11 +80,12 @@ from contextlib import contextmanager
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, NoReturn
 
+from aios.common import clock
 from aios.common.context import get_context
 from aios.common.errors import ToolError
 from aios.common.filelock import FileLock
 from aios.evidence import chain
-from aios.gateway import prechecks, simulate, submission
+from aios.gateway import chain_check, downgrade, prechecks, simulate, submission
 from aios.gateway.store import IllegalTransition, UnknownActionRequest
 
 if TYPE_CHECKING:
@@ -94,10 +109,13 @@ class _Final(ToolError):
 def execute(gateway: Gateway, actor: str, run_id: str, action_id: str) -> dict[str, Any]:
     """Execute one approved action (or advance a pending one) and verify it."""
     gateway.check_not_suspended(TOOL)
+    before = None
     try:
         _precheck(gateway, actor, run_id, action_id)
         with _locked(action_id):
-            return _execute(gateway, gateway.store.get(action_id), run_id)
+            record = gateway.store.get(action_id)
+            before = record["state"]
+            return _execute(gateway, record, run_id)
     except _Final:
         raise
     except ToolError as exc:
@@ -106,6 +124,9 @@ def execute(gateway: Gateway, actor: str, run_id: str, action_id: str) -> dict[s
         error: BaseException = exc
     except Exception as exc:  # noqa: BLE001
         error = exc
+    finally:
+        if before is not None and before not in _STORED_RESULT:
+            _after_final(gateway, action_id)
     print(f"{TOOL} failed: {type(error).__name__}: {error}", file=sys.stderr, flush=True)
     submission._log_exception(gateway, error, actor, run_id, action_id)
     raise ToolError(
@@ -115,12 +136,31 @@ def execute(gateway: Gateway, actor: str, run_id: str, action_id: str) -> dict[s
     ) from error
 
 
+def _after_final(gateway: Gateway, action_id: str) -> None:
+    """After a call that finished an action; never changes or hides the answer of that call.
+
+    The chain check comes first, before the downgrade can write evidence to a case; a failure of
+    one does not stop the other. A state that cannot be read is checked like a final one.
+    """
+    try:
+        if gateway.store.get(action_id)["state"] not in _STORED_RESULT:
+            return
+    except Exception as exc:  # noqa: BLE001
+        print(f"state of {action_id} not read: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+    for name, evaluate in (("evidence chain check", chain_check.check), ("autonomy downgrade", downgrade.evaluate)):
+        try:
+            evaluate(gateway)
+        except Exception as exc:  # noqa: BLE001 - the next evaluation starts from the records again
+            print(f"{name} not completed: {type(exc).__name__}: {exc}", file=sys.stderr, flush=True)
+
+
 def _text(value: Any) -> bool:
     return isinstance(value, str) and bool(value.strip())
 
 
 def _refuse(
-    gateway: Gateway, record: Mapping[str, Any] | None, rule: str, code: str, message: str, run_id: Any, actor: Any
+    gateway: Gateway, record: Mapping[str, Any] | None, rule: str, code: str, message: str, run_id: Any, actor: Any,
+    extra: Mapping[str, Any] | None = None,
 ) -> NoReturn:
     """One ``guard_denial`` on the case chain (best effort), then the refusal."""
     try:
@@ -136,6 +176,7 @@ def _refuse(
                 "actor": prechecks._echo(actor),
                 "run_id": prechecks._echo(run_id),
                 "action_id": record["action_id"] if record else None,
+                **(extra or {}),
             },
             step_id=submission._step_label(gateway, record) if record else None,
             action_id=record["action_id"] if record else None,
@@ -195,13 +236,32 @@ def _execute(gateway: Gateway, record: dict[str, Any], run_id: str) -> dict[str,
         _refuse(gateway, record, "state", "EXPIRED", "the request has expired; simulate again.", run_id, actor)
     if state == "executing":
         return _resume(gateway, record, run_id)
+    if state == "executed":
+        # written, not yet read back: no ERP write, no new derivation; only the read-back (steps 5 to 7)
+        _check_stored_approval(gateway, record, run_id)
+        module = simulate._load_module(record["action_type"])
+        return _verify(gateway, record, module, record["derived"], run_id)
     if state == "pending_approval":
+        _check_case_status(gateway, record, run_id)
         record = _decide(gateway, record, run_id)
         if record["state"] != "approved":
             return _result(record)
     elif state != "approved":
         _refuse(gateway, record, "state", "NOT_APPROVED", f"the request is in state {state}, not approved.", run_id, actor)
+    else:
+        _check_case_status(gateway, record, run_id)
     return _run(gateway, record, run_id)
+
+
+def _check_case_status(gateway: Gateway, record: Mapping[str, Any], run_id: str) -> None:
+    """D74: no decision and no ERP write on a ``cancelled`` or ``closed`` case; a failed read is raised, not allowed."""
+    case_status = prechecks._closed_case_status(gateway.tracker, record["case_id"])
+    if case_status is not None:
+        _refuse(
+            gateway, record, "case_status", "INVALID_STATUS",
+            f"the case is {case_status}; nothing can be executed on it.", run_id, record["actor"],
+            {"case_status": case_status},
+        )
 
 
 # --- pending_approval: read the decision of the person --------------------------------------------
@@ -324,6 +384,7 @@ def _recheck(gateway: Gateway, record: Mapping[str, Any]) -> tuple[Any, dict[str
 def _run(gateway: Gateway, record: dict[str, Any], run_id: str) -> dict[str, Any]:
     action_id = record["action_id"]
     _check_stored_approval(gateway, record, run_id)
+    _recheck_autonomy(gateway, record, run_id)
     action = gateway.actions[record["action_type"]]
     module, derived, reason = _recheck(gateway, record)
     if reason is not None:
@@ -343,6 +404,32 @@ def _run(gateway: Gateway, record: dict[str, Any], run_id: str) -> dict[str, Any
             gateway, current, "state", "NOT_APPROVED", "the approval has been used already.", run_id, record["actor"]
         )
     return _write(gateway, executing, module, derived, run_id)
+
+
+def _recheck_autonomy(gateway: Gateway, record: Mapping[str, Any], run_id: str) -> None:
+    """D62: an approval given by policy is void if the level that applies now asks for a person.
+
+    Human approvals are not looked at again. A gate that cannot be evaluated (for example an unreadable
+    ``autonomy_state.json``) raises, so nothing is written (the call ends as ``INTERNAL_ERROR``).
+    """
+    if (record.get("approval") or {}).get("decision") != "auto_by_policy":
+        return
+    action_type, payload = record["action_type"], record["payload"]
+    module = simulate._load_module(action_type)
+    derived = simulate._derive(module, gateway.actions[action_type], gateway, payload, record["case_id"])
+    case = simulate._case_facts(gateway, record["case_id"])
+    decision = gateway.evaluate_gate(action_type, payload=payload, derived=derived, case=case)
+    if not decision.approval_required:
+        return
+    try:
+        gateway.store.transition(record["action_id"], "approved", "expired")
+    except IllegalTransition:
+        pass  # another call moved it; the answer is the same
+    _refuse(
+        gateway, record, "autonomy", "EXPIRED",
+        "the autonomy level was lowered since the approval; the request has expired, simulate again.",
+        run_id, record["actor"],
+    )
 
 
 def _expire(gateway: Gateway, record: Mapping[str, Any], reason: str, run_id: str) -> NoReturn:
@@ -462,7 +549,7 @@ def _verify(
         passed, detail = getattr(outcome, "passed", None), getattr(outcome, "detail", "")
     if not isinstance(passed, bool):
         raise TypeError("verify did not return a result with a boolean passed")
-    verification = {"passed": passed, "detail": str(detail or "")[:_SUMMARY_MAX]}
+    verification = {"passed": passed, "detail": str(detail or "")[:_SUMMARY_MAX], "at": clock.now().isoformat()}
     final = gateway.store.transition(
         executed["action_id"], "executed", "verified" if passed else "failed", {"verification": verification}
     )
