@@ -94,7 +94,8 @@ def test_signoff_requires_the_controller_and_records_what_was_signed(tmp_path: P
         return {"step": step, "answer": answer, "signoffs": await _signoffs(a)}
 
     expired = agent.run(late)
-    assert expired["answer"]["error"]["code"] == "EXPIRED" and expired["signoffs"] == [], expired["answer"]
+    assert expired["answer"].get("error", {}).get("code") == "EXPIRED", expired["answer"]
+    assert expired["signoffs"] == []
 
     with closing(_erp(agent)) as con, con:
         con.execute("DELETE FROM gl_entries WHERE entry_no = ?", (_LATE,))
