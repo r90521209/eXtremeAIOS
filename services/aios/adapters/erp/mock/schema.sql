@@ -560,6 +560,44 @@ CREATE TABLE periods (
     PRIMARY KEY (period, entity_id)
 ) STRICT;
 
+-- Statement line of every ledger account and its cash flow class (XAIOS-228). Master data, loaded by reset; there is
+-- NO write function for it.
+CREATE TABLE account_mapping (
+    account_id         TEXT PRIMARY KEY NOT NULL REFERENCES gl_accounts (id),
+    line               TEXT NOT NULL,
+    cash_flow_category TEXT NOT NULL CHECK (cash_flow_category IN ('cash', 'operating', 'investing', 'financing'))
+) STRICT;
+
+-- financial_statements.generate (XAIOS-228): statements holds the four statements' lines and values, refs the stable
+-- reference id of every figure.
+CREATE TABLE statements_versions (
+    id                    TEXT PRIMARY KEY NOT NULL,
+    case_id               TEXT,
+    close_run_id          TEXT NOT NULL REFERENCES close_runs (id),
+    period                TEXT NOT NULL,
+    entity_id             TEXT NOT NULL REFERENCES entities (id),
+    comparison_period     TEXT,
+    statements            TEXT NOT NULL,  -- JSON
+    refs                  TEXT NOT NULL,  -- JSON array of {ref, key, value}
+    tie_outs              TEXT NOT NULL,  -- JSON array of {id, left, right, passed}
+    material_variances    TEXT NOT NULL,  -- JSON array
+    variance_explanations TEXT NOT NULL,  -- JSON array
+    content_hash          TEXT NOT NULL,
+    status                TEXT NOT NULL CHECK (status IN ('active', 'discarded')),  -- discarded by the compensation
+    generated_at          TEXT NOT NULL
+) STRICT;
+
+-- The ledger position a statements version was generated at (D60, D61): per entity in scope one row for the period
+-- and one for all earlier periods together.
+CREATE TABLE statements_gl_positions (
+    version_id  TEXT NOT NULL REFERENCES statements_versions (id),
+    entity_id   TEXT NOT NULL REFERENCES entities (id),
+    scope       TEXT NOT NULL CHECK (scope IN ('period', 'earlier')),
+    entry_count INTEGER NOT NULL,
+    max_seq     INTEGER NOT NULL,  -- highest gl_entries rowid; 0 when there is no entry
+    PRIMARY KEY (version_id, entity_id, scope)
+) STRICT;
+
 -- close.initiate (XAIOS-203): one run per close case; entities is the JSON array of entity ids in scope.
 CREATE TABLE close_runs (
     id         TEXT PRIMARY KEY NOT NULL,

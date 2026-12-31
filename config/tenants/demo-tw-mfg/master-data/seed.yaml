@@ -179,6 +179,31 @@ gl_account_attributes:
   "6200": {category: expense}
   "6300": {category: expense}
 
+# Statement line and cash flow class of every account (docs/specs/mock-erp.md, account_mapping). Loaded by reset only.
+account_mapping:
+  - {account: "1101", line: cash, cash_flow: cash}
+  - {account: "1180", line: receivables, cash_flow: operating}
+  - {account: "1191", line: receivables, cash_flow: operating}
+  - {account: "1210", line: inventory, cash_flow: operating}
+  - {account: "1215", line: inventory, cash_flow: operating}
+  - {account: "1268", line: other_current_assets, cash_flow: operating}
+  - {account: "1410", line: other_current_assets, cash_flow: operating}
+  - {account: "1600", line: fixed_assets_net, cash_flow: investing}
+  - {account: "1609", line: fixed_assets_net, cash_flow: operating}   # depreciation: added back, not an investment
+  - {account: "2130", line: taxes_and_accruals, cash_flow: operating}
+  - {account: "2171", line: payables, cash_flow: operating}
+  - {account: "2179", line: payables, cash_flow: operating}
+  - {account: "2180", line: payables, cash_flow: operating}
+  - {account: "2201", line: taxes_and_accruals, cash_flow: operating}
+  - {account: "2204", line: taxes_and_accruals, cash_flow: operating}
+  - {account: "3100", line: share_capital, cash_flow: financing}
+  - {account: "3350", line: retained_earnings, cash_flow: financing}
+  - {account: "4101", line: revenue, cash_flow: operating}
+  - {account: "5101", line: cost_of_sales, cash_flow: operating}
+  - {account: "6100", line: operating_expenses, cash_flow: operating}
+  - {account: "6200", line: operating_expenses, cash_flow: operating}
+  - {account: "6300", line: operating_expenses, cash_flow: operating}
+
 periods:                                   # one row per period and entity
   - {period: "2026-09", entity_id: E-TW01, status: locked}
   - {period: "2026-10", entity_id: E-TW01, status: open}

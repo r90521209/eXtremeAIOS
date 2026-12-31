@@ -12,6 +12,7 @@ import hashlib
 import json
 import re
 import sqlite3
+from collections.abc import Callable
 from contextlib import closing
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -24,10 +25,14 @@ from aios.common.errors import ToolError
 from aios.common.ids import canonical_json
 
 __all__ = [
+    "STATEMENT_NAMES",
+    "account_mapping",
+    "calculate_statements",
     "find_customers",
     "find_products",
     "find_suppliers",
     "get_account_balance",
+    "get_account_mapping",
     "get_ap_items",
     "get_ar_items",
     "get_atp",
@@ -42,6 +47,7 @@ __all__ = [
     "get_document",
     "get_entities",
     "get_events",
+    "get_financial_statements",
     "get_gl_entries",
     "get_journal",
     "get_journal_templates",
@@ -52,12 +58,17 @@ __all__ = [
     "get_product",
     "get_reconciliation_support",
     "get_requester",
+    "get_statement_calculation",
     "get_stock",
     "get_subledger_summary",
     "get_supplier",
     "get_trial_balance",
+    "gl_position",
     "search_documents",
     "search_journals",
+    "statement_lines",
+    "statement_references",
+    "statements_content_hash",
 ]
 
 _CUSTOMER_COLUMNS = (
@@ -774,6 +785,26 @@ def get_period(period: Any, entity_id: Any = None) -> dict[str, Any]:
     return {"periods": rows}
 
 
+def _trial_lines(connection: sqlite3.Connection, entity: str, period: str) -> list[dict[str, Any]]:
+    """The trial balance lines of one entity up to and including ``period`` (also used inside write transactions)."""
+    rows = connection.execute(
+        "SELECT g.account_id, a.name, ROUND(SUM(g.debit), 2), ROUND(SUM(g.credit), 2) FROM main.gl_entries g "
+        "LEFT JOIN main.gl_accounts a ON a.id = g.account_id "
+        "WHERE g.entity_id = ? AND g.period <= ? GROUP BY g.account_id, a.name ORDER BY g.account_id",
+        (entity, period),
+    ).fetchall()
+    return [
+        {
+            "account_id": account,
+            "account_name": name,
+            "debit": _twd(debit),
+            "credit": _twd(credit),
+            "balance": _twd(Decimal(str(debit)) - Decimal(str(credit))),
+        }
+        for account, name, debit, credit in rows
+    ]
+
+
 @common.tool
 def get_trial_balance(period: Any, entity_id: Any = None, consolidated: Any = None) -> dict[str, Any]:
     """Cumulative trial balance of one entity up to and including ``period``.
@@ -793,23 +824,7 @@ def get_trial_balance(period: Any, entity_id: Any = None, consolidated: Any = No
     with closing(_connect()) as connection:
         if connection.execute("SELECT 1 FROM main.entities WHERE id = ?", (entity,)).fetchone() is None:
             raise ToolError("NOT_FOUND", f"entity {common.shown(entity)} not found")
-        rows = connection.execute(
-            "SELECT g.account_id AS account_id, a.name AS account_name, ROUND(SUM(g.debit), 2) AS debit, "
-            "ROUND(SUM(g.credit), 2) AS credit FROM main.gl_entries g "
-            "LEFT JOIN main.gl_accounts a ON a.id = g.account_id "
-            "WHERE g.entity_id = ? AND g.period <= ? GROUP BY g.account_id, a.name ORDER BY g.account_id",
-            (entity, text),
-        ).fetchall()
-    lines = [
-        {
-            "account_id": r["account_id"],
-            "account_name": r["account_name"],
-            "debit": _twd(r["debit"]),
-            "credit": _twd(r["credit"]),
-            "balance": _twd(Decimal(str(r["debit"])) - Decimal(str(r["credit"]))),
-        }
-        for r in rows
-    ]
+        lines = _trial_lines(connection, entity, text)
     total_debit = sum((Decimal(str(line["debit"])) for line in lines), Decimal(0))
     total_credit = sum((Decimal(str(line["credit"])) for line in lines), Decimal(0))
     return {
@@ -1167,3 +1182,289 @@ def get_gl_account(account_id: Any) -> dict[str, Any]:
     if row is None:
         raise ToolError("NOT_FOUND", f"account {common.shown(key)} not found")
     return {"account": {**dict(row), "is_active": bool(row["is_active"])}}
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# R2R financial statements (XAIOS-228). ONE calculation, ONE content hash and ONE ledger position, shared by the
+# write (inside its transaction), the preview and the gateway.
+# ---------------------------------------------------------------------------------------------------------------
+# Statement line -> the account category it may hold, in presentation order.
+_STATEMENT_LINES = {
+    "cash": "asset",
+    "receivables": "asset",
+    "inventory": "asset",
+    "other_current_assets": "asset",
+    "fixed_assets_net": "asset",
+    "payables": "liability",
+    "taxes_and_accruals": "liability",
+    "share_capital": "equity",
+    "retained_earnings": "equity",
+    "revenue": "revenue",
+    "cost_of_sales": "expense",
+    "operating_expenses": "expense",
+}
+_CASH_FLOW_CATEGORIES = ("cash", "operating", "investing", "financing")
+STATEMENT_NAMES = ("balance_sheet", "income_statement", "equity_statement", "cash_flow_statement")
+# The lines whose change against the comparison period may be material: the account lines, never the subtotals.
+_COMPARED_LINES = tuple(
+    f"income_statement.{line}" if category in ("revenue", "expense") else f"balance_sheet.{line}"
+    for line, category in _STATEMENT_LINES.items()
+) + ("balance_sheet.unclosed_net_income",)
+
+
+def _previous_period(period: str) -> str:
+    return (date(int(period[:4]), int(period[5:]), 1) - timedelta(days=1)).isoformat()[:7]
+
+
+def _amount(value: Decimal) -> float:
+    return _twd(value) + 0.0  # never -0.0: the content hash is taken of the JSON text
+
+
+def account_mapping(connection: sqlite3.Connection) -> list[dict[str, Any]]:
+    """Every row of the account mapping with the chart category of its account."""
+    rows = connection.execute(
+        "SELECT m.account_id, m.line, m.cash_flow_category, a.category FROM main.account_mapping m "
+        "LEFT JOIN main.gl_accounts a ON a.id = m.account_id ORDER BY m.account_id"
+    ).fetchall()
+    return [dict(zip(("account_id", "line", "cash_flow_category", "category"), row, strict=True)) for row in rows]
+
+
+def _statements_of(
+    trial_balance: Callable[[str], list[dict[str, Any]]], mapping: dict[str, dict[str, Any]], period: str
+) -> tuple[dict[str, dict[str, Decimal]], list[tuple[str, Decimal, Decimal]], set[str]]:
+    """The four statements of one period, the two independently computed sides of each tie-out and the accounts
+    with entries that are not mapped to a line of their own category."""
+    unmapped: set[str] = set()
+    cumulative = []  # account -> debit minus credit, through the previous period and through the period
+    for upto in (_previous_period(period), period):
+        balances = {}
+        for line in trial_balance(upto):
+            debit, credit = Decimal(str(line["debit"])), Decimal(str(line["credit"]))
+            account = line["account_id"]
+            entry = mapping.get(account)
+            if entry is None:
+                if debit or credit:
+                    unmapped.add(account)
+                continue
+            balances[account] = debit - credit
+        cumulative.append(balances)
+    begin, end = cumulative
+    movement = {a: end.get(a, Decimal(0)) - begin.get(a, Decimal(0)) for a in mapping}
+
+    def total(values: dict[str, Decimal], line: str) -> Decimal:
+        return sum((values.get(a, Decimal(0)) for a, m in mapping.items() if m["line"] == line), Decimal(0))
+
+    def of(values: dict[str, Decimal], *categories: str) -> Decimal:
+        return sum((values.get(a, Decimal(0)) for a, m in mapping.items() if m["category"] in categories), Decimal(0))
+
+    sheet: dict[str, Decimal] = {}
+    for section, sign, subtotal in (("asset", 1, "total_assets"), ("liability", -1, "total_liabilities"),
+                                    ("equity", -1, "total_equity")):
+        lines = [name for name, category in _STATEMENT_LINES.items() if category == section]
+        sheet.update({name: sign * total(end, name) for name in lines})
+        if section == "equity":  # no closing entries: what revenue and expense earned so far belongs to equity
+            sheet["unclosed_net_income"] = -of(end, "revenue", "expense")
+            lines.append("unclosed_net_income")
+        sheet[subtotal] = sum((sheet[name] for name in lines), Decimal(0))
+    sheet["total_liabilities_and_equity"] = sheet["total_liabilities"] + sheet["total_equity"]
+
+    income = {
+        "revenue": -total(movement, "revenue"),
+        "cost_of_sales": total(movement, "cost_of_sales"),
+        "operating_expenses": total(movement, "operating_expenses"),
+    }
+    income["gross_profit"] = income["revenue"] - income["cost_of_sales"]
+    income["net_income"] = income["gross_profit"] - income["operating_expenses"]
+    income = {name: income[name] for name in ("revenue", "cost_of_sales", "gross_profit", "operating_expenses", "net_income")}
+
+    equity = {
+        "beginning_equity": -of(begin, "equity") - of(begin, "revenue", "expense"),
+        "net_income": income["net_income"],
+        "direct_movements": -of(movement, "equity"),
+    }
+    equity["ending_equity"] = sum(equity.values(), Decimal(0))
+
+    # Indirect method: net income, then the cash effect of every non-cash balance sheet account by its class.
+    flows: dict[str, Decimal] = {"net_income": income["net_income"]}
+    totals = {}
+    for kind in ("operating", "investing", "financing"):
+        for name, category in _STATEMENT_LINES.items():
+            accounts = [a for a, m in mapping.items() if m["line"] == name and m["cash_flow_category"] == kind
+                        and category in ("asset", "liability", "equity")]
+            if accounts:
+                flows[f"{kind}.{name}"] = -sum((movement[a] for a in accounts), Decimal(0))
+        totals[kind] = sum((v for k, v in flows.items() if k.startswith(f"{kind}.")), Decimal(0))
+    totals["operating"] += income["net_income"]
+    cash = [a for a, m in mapping.items() if m["cash_flow_category"] == "cash"]
+    flows.update({f"{kind}_total": value for kind, value in totals.items()})
+    flows["net_change_in_cash"] = sum(totals.values(), Decimal(0))
+    flows["cash_beginning"] = sum((begin.get(a, Decimal(0)) for a in cash), Decimal(0))
+    flows["cash_ending"] = sum((end.get(a, Decimal(0)) for a in cash), Decimal(0))
+
+    net_assets_change = of(movement, "asset", "liability")  # debit minus credit: assets less liabilities
+    ties = [
+        ("balance_sheet", sheet["total_assets"], sheet["total_liabilities_and_equity"]),
+        ("net_income", income["net_income"], net_assets_change - equity["direct_movements"]),
+        ("cash_flow", flows["net_change_in_cash"], flows["cash_ending"] - flows["cash_beginning"]),
+    ]
+    statements = dict(zip(STATEMENT_NAMES, (sheet, income, equity, flows), strict=True))
+    return statements, ties, unmapped
+
+
+def calculate_statements(
+    trial_balance: Callable[[str], list[dict[str, Any]]],
+    mapping: list[dict[str, Any]],
+    *,
+    entity_id: str,
+    period: str,
+    comparison_period: str | None = None,
+    variance_explanations: list[dict[str, Any]] | None = None,
+    thresholds: tuple[Decimal, Decimal] | None = None,
+) -> tuple[dict[str, Any], list[str]]:
+    """The content of a statements version and the unmapped accounts.
+
+    ``trial_balance(period)`` returns the cumulative trial balance lines through that period. ``thresholds`` is
+    ``(percent, amount)`` of the tenant variance rule; without it a comparison has ``material_variances`` None.
+    A line is material when it changed by more than the amount and by more than the percentage of the comparison
+    value; a comparison value of 0 counts as over the percentage.
+    """
+    # A line that is unknown, of another category than the account, or an unknown cash flow class is no mapping.
+    valid = {
+        m["account_id"]: m for m in mapping
+        if _STATEMENT_LINES.get(m["line"]) is not None and _STATEMENT_LINES[m["line"]] == m["category"]
+        and m["cash_flow_category"] in _CASH_FLOW_CATEGORIES
+    }
+    current, ties, unmapped = _statements_of(trial_balance, valid, period)
+    compared = None
+    if comparison_period is not None:
+        compared, _, more = _statements_of(trial_balance, valid, comparison_period)
+        unmapped |= more
+    statements: dict[str, list[dict[str, Any]]] = {}
+    material: list[dict[str, Any]] | None = None if comparison_period is not None and thresholds is None else []
+    for name, lines in current.items():
+        statements[name] = []
+        for line, value in lines.items():
+            entry: dict[str, Any] = {"line": line, "value": _amount(value)}
+            if compared is not None:
+                base = compared[name].get(line, Decimal(0))
+                change = value - base
+                entry.update(comparison=_amount(base), change=_amount(change))
+                key = f"{name}.{line}"
+                if (material is not None and thresholds is not None and key in _COMPARED_LINES
+                        and abs(change) > thresholds[1]
+                        and (base == 0 or abs(change) * 100 > thresholds[0] * abs(base))):
+                    material.append({**entry, "line": key})
+            statements[name].append(entry)
+    content = {
+        "period": period,
+        "entity_id": entity_id,
+        "comparison_period": comparison_period,
+        "statements": statements,
+        "tie_outs": [{"id": name, "left": _amount(a), "right": _amount(b), "passed": a == b} for name, a, b in ties],
+        "material_variances": material,
+        "variance_explanations": [
+            {key: item[key] for key in ("line", "text", "evidence")} for item in variance_explanations or []
+        ],
+    }
+    return content, sorted(unmapped)
+
+
+def statements_content_hash(content: dict[str, Any]) -> str:
+    """SHA-256 of the line values, tie-outs, variances and explanations; no version id, ledger position or time."""
+    return hashlib.sha256(canonical_json(content).encode("utf-8")).hexdigest()
+
+
+def statement_references(content: dict[str, Any]) -> list[tuple[str, float]]:
+    """``(key, value)`` of every figure; a version's reference id is ``<version id>:<key>``."""
+    found: list[tuple[str, float]] = []
+    for name, lines in content["statements"].items():
+        for entry in lines:
+            key = f"{name}.{entry['line']}"
+            found.append((key, entry["value"]))
+            found += [(f"{key}.{part}", entry[part]) for part in ("comparison", "change") if part in entry]
+    for tie in content["tie_outs"]:
+        found += [(f"tie_outs.{tie['id']}.{side}", tie[side]) for side in ("left", "right")]
+    return found
+
+
+def statement_lines() -> tuple[str, ...]:
+    """The line keys a variance explanation may name."""
+    return _COMPARED_LINES
+
+
+def gl_position(connection: sqlite3.Connection, period: str, entities: list[str]) -> list[dict[str, Any]]:
+    """The ledger position of D60: per entity the entries of ``period`` and of all earlier periods (locked or not),
+    each as their number and highest sequence (rowid; 0 without entries). Callable inside a write transaction."""
+    position = []
+    for entity in sorted(entities):
+        for scope, operator in (("period", "="), ("earlier", "<")):
+            count, highest = connection.execute(
+                f"SELECT COUNT(*), COALESCE(MAX(rowid), 0) FROM main.gl_entries WHERE entity_id = ? AND period {operator} ?",
+                (entity, period),
+            ).fetchone()
+            position.append({"entity_id": entity, "scope": scope, "entry_count": count, "max_seq": highest})
+    return position
+
+
+@common.tool
+def get_account_mapping() -> dict[str, Any]:
+    """The account mapping (contract: undeclared, read only by the gateway)."""
+    with closing(_connect()) as connection:
+        return {"mapping": account_mapping(connection)}
+
+
+@common.tool
+def get_statement_calculation(period: Any, entity_id: Any, comparison_period: Any = None) -> dict[str, Any]:
+    """The statements as the ERP computes them from the ledger now; nothing is stored (contract: undeclared)."""
+    text = _period(period)
+    entity = common.check_str("entity_id", entity_id)
+    other = None if comparison_period is None else _period(comparison_period)
+    with closing(_connect()) as connection:
+        content, unmapped = calculate_statements(
+            lambda upto: _trial_lines(connection, entity, upto), account_mapping(connection),
+            entity_id=entity, period=text, comparison_period=other,
+        )
+    return {"statements": content["statements"], "unmapped_accounts": unmapped}
+
+
+@common.tool
+def get_financial_statements(version_id: Any = None, period: Any = None) -> dict[str, Any]:
+    """One statements version by id, or the latest active version of ``period``."""
+    key = common.check_optional_str("version_id", version_id)
+    text = None if period is None else _period(period)
+    if key is None and text is None:
+        raise ToolError("SCHEMA_VIOLATION", "give version_id or period")
+    clauses, values = [], []
+    if key is not None:
+        clauses.append("id = ?")
+        values.append(key)
+    else:
+        clauses.append("status = 'active'")
+    if text is not None:
+        clauses.append("period = ?")
+        values.append(text)
+    with closing(_connect()) as connection:
+        row = connection.execute(
+            f"SELECT * FROM main.statements_versions WHERE {' AND '.join(clauses)} ORDER BY rowid DESC LIMIT 1", values
+        ).fetchone()
+        if row is None:
+            raise ToolError("NOT_FOUND", "no such statements version")
+        position = [
+            dict(r) for r in connection.execute(
+                "SELECT entity_id, scope, entry_count, max_seq FROM main.statements_gl_positions "
+                "WHERE version_id = ? ORDER BY entity_id, scope DESC", (row["id"],)
+            )
+        ]
+    header = ("case_id", "close_run_id", "period", "entity_id", "comparison_period", "content_hash", "status",
+              "generated_at")
+    statements = {
+        "version_id": row["id"],
+        **{column: row[column] for column in header},
+        **json.loads(row["statements"]),
+        "gl_position": position,
+        "material_variances": json.loads(row["material_variances"]),
+        "variance_explanations": [
+            {**item, "text": common.untrusted(item["text"])} for item in json.loads(row["variance_explanations"])
+        ],
+    }
+    return {"statements": statements, "tie_outs": json.loads(row["tie_outs"]), "references": json.loads(row["refs"])}
