@@ -438,6 +438,12 @@ def validate_tenant(ck: _Check,tenant_dir: Path, processes: dict, tracker_contra
     check_schema(ck, approvals, "approvals.schema.yaml", f"tenant {tid}: approvals")
     check_schema(ck, autonomy, "autonomy.schema.yaml", f"tenant {tid}: autonomy")
     rules_doc = load(ck, tenant_dir / tenant["policy"]["business_rules"]) or {}
+    if "r2r" in processes:  # D57: whether statements are compared is a tenant decision; there is no default
+        close = rules_doc.get("close")
+        comparison = close.get("comparison") if isinstance(close, dict) else None
+        if comparison not in ("none", "prior_period", "prior_year_same_period"):
+            ck.err(f"tenant {tid}: business rules close.comparison must be none, prior_period or prior_year_same_period, "
+                   f"got {comparison!r}")
     for pid, p in processes.items():
         for s in p["steps"].values():
             for clause in next(iter((s.get("skip_when") or {"all": []}).values())):

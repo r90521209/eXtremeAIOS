@@ -157,8 +157,9 @@ actions:
     external_effect: false
     erp_op: generate_financial_statements
     payload: [close_run_id, comparison_period, variance_explanations]
-    derived: [tie_out_failures, unmapped_accounts, material_variance_count, unexplained_material_variances]
+    derived: [tie_out_failures, unmapped_accounts, material_variance_count, unexplained_material_variances, content_hash]
     invariants:
+      - {id: comparison_matches_policy, rule: comparison_period is what the tenant policy close.comparison gives for the case period}
       - {id: source_is_ledger, rule: every statement line is computed by the ERP from the trial balance through the account mapping}
       - {id: no_unmapped_accounts, rule: every account with a balance is mapped to a statement line}
       - {id: tie_outs_pass, rule: assets equal liabilities plus equity and net income agrees with the equity movement and cash flow agrees with the change in cash}
