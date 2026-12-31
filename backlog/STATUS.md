@@ -707,7 +707,15 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - 共用程式修改：派工、閘道、tracker、證據的程式零修改。產品程式只新增上述示範指令（`services/aios/tools/r2r_demo.py`、`adapters/erp/mock/seed.py`）。
 - 驗收測試：`tests/integration/test_r2r_scripted_run.py`（三項，R02 只跑一次）。
 - 未做：兩家公司、真實代理、需求方指令與報表列印（XAIOS-209）。腳本不處理 `waiting` 步驟的喚醒（兩個情境不會出現）。
-- 已知限制（派工程式，本票未改）：步驟 15 有發布與鎖帳兩張核准單。發布已核准、鎖帳待決時，`approval_decided` 仍因舊的已核准單成立，派工程式每一輪都會再啟動一次執行（本機以腳本連跑三輪確認）；真實代理下會消耗每案件花費上限。
+- 已知限制（派工程式，本票未改）：步驟 15 有發布與鎖帳兩張核准單。發布已核准、鎖帳待決時，`approval_decided` 仍因舊的已核准單成立，派工程式每一輪都會再啟動一次執行（本機以腳本連跑三輪確認）；真實代理下會消耗每案件花費上限。已由 XAIOS-331 修正。
+
+### 每個核准決定最多喚醒一次（XAIOS-331）
+
+- 交付：`state.json` 新增 `consumed_approvals`；`approval_decided` 只看未列入的已決定核准單，執行正常結束後才列入啟動當下的那幾張；步驟仍是 `awaiting_approval` 且沒有待決或新決定的核准單時開例外單「Approval decision not handled」。`evaluate()` 多回傳一個欄位。規則見 `docs/specs/dispatcher.md` 第 2 節。
+- 開出上述例外單時不列入：人解決例外單後同一決定再喚醒一次，否則案件沒有任何規則可再喚醒。
+- 驗收測試：`tests/integration/test_dispatcher_wake.py`（新增兩項）。
+- 升級影響：舊的 `state.json` 沒有新欄位，升級前已處理、步驟仍在 `awaiting_approval` 的決定會再喚醒一次。
+- 未做：處理者標記（D77，XAIOS-317）；步驟停在 `awaiting_approval` 而核准單全部撤回（`expired`）、且不是由核准決定喚醒的執行造成時，仍沒有規則會喚醒（原有行為）。
 
 ## 垂直切片的順序
 
