@@ -133,12 +133,12 @@ def test_etw01_statements_tie_out_and_revenue_equals_period_transactions(tmp_pat
 
     facts = done["case"]["facts"]["statements"]
     assert facts == {"version_id": version["version_id"], "tie_out_passed": True, "material_variances": 0}
-    assert done["step"]["status"] == "done" and done["evidence"]["complete"] is True, done["evidence"]
-
+    # Rejected simulations: first, because one that is wrongly accepted also leaves the step evidence incomplete.
     comparison, typed, uncited = done["probed"]
     assert _failed(comparison) == ("rejected", ["comparison_matches_policy"])
     assert _failed(typed) == ("rejected", ["explanations_cite_evidence"])
     assert _failed(uncited) == ("rejected", ["explanations_cite_evidence"])
+    assert done["step"]["status"] == "done" and done["evidence"]["complete"] is True, done["evidence"]
 
     async def changed_policy(a: R2rAgent) -> dict[str, Any]:
         step = await a.r2r_step(case_id, "financial_statements", R2R_REPORTING)
