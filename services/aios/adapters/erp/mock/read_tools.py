@@ -1458,7 +1458,11 @@ def _category(connection: sqlite3.Connection, account: str) -> str:
 def _aging_lines(connection: sqlite3.Connection, name: str, period: str, entity: str) -> dict[str, Decimal]:
     end = _period_end(period)
     lines = {line: Decimal(0) for line in (*(line for line, _ in _AGING_LINES), _AGING_OLDEST)}
-    if _is_parent(connection, entity):
+    # not _is_parent: a write transaction reads plain tuples, not named rows
+    role = connection.execute("SELECT role FROM main.entities WHERE id = ?", (entity,)).fetchone()
+    if role is None:
+        raise ToolError("NOT_FOUND", f"entity {common.shown(entity)} not found")
+    if role[0] == "parent":
         for amount, due, dated in connection.execute(_AGING_SOURCES[name]).fetchall():
             try:
                 if date.fromisoformat(dated[:10]) > end:
