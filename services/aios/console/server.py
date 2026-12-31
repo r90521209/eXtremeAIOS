@@ -1,4 +1,5 @@
-"""The console's HTTP service: standard library only, local only, read-only data API, guarded demo routes.
+"""The console's HTTP service: standard library only, local only, the portal's static files, read-only data API,
+guarded demo routes.
 
 Every request passes, in this order: the peer address must be a loopback address and the ``Host`` header must be
 ``127.0.0.1`` or ``localhost`` (else 403, no data); then the route. Data API paths (``/api/...``) answer GET and
@@ -42,6 +43,20 @@ MODES = ("normal", "demo")
 TOKEN_HEADER = "X-Demo-Token"
 CONSOLE_CONFIG = Path("config") / "runtime" / "console.yaml"
 CSP = "default-src 'self'; script-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+# The portal pages carry inline ``style=`` attributes (the prototype's); styles cannot run code, so only here the
+# style source allows them. ``script-src`` stays 'self' everywhere: no inline script, no inline event handler.
+PORTAL_CSP = (
+    "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; "
+    "frame-ancestors 'none'; base-uri 'none'"
+)
+PORTAL_DIR = Path(__file__).resolve().parent / "portal"
+# The only files the console serves as static content (exact names, no directory listing, no other path).
+PORTAL_FILES = {
+    "index.html": "text/html; charset=utf-8",
+    "app.js": "text/javascript; charset=utf-8",
+    "styles.css": "text/css; charset=utf-8",
+    "i18n/en.js": "text/javascript; charset=utf-8",
+}
 MAX_BODY_BYTES = 64 * 1024
 _DEMO_ROUTES = (
     (re.compile(r"^/demo/approvals/([A-Za-z0-9_.-]{1,128})/decision$"), "approval_decision"),
@@ -209,12 +224,39 @@ def _make_handler(service: ConsoleService) -> type[BaseHTTPRequestHandler]:
                 self._send(403, {"error": "forbidden"})
                 return
             path = urlsplit(self.path)
-            if path.path == "/demo" or path.path.startswith("/demo/"):
+            if path.path == "/" or path.path.startswith("/portal/"):
+                self._static(method, path.path)
+            elif path.path == "/demo" or path.path.startswith("/demo/"):
                 self._demo(method, path.path)
             elif service.api.is_data_path(path.path):
                 self._data(method, path.path, path.query)
             else:
                 self._send(404, {"error": "not_found"})
+
+        # --- the portal (static files) ---
+        def _static(self, method: str, path: str) -> None:
+            if method not in ("GET", "HEAD"):
+                self._send(405, {"error": "method_not_allowed"}, {"Allow": "GET, HEAD"})
+                return
+            name = "index.html" if path == "/" else path[len("/portal/"):]
+            content_type = PORTAL_FILES.get(name)
+            if content_type is None or ".." in path or "%" in path or "\\" in path:
+                self._send(404, {"error": "not_found"})
+                return
+            try:
+                body = (PORTAL_DIR / name).read_bytes()
+            except OSError:
+                self._send(404, {"error": "not_found"})
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Content-Security-Policy", PORTAL_CSP)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
 
         # --- data API ---
         def _data(self, method: str, path: str, query: str) -> None:
