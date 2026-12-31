@@ -128,9 +128,9 @@ def _context(module: Any, gateway: Gateway, case_id: str | None) -> dict[str, An
     """Extra arguments for a module that declares ``NEEDS_CONTEXT = True`` (XAIOS-203; only the R2R close actions).
 
     ``context`` holds the case id, a copy of the case facts as read from the tracker now, the tracker rules layer
-    (read-only use: ``search_items``) and a copy of the agent roster (XAIOS-207: who may review); for the audit package
-    (XAIOS-253) also a copy of the process definitions, the completeness check's read-only sources and a read of all
-    action records. Every other module is called exactly as before.
+    (read-only use: ``search_items``), a copy of the agent roster (XAIOS-207: who may review), a copy of the process
+    definitions, the completeness check's read-only sources and a read of all action records (XAIOS-253: the audit
+    package). Every module that asks for context gets all of them; the others are called exactly as before.
     """
     if getattr(module, "NEEDS_CONTEXT", False) is not True:
         return {}

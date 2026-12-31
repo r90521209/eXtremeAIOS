@@ -124,8 +124,11 @@ def test_audit_package_exposes_untraced_journals_and_steps_without_actions(tmp_p
         step = await a.r2r_step(case_id, "audit_evidence")
         first = await a.simulate_audit_package(case_id, step, run_id)
         record = (await a.ok("gateway", "get_action", {"action_id": first["action_id"]}))["action"]
-        _sql(a, "INSERT INTO journals (id, case_id, close_run_id, entity_id, period, lines, amount_twd, status) "
-             "VALUES ('JV-UNTRACED', NULL, ?, ?, ?, '[]', 100, 'posted')", run_id, ENTITY, PERIOD)
+        # No action of its own; it borrows the accrual's id and the posted batch's id to look like a traced journal.
+        _sql(a, "INSERT INTO journals (id, case_id, close_run_id, entity_id, period, lines, amount_twd, status, "
+             "reverses_journal_id, batch_id) VALUES ('JV-UNTRACED', NULL, ?, ?, ?, '[]', 100, 'posted', "
+             "(SELECT id FROM journals WHERE adjustment_type IS NOT NULL AND status = 'posted'), "
+             "(SELECT batch_id FROM journals WHERE batch_id IS NOT NULL LIMIT 1))", run_id, ENTITY, PERIOD)
         second = await a.simulate_audit_package(case_id, step, run_id)
         case = await a.ok("tracker", "get_case", {"case_id": case_id})
         return {"first": first, "gate": record["gate"], "second": second, "open_approvals": case["open_approvals"],
