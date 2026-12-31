@@ -44,7 +44,7 @@ price_list:
   - {product_id: P-SW-1201, currency: TWD, breaks: [{min_qty: 1, unit_price: 3.2}, {min_qty: 20000, unit_price: 2.7}]}
 
 inventory:
-  - {product_id: P-CN-0401, on_hand: 30000, reserved: 5000}
+  - {product_id: P-CN-0401, on_hand: 50000, reserved: 5000}
   - {product_id: P-CN-0802, on_hand: 8000, reserved: 0}
   - {product_id: P-SW-1201, on_hand: 0, reserved: 0}
 
