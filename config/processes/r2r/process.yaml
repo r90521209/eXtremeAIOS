@@ -233,8 +233,9 @@ steps:
     depends_on: [audit_evidence]
     actions: [financial_report.publish, period.lock]
     # A posting after sign-off voids the sign-off itself, not the agent's data (D55): not invariant_rejected.
+    # derived_fact: only a counted late posting is that; an unknown sign-off id is not (XAIOS-330).
     invariant_exceptions:
-      - {action: financial_report.publish, invariant: nothing_posted_since_signoff, exception_type: verification_failed}
+      - {action: financial_report.publish, invariant: nothing_posted_since_signoff, exception_type: verification_failed, derived_fact: late_postings_since_signoff}
     verification: gateway
     produces_facts: [report.id, report.published_by_role, report.published_at, report.period_locked]
     exit_criteria:

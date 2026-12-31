@@ -684,6 +684,13 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - 已知限制：分錄若剛好在執行前重查與 ERP 寫入之間進來，寫入會被擋下，但動作結果是 `failed`，例外是 `execution_failed`。
 - 已知限制（D60(2)）：發布後、鎖帳前有新分錄，鎖帳會一直被拒，案件停住由人處理。
 
+### 發布把關收緊（XAIOS-330）
+
+- `invariant_exceptions` 加選用欄位 `derived_fact`；發布的宣告只在 `late_postings_since_signoff` 大於 0 時帶 `verification_failed`。
+- ERP 發布寫入重查租戶的 `report_audiences` 與證據包完整度 100；`discard_audit_package` 拒絕作廢已發布報告引用的證據包。
+- 驗收測試：`tests/integration/test_r2r_publish_and_lock.py`（另加三項）。
+- 未做：總帳位置定義（D60）、簽核綁定獨立驗證（XAIOS-323）、鎖帳後拒絕寫入。
+
 ### 腳本化情境 R02、R15（XAIOS-208，RA-6）
 
 - 交付：真實派工程式與四個 MCP server，只把 `claude` 換成腳本（`tests/integration/r2r_flows.py`，`run_r02`、`run_r15`；XAIOS-209 匯入使用）。`r2r_agent.py` 的 `R2rScriptedRun` 照主代理的主迴圈走，需要核准的動作由一次執行送出、被喚醒的執行完成；步驟 6、8、11 的獨立驗證改為重新推導，不符回 `fail`。R02 由開帳到結案，人只做開案與五次核准（會計主管四次、財務長一次）；R15 停在步驟 15（`verification_failed`）。
