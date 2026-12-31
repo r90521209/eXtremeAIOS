@@ -6,7 +6,7 @@ stories add their steps to this class (RA-1: source transactions and data collec
 preparation, accounting rule validation, subledger close and posting with its independent review; RA-3, XAIOS-205:
 account reconciliation and the accrual with its human approval and independent review; RA-4a-2, XAIOS-228: the
 financial statements with their independent review; RA-4b, XAIOS-222: the disclosure package with its human
-approval; RA-5, XAIOS-207: the sign-off by the controller).
+approval; RA-5, XAIOS-207: the sign-off by the controller; RA-5a-2, XAIOS-253: the audit evidence package).
 """
 
 from __future__ import annotations
@@ -53,6 +53,15 @@ def disclosure_sections(version_id: str, schedules: tuple[str, ...] = DISCLOSURE
 
 class R2rAgent(FakeAgent):
     """R2R step protocol for the close-management role."""
+
+    # ``check_step_completeness`` ingests the spool before it reads. A test of a gateway that must ingest itself
+    # (XAIOS-253) switches the step methods' own checks off; their ``evidence`` answer is then ``None``.
+    read_evidence = True
+
+    async def evidence_of(self, case_id: str, step_id: str) -> dict[str, Any] | None:
+        if not self.read_evidence:
+            return None
+        return await self.ok("evidence", "check_step_completeness", {"case_id": case_id, "step_id": step_id})
 
     def seed_period(self, period: str = PERIOD) -> str:
         """The demo command that loads the fixed dataset of the period (test setup, not an agent action)."""
@@ -215,8 +224,7 @@ class R2rAgent(FakeAgent):
             "trial_balance_balanced": after["balanced"]}}, "batch posted", R2R_LEDGER)
         return {"posted": posted, "before": before, "after": after, "journals_after": journals,
                 "step": await self.step_of(case_id, "gl_posting"),
-                "evidence": await self.ok("evidence", "check_step_completeness",
-                                          {"case_id": case_id, "step_id": "gl_posting"})}
+                "evidence": await self.evidence_of(case_id, "gl_posting")}
 
     async def account_reconciliation(self, case_id: str, run_id: str) -> dict[str, Any]:
         """RA-3, step 7: every listed account, explained by its open items; the gateway reads every balance."""
@@ -328,13 +336,23 @@ class R2rAgent(FakeAgent):
             f"statements version {version_id}", R2R_REPORTING)
         return {**done, "version": version, "trial_balance": balance, "probed": probed,
                 "step": await self.step_of(case_id, "financial_statements"),
-                "evidence": await self.ok("evidence", "check_step_completeness",
-                                          {"case_id": case_id, "step_id": "financial_statements"})}
+                "evidence": await self.evidence_of(case_id, "financial_statements")}
 
-    async def close_through_statements(self, case_id: str) -> tuple[str, str]:
+    async def data_collection_without_action(self, case_id: str) -> None:
+        """Step 2 completed with its facts and a decision only, no action (the tracker allows it until XAIOS-252)."""
+        step = await self.r2r_step(case_id, "data_collection")
+        await self.write("evidence", "append_decision", R2R_CLOSE, case_id=case_id, step_id="data_collection",
+                         summary="The data of the period is taken as complete.")
+        await self.r2r_finish(case_id, step, {"data": {
+            "certificate_id": "none", "completeness_pct": 100, "missing_items": []}}, "data collected")
+
+    async def close_through_statements(self, case_id: str, *, certify_data: bool = True) -> tuple[str, str]:
         """Steps 1 to 11 along the normal path (9 and 10 skipped); the close run id and the statements version id."""
         run_id = (await self.source_transactions(case_id))["run_id"]
-        await self.data_collection(case_id, run_id)
+        if certify_data:
+            await self.data_collection(case_id, run_id)
+        else:
+            await self.data_collection_without_action(case_id)
         await self.journal_preparation(case_id, run_id)
         validated = await self.accounting_rule_validation(case_id, run_id)
         await self.subledger_processing(case_id, run_id)
@@ -391,8 +409,7 @@ class R2rAgent(FakeAgent):
             "open_items": len(package["open_items"])}}, f"disclosure package {package_id}", R2R_REPORTING)
         return {"executed": executed, "package": package,
                 "step": await self.step_of(case_id, "disclosure_preparation"),
-                "evidence": await self.ok("evidence", "check_step_completeness",
-                                          {"case_id": case_id, "step_id": "disclosure_preparation"})}
+                "evidence": await self.evidence_of(case_id, "disclosure_preparation")}
 
     async def signoff_submit(
         self, case_id: str, version_id: str, package_id: str, step: dict[str, Any] | None = None
@@ -427,8 +444,38 @@ class R2rAgent(FakeAgent):
             "id": document_id, "signed_by_role": signoff["signed_role"], "signed_at": signoff["signed_at"]}},
             f"sign-off {document_id}", R2R_SIGNOFF)
         return {"signoff": signoff, "step": await self.step_of(case_id, "review_approval"),
-                "evidence": await self.ok("evidence", "check_step_completeness",
-                                          {"case_id": case_id, "step_id": "review_approval"})}
+                "evidence": await self.evidence_of(case_id, "review_approval")}
+
+    async def close_through_signoff(self, case_id: str, *, certify_data: bool = True) -> dict[str, str]:
+        """Steps 1 to 13 along the normal path (9 and 10 skipped), the controller approving where asked."""
+        run_id, version_id = await self.close_through_statements(case_id, certify_data=certify_data)
+        package = await self.disclosure_finish(case_id, await self.disclosure_submit(case_id, version_id))
+        submitted = await self.signoff_submit(case_id, version_id, package["package"]["id"])
+        self.approve((await self.approval_of(case_id))["id"], CONTROLLER)
+        step = await self.signoff_resume(case_id, submitted)
+        executed = await self.execute_as(R2R_SIGNOFF, submitted["action_id"])
+        assert executed.get("state") == "verified", executed
+        signoff_id = executed["erp_refs"]["document_id"]
+        await self.signoff_finish(case_id, step, signoff_id)
+        return {"run_id": run_id, "signoff_id": signoff_id}
+
+    async def simulate_audit_package(self, case_id: str, step: dict[str, Any], run_id: str) -> dict[str, Any]:
+        """RA-5a-2, step 14: one simulation of the audit package, without submitting it."""
+        return await self.write("gateway", "simulate_action", R2R_CLOSE, case_id=case_id, step_item_id=step["id"],
+                                action_type="audit_package.assemble", payload={"close_run_id": run_id})
+
+    async def audit_package(self, case_id: str, step: dict[str, Any], run_id: str) -> dict[str, Any]:
+        """RA-5a-2, step 14: assemble the package (complete evidence, so approved by policy) and finish the step."""
+        done = await self.gateway_action(
+            case_id, step, "audit_package.assemble", {"close_run_id": run_id},
+            "Assemble the audit package of the close: the statements are signed off.")
+        package_id = done["executed"]["erp_refs"]["document_id"]
+        package = (await self.ok("erp", "get_document", {"doc_type": "audit_package", "doc_id": package_id}))["document"]
+        derived = done["simulated"]["derived"]
+        await self.r2r_finish(case_id, step, {"audit": {
+            "package_id": package_id, "evidence_completeness_pct": float(derived["evidence_completeness_pct"]),
+            "chain_valid": derived["chain_valid"]}}, f"audit package {package_id}")
+        return {**done, "package": package, "step": await self.step_of(case_id, "audit_evidence")}
 
     def seed_foreign_close_run(self, run_id: str, case_id: str, entity: str = ENTITY) -> None:
         """Test setup, not an action: a close run of another case, written straight into the ERP database."""

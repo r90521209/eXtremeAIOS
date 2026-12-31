@@ -201,10 +201,16 @@ Goal: a human signs off the statements and disclosures with the whole close in f
 ## audit_evidence (close_management)
 
 Goal: an auditor can follow every figure back to its source without asking anyone.
-- Action `audit_package.assemble`. The gateway builds the index and checks that every posted
-  journal of the period has a complete trail and that evidence chains verify.
-- Incomplete: do not fill gaps by writing explanations after the fact. Open
+- Action `audit_package.assemble`, payload `close_run_id` only. The gateway builds the index and
+  checks that every posted journal of the period has a complete trail and that evidence chains
+  verify. You do not compose or edit the index.
+- Completeness below 100 goes to the controller. The `index_by_gateway` detail names the
+  incomplete steps and why; put that in your rationale.
+- Rejected: read the failed checks. Do not fill gaps by writing explanations after the fact. Open
   `verification_failed` naming the journals without a trail.
+- `EXPIRED`: evidence, books or the sign-off changed after the simulation. Simulate again.
+- After execution read the package (`get_document` `audit_package`) for the facts. Revoking the
+  sign-off discards the package.
 - Produces: `audit.package_id`, `audit.evidence_completeness_pct`, `audit.chain_valid`.
 
 ## financial_reporting (signoff)

@@ -145,6 +145,13 @@ ERP 沒有遷移機制：後續切片新增資料表時，以 `demo reset` 重�
 - `get_document` 的 `statements_signoff` 附 `gl_position`。
 - 尚未實作：已有發布的報告就拒絕撤銷。本版沒有已發布報告的表與寫入；由加入發布的 XAIOS-223 在 `revoke_statements_signoff` 加上。
 
+**XAIOS-253（RA-5a-2 稽核證據包）實作的部分**：
+
+- `audit_packages`（案件、結帳執行、期間、公司、簽核編號、`evidence_index`（JSON）、`index_hash`、狀態 active／discarded、組包時間；每個結帳執行最多一筆 active，資料庫唯一索引）。
+- `create_audit_package`：索引由閘道組成，只在預覽與執行時交給寫入函式，不在 payload。同一交易核對：索引的 SHA-256 等於 `index_hash`；索引屬於本案與本結帳執行；索引的簽核是本案本結帳執行的 active 簽核；索引的分錄（含內容雜湊）恰等於帳上該期間、範圍內公司狀態 posted 的分錄；沒有另一筆 active 證據包。回傳的異動列只有摘要（完整度、不完整的步驟、分錄、對帳、核准的筆數），不含索引，因為預覽會給代理與核准人看。
+- 補償 `discard_audit_package`：紀錄保留，狀態改 discarded，重複呼叫不改任何東西。`revoke_statements_signoff` 在同一交易把引用該簽核的 active 證據包改為 discarded（規格未寫，依 XAIOS-221 Q6）。
+- `get_document` 的 `audit_package` 回傳狀態、索引與索引雜湊。閘道另用只給自己用的 `get_posted_journals`（期間、公司清單；不分案件、不限筆數）。
+
 沒有公司欄位的表（`ar_items`、`ap_items`、`stock_p2p`、`invoices`、`supplier_invoices`）屬於母公司 E-TW01。統制科目是 `control_for` 指向該子帳且啟用的科目，餘額取截至該期間的累計，資產為借減貸、負債為貸減借。驗證規則的定義（含 `round_amount_above_materiality`＝金額大於 `materiality_twd` 且為 1,000 的倍數、`posted_outside_business_days`＝ERP 模擬時鐘的日期落在週六或週日）見 `services/aios/gateway/actions/journal_batch_validate.py` 的模組說明。
 
 子帳的來源（子帳關帳使用）：應收＝`ar_items.open_twd` 合計；應付＝`ap_items.open_twd` 合計；存貨＝`stock_p2p` 各存放狀態數量 × 品項標準成本；固定資產＝`fixed_assets.cost_twd` 合計。O2C 的 `customers.ar_open_twd` 是信用管理用的主檔數字，不是子帳。
