@@ -54,7 +54,7 @@ if os.environ.get("FAKE_MODE") == "budget":
 sys.path.insert(0, os.environ["FAKE_TESTS"])
 from fake_agent import FULFILL, SALES, FakeAgent, server_env
 
-agent =FakeAgent.__new__(FakeAgent)
+agent = FakeAgent.__new__(FakeAgent)
 agent.tmp_path = Path(os.environ["FAKE_TMP"])
 agent.gateway_command = None
 agent.data_root = Path(os.environ["AIOS_DATA_DIR"])
