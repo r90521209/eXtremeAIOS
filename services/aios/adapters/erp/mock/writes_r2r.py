@@ -9,6 +9,8 @@ One method per ``erp_op`` of config/processes/r2r/actions.yaml. So far:
   :meth:`R2rErpWriter.post_journal_batch` (all journals of the batch or none, in one transaction).
 - XAIOS-205: :meth:`R2rErpWriter.record_reconciliation_certificate` and :meth:`R2rErpWriter.post_adjusting_journal`
   (the posted journal and its parked reversal in the next period, in one transaction).
+- XAIOS-228: :meth:`R2rErpWriter.generate_financial_statements` (the version and its ledger position, in one
+  transaction); its compensation :meth:`R2rErpWriter.discard_statements_version` marks the version discarded.
 
 Every method takes an idempotency key and ``preview`` and runs through
 :func:`aios.adapters.erp.mock.write_framework.execute` like the O2C and P2P writes.
@@ -33,7 +35,15 @@ from decimal import Decimal
 from typing import Any
 
 from aios.adapters.erp.mock import db
-from aios.adapters.erp.mock.read_tools import journal_content_hash
+from aios.adapters.erp.mock.read_tools import (
+    _trial_lines,
+    account_mapping,
+    calculate_statements,
+    gl_position,
+    journal_content_hash,
+    statement_references,
+    statements_content_hash,
+)
 from aios.adapters.erp.mock.write_framework import (
     FaultInjector,
     IntegrityRejected,
@@ -56,7 +66,7 @@ R2R_OPERATIONS = (
     "park_journal", "record_validation_report", "close_subledger", "post_journal_batch",
     "delete_parked_journal", "discard_validation_report", "reopen_subledger", "reverse_journal_batch",
     "record_reconciliation_certificate", "post_adjusting_journal", "revoke_reconciliation_certificate",
-    "reverse_adjusting_journal",
+    "reverse_adjusting_journal", "generate_financial_statements", "discard_statements_version",
 )
 
 _PERIOD = re.compile(r"^[0-9]{4}-(0[1-9]|1[0-2])$")
@@ -858,5 +868,99 @@ class R2rErpWriter(P2pErpWriter):
 
         return execute(
             "reverse_adjusting_journal", idempotency_key, {"journal_id": journal_id}, apply,
+            preview=preview, faults=self._faults,
+        )
+
+    # --- XAIOS-228: financial statements --------------------------------------------------------------------------
+
+    def generate_financial_statements(
+        self,
+        idempotency_key: str,
+        *,
+        case_id: str,
+        close_run_id: str,
+        comparison_period: str | None,
+        variance_explanations: list[dict[str, Any]] | None,
+        content_hash: str,
+        thresholds: tuple[Decimal, Decimal] | None,
+        preview: bool = False,
+    ) -> dict[str, Any]:
+        """Generate one statements version of the run's period and entity, with the ledger position it was read at.
+
+        The statements are computed here from the ledger. ``content_hash`` is the gateway's derived fact: the write
+        is refused when the content computed now is not the content the gateway checked. An account with entries
+        that has no mapping is refused. ``thresholds`` (tenant variance rule) is needed only with a comparison; it
+        is not part of the idempotent request, because ``content_hash`` already covers what it decides.
+        """
+        request = {
+            "case_id": case_id, "close_run_id": close_run_id, "comparison_period": comparison_period,
+            "variance_explanations": variance_explanations, "content_hash": content_hash,
+        }
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            period, entities = _active_run(connection, close_run_id, case_id)
+            if len(entities) != 1:
+                raise IntegrityRejected("state", "statements are generated for a close run of exactly one entity")
+            entity = entities[0]
+            if comparison_period is not None and (
+                not isinstance(comparison_period, str) or not _PERIOD.match(comparison_period) or thresholds is None
+            ):
+                raise IntegrityRejected("input", "a comparison needs a period like 2026-09 and the variance thresholds")
+            content, unmapped = calculate_statements(
+                lambda upto: _trial_lines(connection, entity, upto), account_mapping(connection),
+                entity_id=entity, period=period, comparison_period=comparison_period,
+                variance_explanations=variance_explanations, thresholds=thresholds,
+            )
+            if unmapped:
+                raise IntegrityRejected("reference", f"accounts without a statement line: {', '.join(unmapped)}")
+            if statements_content_hash(content) != content_hash:
+                raise IntegrityRejected("state", "the statements differ from the content the gateway checked")
+            version_id = PREVIEW_ID if preview else f"FS-{new_ulid()}"
+            refs = [{"ref": f"{version_id}:{key}", "key": key, "value": value}
+                    for key, value in statement_references(content)]
+            connection.execute(
+                "INSERT INTO statements_versions (id, case_id, close_run_id, period, entity_id, comparison_period, "
+                "statements, refs, tie_outs, material_variances, variance_explanations, content_hash, status, "
+                "generated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)",
+                (version_id, case_id, close_run_id, period, entity, comparison_period,
+                 json.dumps(content["statements"]), json.dumps(refs), json.dumps(content["tie_outs"]),
+                 json.dumps(content["material_variances"]),
+                 json.dumps(content["variance_explanations"], ensure_ascii=False), content_hash, _erp_now(connection)),
+            )
+            changes = [{"table": "statements_versions", "action": "insert",
+                        "row": _row(connection, "statements_versions", version_id)}]
+            for position in gl_position(connection, period, entities):
+                record = {"version_id": version_id, **position}
+                connection.execute(
+                    "INSERT INTO statements_gl_positions (version_id, entity_id, scope, entry_count, max_seq) "
+                    "VALUES (:version_id, :entity_id, :scope, :entry_count, :max_seq)",
+                    record,
+                )
+                changes.append({"table": "statements_gl_positions", "action": "insert", "row": record})
+            return {"document_type": "statements_version", "document_id": version_id, "changes": changes}
+
+        return execute(
+            "generate_financial_statements", idempotency_key, request, apply, preview=preview, faults=self._faults
+        )
+
+    def discard_statements_version(
+        self, idempotency_key: str, *, version_id: str, preview: bool = False
+    ) -> dict[str, Any]:
+        """Compensation of ``generate_financial_statements``: marked discarded (a discarded one is a no-op)."""
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            _text("version_id", version_id)
+            row = connection.execute("SELECT status FROM statements_versions WHERE id = ?", (version_id,)).fetchone()
+            if row is None:
+                raise IntegrityRejected("reference", f"statements version {version_id!r} does not exist")
+            result = {"document_type": "statements_version", "document_id": version_id}
+            if row[0] == "discarded":
+                return {**result, "changes": []}
+            connection.execute("UPDATE statements_versions SET status = 'discarded' WHERE id = ?", (version_id,))
+            record = _row(connection, "statements_versions", version_id)
+            return {**result, "changes": [{"table": "statements_versions", "action": "update", "row": record}]}
+
+        return execute(
+            "discard_statements_version", idempotency_key, {"version_id": version_id}, apply,
             preview=preview, faults=self._faults,
         )

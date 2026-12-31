@@ -218,10 +218,23 @@ tools:
     input: {period: string, entity_a: string, entity_b: string}
     output: {receivable_twd: number, payable_twd: number, confirmation: object, documents: array}
   get_financial_statements:
-    subset: undeclared
+    subset: declared
     input: {version_id: "string?", period: "string?"}
     output: {statements: object, tie_outs: array, references: array}
-    notes: Each figure carries a stable reference id usable as {{ref:...}} in narrative.
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
+    notes: One statements version by id, or the latest active one of a period (one of the two is required). Each figure carries a stable reference id usable as {{ref:...}} in narrative.
+  get_account_mapping:
+    subset: undeclared
+    input: {}
+    output: {mapping: array}
+    errors: [SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
+    notes: Statement line, cash flow class and chart category of every mapped account, read only by the gateway.
+  get_statement_calculation:
+    subset: undeclared
+    input: {period: string, entity_id: string, comparison_period: "string?"}
+    output: {statements: object, unmapped_accounts: array}
+    errors: [SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
+    notes: The statements as the ERP computes them from the ledger now, nothing stored; read only by the gateway to compare them line by line with its own calculation.
   get_disclosure_schedule:
     subset: undeclared
     input: {schedule: string, statements_version_id: string}

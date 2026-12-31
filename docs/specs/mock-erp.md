@@ -120,6 +120,15 @@ ERP 沒有遷移機制：後續切片新增資料表時，以 `demo reset` 重�
 - `journals` 新增 `adjustment_type`、`auto_reversal_date`、`reverses_journal_id`（迴轉分錄指向原分錄）。同一調整類型、基礎文件、公司、期間只能有一張 parked 或 posted（資料庫唯一索引），reversed 的不計。內容雜湊只在這三欄有值時涵蓋它們，既有分錄的雜湊不變。
 - 迴轉分錄的期間是下期，但 `close_run_id` 是建立它的結帳執行；批次（`journal_batch.validate`、`journal_batch.post`）只取與結帳執行同期間的暫存分錄。下期批次納入迴轉分錄尚未實作（XAIOS-256）。
 
+**XAIOS-228（RA-4a-2 財務報表）實作的部分**：
+
+- `account_mapping`（科目、報表行、現金流量分類 cash／operating／investing／financing），資料在 `seed.yaml`，沒有寫入函式。科目的報表行必須和科目類別相符，報表行未知或類別不符的科目視同沒有對應。
+- `statements_versions`（案件、結帳執行、期間、公司、比較期間、各行的值、參照代號、勾稽、重大差異、差異說明、內容雜湊、狀態 active／discarded）與子表 `statements_gl_positions`（版本、公司、期間或更早、分錄筆數、最大 rowid；沒有分錄時為 0）。
+- 資產負債表取累計到當期的餘額；沒有結帳分錄，收入與費用的累計淨額列在權益的 `unclosed_net_income`。現金流量表採間接法（本規格沒有指定方法）：本期淨利加各非現金資產、負債、權益科目的本期變動；1609 列營業活動（折舊加回）、1600 列投資、3100 與 3350 列籌資。
+- 勾稽：`balance_sheet`（資產合計對負債加權益合計）、`net_income`（損益表淨利對資產與負債類科目淨額的本期變動扣除權益類科目變動）、`cash_flow`（非現金各行合計對現金科目期末減期初）。
+- 參照代號是 `<版本編號>:<鍵>`，鍵為 `<報表>.<行>`（比較值與差異加 `.comparison`、`.change`）或 `tie_outs.<名稱>.left`／`right`；可用 `get_financial_statements` 解析。
+- 一份計算（`calculate_statements`）、一份內容雜湊（`statements_content_hash`）、一份總帳位置（`gl_position`，可在寫入交易內呼叫），都在 `read_tools.py`。寫入與補償：`generate_financial_statements`、`discard_statements_version`。
+
 沒有公司欄位的表（`ar_items`、`ap_items`、`stock_p2p`、`invoices`、`supplier_invoices`）屬於母公司 E-TW01。統制科目是 `control_for` 指向該子帳且啟用的科目，餘額取截至該期間的累計，資產為借減貸、負債為貸減借。驗證規則的定義（含 `round_amount_above_materiality`＝金額大於 `materiality_twd` 且為 1,000 的倍數、`posted_outside_business_days`＝ERP 模擬時鐘的日期落在週六或週日）見 `services/aios/gateway/actions/journal_batch_validate.py` 的模組說明。
 
 子帳的來源（子帳關帳使用）：應收＝`ar_items.open_twd` 合計；應付＝`ap_items.open_twd` 合計；存貨＝`stock_p2p` 各存放狀態數量 × 品項標準成本；固定資產＝`fixed_assets.cost_twd` 合計。O2C 的 `customers.ar_open_twd` 是信用管理用的主檔數字，不是子帳。

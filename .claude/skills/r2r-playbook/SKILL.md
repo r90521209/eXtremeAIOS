@@ -146,11 +146,16 @@ Goal: one balanced consolidated trial balance with intercompany items eliminated
 ## financial_statements (reporting)
 
 Goal: statements generated from the ledger, tied out, with variances explained by evidence.
+- Whether a period is compared is the tenant policy, not your choice: `comparison_period` is
+  null under `close.comparison: none`, otherwise the prior period or the same period of the prior
+  year. A mismatch is rejected (`comparison_matches_policy`). Send both `comparison_period` and
+  `variance_explanations`, null when empty.
 - Simulate `financial_statements.generate` first without explanations to obtain the list of
-  material variances against the comparison period.
+  material variances against the comparison period (in the effect preview).
 - For each: find the cause in the ledger (`search_journals`), subledgers, or operational
-  cases. Write an explanation that cites those ids. Refer to figures with `{{ref:...}}`
-  references from the simulation result; do not type numbers.
+  cases. Explain it as `{line, text, evidence}`: `line` such as `balance_sheet.inventory`,
+  `evidence` the ids you found. Refer to figures as `{{ref:<statement>.<line>}}` (add
+  `.comparison` or `.change`), without a version id; do not type numbers.
 - A variance you cannot trace is reported as unexplained. An invented cause is worse than none.
 - Tie-out failure or unmapped account: open `statement_tie_out_failed`. You cannot change the
   account mapping.

@@ -94,6 +94,7 @@ close:
   adjustment_types_allowed: [goods_received_not_invoiced, unbilled_revenue, expense_accrual, correction_from_reconciliation]
   sensitive_accounts: ["4101", "2130", "1191"]   # revenue, contract liability, receivables
   materiality_twd: 50000
+  comparison: none                               # none, prior_period or prior_year_same_period (D57)
   variance_threshold_pct: 10                     # statement line change needing an explanation ...
   variance_threshold_twd: 50000                  # ... when also above this amount
   journal_batch_approval_threshold_twd: 1000000
