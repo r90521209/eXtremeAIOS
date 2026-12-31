@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -51,7 +51,11 @@ def _dig(facts: Any, dotted: str) -> Any:
 class Api:
     """Builds the JSON of each endpoint for the context's tenant (the tenant is never a request parameter)."""
 
-    def __init__(self, config: Config, tracker: Any, rules: Any, console_cfg: Mapping[str, Any], started_at: datetime) -> None:
+    def __init__(
+        self, config: Config, tracker: Any, rules: Any, console_cfg: Mapping[str, Any], started_at: datetime,
+        redactor: Callable[[], Any],
+    ) -> None:
+        self.redactor = redactor  # builds the response redactor (per call, so accounts are current)
         self.config = config
         self.tracker = tracker
         self.rules = rules
@@ -89,8 +93,11 @@ class Api:
         items: list[dict[str, Any]] = []
         try:
             items = self.tracker.search()
+            # The rules layer's own check, as in get_case: a decision that is not valid shows as pending.
+            items = [self.rules._checked_decision(i, "overview") if i["type"] == "approval" else i for i in items]
         except SourceUnavailable as exc:
             unavailable.append(exc.source)
+        ledger = self._ledger()
         cases = [i for i in items if i["type"] == "case"]
         steps_of: dict[str, list[dict[str, Any]]] = {}
         for item in items:
@@ -98,7 +105,7 @@ class Api:
                 steps_of.setdefault(item["case_id"], []).append(item)
         stuck_limits = self.console.get("stuck_after_minutes") or {}
         processes = [
-            self._process_matrix(pid, cases, steps_of, stuck_limits, now) for pid in sorted(self.config.processes)
+            self._process_matrix(pid, cases, steps_of, stuck_limits, now, ledger) for pid in sorted(self.config.processes)
         ]
         open_cases = [c for c in cases if c["status"] in _OPEN_CASE_STATUSES]
         pending = [i for i in items if i["type"] == "approval" and i["status"] == "pending"]
@@ -110,7 +117,7 @@ class Api:
         tiles = {
             "open_cases": len(open_cases), "pending_approvals": len(pending), "open_exceptions": len(exceptions),
             "stuck_cases": len(stuck_cases), "guard_denials_today": self._guard_denials_today(now, unavailable),
-            "cost_today_usd": self._cost(now, None), "gateway_today": self._gateway_today(unavailable),
+            "cost_today_usd": self._cost(ledger, now, None), "gateway_today": self._gateway_today(unavailable),
         }
         return {
             "generated_at": now.isoformat(timespec="seconds"),
@@ -127,7 +134,7 @@ class Api:
 
     def _process_matrix(
         self, pid: str, cases: list[dict[str, Any]], steps_of: dict[str, list[dict[str, Any]]],
-        stuck_limits: Mapping[str, Any], now: datetime,
+        stuck_limits: Mapping[str, Any], now: datetime, ledger: list[dict[str, Any]],
     ) -> dict[str, Any]:
         definition = self.config.processes[pid]["steps"]
         labels = (self.console.get("step_labels") or {}).get(pid) or {}
@@ -148,7 +155,7 @@ class Api:
             row: dict[str, Any] = {
                 "case_id": case["id"], "title": case["title"], "status": case["status"],
                 "opened_at": case["created_at"], "age_hours": (_minutes(opened, now) or 0) // 60,
-                "cost_usd": self._cost(None, case["id"]), "url": self.tracker.item_url(case["id"]),
+                "cost_usd": self._cost(ledger, None, case["id"]), "url": self.tracker.item_url(case["id"]),
                 "cells": self._cells(steps_of.get(case["id"], []), definition, stuck_limits, now),
             }
             for column, path in columns.items():
@@ -213,17 +220,23 @@ class Api:
         """Gateway decisions since this service started (spec 5.4 control tower).
 
         ``passed``: requests that reached ``approved`` (by policy or by a person); ``blocked``: requests refused at
-        simulation (``rejected``: policy, permission or invariant); ``sent_to_human``: requests that went to
-        ``pending_approval``.
+        simulation (state change to ``rejected``) plus the gateway's ``guard_denial`` evidence records (refusals
+        that change no state: actor, roster, autonomy, case status, submission rules); ``sent_to_human``: requests
+        that went to ``pending_approval``.
         """
         counts: Counter[str] = Counter()
+        denials = 0
         try:
             counts.update(to for _, to in sources.gateway_history_since(self.started_at))
         except SourceUnavailable as exc:
             unavailable.append(exc.source)
+        try:
+            denials = sources.gateway_denials_since(self.started_at)
+        except SourceUnavailable as exc:
+            unavailable.append(exc.source)
         return {
             "since": self.started_at.isoformat(timespec="seconds"), "passed": counts["approved"],
-            "blocked": counts["rejected"], "sent_to_human": counts["pending_approval"],
+            "blocked": counts["rejected"] + denials, "sent_to_human": counts["pending_approval"],
         }
 
     def _guard_denials_today(self, now: datetime, unavailable: list[str]) -> int:
@@ -238,26 +251,38 @@ class Api:
             and t.date() == now.date()
         )
 
-    def _cost(self, now: datetime | None, case_id: str | None) -> float:
-        """Spend from ``runs/runs.jsonl`` (written by the dispatcher); 0 while there is no ledger."""
+    @staticmethod
+    def _ledger() -> list[dict[str, Any]]:
+        """The cost ledger, read once per request: ``runs/runs.jsonl`` (spec section 4); empty while there is none.
+
+        The dispatcher's writer (``dispatcher/launch.py``) writes lines ``{time, run_id, case_id, total_cost_usd,
+        cumulative_usd}``; its default file is ``experiments/d1/ledger.jsonl`` unless ``--ledger`` names this one.
+        """
         path = get_context().data_dir / "runs" / "runs.jsonl"
         try:
             lines = path.read_text(encoding="utf-8").splitlines()
         except OSError:
-            return 0.0
-        total = 0.0
+            return []
+        rows = []
         for line in lines:
             try:
                 row = json.loads(line)
-                cost = float(row.get("total_cost_usd") or 0)
+                float(row.get("total_cost_usd") or 0)
             except (ValueError, TypeError, AttributeError):
                 continue
+            rows.append(row)
+        return rows
+
+    @staticmethod
+    def _cost(ledger: list[dict[str, Any]], now: datetime | None, case_id: str | None) -> float:
+        total = 0.0
+        for row in ledger:
             if case_id is not None and row.get("case_id") != case_id:
                 continue
-            when = sources.parse_time(row.get("time") or row.get("ts"))
+            when = sources.parse_time(row.get("time"))
             if now is not None and (when is None or when.date() != now.date()):
                 continue
-            total += cost
+            total += float(row.get("total_cost_usd") or 0)
         return round(total, 4)
 
     # --- /api/cases/{id} ---------------------------------------------------------------------------
@@ -278,7 +303,7 @@ class Api:
             events = sources.erp_events(case_id)
         except SourceUnavailable as exc:
             unavailable.append(exc.source)
-        return {**view, "actions": actions, "erp_events": events, "cost_usd": self._cost(None, case_id),
+        return {**view, "actions": actions, "erp_events": events, "cost_usd": self._cost(self._ledger(), None, case_id),
                 "unavailable": sorted(set(unavailable))}
 
     def evidence(self, case_id: str, params: Mapping[str, list[str]]) -> dict[str, Any]:
@@ -291,7 +316,8 @@ class Api:
         except ValueError:
             limit = 200
         limit = max(1, min(limit, 1000))
-        return {"case_id": case_id, "records": sources.evidence_records(case_id, step, kinds or None, limit)}
+        records = sources.evidence_records(case_id, self.redactor().clean, step, kinds or None, limit)
+        return {"case_id": case_id, "records": records}
 
     # --- /api/metrics, /api/health --------------------------------------------------------------------
     def metrics(self, params: Mapping[str, list[str]]) -> dict[str, Any]:

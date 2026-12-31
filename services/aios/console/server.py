@@ -105,7 +105,7 @@ class ConsoleService:
             tracker, roster=self.config.roster, processes=self.config.processes,
             business_rules=self.config.tenant["business_rules"],
         )
-        self.api = Api(self.config, tracker, rules, self.console_cfg, self.started_at)
+        self.api = Api(self.config, tracker, rules, self.console_cfg, self.started_at, self.redactor)
         listen = (self.console_cfg.get("server") or {}).get("port", 8787) if port is None else port
         self.httpd = ThreadingHTTPServer((host, listen), _make_handler(self))
         self.httpd.daemon_threads = True

@@ -15,15 +15,17 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import closing, contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import yaml
+
 from aios.adapters.erp.mock import db as erp_db
 from aios.adapters.tracker.local import DB_FILENAME, LocalTrackerAdapter
-from aios.common.context import get_context
+from aios.common.context import REPO_ROOT, get_context
 from aios.common.errors import ToolError
 from aios.gateway.store import DB_NAME as GATEWAY_DB
 from aios.tracker.rules import TrackerRules
@@ -155,11 +157,17 @@ def gateway_history_since(since: datetime) -> list[tuple[str | None, str]]:
 
 
 def _shorten(record: dict[str, Any]) -> dict[str, Any]:
+    """Cut a long ``data``. Callers clean (mask) the record first: a preview of a cleaned text cannot split an account."""
     data = record.get("data")
     text = json.dumps(data, ensure_ascii=False, default=str)
     if len(text) <= _DATA_LIMIT:
         return record
-    return {**record, "data": {"truncated": True, "length": len(text), "preview": text[:_DATA_LIMIT]}}
+    preview = text[:_DATA_LIMIT]
+    for cut in range(len(preview) - 1, max(len(preview) - 64, 0), -1):  # end at a separator, not inside a word
+        if preview[cut] in ' ,"':
+            preview = preview[:cut]
+            break
+    return {**record, "data": {"truncated": True, "length": len(text), "preview": preview}}
 
 
 def chain_lines(path: Path) -> list[dict[str, Any]]:
@@ -185,9 +193,10 @@ def chain_lines(path: Path) -> list[dict[str, Any]]:
 
 
 def evidence_records(
-    case_id: str, step: str | None = None, kinds: list[str] | None = None, limit: int | None = None
+    case_id: str, clean: Callable[[Any], Any], step: str | None = None, kinds: list[str] | None = None,
+    limit: int | None = None,
 ) -> list[dict[str, Any]]:
-    """The case's evidence, newest first, filtered; ``data`` over the length limit is cut."""
+    """The case's evidence, newest first, filtered, each record cleaned by ``clean`` and then cut (``data`` over the limit)."""
     path = get_context().data_dir / "evidence" / f"{case_id}.jsonl"
     records = chain_lines(path)
     if step is not None:
@@ -197,7 +206,26 @@ def evidence_records(
     records.reverse()
     if limit is not None:
         records = records[:limit]
-    return [_shorten(r) for r in records]
+    return [_shorten(clean(r)) for r in records]
+
+
+def gateway_denials_since(since: datetime) -> int:
+    """``guard_denial`` records written by the gateway's own tools at or after ``since``.
+
+    Refusals that change no request state (wrong actor, not in the roster, expired autonomy, case not open,
+    submission rules) leave only this record. Hook denials and the tracker's ``invalid_decision`` records
+    are not the gateway's: their ``data.tool`` is not a tool of ``contracts/gateway.tools.yaml``.
+    """
+    contract = yaml.safe_load((REPO_ROOT / "contracts" / "gateway.tools.yaml").read_text(encoding="utf-8"))
+    tools = set(contract["tools"])
+    count = 0
+    for record in evidence_dir_records():
+        data = record.get("data")
+        when = parse_time(record.get("ts"))
+        if (record.get("kind") == "guard_denial" and isinstance(data, dict) and data.get("tool") in tools
+                and when is not None and when >= since):
+            count += 1
+    return count
 
 
 def evidence_dir_records() -> Iterator[dict[str, Any]]:

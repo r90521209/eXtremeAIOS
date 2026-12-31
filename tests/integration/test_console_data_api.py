@@ -20,11 +20,13 @@ from aios.adapters.tracker.local import LocalTrackerAdapter
 from aios.common import context
 from aios.common.config import load_for_service
 from aios.console import ConsoleService, ConsoleStartError
+from aios.evidence import chain
 from aios.tracker.rules import TrackerRules
 from fake_agent import SALES, TENANT
 from p2p_agent import P2pAgent
 
 ACCOUNT_A, ACCOUNT_B = "0000-1111-0001", "0000-1111-0002"  # vendor master accounts of the seed
+UNKNOWN_ACCOUNT = "7777-8888-9999"  # in no master data: only the field name says it is an account
 FAKE_SECRETS = {"AIOS_FAKE_API_KEY": "fake-credential-value-9f3a77", "FAKE_SERVICE_PASSWORD": "another-fake-value-51c2d8"}
 DEMO_ROUTES = ("/demo/approvals/A-1/decision", "/demo/cases", "/demo/reset")
 
@@ -95,6 +97,12 @@ def world(tmp_path_factory: pytest.TempPathFactory) -> Iterator[World]:
         patch.setenv(name, value)
     context._reset_for_tests()
     LocalTrackerAdapter().comment(o2c, f"Please pay to {ACCOUNT_A} as before.", author="human:ops.duty")
+    # One oversized evidence ``data``: an account (unknown to the ERP) under an account field name, and a known
+    # account in free text that the 4000-character cut of the old code would split.
+    head = len(json.dumps({"bank_account": UNKNOWN_ACCOUNT, "note": ""}, ensure_ascii=False)) - 2
+    note = "x" * (3996 - head) + ACCOUNT_B + " and then a long tail " + "y" * 500
+    chain.append(o2c, "decision", {"type": "agent", "id": SALES}, "oversized data",
+                 data={"bank_account": UNKNOWN_ACCOUNT, "note": note}, step_id="inquiry")
     w.agent, w.data, w.o2c, w.p2p = agent, agent.data_root / TENANT, o2c, p2p
     yield w
     context._reset_for_tests()
@@ -165,7 +173,8 @@ def test_responses_mask_accounts_and_exclude_credentials(world: World) -> None:
             assert status == 200 and "access-control-allow-origin" not in headers
             assert "content-security-policy" in headers
             text += body.decode("utf-8")
-    for account in (ACCOUNT_A, ACCOUNT_B):
+    assert '"truncated":true' in text  # the oversized record was cut, after masking
+    for account in (ACCOUNT_A, ACCOUNT_B, UNKNOWN_ACCOUNT):
         assert account not in text and account[-6:] not in text  # nothing beyond the last four characters
         assert "*" * (len(account) - 4) + account[-4:] in text  # masked, and still shown that way
     for value in (*FAKE_SECRETS.values(), token):
