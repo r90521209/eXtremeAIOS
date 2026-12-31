@@ -636,6 +636,23 @@ CREATE TABLE statements_signoffs (
 
 CREATE UNIQUE INDEX statements_signoffs_one_active ON statements_signoffs (close_run_id) WHERE status = 'active';
 
+-- audit_package.assemble (XAIOS-253): evidence_index is the index the gateway composed (JSON object), index_hash its
+-- SHA-256. A package is discarded by its compensation or when the sign-off it rests on is revoked; the row stays.
+CREATE TABLE audit_packages (
+    id             TEXT PRIMARY KEY NOT NULL,
+    case_id        TEXT,
+    close_run_id   TEXT NOT NULL REFERENCES close_runs (id),
+    period         TEXT NOT NULL,
+    entities       TEXT NOT NULL,  -- JSON array
+    signoff_id     TEXT NOT NULL REFERENCES statements_signoffs (id),
+    evidence_index TEXT NOT NULL,  -- JSON
+    index_hash     TEXT NOT NULL,
+    status         TEXT NOT NULL CHECK (status IN ('active', 'discarded')),
+    assembled_at   TEXT NOT NULL
+) STRICT;
+
+CREATE UNIQUE INDEX audit_packages_one_active ON audit_packages (close_run_id) WHERE status = 'active';
+
 -- The ledger position at sign-off (D60): as statements_gl_positions, for the sign-off.
 CREATE TABLE statements_signoff_gl_positions (
     signoff_id  TEXT NOT NULL REFERENCES statements_signoffs (id),

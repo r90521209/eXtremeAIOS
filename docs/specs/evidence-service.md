@@ -83,6 +83,8 @@ R5 檢查步驟內（`step_id` 等於該步驟）每一筆閘道與 tracker 的�
 
 稽核證據包（`audit_package.assemble`）逐步驟呼叫本檢查，範圍是步驟 1 至 13。略過的步驟 9、10 依規則 R7 判定：要有引用案件事實的決定紀錄。步驟 14 在組包時尚未完成、步驟 15 尚未開始，兩步不納入證據包的完整度。tracker 結案時對每個步驟執行本檢查，缺項則拒絕結案（D64）；保證情境執行器的 `every_step_evidence_complete`（見 assurance-runner.md）尚未實作。
 
+XAIOS-253 的實作說明：閘道的 `audit_package.assemble` 是本檢查的另一個呼叫者，和 tracker 結案一樣先併入本次執行的暫存（`final=False`），再用共用的 `sources.StepSource`、`sources.ActionSource` 呼叫 `check_step`；R1 至 R7 不變。證據包另外要求：未略過且流程定義宣告動作的步驟，至少有一個 `verified` 且屬於該步驟宣告的動作（D58）；這是證據包自己的條件，不是 `check_step` 的規則。
+
 ## 4. MCP 工具
 
 | 工具 | 額外規則 |

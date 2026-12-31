@@ -465,7 +465,7 @@ def _resume(gateway: Gateway, record: dict[str, Any], run_id: str) -> dict[str, 
     written = gateway.erp.recorded_write(record["execution"]["erp_op"], idempotency_key=action_id)
     if written is True:
         module = simulate._load_module(record["action_type"])
-        return _write(gateway, record, module, record["derived"], run_id, resumed=True)
+        return _write(gateway, record, module, record["derived"], run_id, resumed=True, replay=True)
     if written is not False:
         raise TypeError("recorded_write did not return a boolean")
     module, derived, reason = _recheck(gateway, record)
@@ -480,7 +480,7 @@ def _resume(gateway: Gateway, record: dict[str, Any], run_id: str) -> dict[str, 
 
 def _write(
     gateway: Gateway, executing: dict[str, Any], module: Any, derived: Mapping[str, Any], run_id: str,
-    *, resumed: bool = False,
+    *, resumed: bool = False, replay: bool = False,
 ) -> dict[str, Any]:
     action_id = executing["action_id"]
     execution = executing["execution"]
@@ -492,6 +492,8 @@ def _write(
         approval_facts = getattr(module, "approval_facts", None)
         if approval_facts is not None:
             facts.update(approval_facts(copy.deepcopy(executing)))
+        if not replay:  # a recorded write answers without looking at them (XAIOS-253)
+            facts.update(simulate._erp_facts(module, gateway, executing["payload"], executing["case_id"]))
         refs = gateway.erp.execute(
             execution["erp_op"],
             copy.deepcopy(executing["payload"]),
