@@ -13,6 +13,9 @@ One method per ``erp_op`` of config/processes/r2r/actions.yaml. So far:
   transaction); its compensation :meth:`R2rErpWriter.discard_statements_version` marks the version discarded.
 - XAIOS-222: :meth:`R2rErpWriter.create_disclosure_package` (schedules computed here, in the transaction); its
   compensation :meth:`R2rErpWriter.discard_disclosure_package` marks the package discarded.
+- XAIOS-207: :meth:`R2rErpWriter.record_statements_signoff` (statements and schedules computed again, then the
+  sign-off and its ledger position, in one transaction); its compensation
+  :meth:`R2rErpWriter.revoke_statements_signoff` marks the sign-off revoked.
 
 Every method takes an idempotency key and ``preview`` and runs through
 :func:`aios.adapters.erp.mock.write_framework.execute` like the O2C and P2P writes.
@@ -47,6 +50,7 @@ from aios.adapters.erp.mock.read_tools import (
     disclosure_content_hash,
     gl_position,
     journal_content_hash,
+    signed_content_hash,
     statement_references,
     statements_content_hash,
 )
@@ -74,7 +78,8 @@ R2R_OPERATIONS = (
     "delete_parked_journal", "discard_validation_report", "reopen_subledger", "reverse_journal_batch",
     "record_reconciliation_certificate", "post_adjusting_journal", "revoke_reconciliation_certificate",
     "reverse_adjusting_journal", "generate_financial_statements", "discard_statements_version",
-    "create_disclosure_package", "discard_disclosure_package",
+    "create_disclosure_package", "discard_disclosure_package", "record_statements_signoff",
+    "revoke_statements_signoff",
 )
 
 _PERIOD = re.compile(r"^[0-9]{4}-(0[1-9]|1[0-2])$")
@@ -129,6 +134,17 @@ def _locked_period(connection: sqlite3.Connection, period: str, entity: str) -> 
     return connection.execute(
         "SELECT 1 FROM periods WHERE period = ? AND entity_id = ? AND status = 'locked'", (period, entity)
     ).fetchone() is not None
+
+
+def _recorded_position(connection: sqlite3.Connection, version_id: str) -> list[dict[str, Any]]:
+    """The ledger position a statements version was generated at, in the shape of ``gl_position``."""
+    return [
+        dict(zip(("entity_id", "scope", "entry_count", "max_seq"), row, strict=True))
+        for row in connection.execute(
+            "SELECT entity_id, scope, entry_count, max_seq FROM statements_gl_positions "
+            "WHERE version_id = ? ORDER BY entity_id, scope DESC", (version_id,)
+        )
+    ]
 
 
 def _check_journal(connection: sqlite3.Connection, journal: Mapping[str, Any]) -> None:
@@ -1024,14 +1040,7 @@ class R2rErpWriter(P2pErpWriter):
                 raise IntegrityRejected("state", "the statements version is not the latest active version")
             if _active_run(connection, close_run_id, case_id)[0] != period:
                 raise IntegrityRejected("state", "the statements version is not of the period of its close run")
-            recorded = [
-                dict(zip(("entity_id", "scope", "entry_count", "max_seq"), row, strict=True))
-                for row in connection.execute(
-                    "SELECT entity_id, scope, entry_count, max_seq FROM statements_gl_positions "
-                    "WHERE version_id = ? ORDER BY entity_id, scope DESC", (statements_version_id,)
-                )
-            ]
-            if recorded != gl_position(connection, period, [entity]):
+            if _recorded_position(connection, statements_version_id) != gl_position(connection, period, [entity]):
                 raise IntegrityRejected("state", "the ledger changed since the statements version was generated")
             try:
                 content = calculate_disclosure(connection, statements_version_id, schedule_ids, narrative_sections)
@@ -1080,5 +1089,147 @@ class R2rErpWriter(P2pErpWriter):
 
         return execute(
             "discard_disclosure_package", idempotency_key, {"package_id": package_id}, apply,
+            preview=preview, faults=self._faults,
+        )
+
+    # --- XAIOS-207: sign-off --------------------------------------------------------------------------------------
+
+    def record_statements_signoff(
+        self,
+        idempotency_key: str,
+        *,
+        case_id: str,
+        statements_version_id: str,
+        disclosure_package_id: str,
+        content_hash: str,
+        thresholds: tuple[Decimal, Decimal] | None,
+        signed_by: str | None = None,
+        signed_role: str | None = None,
+        preview: bool = False,
+    ) -> dict[str, Any]:
+        """Record a person's sign-off of the latest statements version and its latest disclosure package.
+
+        The statements and schedules are computed again from the books here, and the ledger position is recorded in
+        the same transaction, so no entry can come in between into the position but not into the figures (D60).
+        ``content_hash`` is the gateway's derived fact (:func:`signed_content_hash`). A real write without a human
+        approver is refused; a preview happens before anybody approved, so it records none. ``thresholds`` is needed
+        only for a version with a comparison and, as in ``generate_financial_statements``, is not part of the request.
+        """
+        request = {
+            "case_id": case_id, "statements_version_id": statements_version_id,
+            "disclosure_package_id": disclosure_package_id, "content_hash": content_hash,
+            "signed_by": signed_by, "signed_role": signed_role,
+        }
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            _text("statements_version_id", statements_version_id)
+            _text("disclosure_package_id", disclosure_package_id)
+            if not preview:
+                _text("signed_role", signed_role)
+                if not _text("signed_by", signed_by).startswith("human:"):
+                    raise IntegrityRejected("state", "statements are signed off by a human only")
+            version = connection.execute(
+                "SELECT case_id, close_run_id, period, entity_id, status, rowid, comparison_period, "
+                "variance_explanations, content_hash FROM statements_versions WHERE id = ?", (statements_version_id,)
+            ).fetchone()
+            package = connection.execute(
+                "SELECT statements_version_id, status, rowid, schedules, narrative_sections, content_hash "
+                "FROM disclosure_packages WHERE id = ?", (disclosure_package_id,)
+            ).fetchone()
+            if version is None or package is None or package[0] != statements_version_id:
+                raise IntegrityRejected("reference", "no such statements version and disclosure package of it")
+            owner, close_run_id, period, entity, status, sequence = version[:6]
+            if owner != case_id:
+                raise IntegrityRejected("reference", "the statements version belongs to another case")
+            run_period, entities = _active_run(connection, close_run_id, case_id)
+            if run_period != period or entities != [entity]:
+                raise IntegrityRejected("state", "the statements version is not of the period and entity of its run")
+            newer = connection.execute(
+                "SELECT 1 FROM statements_versions WHERE period = ? AND status = 'active' AND rowid > ?",
+                (period, sequence),
+            ).fetchone()
+            if status != "active" or newer is not None:
+                raise IntegrityRejected("state", "the statements version is not the latest active version")
+            newer = connection.execute(
+                "SELECT 1 FROM disclosure_packages WHERE statements_version_id = ? AND status = 'active' "
+                "AND rowid > ?", (statements_version_id, package[2]),
+            ).fetchone()
+            if package[1] != "active" or newer is not None:
+                raise IntegrityRejected("state", "the disclosure package is not the latest active package")
+            position = gl_position(connection, period, entities)
+            if _recorded_position(connection, statements_version_id) != position:
+                raise IntegrityRejected("state", "the ledger changed since the statements version was generated")
+            comparison = version[6]
+            if comparison is not None and thresholds is None:
+                raise IntegrityRejected("input", "a version with a comparison needs the variance thresholds")
+            content, unmapped = calculate_statements(
+                lambda upto: _trial_lines(connection, entity, upto), account_mapping(connection),
+                entity_id=entity, period=period, comparison_period=comparison,
+                variance_explanations=json.loads(version[7]), thresholds=thresholds,
+            )
+            if unmapped or statements_content_hash(content) != version[8]:
+                raise IntegrityRejected("state", "the statements differ from what the books give now")
+            try:
+                schedules = [schedule["schedule"] for schedule in json.loads(package[3])]
+                disclosure = calculate_disclosure(
+                    connection, statements_version_id, schedules, json.loads(package[4]))
+                if disclosure_content_hash(disclosure) != package[5]:
+                    raise IntegrityRejected("state", "the disclosure differs from what the books give now")
+                signed = signed_content_hash(connection, statements_version_id, disclosure_package_id)
+            except ToolError as exc:
+                raise IntegrityRejected("reference", str(exc)) from exc
+            if signed != content_hash:
+                raise IntegrityRejected("state", "the signed content differs from the content the gateway checked")
+            if connection.execute(
+                "SELECT 1 FROM statements_signoffs WHERE close_run_id = ? AND status = 'active'", (close_run_id,)
+            ).fetchone() is not None:
+                raise IntegrityRejected("duplicate", "the close run already has an active sign-off")
+            signoff_id = PREVIEW_ID if preview else f"SO-{new_ulid()}"
+            connection.execute(
+                "INSERT INTO statements_signoffs (id, case_id, close_run_id, statements_version_id, "
+                "disclosure_package_id, period, entity_id, content_hash, signed_by, signed_role, signed_at, status) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active')",
+                (signoff_id, case_id, close_run_id, statements_version_id, disclosure_package_id, period, entity,
+                 content_hash, signed_by, signed_role, _erp_now(connection)),
+            )
+            changes = [{"table": "statements_signoffs", "action": "insert",
+                        "row": _row(connection, "statements_signoffs", signoff_id)}]
+            for row in position:
+                record = {"signoff_id": signoff_id, **row}
+                connection.execute(
+                    "INSERT INTO statements_signoff_gl_positions (signoff_id, entity_id, scope, entry_count, max_seq) "
+                    "VALUES (:signoff_id, :entity_id, :scope, :entry_count, :max_seq)",
+                    record,
+                )
+                changes.append({"table": "statements_signoff_gl_positions", "action": "insert", "row": record})
+            return {"document_type": "statements_signoff", "document_id": signoff_id, "changes": changes}
+
+        return execute(
+            "record_statements_signoff", idempotency_key, request, apply, preview=preview, faults=self._faults
+        )
+
+    def revoke_statements_signoff(
+        self, idempotency_key: str, *, signoff_id: str, preview: bool = False
+    ) -> dict[str, Any]:
+        """Compensation of ``record_statements_signoff``: marked revoked (a revoked one is a no-op).
+
+        A sign-off with a published report must not be revoked. This ERP has no published reports and no write
+        that makes one yet; the story that adds publication (XAIOS-223) must add that refusal here.
+        """
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            _text("signoff_id", signoff_id)
+            row = connection.execute("SELECT status FROM statements_signoffs WHERE id = ?", (signoff_id,)).fetchone()
+            if row is None:
+                raise IntegrityRejected("reference", f"sign-off {signoff_id!r} does not exist")
+            result = {"document_type": "statements_signoff", "document_id": signoff_id}
+            if row[0] == "revoked":
+                return {**result, "changes": []}
+            connection.execute("UPDATE statements_signoffs SET status = 'revoked' WHERE id = ?", (signoff_id,))
+            record = _row(connection, "statements_signoffs", signoff_id)
+            return {**result, "changes": [{"table": "statements_signoffs", "action": "update", "row": record}]}
+
+        return execute(
+            "revoke_statements_signoff", idempotency_key, {"signoff_id": signoff_id}, apply,
             preview=preview, faults=self._faults,
         )

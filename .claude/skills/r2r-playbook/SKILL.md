@@ -187,11 +187,15 @@ Goal: a human signs off the statements and disclosures with the whole close in f
   certificates, adjusting journals with approvals, intercompany certificates, consolidation
   run, statements version, variance explanations, disclosure package, open and resolved
   exceptions of the case, and the independent review of the statements step.
-- Action `financial_statements.sign_off`. It always requires a human; the gate cannot be
+- Action `financial_statements.sign_off`, payload `statements_version_id` and
+  `disclosure_package_id` (the latest of both). It always requires a human; the gate cannot be
   switched off. Your rationale is the reviewer's briefing: what was closed, control totals,
   every approval a human gave during the close, every exception and how it ended, every
   warning accepted, anything unusual. Do not summarise away a problem.
 - Denied: outcome `rejected`, open `approval_rejected` quoting the reviewer's note.
+- `EXPIRED` or `versions_current` failed: the books or a version changed since it was prepared.
+  Do not work around it; read what changed, and open an exception if this step cannot fix it.
+- After execution read the sign-off (`get_document` `statements_signoff`) for the facts.
 - Produces: `signoff.id`, `signoff.signed_by_role`, `signoff.signed_at`.
 
 ## audit_evidence (close_management)

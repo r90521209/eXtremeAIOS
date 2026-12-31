@@ -269,6 +269,19 @@ lead 以 `--act-as "m2 lead rehearsal"` 用真實代理完整跑一次，最後�
 
 D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
 
+## D4-1 營運總覽頁的唯讀資料介面（XAIOS-313）
+
+- 完成內容：`services/aios/console/`：標準函式庫的 HTTP 服務、九個唯讀資料端點、本機與 Host 檢查、示範通行碼檢查與三條示範路由的骨架（未註冊處理函式回 501，由 XAIOS-316、317 接上）、帳號遮罩與憑證排除。細節見 `docs/specs/ops-console.md` 第 5.7 節。
+- 測試：`tests/integration/test_console_data_api.py` 五個測試，每個驗收條件一個；每個刻意破壞（POST 端點、GET 寫檔、讀快取、漏掉待決核准單或寄件匣、遮罩只處理欄位名、留末 6 碼、回應含環境變數值或通行碼、不檢查對端位址、綁 `0.0.0.0`、不檢查 Host、有標頭就放行、網址參數也接受、一般模式也註冊示範路由）都在副本上確認對應測試失敗。
+- 已知限制：
+  - 讀取在同一程序內用唯讀連線，不另設資料庫帳號。
+  - 資料介面的 GET 不需通行碼：同一台機器上的其他程序可以讀（已限本機與 Host）。
+  - 寄件匣沒有時間，排序依寫入順序。
+  - 字串中的帳號遮罩只涵蓋 ERP 主檔、ERP 各表的帳號欄位與種子資料中已知的帳號（決定 7）；不在其中的帳號只在欄位名為帳號欄位時被遮罩。
+  - 成本帳本讀 `var/<tenant>/runs/runs.jsonl`；派工程式的預設帳本是 `experiments/d1/ledger.jsonl`（欄位 `time`、`case_id`、`total_cost_usd` 相符），須以 `--ledger` 指向前者才會顯示花費。
+  - 一般模式的啟動自我檢查沒有專屬測試（D45）；測試用 `readonly_selfcheck=False` 略過它，因為暫存目錄必然可寫。由 D4 驗收總掃以預設參數啟動說明。
+  - 證據鏈讀取不取鎖；寫入中的最後一行（尚未換行）不顯示，下一次讀取才出現。
+
 ## O2C 腳本化 S01（含合約）與 S03（含生產）跑到結案（XAIOS-271）
 
 `tests/integration/test_fake_agent_s01_s03.py` 兩個測試（假代理，不花模型費用）：
@@ -641,6 +654,15 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - 已知限制：掃描器的已知限制（D61、D75）照舊，由會計主管核准時看全文。參照旁的數字、量級詞與負號檢查偏向誤擋。
 - 已知限制：參照周圍的其他改寫方式若改變了它的意思，只能由會計主管核准時看全文把關。
 - 已知限制：非會計主管的決定會留在核准單上（tracker 視為無效、維持 pending），核准指令無法再對同一張核准單決定。
+
+### 簽核（XAIOS-207，RA-5）
+
+- 步驟 13：`financial_statements.sign_off`、補償 `revoke_statements_signoff`。一定由會計主管核准；ERP 記錄簽核者、內容雜湊與總帳位置。
+- 驗收測試：`tests/integration/test_r2r_signoff.py::test_signoff_requires_the_controller_and_records_what_was_signed`。
+- 已知限制（D58）：同一位會計主管可核准調整分錄與揭露又簽核，人的這一端沒有四眼原則。
+- D39 未實作，XAIOS-93 依 D45 撤掉；規格文字保留，待日後實作或改規格。
+- 尚未做：簽核還沒有 D76 的 1215 檢查（`grni_accrual_agrees`，XAIOS-274）。
+- 尚未做：已有發布的報告就拒絕撤銷簽核。本版沒有發布與報告表，由 XAIOS-223 加上。
 
 ## 垂直切片的順序
 

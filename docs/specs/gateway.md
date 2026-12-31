@@ -193,6 +193,15 @@ XAIOS-222 的實作說明（`disclosure_package.prepare`）：
 - `cross_document_consistent`：版本 active、屬於本案 active 的結帳執行、期間相同、是該期間最新的 active 版本，且目前總帳位置與版本記錄的相同。
 - 衍生事實 `content_hash` 使核准到執行之間內容改變時轉 EXPIRED。案件事實 `disclosure.open_items` 是套件 `open_items` 的筆數。
 
+XAIOS-207 的實作說明（`financial_statements.sign_off`）：
+
+- payload：`statements_version_id`、`disclosure_package_id`，不接受其他欄位。簽核者與角色在執行時取自閘道自己的核准紀錄（與付款授權同一做法）。
+- `versions_current`：兩者是本案、本次結帳最新的 active；由閘道自己的讀取重算報表與附表，內容相同；範圍內總帳位置與報表版本產生時記錄的相同（所以不改任何數字的分錄也算，D60）。
+- `independent_review_passed`：證據鏈可驗證；步驟 `financial_statements` 最新的 `independent_review` 是名冊中 verifier 寫的 `pass`，而且在鏈上排在產生該報表版本的 `execution` 紀錄之後。以鏈的順序比較，不比時間（ERP 模擬時間與證據時間不可比）。
+- `no_open_exceptions`：tracker 中本案沒有 `open` 的例外。`variances_explained`：由重算的內容判定，差異說明以 `financial_statements.generate` 的同一套規則再查一次。
+- 衍生事實 `content_hash` 是 `signed_content_hash`；讀不到時為空值且 `versions_current` 不通過。
+- 本版沒有 `grni_accrual_agrees`（D76，XAIOS-274）。
+
 XAIOS-248 的實作說明：
 
 - `contract.finalize`：payload 為 `quote_id`、`customer_id`、`terms`（`payment_terms`，每行 `product_id`、`qty`、`unit_price`，不接受其他欄位）。`quote_accepted` 查報價存在、屬於該客戶且狀態 accepted；`terms_match_quote` 逐行比對品項、數量、單價與付款條件（不比行序）。衍生事實 `deviates_from_quote` 由閘道計算，報價讀不到時為空值。ERP 寫入不採用 payload 的條款。

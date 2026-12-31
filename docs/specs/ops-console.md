@@ -298,6 +298,21 @@ R2R 通常只有一個進行中的案件（一次期間結帳），矩陣只有�
 | 每個請求要帶本次啟動時產生的通行碼；通行碼只交給捷徑開啟的兩個視窗 | 沒帶或不符時拒絕，系統內的資料不變。用意是防止筆電上開著的其他網頁偷送請求 |
 | 只能做三件事：核准或退回一張待決的核准單、啟動一個示範案件、重來 | 其他寫入一律不存在 |
 
+### 5.7 實作說明：唯讀資料介面與示範路由的守衛（XAIOS-313）
+
+程式在 `services/aios/console/`，只用標準函式庫（`http.server` 的多執行緒伺服器），不新增依賴。以 `ConsoleService(mode, host, port)` 建立；`port` 傳 0 取動態埠，`console.yaml` 的 8787 只是預設；`host` 只接受迴路位址。
+
+- **守衛順序**：先檢查對端位址是迴路位址、`Host` 標頭是 `127.0.0.1` 或 `localhost`（擋 DNS rebinding），不符回 403 且不回任何資料；再依路徑分派。資料介面（`/api/…`）只收 GET、HEAD，其他方法一律 405。
+- **示範路由**：只在示範模式存在，一般模式一律 404。三條路由 `POST /demo/approvals/{item_id}/decision`、`POST /demo/cases`、`POST /demo/reset` 本票只有骨架：檢查 `X-Demo-Token` 標頭（沒帶 401、不符 403；網址參數中的通行碼不讀），通過後交給以 `register_demo_handler(route, fn)` 註冊的處理函式（`approval_decision`、`create_case`、`reset`），未註冊回 501。XAIOS-316（核准）與 XAIOS-317（操控台）接上這個註冊點。通行碼由 `secrets.token_urlsafe(32)` 在啟動時產生，只在記憶體，以 `hmac.compare_digest` 比對，服務物件的 `demo_token` 提供給之後的啟動捷徑；回應與日誌都不含它，也不回 CORS 允許標頭。
+- **只讀**：tracker 以唯讀連線經規則層的 `get_case` 讀取（規則層對無效決定寫一筆 `guard_denial` 的唯一寫入在此關閉）；閘道的 `actions.sqlite`、ERP 都以 `mode=ro` 開啟；證據鏈直接讀檔而不取鎖（取鎖會寫鎖檔），尚未寫完的最後一行不顯示；讀取不寫任何檔案。證據的 `data` 超過 4000 字元時截斷；先遮罩再截斷，預覽在分隔字元處結束。總覽的核准單與 `get_case` 用同一個決定檢查（無效的決定顯示為待決）。
+- **一般模式的啟動自我檢查**：資料目錄或 `config/` 寫得進去就拒絕啟動（`ConsoleStartError`）。`readonly_selfcheck=False` 只給測試用（暫存目錄必然可寫）。
+- **遮罩**：欄位名為 `bank_account`、`*_bank_account`、`payee_account`、`account_number` 的值，以及任何字串中出現的 ERP 與種子資料的完整帳號，只留末 4 碼（其餘以 `*` 取代）；不用位數規則，避免誤遮單據編號。名稱含 `TOKEN`、`KEY`、`SECRET`、`PASSWORD`、`CREDENTIAL` 的環境變數值（6 字元以上）與本次通行碼不會出現在任何回應；鍵名為 `token`、`secret`、`password`、`api_key`、`authorization` 的欄位整個省略。回應都加 `Content-Security-Policy` 與 `Cache-Control: no-store`。
+- **`/api/overview`**：案件清單由此提供，不另有 `/api/cases`。指標磚另有 `gateway_today`：`{since, passed, blocked, sent_to_human}`，統計本次服務啟動（`since`）以來閘道的狀態變化：`passed` 是進入 `approved` 的筆數（政策自動通過或人核准）、`blocked` 是狀態變為 `rejected`（模擬時被政策或不變式擋下）的筆數，加上閘道自己的工具（`contracts/gateway.tools.yaml` 的工具）在 `since` 之後寫下的 `guard_denial` 證據筆數（身分不符、不在名冊、自主等級到期、案件非開啟、提交規則等只留證據、不改狀態的拒絕；Hook 的拒絕與 tracker 的 `invalid_decision` 紀錄不算）、`sent_to_human` 是進入 `pending_approval` 的筆數。矩陣只列開啟中的案件與 `show_closed_for_hours` 內結案的案件，每流程最多 `page_size` 列（`total_cases` 為總數）。
+- **`/api/cases/{case_id}`**：規則層 `get_case` 的結果，加上 `actions`（該案的動作請求）、`erp_events`（該案的 ERP 事件）、`cost_usd`。
+- **`/api/outbox`**：依 rowid 新到舊。寄件匣沒有時間欄，所以順序就是寫入順序；不改 ERP 結構。
+- **`/api/metrics`**：由本服務計算：近 `days` 日內各類工單的狀態筆數與閘道狀態變化筆數（`aios.tools.metrics` 尚未實作）。
+- 讀取失敗的來源列在回應的 `unavailable`，其餘部分照常顯示。
+
 ## 6. 行為規則
 
 | 規則 | 違反時 |

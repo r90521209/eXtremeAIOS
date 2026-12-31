@@ -6,7 +6,7 @@ stories add their steps to this class (RA-1: source transactions and data collec
 preparation, accounting rule validation, subledger close and posting with its independent review; RA-3, XAIOS-205:
 account reconciliation and the accrual with its human approval and independent review; RA-4a-2, XAIOS-228: the
 financial statements with their independent review; RA-4b, XAIOS-222: the disclosure package with its human
-approval).
+approval; RA-5, XAIOS-207: the sign-off by the controller).
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from fake_agent import RUN_ID, TENANT, FakeAgent, tool
 R2R_BOSS, R2R_CLOSE = "r2r-orchestrator", "r2r-close"
 R2R_JOURNALS, R2R_LEDGER = "r2r-journals", "r2r-ledger"
 R2R_RECONCILIATION, R2R_REPORTING = "r2r-reconciliation", "r2r-reporting"
+R2R_SIGNOFF = "r2r-signoff"
 VERIFIER = "assurance-verifier"
 CONTROLLER = "human:controller"
 PERIOD, ENTITY = "2026-10", "E-TW01"
@@ -392,6 +393,42 @@ class R2rAgent(FakeAgent):
                 "step": await self.step_of(case_id, "disclosure_preparation"),
                 "evidence": await self.ok("evidence", "check_step_completeness",
                                           {"case_id": case_id, "step_id": "disclosure_preparation"})}
+
+    async def signoff_submit(
+        self, case_id: str, version_id: str, package_id: str, step: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        """RA-5, step 13: simulate and submit the sign-off; it waits for the controller.
+
+        ``step`` is the already claimed step when the request is made again.
+        """
+        step = step or await self.r2r_step(case_id, "review_approval", R2R_SIGNOFF)
+        done = await self.gateway_submit(
+            case_id, step, "financial_statements.sign_off",
+            {"statements_version_id": version_id, "disclosure_package_id": package_id},
+            f"Close of {PERIOD}: sign statements {version_id} and disclosure {package_id}; the steps before this one "
+            "are done or skipped and the independent review of the statements passed.", R2R_SIGNOFF)
+        assert done["submitted"]["state"] == "pending_approval", done["submitted"]
+        return {**done, "step_item": step, "action_id": done["simulated"]["action_id"]}
+
+    async def signoff_resume(self, case_id: str, submitted: dict[str, Any]) -> dict[str, Any]:
+        """The approval of the request was decided: the agent takes the step up again."""
+        step = submitted["step_item"]
+        await self.ok("gateway", "get_action", {"action_id": submitted["action_id"]})
+        current = await self.step_of(case_id, "review_approval")
+        await self.write("tracker", "transition_item", R2R_SIGNOFF, item_id=step["id"], to_status="in_progress",
+                         expected_version=current["version"], note="approval decided, resuming")
+        return (await self.write("tracker", "claim_item", R2R_SIGNOFF, item_id=step["id"], lease_minutes=20))["item"]
+
+    async def signoff_finish(self, case_id: str, step: dict[str, Any], document_id: str) -> dict[str, Any]:
+        """RA-5, step 13: read the sign-off and record its facts."""
+        signoff = (await self.ok("erp", "get_document", {"doc_type": "statements_signoff",
+                                                          "doc_id": document_id}))["document"]
+        await self.r2r_finish(case_id, step, {"signoff": {
+            "id": document_id, "signed_by_role": signoff["signed_role"], "signed_at": signoff["signed_at"]}},
+            f"sign-off {document_id}", R2R_SIGNOFF)
+        return {"signoff": signoff, "step": await self.step_of(case_id, "review_approval"),
+                "evidence": await self.ok("evidence", "check_step_completeness",
+                                          {"case_id": case_id, "step_id": "review_approval"})}
 
     def seed_foreign_close_run(self, run_id: str, case_id: str, entity: str = ENTITY) -> None:
         """Test setup, not an action: a close run of another case, written straight into the ERP database."""

@@ -474,6 +474,23 @@ class MockGatewayErp:
             return self._writer.discard_disclosure_package(  # type: ignore[attr-defined]
                 key, package_id=payload.get("document_id"), **extra
             )
+        if erp_op == "record_statements_signoff":
+            # The signer is added by the gateway from its own action record (execute only), never by the caller.
+            return self._writer.record_statements_signoff(  # type: ignore[attr-defined]
+                key,
+                case_id=case_id,
+                statements_version_id=payload.get("statements_version_id"),
+                disclosure_package_id=payload.get("disclosure_package_id"),
+                content_hash=derived["content_hash"],
+                thresholds=variance_thresholds(load_for_service().tenant["business_rules"]),
+                signed_by=derived.get("signed_by"),
+                signed_role=derived.get("signed_role"),
+                **extra,
+            )
+        if erp_op == "revoke_statements_signoff":  # compensation of record_statements_signoff
+            return self._writer.revoke_statements_signoff(  # type: ignore[attr-defined]
+                key, signoff_id=payload.get("document_id"), **extra
+            )
         if erp_op == "revoke_reconciliation_certificate":  # compensation of record_reconciliation_certificate
             return self._writer.revoke_reconciliation_certificate(  # type: ignore[attr-defined]
                 key, certificate_id=payload.get("document_id"), **extra
@@ -667,6 +684,12 @@ class MockGatewayErp:
 
     def get_gl_position(self, period: Any, entity_id: Any) -> dict[str, Any]:
         return read_tools.get_gl_position(period, entity_id)
+
+    def get_signed_content_hash(self, statements_version_id: Any, disclosure_package_id: Any) -> dict[str, Any]:
+        return read_tools.get_signed_content_hash(statements_version_id, disclosure_package_id)
+
+    def get_latest_disclosure_package(self, statements_version_id: Any) -> dict[str, Any]:
+        return read_tools.get_latest_disclosure_package(statements_version_id)
 
     def get_document(self, doc_type: Any, doc_id: Any) -> dict[str, Any]:
         return read_tools.get_document(doc_type, doc_id)
