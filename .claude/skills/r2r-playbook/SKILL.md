@@ -166,6 +166,13 @@ Goal: statements generated from the ledger, tied out, with variances explained b
 Goal: schedules and draft notes whose every figure traces to the statements or the ledger.
 - Disclosure checklist from tenant rules. Request each schedule from the ERP
   (`get_disclosure_schedule`). Draft narrative sections with `{{ref:...}}` for every figure.
+- Payload: `statements_version_id`, `schedule_ids` (every checklist name), `narrative_sections`
+  (`{title, text}`); no amounts. A reference is `{{ref:<id>}}` with the `ref` ids returned by
+  `get_financial_statements` and `get_disclosure_schedule` for that version.
+- Never put a digit, a Chinese numeral, another reference or a magnitude word (萬, million, ...)
+  directly before or after a reference.
+- After execution read the package (`get_document` `disclosure_package`);
+  `disclosure.open_items` is the number of its `open_items`.
 - Action `disclosure_package.prepare`. It always goes to a human in the default policy.
 - State open items plainly in the package (a judgment to be made, a schedule with a known
   limitation). Do not draft conclusions on accounting judgments, going concern, contingencies
