@@ -201,10 +201,16 @@ Goal: a human signs off the statements and disclosures with the whole close in f
 ## audit_evidence (close_management)
 
 Goal: an auditor can follow every figure back to its source without asking anyone.
-- Action `audit_package.assemble`. The gateway builds the index and checks that every posted
-  journal of the period has a complete trail and that evidence chains verify.
-- Incomplete: do not fill gaps by writing explanations after the fact. Open
+- Action `audit_package.assemble`, payload `close_run_id` only. The gateway builds the index and
+  checks that every posted journal of the period has a complete trail and that evidence chains
+  verify. You do not compose or edit the index.
+- Completeness below 100 goes to the controller. The `index_by_gateway` detail names the
+  incomplete steps and why; put that in your rationale.
+- Rejected: read the failed checks. Do not fill gaps by writing explanations after the fact. Open
   `verification_failed` naming the journals without a trail.
+- `EXPIRED`: evidence, books or the sign-off changed after the simulation. Simulate again.
+- After execution read the package (`get_document` `audit_package`) for the facts. Revoking the
+  sign-off discards the package.
 - Produces: `audit.package_id`, `audit.evidence_completeness_pct`, `audit.chain_valid`.
 
 ## financial_reporting (signoff)
@@ -212,9 +218,11 @@ Goal: an auditor can follow every figure back to its source without asking anyon
 Goal: the signed-off report is issued by a human with authority, and the period is locked.
 - Action `financial_report.publish` (sign-off id, audit package id, audience from tenant
   rules). It always requires the authorizing human. The published content must be the signed
-  content; if anything was posted to the period after sign-off, stop: the close goes back to
-  review.
-- After publication: action `period.lock`.
+  content; if anything was posted to the period or an earlier one after sign-off, open the
+  exception the simulation names (`exception_type`) and stop. There is no way back to review.
+- `EXPIRED` at execution: simulate again and act on the answer.
+- After publication: action `period.lock` (close run id). It needs the controller. A posting
+  after publication keeps it refused: open an exception and leave the case to a human.
 - Add a case summary comment: period, entities, days from period end to publication,
   journals posted, adjustments, reconciliations, human approvals, exceptions, cost.
 - Produces: `report.id`, `report.published_by_role`, `report.published_at`, `report.period_locked`.

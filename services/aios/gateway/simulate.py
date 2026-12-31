@@ -55,6 +55,7 @@ from aios.common.context import get_context
 from aios.common.errors import ToolError
 from aios.common.ids import canonical_json, new_ulid
 from aios.evidence import chain
+from aios.evidence.sources import ActionSource, StepSource
 from aios.gateway.policy import AutonomyStateError, GateDecision
 
 if TYPE_CHECKING:
@@ -127,15 +128,27 @@ def _context(module: Any, gateway: Gateway, case_id: str | None) -> dict[str, An
     """Extra arguments for a module that declares ``NEEDS_CONTEXT = True`` (XAIOS-203; only the R2R close actions).
 
     ``context`` holds the case id, a copy of the case facts as read from the tracker now, the tracker rules layer
-    (read-only use: ``search_items``) and a copy of the agent roster (XAIOS-207: who may review). Every other module
-    is called exactly as before.
+    (read-only use: ``search_items``), a copy of the agent roster (XAIOS-207: who may review), a copy of the process
+    definitions, the completeness check's read-only sources and a read of all action records (XAIOS-253: the audit
+    package). Every module that asks for context gets all of them; the others are called exactly as before.
     """
     if getattr(module, "NEEDS_CONTEXT", False) is not True:
         return {}
     if case_id is None:
         _fault("the action module needs the case, but no case id was given")
     return {"context": {"case_id": case_id, "case_facts": copy.deepcopy(dict(_case_facts(gateway, case_id))),
-                        "tracker": gateway.tracker, "roster": copy.deepcopy(dict(gateway.roster))}}
+                        "tracker": gateway.tracker, "roster": copy.deepcopy(dict(gateway.roster)),
+                        "processes": copy.deepcopy(dict(gateway.config.processes)), "step_source": StepSource(),
+                        "action_source": ActionSource(gateway.store), "requests": gateway.store.list_all}}
+
+
+def _erp_facts(module: Any, gateway: Gateway, payload: Mapping[str, Any], case_id: str) -> dict[str, Any]:
+    """What a module adds for the ERP write and its preview only (``erp_facts``); never stored or answered."""
+    facts = getattr(module, "erp_facts", None)
+    if facts is None:
+        return {}
+    extra = _context(module, gateway, case_id)
+    return dict(facts(copy.deepcopy(payload), gateway.erp, copy.deepcopy(gateway.business_rules), **extra))
 
 
 def _derive(
@@ -205,6 +218,18 @@ def _invariants(
             entry["detail"] = detail
         results.append(entry)
     return results
+
+
+def _exception_type(
+    gateway: Gateway, step: Mapping[str, Any], action_type: str, invariant_results: list[dict[str, Any]]
+) -> str | None:
+    """The exception the process definition declares for a failed invariant of this action, else ``None``."""
+    failed = {entry["id"] for entry in invariant_results if not entry["passed"]}
+    definition = gateway.config.processes[step["process_id"]]["steps"][step["step_id"]]
+    for declared in definition.get("invariant_exceptions") or []:
+        if declared["action"] == action_type and declared["invariant"] in failed:
+            return str(declared["exception_type"])
+    return None
 
 
 def _case_facts(gateway: Gateway, case_id: str) -> Mapping[str, Any]:
@@ -419,7 +444,9 @@ def _simulate(
     if invariants_ok and policy_ok:
         try:
             preview = gateway.erp.preview(
-                action["erp_op"], copy.deepcopy(stored_payload), copy.deepcopy(derived_facts), case_id=case_id
+                action["erp_op"], copy.deepcopy(stored_payload),
+                {**copy.deepcopy(derived_facts), **_erp_facts(module, gateway, stored_payload, case_id)},
+                case_id=case_id,
             )
         except PreviewRejected as exc:
             preview_rejection = {"check": exc.check, "message": _short(str(exc))}
@@ -464,7 +491,7 @@ def _simulate(
             raise
         raise _internal(exc) from exc
 
-    return {
+    response = {
         "action_id": stored["action_id"],
         "state": stored["state"],
         "payload_hash": stored["payload_hash"],
@@ -474,6 +501,11 @@ def _simulate(
         "approval_reason": approval_reasons,
         "effect_preview": effect_preview,
     }
+    if stored["state"] == "rejected":
+        exception_type = _exception_type(gateway, step, action_type, stored["invariant_results"])
+        if exception_type is not None:
+            response["exception_type"] = exception_type
+    return response
 
 
 def _write_evidence(

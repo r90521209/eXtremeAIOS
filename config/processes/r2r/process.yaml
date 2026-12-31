@@ -232,6 +232,9 @@ steps:
     role: signoff
     depends_on: [audit_evidence]
     actions: [financial_report.publish, period.lock]
+    # A posting after sign-off voids the sign-off itself, not the agent's data (D55): not invariant_rejected.
+    invariant_exceptions:
+      - {action: financial_report.publish, invariant: nothing_posted_since_signoff, exception_type: verification_failed}
     verification: gateway
     produces_facts: [report.id, report.published_by_role, report.published_at, report.period_locked]
     exit_criteria:

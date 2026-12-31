@@ -230,9 +230,12 @@ def _locked(action_id: str) -> Iterator[None]:
 def _fetch_preview(gateway: Gateway, record: Mapping[str, Any], check: _Check) -> Any:
     """The effect preview as it is now (read only; neither record nor evidence keeps it)."""
     action = gateway.actions[record["action_type"]]
+    module = simulate._load_module(record["action_type"])
+    facts = simulate._erp_facts(module, gateway, record["payload"], record["case_id"])
     try:
         preview = gateway.erp.preview(
-            action["erp_op"], copy.deepcopy(record["payload"]), copy.deepcopy(check.derived), case_id=record["case_id"]
+            action["erp_op"], copy.deepcopy(record["payload"]), {**copy.deepcopy(check.derived), **facts},
+            case_id=record["case_id"],
         )
     except simulate.PreviewRejected as exc:
         _expire(gateway, record, f"the ERP refused the data at submit ({exc.check})")

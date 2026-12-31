@@ -63,7 +63,8 @@ not after.
 2. If the state is `rejected`: read `invariant_results`. If the fix is a correction of your
    own payload (wrong id, wrong quantity), correct it and simulate once more. If the
    invariant reflects a real business problem (credit, stock, mismatch), do not look for a
-   payload that passes. Go to section 9.
+   payload that passes. Go to section 9. If the response carries `exception_type`, open the
+   exception with that type.
 3. If `simulated`: compare `effect_preview` and `derived` with what you intended. If they
    differ from your intent, stop and reconsider; do not submit a preview you cannot explain.
 4. `mcp__gateway__submit_action(action_id, rationale)`. The rationale is read by a human

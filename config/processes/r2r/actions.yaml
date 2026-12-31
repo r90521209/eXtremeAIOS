@@ -203,11 +203,12 @@ actions:
     external_effect: false
     erp_op: create_audit_package
     payload: [close_run_id]
-    derived: [evidence_completeness_pct, journals_without_trail, chain_valid, items_indexed]
+    derived: [evidence_completeness_pct, journals_without_trail, chain_valid, items_indexed, index_hash]
     invariants:
       - {id: signed_off, rule: statements are signed off}
       - {id: index_by_gateway, rule: the index is built by the gateway from the ERP and the evidence store}
       - {id: chains_valid, rule: every evidence chain of the case verifies}
+      - {id: journals_have_trail, rule: every posted journal of the period and scope has a complete evidence trail}
     compensation: discard_audit_package
     verify: {read: get_document, expect: audit package exists indexing every posted journal reconciliation approval and the sign-off}
 
@@ -218,12 +219,13 @@ actions:
     autonomy_cap: 2
     separation_of_duties: [financial_statements.generate, disclosure_package.prepare]
     payload: [signoff_id, audit_package_id, audience]
-    derived: [content_hash, matches_signed_version, audit_package_complete]
+    derived: [content_hash, matches_signed_version, audit_package_complete, late_postings_since_signoff]
     invariants:
       - {id: signed_version, rule: the published content hash equals the signed-off content hash}
       - {id: audit_package_complete, rule: the audit package exists with complete evidence}
       - {id: audience_allowed, rule: audience is one of the tenant report audiences}
       - {id: not_already_published, rule: no report is published for the period and scope}
+      - {id: nothing_posted_since_signoff, rule: no journal was posted to the period after sign-off}
     compensation: null
     verify: {read: get_document, expect: financial report exists with status published and the signed content hash}
 
