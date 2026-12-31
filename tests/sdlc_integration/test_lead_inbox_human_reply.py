@@ -31,7 +31,7 @@ def comment(cid: str, account: str, minute: int, text: str) -> dict:
     return {"id": cid, "authorId": account, "author": account, "created": created, "text": text}
 
 
-REPLY = comment("1", "acc-human", 0, "選 A")
+REPLY = comment("1", "acc-human", 0, "> [m2/s2] 請選 A 或 B\n選 A")   # quoting the lead does not make it a lead comment
 WORKER = comment("2", "acc-1", 1, "[m1/s1] 收到人類回覆")
 LEAD = comment("3", "acc-2", 2, "[m2/s2] 依回覆處理")
 

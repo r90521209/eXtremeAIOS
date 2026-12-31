@@ -347,9 +347,10 @@ def detect_ticket(key, t, now, ai, done, lead_id, human_ticket, since=None, lead
             seen_gates.add(gate)
             items.append(make_item(key, c, "ready_for_gate", now, "ready for gate %s" % gate, since))
     if human_ticket:
+        # Only an AI account can answer: a human reply that quotes the lead's comment carries the lead's agent-id too.
         # Without a lead_id the lead's comments cannot be recognised, so any AI comment answers: otherwise every answered reply
         # would reappear and get_result() would record it as a miss of the last known lead.
-        answers = [i for i, c in enumerate(allc) if (is_lead_comment(c, lead_id) if lead_id else str(c.get("authorId")) in ai)]
+        answers = [i for i, c in enumerate(allc) if str(c.get("authorId")) in ai and (not lead_id or is_lead_comment(c, lead_id))]
         for c in allc[max(answers or [-1]) + 1:]:
             if str(c.get("authorId")) not in ai and c["_t"] >= now - LOOKBACK_HOURS * 3600:
                 items.append(make_item(key, c, "human_reply", now, "reply by %s" % c.get("author"), since))
