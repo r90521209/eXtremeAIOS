@@ -13,6 +13,7 @@ __all__ = [
     "SEARCH_LIMIT",
     "close_run",
     "close_settings",
+    "late_postings_since_signoff",
     "line_total",
     "next_period",
     "not_closing",
@@ -76,6 +77,38 @@ def not_closing(erp: Any, run: Mapping[str, Any], entity: str) -> str:
     if not periods or periods[0]["status"] != "closing" or periods[0]["close_run_id"] != run["id"]:
         return f"the period {run['period']} of {entity} is not closing under this run"
     return ""
+
+
+def late_postings_since_signoff(erp: Any, signoff_id: Any, case_id: str) -> int | None:
+    """How far the ledger moved since the sign-off (XAIOS-223; publication and period lock share this).
+
+    Compared per entity of the close run for the period and for all earlier periods together (D60): 0 when every
+    position is the recorded one, at least 1 otherwise. ``None``, which never passes, when it cannot be said: no
+    active sign-off of this case, another company scope, or a position that is missing.
+    """
+    signoff = read(erp.get_document("statements_signoff", signoff_id), "document")
+    if signoff is None or signoff["status"] != "active" or signoff["case_id"] != case_id:
+        return None
+    run = read(erp.get_document("close_run", signoff["close_run_id"]), "document")
+    if run is None or run["case_id"] != case_id or run["period"] != signoff["period"]:
+        return None
+    if list(run["entities"]) != [signoff["entity_id"]]:
+        return None
+    recorded = {(row["entity_id"], row["scope"]): row for row in signoff["gl_position"]}
+    if set(recorded) != {(entity, scope) for entity in run["entities"] for scope in ("period", "earlier")}:
+        return None
+    current: dict[tuple[str, str], Mapping[str, Any]] = {}
+    for entity in run["entities"]:
+        position = read(erp.get_gl_position(run["period"], entity), "position")
+        current.update({(row["entity_id"], row["scope"]): row for row in position or []})
+    if set(current) != set(recorded):
+        return None
+    moved = 0
+    for key, then in recorded.items():
+        now = current[key]
+        if (now["entry_count"], now["max_seq"]) != (then["entry_count"], then["max_seq"]):
+            moved += max(abs(now["entry_count"] - then["entry_count"]), 1)
+    return moved
 
 
 def close_settings(rules: Mapping[str, Any]) -> Mapping[str, Any]:

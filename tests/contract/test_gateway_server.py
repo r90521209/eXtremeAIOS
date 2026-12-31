@@ -158,7 +158,8 @@ def test_ac2_simulate_then_submit_then_read_back(gateway: Gateway) -> None:
         return simulated, submitted, await call(session, "get_action", {"action_id": simulated["action_id"]})
 
     simulated, submitted, read = gateway.run(body)
-    assert set(simulated) == set(CONTRACT["simulate_action"]["output"]), simulated
+    # exception_type is the one optional field: only a rejection the process declares carries it (XAIOS-223).
+    assert set(simulated) == set(CONTRACT["simulate_action"]["output"]) - {"exception_type"}, simulated
     assert simulated["state"] == "simulated" and simulated["approval_required"] is False
     assert submitted == {"action_id": simulated["action_id"], "state": "approved"}
     assert read["action"]["action_id"] == simulated["action_id"] and read["action"]["state"] == "approved"

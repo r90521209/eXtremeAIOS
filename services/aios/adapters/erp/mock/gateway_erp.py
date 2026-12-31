@@ -487,6 +487,23 @@ class MockGatewayErp:
                 signed_role=derived.get("signed_role"),
                 **extra,
             )
+        if erp_op == "publish_financial_report":
+            # The hash is the gateway's derived fact; the authorizer comes from the gateway's action record only.
+            return self._writer.publish_financial_report(  # type: ignore[attr-defined]
+                key,
+                case_id=case_id,
+                signoff_id=payload.get("signoff_id"),
+                audit_package_id=payload.get("audit_package_id"),
+                audience=payload.get("audience"),
+                content_hash=derived["content_hash"],
+                authorized_by=derived.get("authorized_by"),
+                authorized_role=derived.get("authorized_role"),
+                **extra,
+            )
+        if erp_op == "lock_period":
+            return self._writer.lock_period(  # type: ignore[attr-defined]
+                key, case_id=case_id, close_run_id=payload.get("close_run_id"), **extra
+            )
         if erp_op == "create_audit_package":
             # The index is composed by the gateway (preview and execute only); it never comes from the payload.
             return self._writer.create_audit_package(  # type: ignore[attr-defined]
