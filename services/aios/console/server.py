@@ -1,0 +1,286 @@
+"""The console's HTTP service: standard library only, local only, read-only data API, guarded demo routes.
+
+Every request passes, in this order: the peer address must be a loopback address and the ``Host`` header must be
+``127.0.0.1`` or ``localhost`` (else 403, no data); then the route. Data API paths (``/api/...``) answer GET and
+HEAD only (any other method: 405). The demo routes (``/demo/...``) exist only in demo mode (in normal mode: 404);
+they need the demo token in the ``X-Demo-Token`` header (none: 401, wrong: 403; a token in the URL is never read)
+and then hand over to the handler registered for the route (none registered: 501). The three routes are the
+registration points of XAIOS-316 (approval decision) and XAIOS-317 (console: new case, reset).
+
+Nothing the service sends contains the demo token, a credential-looking environment value or a full bank account
+(see ``redact.py``). Nothing is logged.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import secrets
+import sys
+import threading
+from collections.abc import Callable
+from dataclasses import dataclass
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any, Self
+from urllib.parse import urlsplit
+
+import yaml
+
+from aios.adapters.erp.mock import db as erp_db
+from aios.common import clock
+from aios.common.config import load_for_service
+from aios.common.context import REPO_ROOT, get_context
+from aios.console import guards, redact
+from aios.console.api import Api, NotFound
+from aios.console.sources import ReadOnlyRules, ReadOnlyTracker, SourceUnavailable
+
+__all__ = ["ConsoleService", "ConsoleStartError", "DemoRequest"]
+
+MODES = ("normal", "demo")
+TOKEN_HEADER = "X-Demo-Token"
+CONSOLE_CONFIG = Path("config") / "runtime" / "console.yaml"
+CSP = "default-src 'self'; script-src 'self'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'"
+MAX_BODY_BYTES = 64 * 1024
+_DEMO_ROUTES = (
+    (re.compile(r"^/demo/approvals/([A-Za-z0-9_.-]{1,128})/decision$"), "approval_decision"),
+    (re.compile(r"^/demo/cases$"), "create_case"),
+    (re.compile(r"^/demo/reset$"), "reset"),
+)
+_UNSAFE_METHODS = ("POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT")
+
+
+class ConsoleStartError(Exception):
+    """The service must not start (fail closed)."""
+
+
+@dataclass(frozen=True)
+class DemoRequest:
+    """What a registered demo handler gets after the guards passed."""
+
+    route: str  # approval_decision | create_case | reset
+    params: dict[str, str]  # approval_decision: {"item_id": ...}
+    body: Any  # the parsed JSON body, or None
+
+
+DemoHandler = Callable[[DemoRequest], dict[str, Any]]
+
+
+class ConsoleService:
+    """One console instance for the context's tenant.
+
+    ``mode`` is ``normal`` or ``demo``; ``port`` 0 picks a free port (default: ``console.yaml`` ``server.port``);
+    ``host`` must be a loopback address. In normal mode the service refuses to start when this process can write
+    to its data directory or ``config/`` (spec section 6); ``readonly_selfcheck=False`` skips that check, for
+    tests whose temporary directories are writable. ``peer_of`` returns the peer address of a request (default:
+    the socket's); tests inject another address there.
+    """
+
+    def __init__(
+        self,
+        mode: str = "normal",
+        host: str = "127.0.0.1",
+        port: int | None = None,
+        *,
+        readonly_selfcheck: bool = True,
+        peer_of: Callable[[BaseHTTPRequestHandler], str] | None = None,
+    ) -> None:
+        if mode not in MODES:
+            raise ConsoleStartError(f"mode must be one of {MODES}, got {mode!r}")
+        if not guards.is_loopback(host):
+            raise ConsoleStartError(f"the console listens on a loopback address only, not {host!r}")
+        self.mode = mode
+        self.context = get_context()
+        self.config = load_for_service()
+        self.console_cfg = yaml.safe_load((REPO_ROOT / CONSOLE_CONFIG).read_text(encoding="utf-8"))
+        if mode == "normal" and readonly_selfcheck:
+            self._check_read_only()
+        self._token = guards.new_token() if mode == "demo" else None
+        self._peer_of = peer_of or (lambda handler: handler.client_address[0])
+        self._handlers: dict[str, DemoHandler] = {}
+        self.started_at = clock.now()
+        tracker = ReadOnlyTracker()
+        rules = ReadOnlyRules(
+            tracker, roster=self.config.roster, processes=self.config.processes,
+            business_rules=self.config.tenant["business_rules"],
+        )
+        self.api = Api(self.config, tracker, rules, self.console_cfg, self.started_at, self.redactor)
+        listen = (self.console_cfg.get("server") or {}).get("port", 8787) if port is None else port
+        self.httpd = ThreadingHTTPServer((host, listen), _make_handler(self))
+        self.httpd.daemon_threads = True
+        self._thread: threading.Thread | None = None
+
+    # --- life cycle ----------------------------------------------------------------------------------
+    @property
+    def port(self) -> int:
+        return int(self.httpd.server_address[1])
+
+    @property
+    def host(self) -> str:
+        return str(self.httpd.server_address[0])
+
+    @property
+    def demo_token(self) -> str | None:
+        """The token of this start (demo mode only); the launcher hands it to the two windows."""
+        return self._token
+
+    def register_demo_handler(self, route: str, handler: DemoHandler) -> None:
+        """Connect the behaviour of a demo route: ``approval_decision``, ``create_case`` or ``reset``."""
+        if self.mode != "demo":
+            raise ConsoleStartError("demo handlers exist in demo mode only")
+        if route not in {name for _, name in _DEMO_ROUTES}:
+            raise ConsoleStartError(f"unknown demo route {route!r}")
+        self._handlers[route] = handler
+
+    def demo_handler(self, route: str) -> DemoHandler | None:
+        return self._handlers.get(route)
+
+    def start(self) -> ConsoleService:
+        if self._thread is not None:
+            return self
+        self._thread = threading.Thread(target=self.httpd.serve_forever, name="console", daemon=True)
+        self._thread.start()
+        return self
+
+    def close(self) -> None:
+        if self._thread is not None:
+            self.httpd.shutdown()
+            self._thread.join(timeout=10)
+        self.httpd.server_close()
+
+    def __enter__(self) -> Self:
+        self.start()
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.close()
+
+    # --- start-up self check (spec section 6) -------------------------------------------------------
+    def _check_read_only(self) -> None:
+        for directory in (self.context.data_dir, REPO_ROOT / "config"):
+            if not directory.is_dir():
+                continue
+            probe = directory / f".console-write-probe-{secrets.token_hex(4)}"
+            try:
+                os.close(os.open(probe, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+            except OSError:
+                continue  # cannot write here: as required
+            probe.unlink(missing_ok=True)
+            raise ConsoleStartError(
+                f"this process can write to {directory}; the normal-mode console needs read-only access there"
+            )
+
+    # --- response bodies -----------------------------------------------------------------------------
+    def redactor(self) -> redact.Redactor:
+        try:
+            accounts = redact.known_accounts(erp_db.database_path(), erp_db.seed_path())
+        except Exception as exc:  # noqa: BLE001 - an unreadable ERP must not stop the other sources
+            print(f"console: accounts not loaded ({type(exc).__name__})", file=sys.stderr, flush=True)
+            accounts = set()
+        return redact.Redactor(accounts, redact.secret_values([self._token] if self._token else []))
+
+
+def _make_handler(service: ConsoleService) -> type[BaseHTTPRequestHandler]:
+    class Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.0"
+
+        # --- plumbing ---
+        def log_message(self, format: str, *args: Any) -> None:  # nothing is logged (no tokens in URLs)
+            return None
+
+        def _send(self, status: int, payload: dict[str, Any], extra: dict[str, str] | None = None) -> None:
+            body = service.redactor().dump(payload)
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Content-Security-Policy", CSP)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            for name, value in (extra or {}).items():
+                self.send_header(name, value)
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+
+        def _dispatch(self) -> None:
+            method = self.command
+            if not guards.is_loopback(service._peer_of(self)) or not guards.host_allowed(self.headers.get("Host")):
+                self._send(403, {"error": "forbidden"})
+                return
+            path = urlsplit(self.path)
+            if path.path == "/demo" or path.path.startswith("/demo/"):
+                self._demo(method, path.path)
+            elif service.api.is_data_path(path.path):
+                self._data(method, path.path, path.query)
+            else:
+                self._send(404, {"error": "not_found"})
+
+        # --- data API ---
+        def _data(self, method: str, path: str, query: str) -> None:
+            if method not in ("GET", "HEAD"):
+                self._send(405, {"error": "method_not_allowed"}, {"Allow": "GET, HEAD"})
+                return
+            try:
+                payload = service.api.get(path, query)
+            except NotFound:
+                self._send(404, {"error": "not_found"})
+            except SourceUnavailable as exc:
+                self._send(503, {"error": "source_unavailable", "source": exc.source})
+            except Exception as exc:  # noqa: BLE001 - the detail stays on the machine's stderr, class only
+                print(f"console: {type(exc).__name__} on a data request", file=sys.stderr, flush=True)
+                self._send(500, {"error": "internal"})
+            else:
+                self._send(200, payload)
+
+        # --- demo routes ---
+        def _demo(self, method: str, path: str) -> None:
+            if service.mode != "demo":
+                self._send(404, {"error": "not_found"})
+                return
+            given = self.headers.get(TOKEN_HEADER)
+            if not given:
+                self._send(401, {"error": "token_required"})
+                return
+            if not guards.token_matches(service.demo_token or "", given):
+                self._send(403, {"error": "token_invalid"})
+                return
+            for pattern, route in _DEMO_ROUTES:
+                found = pattern.match(path)
+                if found is None:
+                    continue
+                if method != "POST":
+                    self._send(405, {"error": "method_not_allowed"}, {"Allow": "POST"})
+                    return
+                handler = service.demo_handler(route)
+                if handler is None:
+                    self._send(501, {"error": "not_implemented"})
+                    return
+                self._run_handler(handler, DemoRequest(route, {"item_id": found.group(1)} if found.groups() else {},
+                                                       self._body()))
+                return
+            self._send(404, {"error": "not_found"})
+
+        def _body(self) -> Any:
+            try:
+                length = min(int(self.headers.get("Content-Length") or 0), MAX_BODY_BYTES)
+            except ValueError:
+                length = 0
+            raw = self.rfile.read(length) if length > 0 else b""
+            try:
+                return json.loads(raw.decode("utf-8")) if raw.strip() else None
+            except ValueError:
+                return None
+
+        def _run_handler(self, handler: DemoHandler, request: DemoRequest) -> None:
+            try:
+                result = handler(request)
+            except Exception as exc:  # noqa: BLE001 - class only, as for the data API
+                print(f"console: {type(exc).__name__} in demo route {request.route}", file=sys.stderr, flush=True)
+                self._send(500, {"error": "internal"})
+            else:
+                self._send(200, result)
+
+    for name in ("GET", "HEAD", *_UNSAFE_METHODS):
+        setattr(Handler, f"do_{name}", Handler._dispatch)
+    return Handler
