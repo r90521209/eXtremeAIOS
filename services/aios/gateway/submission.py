@@ -5,7 +5,9 @@ that passes writes nothing. The only state change is :func:`expire_request`, whi
 ``simulated`` request older than :data:`SIMULATION_MAX_AGE` into ``expired``.
 
 ``Gateway.precheck_submission`` first calls ``check_not_suspended`` (``SUSPENDED``, no
-``guard_denial``); then the first rule that fails decides:
+``guard_denial``). Step 0 (D74), once the record is loaded and before rule 3: a ``cancelled`` or ``closed``
+case is ``INVALID_STATUS`` (rule ``case_status``, ``case_status`` in the data); ``TRACKER_UNAVAILABLE`` of that
+read is passed on. Then the first rule that fails decides:
 
 ====  =====================  ===================  ==============================================
  #    rule                   code                 refused when
@@ -67,6 +69,7 @@ from aios.gateway.prechecks import (
     PLATFORM_CASE,
     Denied,
     _check_step,
+    _closed_case_status,
     _echo,
     _is_text,
     _read_item,
@@ -205,6 +208,14 @@ def _check(gateway: Gateway, actor: Any, run_id: Any, action_id: Any, rationale:
         _deny("exists", "NOT_SIMULATED", "there is no simulation with this action_id; simulate the action first.")
     if record["actor"] != actor:
         _deny("actor", "ACTOR_MISMATCH", "this action was simulated by another actor; submit only your own.")
+    case_status = _closed_case_status(gateway.tracker, record["case_id"])  # step 0 (D74), before every other rule
+    if case_status is not None:
+        _deny(
+            "case_status",
+            "INVALID_STATUS",
+            f"the case is {case_status}; nothing can be submitted on it.",
+            {"case_status": case_status},
+        )
     if record["state"] == "expired":
         _deny("state", "SIMULATION_EXPIRED", "the simulation has expired; simulate again.")
     if is_auto_approved(record) or is_pending(record):

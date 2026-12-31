@@ -107,10 +107,11 @@ async def released_order(a: FakeAgent, case_id: str, price: float) -> str:
     return order_id
 
 
-async def fulfillment_step(a: FakeAgent, case_id: str, reserved: int, shortage: int) -> dict[str, Any]:
+async def fulfillment_step(a: FakeAgent, case_id: str, reserved: int, shortage: int,
+                           promised: str = DUE) -> dict[str, Any]:
     """Close the availability step with its facts and claim the fulfillment step."""
     await a.patch_facts(case_id, {"availability": {"reserved_qty": reserved, "shortage_qty": shortage,
-                                                   "promised_date": DUE}})
+                                                   "promised_date": promised}})
     current = await a.step_of(case_id, "availability")
     await a.write("tracker", "transition_item", FULFILL, item_id=current["id"], to_status="done",
                   expected_version=current["version"], note="shortage determined")
@@ -122,11 +123,11 @@ async def fulfillment_step(a: FakeAgent, case_id: str, reserved: int, shortage: 
 
 
 async def produce(a: FakeAgent, case_id: str, step: dict[str, Any], order_id: str, product_id: str,
-                  qty: int) -> dict[str, Any]:
+                  qty: int, due: str = DUE) -> dict[str, Any]:
     return await a.write("gateway", "simulate_action", FULFILL, case_id=case_id, step_item_id=step["id"],
                          action_type="production_order.create",
                          payload={"order_id": order_id, "lines": [{"product_id": product_id, "qty": qty}],
-                                  "due_date": DUE})
+                                  "due_date": due})
 
 
 def test_xaios281_production_order_for_another_cases_order_is_refused(tmp_path: Path) -> None:
