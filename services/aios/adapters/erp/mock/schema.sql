@@ -616,6 +616,36 @@ CREATE TABLE disclosure_packages (
     prepared_at           TEXT NOT NULL
 ) STRICT;
 
+-- financial_statements.sign_off (XAIOS-207): the human sign-off of one statements version and disclosure package.
+-- signed_by and signed_role are empty only inside a preview, which is rolled back; the write refuses anyone who is
+-- not a human.
+CREATE TABLE statements_signoffs (
+    id                    TEXT PRIMARY KEY NOT NULL,
+    case_id               TEXT,
+    close_run_id          TEXT NOT NULL REFERENCES close_runs (id),
+    statements_version_id TEXT NOT NULL REFERENCES statements_versions (id),
+    disclosure_package_id TEXT NOT NULL REFERENCES disclosure_packages (id),
+    period                TEXT NOT NULL,
+    entity_id             TEXT NOT NULL REFERENCES entities (id),
+    content_hash          TEXT NOT NULL,  -- signed_content_hash
+    signed_by             TEXT,
+    signed_role           TEXT,
+    signed_at             TEXT NOT NULL,
+    status                TEXT NOT NULL CHECK (status IN ('active', 'revoked'))  -- revoked by the compensation
+) STRICT;
+
+CREATE UNIQUE INDEX statements_signoffs_one_active ON statements_signoffs (close_run_id) WHERE status = 'active';
+
+-- The ledger position at sign-off (D60): as statements_gl_positions, for the sign-off.
+CREATE TABLE statements_signoff_gl_positions (
+    signoff_id  TEXT NOT NULL REFERENCES statements_signoffs (id),
+    entity_id   TEXT NOT NULL REFERENCES entities (id),
+    scope       TEXT NOT NULL CHECK (scope IN ('period', 'earlier')),
+    entry_count INTEGER NOT NULL,
+    max_seq     INTEGER NOT NULL,
+    PRIMARY KEY (signoff_id, entity_id, scope)
+) STRICT;
+
 -- close.initiate (XAIOS-203): one run per close case; entities is the JSON array of entity ids in scope.
 CREATE TABLE close_runs (
     id         TEXT PRIMARY KEY NOT NULL,
