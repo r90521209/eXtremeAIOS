@@ -51,6 +51,7 @@ ERP 事件的對應：事件帶有 `case_id` 或相關單據編號；以案件�
   - 執行正常結束後才列入，且只列入啟動當下的那幾張：執行期間才決定的核准單留到下一輪喚醒。以錯誤、花費上限或回合上限結束時不列入，照原有的重試與例外規則處理，決定不會遺失。
   - 執行正常結束後，若該步驟仍是 `awaiting_approval`，且沒有任何待決定（`pending`）或啟動後才決定的核准單，以 `service:dispatcher` 開例外單（類型 `other`），不再喚醒。已撤回（`expired`）的核准單不算待決定。
   - 上一項開出例外單時，那幾張核准單不列入：例外單未解決前案件不被喚醒；人解決例外單後，同一決定再喚醒一次，仍無進展就再開一張例外單。否則步驟沒有任何規則可以再喚醒，案件會停住。
+  - 同一理由，已列入的決定只在該步驟還有待決定（`pending`）的核准單時不再喚醒。待決定的核准單被撤回而步驟仍是 `awaiting_approval` 時，已列入的決定再喚醒一次；仍無進展就開上述例外單。
 - `timer_due`：多個步驟同時到期時，以 `wake_at` 最早的步驟喚醒。執行正常結束後，該步驟仍是 `waiting` 且 `wake_at` 仍不晚於 ERP 的時間時，以 `service:dispatcher` 開例外單（類型 `other`），不再喚醒；改等未來的時間不算（XAIOS-195）。
 - 花費（`dispatcher.yaml` 的 `budget`）：執行前，案件累計（帳本中該 `case_id` 的行）達每案件上限就不啟動並開例外單；否則 `--max-budget-usd` 為 `min(每次上限, 每案件上限 − 案件累計)`。以 `error_max_budget_usd` 或回合上限結束的執行不重試，開例外單。帳本總額達 `milestone_usd × stop_fraction` 時拒絕啟動（結束碼 3）。
 - 啟動：`python -m aios.dispatcher.run --data-dir <dir> [--until-idle] [--ledger P] [--runs-dir D] [--claude EXE] [--max-iterations N]`。每個喚醒決定（含未喚醒與原因）寫一行到 `<資料目錄>/<租戶>/dispatcher/dispatcher-log.jsonl`。鎖檔在 `<資料目錄>/<租戶>/locks/<case_id>.lock`。

@@ -187,7 +187,8 @@ class Dispatcher:
 
         ``timer`` is ``(step id, wake_at)`` of the step a ``timer_due`` wake is for, otherwise ``None``.
         ``approvals`` is ``(step item id, approval item ids)`` of an ``approval_decided`` wake: the decisions of
-        that step that exist now and have not woken a run yet. A decision made later is not in the list.
+        that step that exist now and have not woken a run yet (all of them when none of its approvals is
+        pending). A decision made later is not in the list.
         """
         from aios.common import clock
 
@@ -216,13 +217,18 @@ class Dispatcher:
                 for step in steps:
                     if step["status"] != "awaiting_approval":
                         continue
-                    fresh_decisions = [
-                        a for a in _approvals_of(items, step)
-                        if a["status"] in DECIDED and a["id"] not in consumed_approvals
+                    approvals = _approvals_of(items, step)
+                    # A consumed decision stays quiet only while the step has another approval to wait for. With
+                    # nothing pending (such as a withdrawn request) no rule would ever wake the case: one more run,
+                    # and _consume_approvals opens an exception if that run does not move the step either.
+                    pending = any(a["status"] == "pending" for a in approvals)
+                    decisions = [
+                        a for a in approvals
+                        if a["status"] in DECIDED and not (pending and a["id"] in consumed_approvals)
                     ]  # fmt: skip
-                    if fresh_decisions:
-                        detail = ", ".join(f"approval {a['id']} is {a['status']}" for a in fresh_decisions)
-                        return rule, detail, [], None, (step["id"], [a["id"] for a in fresh_decisions])
+                    if decisions:
+                        detail = ", ".join(f"approval {a['id']} is {a['status']}" for a in decisions)
+                        return rule, detail, [], None, (step["id"], [a["id"] for a in decisions])
             if rule == "event_arrived":
                 waiting = [s for s in steps if s["status"] == "waiting" and s.get("wake_on")]
                 if waiting:

@@ -712,10 +712,10 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 ### 每個核准決定最多喚醒一次（XAIOS-331）
 
 - 交付：`state.json` 新增 `consumed_approvals`；`approval_decided` 只看未列入的已決定核准單，執行正常結束後才列入啟動當下的那幾張；步驟仍是 `awaiting_approval` 且沒有待決或新決定的核准單時開例外單「Approval decision not handled」。`evaluate()` 多回傳一個欄位。規則見 `docs/specs/dispatcher.md` 第 2 節。
-- 開出上述例外單時不列入：人解決例外單後同一決定再喚醒一次，否則案件沒有任何規則可再喚醒。
+- 開出上述例外單時不列入：人解決例外單後同一決定再喚醒一次，否則案件沒有任何規則可再喚醒。步驟已沒有待決的核准單（例如待決的那張被撤回）時，已列入的決定同樣可再喚醒一次。
 - 驗收測試：`tests/integration/test_dispatcher_wake.py`（新增兩項）。
 - 升級影響：舊的 `state.json` 沒有新欄位，升級前已處理、步驟仍在 `awaiting_approval` 的決定會再喚醒一次。
-- 未做：處理者標記（D77，XAIOS-317）；步驟停在 `awaiting_approval` 而核准單全部撤回（`expired`）、且不是由核准決定喚醒的執行造成時，仍沒有規則會喚醒（原有行為）。
+- 未做：處理者標記（D77，XAIOS-317）；步驟停在 `awaiting_approval` 而核准單全部撤回（`expired`）、沒有任何決定、且不是由核准決定喚醒的執行造成時，仍沒有規則會喚醒（原有行為）。一次執行正常結束卻沒有處理某個決定、同一步驟另有待決的核准單時，要等那一張決定後才再喚醒。
 
 ## 垂直切片的順序
 
