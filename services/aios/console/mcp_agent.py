@@ -19,6 +19,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import threading
 import uuid
 from collections.abc import Iterator
 from contextlib import AsyncExitStack, closing, contextmanager
@@ -90,6 +91,7 @@ def _hooklib() -> Any:
 
 
 _HOOKS: dict[str, Any] = {}
+_CONTEXT_LOCK = threading.RLock()
 
 
 class McpAgent:
@@ -102,12 +104,14 @@ class McpAgent:
     # The product of the scripted quote; a class attribute, so agents built without ``__init__`` have it too.
     product = PRODUCT
 
-    def __init__(self, tmp_path: Path, gateway_command: list[str] | None = None) -> None:
+    def __init__(self, tmp_path: Path, gateway_command: list[str] | None = None, data_root: Path | None = None) -> None:
         self.tmp_path = tmp_path
         # Command line of the gateway server subprocess; None is the real ``python -m aios.servers.gateway``.
         self.gateway_command = gateway_command
-        self.data_root = tmp_path / "data"
-        self.data_root.mkdir()
+        # ``data_root`` lets several agents (the demo runner's cases) share one data directory; ``tmp_path`` then holds
+        # only this agent's server logs.
+        self.data_root = data_root if data_root is not None else tmp_path / "data"
+        self.data_root.mkdir(exist_ok=data_root is not None)
         self.env = server_env(self.data_root)
         self.sessions: dict[str, ClientSession] = {}
         # The customer of the scripted order; ``for_customer`` changes it (default: the small C-1001 order).
@@ -128,18 +132,19 @@ class McpAgent:
         """This process acts on the data directory of the servers (test setup that has no MCP tool)."""
         from aios.common import context
 
-        saved = {key: os.environ.get(key) for key in ("AIOS_TENANT", "AIOS_DATA_DIR", "AIOS_RUN_ID")}
-        os.environ.update({key: self.env[key] for key in saved})
-        context._reset_for_tests()
-        try:
-            yield
-        finally:
-            for key, value in saved.items():
-                if value is None:
-                    os.environ.pop(key, None)
-                else:
-                    os.environ[key] = value
+        with _CONTEXT_LOCK:  # the environment is process-wide: the runner's threads and a test thread take turns
+            saved = {key: os.environ.get(key) for key in ("AIOS_TENANT", "AIOS_DATA_DIR", "AIOS_RUN_ID")}
+            os.environ.update({key: self.env[key] for key in saved})
             context._reset_for_tests()
+            try:
+                yield
+            finally:
+                for key, value in saved.items():
+                    if value is None:
+                        os.environ.pop(key, None)
+                    else:
+                        os.environ[key] = value
+                context._reset_for_tests()
 
     def create_case(self, title: str, inquiry: dict[str, str] | None = None, handler: str | None = None,
                     key: str | None = None) -> str:
@@ -162,8 +167,8 @@ class McpAgent:
 
     # --- MCP plumbing -------------------------------------------------------------------------
 
-    def run(self, body: Any, timeout: float | None = None) -> Any:
-        """Open the four servers, run ``await body(self)``, close them. ``timeout`` None keeps the default bound."""
+    def run(self, body: Any, timeout: float = SESSION_TIMEOUT * 4) -> Any:
+        """Open the four servers, run ``await body(self)``, close them. A case that waits for a person passes ``math.inf``."""
         async def go() -> Any:
             async with AsyncExitStack() as stack:
                 for name in SERVERS:
@@ -175,7 +180,7 @@ class McpAgent:
                     session = await stack.enter_async_context(ClientSession(read, write))
                     await session.initialize()
                     self.sessions[name] = session
-                with anyio.fail_after(SESSION_TIMEOUT * 4 if timeout is None else timeout):
+                with anyio.fail_after(timeout):
                     return await body(self)
 
         return anyio.run(go)
@@ -649,9 +654,12 @@ class McpAgent:
 
     # --- revenue report (XAIOS-160) -------------------------------------------------------------
 
-    async def report_simulate(self, case_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        """revenue_report step as o2c-accounting up to ``simulate_action`` of report.publish (answer raw)."""
-        journal = next(r for r in self.gl_rows() if r[2] == "4101")
+    async def report_simulate(self, case_id: str, payload: dict[str, Any], invoice_id: str | None = None) -> dict[str, Any]:
+        """revenue_report step as o2c-accounting up to ``simulate_action`` of report.publish (answer raw).
+
+        ``invoice_id`` picks this case's revenue journal when the ERP holds several cases (the demo accumulates them).
+        """
+        journal = next(r for r in self.gl_rows() if r[2] == "4101" and (invoice_id is None or r[5] == invoice_id))
         await self.patch_facts(case_id, {"revenue": {"recognized_twd": journal[4], "journal_id": journal[0], "period": journal[1]}})
         recognition = await self.step_of(case_id, "revenue_recognition")
         await self.write("tracker", "transition_item", ACCOUNTING, item_id=recognition["id"], to_status="done",
