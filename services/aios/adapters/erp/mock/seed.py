@@ -158,6 +158,10 @@ def _rows(seed: dict[str, Any], today: date) -> dict[str, list[dict[str, Any]]]:
             }
             for a in (*seed["gl_accounts"], *seed["gl_accounts_p2p"], *seed["gl_accounts_r2r"])
         ],
+        "account_mapping": [
+            {"account_id": m["account"], "line": m["line"], "cash_flow_category": m["cash_flow"]}
+            for m in seed["account_mapping"]
+        ],
         "periods": [
             {"period": p["period"], "entity_id": p["entity_id"], "status": p["status"]} for p in seed["periods"]
         ],

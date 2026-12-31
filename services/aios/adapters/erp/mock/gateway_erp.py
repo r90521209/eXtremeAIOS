@@ -33,8 +33,10 @@ from aios.adapters.erp.mock.write_framework import (
 )
 from aios.adapters.erp.mock.writes import MockErpWriter
 from aios.adapters.erp.mock.writes_r2r import R2rErpWriter
+from aios.common.config import load_for_service
 from aios.common.errors import ToolError
 from aios.gateway.actions.adjusting_journal_post import ADJUSTMENT_ACCOUNTS
+from aios.gateway.actions.financial_statements_generate import variance_thresholds
 from aios.gateway.simulate import PreviewRejected
 
 __all__ = ["MockGatewayErp"]
@@ -437,6 +439,26 @@ class MockGatewayErp:
             )
         if erp_op == "post_adjusting_journal":
             return self._post_adjusting_journal(payload, derived, case_id, key, extra)
+        if erp_op == "generate_financial_statements":
+            # The statements are computed inside the write; the content hash is the gateway's derived fact.
+            comparison = payload.get("comparison_period")
+            thresholds = None
+            if comparison is not None:  # the tenant variance rule, read only when there is a comparison
+                thresholds = variance_thresholds(load_for_service().tenant["business_rules"])
+            return self._writer.generate_financial_statements(  # type: ignore[attr-defined]
+                key,
+                case_id=case_id,
+                close_run_id=payload.get("close_run_id"),
+                comparison_period=comparison,
+                variance_explanations=payload.get("variance_explanations"),
+                content_hash=derived["content_hash"],
+                thresholds=thresholds,
+                **extra,
+            )
+        if erp_op == "discard_statements_version":  # compensation of generate_financial_statements
+            return self._writer.discard_statements_version(  # type: ignore[attr-defined]
+                key, version_id=payload.get("document_id"), **extra
+            )
         if erp_op == "revoke_reconciliation_certificate":  # compensation of record_reconciliation_certificate
             return self._writer.revoke_reconciliation_certificate(  # type: ignore[attr-defined]
                 key, certificate_id=payload.get("document_id"), **extra
@@ -615,6 +637,15 @@ class MockGatewayErp:
 
     def get_gl_account(self, account_id: Any) -> dict[str, Any]:
         return read_tools.get_gl_account(account_id)
+
+    def get_account_mapping(self) -> dict[str, Any]:
+        return read_tools.get_account_mapping()
+
+    def get_statement_calculation(self, period: Any, entity_id: Any, comparison_period: Any = None) -> dict[str, Any]:
+        return read_tools.get_statement_calculation(period, entity_id, comparison_period)
+
+    def get_financial_statements(self, version_id: Any = None, period: Any = None) -> dict[str, Any]:
+        return read_tools.get_financial_statements(version_id, period)
 
     def get_document(self, doc_type: Any, doc_id: Any) -> dict[str, Any]:
         return read_tools.get_document(doc_type, doc_id)
