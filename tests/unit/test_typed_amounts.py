@@ -61,6 +61,10 @@ def test_typed_amounts_data_set_is_classified_as_expected() -> None:
     assert not missed and not wrongly_blocked, (
         f"block entries not detected: {missed!r}; allow entries wrongly detected: {wrongly_blocked!r}"
     )
+    # D75: the recorded limitation stays true (base strings only).
+    assert data["known_limitation"]
+    detected = [t for t in data["known_limitation"] if find_typed_amounts(t)]
+    assert not detected, f"now detected, move these rows to `block`: {detected!r}"
     # Worst-case shapes at the length cap are scanned fast; longer text counts as containing an amount.
     ulid = "PO-01JH8ZQ4K7M2N3P4Q5R6S7T8V9 "
     worst_cases = (

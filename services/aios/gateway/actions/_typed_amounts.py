@@ -6,7 +6,12 @@ allowed shapes. Nothing is deleted from the text before detection; the text is n
 number tokens in one linear pass, and each token is judged on its own and on its neighbours.
 
 Accepted over-blocking, kept as explicit ``block`` rows in tests/data/typed_amounts.yaml so nobody
-"fixes" them: 十月, 萬一, 2026.10, 2026 100, IAS 1.2.3, words that end in a currency code before a number.
+"fixes" them: 十月, 萬一, 2026.10, 2026 100, IAS 1.2.3, words that end in a currency code before a number,
+and any number a few CJK characters after a currency name (歐元區共 3 項).
+
+Known limitation (D75): currency markers are a closed list. Spellings outside it (Rs. 500, RM500, kr 500,
+500 zł, 500 BTC, 500 in Hong Kong dollars, USD around 500) may pass; the accountant controller reads the
+full text at approval. No further spellings are added. The ``known_limitation`` rows record them.
 """
 
 from __future__ import annotations
@@ -22,20 +27,34 @@ TOO_LONG = "<text too long>"
 
 _MAX_RUN = 16  # longest letter run looked at next to a number
 # At most five of these (spaces, dash, punctuation, brackets, colon, equals, comma, approx signs, slash,
-# full stop) may sit between a number and its currency or unit: "USD: 500", "Amount (USD) : 500",
-# "USD ≈ 500", "USD/500", "USD. 500", "500 (USD)", "500, USD".
-_GAP = " -:=()[]{},;≈~/."
+# full stop, quotes) may sit between a number and its currency or unit: "USD: 500", "Amount (USD) : 500",
+# "USD ≈ 500", "USD/500", "USD. 500", "500 (USD)", "500, USD", "新台幣「500」".
+_GAP = " -:=()[]{},;≈~/.「」『』“”‘’\"'"
 _GAP_MAX = 5
 # Modifier words that may also sit between a currency and the number (left side only, at most two):
 # "新台幣約500", "美金共500", "人民幣計500", "USD approx. 500", "USD about 500", "USD ca. 500".
-_MODIFIERS = ("approx", "about", "合計", "約", "共", "計", "為", "逾", "達", "ca")
+_MODIFIERS = ("approximately", "approx", "about", "合計", "約", "共", "計", "為", "逾", "達", "ca")
+# English amount nouns that may sit there too, whole words only, at most two: "USD amount: 500".
+_AMOUNT_NOUNS = ("amounts", "amount", "totals", "total", "balances", "balance", "values", "value", "sums",
+                 "sum", "prices", "price")
 _MAX_QUALIFIERS = 3  # words in front of a currency name: "South African rand", "New Taiwan dollars"
 _MAX_QUALIFIER_LEN = 12
 # Dotted qualifiers that a plain letter run cannot match: "500 U.S. dollars".
 _QUALIFIERS = re.compile(r"(?:u\.s\.?[ -]{1,3})+")
-# CJK currency words that do not end in a currency character (everything ending in 元 圓 幣 銖 ... is
-# caught by its last character). 分 is only a currency when it follows a currency name.
-_CJK_CURRENCY_WORDS = ("美金", "美分", "歐分", "港分", "日分", "台分", "臺分")
+# Multi-character CJK currency names (closed list, D75). Never add single characters such as 元/角/塊.
+_CJK_NAMES = (
+    "新台幣", "新臺幣", "新台币", "台幣", "臺幣", "台币", "人民幣", "人民币", "美元", "美金", "港幣", "港币",
+    "港元", "日圓", "日円", "日幣", "日币", "日元", "歐元", "欧元", "英鎊", "英镑", "澳幣", "澳币", "澳元",
+    "加幣", "加币", "加元", "新幣", "新币", "紐幣", "纽币", "韓元", "韩元", "泰銖", "泰铢", "越南盾",
+    "法郎", "瑞郎", "盧比", "卢比", "盧布", "卢布", "披索", "比索", "里拉", "克朗", "令吉", "林吉特",
+    "茲羅提", "兹罗提", "福林", "第納爾", "第纳尔", "迪拉姆", "里亞爾", "里亚尔", "雷亞爾", "雷亚尔",
+    "蘭特", "兰特", "謝克爾", "谢克尔",
+)
+# A name may be followed by a few more CJK characters before the number: "新台幣總額 500".
+_MAX_CJK_TAIL = 4
+# CJK currency words matched even without a final currency character (法郎, 盧比, ...). 分 is only a
+# currency when it follows a currency name.
+_CJK_CURRENCY_WORDS = ("美分", "歐分", "港分", "日分", "台分", "臺分", *_CJK_NAMES)
 # Arabic separators folded to the ASCII ones so "12٬345٬678" is one separated number.
 _SEPARATORS = {"٬": ",", "٫": ".", "،": ","}
 
@@ -55,7 +74,7 @@ _CJK_CURRENCY = frozenset("元圓圆塊块円幣币鎊銖角")
 _MAX_CJK_RUN = 4  # a CJK run of this many characters after a number may end in a currency character
 _CJK_MAGNITUDE = frozenset("萬万億亿兆千百仟佰拾")
 
-# ISO 4217 codes (lowercase) plus the informal NTD and RMB.
+# ISO 4217 codes (lowercase) plus the informal NTD, RMB and CNH.
 _CODES = _words(
     "aed afn all amd ang aoa ars aud awg azn bam bbd bdt bgn bhd bif bmd bnd bob brl bsd btn bwp byn bzd "
     "cad cdf chf clp cny cop crc cup cve czk djf dkk dop dzd egp ern etb eur fjd fkp gbp gel ghs gip gmd "
@@ -63,7 +82,7 @@ _CODES = _words(
     "lak lbp lkr lrd lsl lyd mad mdl mga mkd mmk mnt mop mru mur mvr mwk mxn myr mzn nad ngn nio nok npr "
     "nzd omr pab pen pgk php pkr pln pyg qar ron rsd rub rwf sar sbd scr sdg sek sgd shp sle sll sos srd "
     "ssp stn svc syp szl thb tjs tmt tnd top try ttd twd tzs uah ugx usd uyu uzs ves vnd vuv wst xaf xag "
-    "xau xcd xof xpf yer zar zmw zwl ntd rmb"
+    "xau xcd xof xpf yer zar zmw zwl ntd rmb cnh"
 )
 # Currency unit words from the ISO 4217 English currency names (the unit word of each name), plus
 # sub-units and slang. Closed list; plurals are derived below, irregular ones are listed.
@@ -182,14 +201,17 @@ def _strip(text: str) -> str:
 
 def _left_context(s: str, lo: str, i: int) -> bool:
     """A currency symbol, code or word just before position ``i`` (bounded gap)."""
-    j, gap, mods = i, 0, 0
+    j, gap, mods, nouns = i, 0, 0, 0
     while j > 0:
         if gap < _GAP_MAX and s[j - 1] in _GAP:
             j -= 1
             gap += 1
-        elif mods < 2 and (m := _modifier_before(lo, j)):
+        elif mods < 2 and (m := _word_before(lo, j, _MODIFIERS)):
             j -= m
             mods += 1
+        elif nouns < 2 and (m := _word_before(lo, j, _AMOUNT_NOUNS)):
+            j -= m
+            nouns += 1
         else:
             break
     if j == 0:
@@ -206,12 +228,22 @@ def _left_context(s: str, lo: str, i: int) -> bool:
     word = lo[k:j]
     if ascii_run:
         return word == "nt" or word in _CURRENCY_NAMES or _has_affix(word, suffix=True)
-    return word[-1] in _CJK_CURRENCY or word.endswith(_CJK_CURRENCY_WORDS)
+    return word[-1] in _CJK_CURRENCY or word.endswith(_CJK_CURRENCY_WORDS) or _cjk_name_before(s, j)
 
 
-def _modifier_before(lo: str, j: int) -> int:
-    """Length of a modifier word that ends at ``j`` (0 if none); Latin ones must start a word."""
-    for m in _MODIFIERS:
+def _cjk_name_before(s: str, j: int) -> bool:
+    """A CJK currency name ends at most ``_MAX_CJK_TAIL`` CJK characters before ``j``, in the same run."""
+    for e in range(j, max(j - _MAX_CJK_TAIL - 1, 0), -1):
+        if s.endswith(_CJK_NAMES, 0, e):
+            return True
+        if not s[e - 1].isalpha() or s[e - 1].isascii():
+            return False
+    return False
+
+
+def _word_before(lo: str, j: int, words: tuple[str, ...]) -> int:
+    """Length of one of ``words`` that ends at ``j`` (0 if none); Latin ones must start a word."""
+    for m in words:
         if lo.endswith(m, 0, j):
             start = j - len(m)
             if not m.isascii() or start == 0 or not (lo[start - 1].isalpha() and lo[start - 1].isascii()):

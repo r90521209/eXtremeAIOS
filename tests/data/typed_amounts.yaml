@@ -239,6 +239,35 @@ block:
   - "2026.10"
   - "2026 100"
   - "IAS 1.2.3"
+  # D75: gaps in the existing rules closed. A CJK currency name followed by a few characters.
+  - "新台幣總額 500"
+  - "人民幣金額:500"
+  - "美元應收帳款 500"
+  - "港幣合計約 500"
+  # English amount nouns between the currency and the number.
+  - "USD amount: 500"
+  - "USD total 500"
+  - "EUR balance = 500"
+  - "HKD total value: 500"
+  # More multi-character currency names, on both sides.
+  - "500 法郎"
+  - "500 盧比"
+  - "500瑞士法郎"
+  - "法郎500"
+  - "500盧布"
+  - "披索 500"
+  - "500 克朗"
+  - "里拉500"
+  - "500 令吉"
+  # CNH, "approximately" and quote characters.
+  - "500 CNH"
+  - "CNH 500"
+  - "USD approximately 500"
+  - "新台幣「500」"
+  - "USD “500”"
+  - "美元『500』"
+  - "USD '500'"
+  - "「500」美元"
 allow:
   - "採購單 PO-01JH8ZQ4K7M2N3P4Q5R6S7T8V9 已建立"
   - "分錄 JE-1234 已過帳"
@@ -270,6 +299,25 @@ allow:
   - "millions of users 與 grand total"
   - "1234 5678" # known limitation, XAIOS-234 Q2 A
   - "12 3456" # known limitation, XAIOS-234 Q2 A
+  # D75 guards: single characters such as 元/角 and ordinary words or quotes are not currency context.
+  - "角色 3 個"
+  - "元件 5 個"
+  - "角色清單共 3 個"
+  - "total 3 open items"
+  - "本期共「3」個未結項目"
+  - "步驟「9」已完成"
+# D75 known limitation: spellings outside the closed lists. The accountant controller reads the full text
+# at approval; no further spellings are added.
+known_limitation:
+  - "Rs. 500"
+  - "RM500"
+  - "kr 500"
+  - "500 zł"
+  - "500 BTC"
+  - "500 in Hong Kong dollars"
+  - "USD around 500"
+  - "USD up to 500"
+  - "Amount (USD, approx.) : 500"
 # Generated expansion, deterministic, inside the single data-set test.
 # block family: numbers x wrappers x (currency symbols and codes | units | ids); every result must block.
 # transforms (full-width, UPPER, Title, ZWSP, NBSP and thin space before the last digit group) are
