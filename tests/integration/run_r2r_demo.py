@@ -231,6 +231,7 @@ def _print_documents(label: str, data: dict[str, Any]) -> None:
 
 def _print_human(label: str, out: dict[str, Any]) -> None:
     print(f"\n=== {label}: 人做過的操作與核准單 ===")
+    print("（示範中由腳本以 human:controller、human:cfo 的身分代替人操作與核准，沒有真人參與）")
     for number, done in enumerate(out["human"], 1):
         action = done.removeprefix("approve:")
         print(f"  {number}. {HUMAN_ACTIONS.get(done, f'核准「{_term(action)}」({action})')}")
@@ -317,7 +318,7 @@ def _r15_items(out: dict[str, Any], data: dict[str, Any], shown: bool) -> list[t
 def _judge(label: str, items: list[tuple[str, Any, Any]] | None) -> bool:
     print(f"\n--- {label} ---")
     if items is None:
-        print("[NG] 情境沒有跑完（錯誤訊息見 stderr）")
+        print("[NG] 情境沒有跑完（錯誤訊息見 stderr；R02 沒有跑完時不跑 R15）")
         return False
     for name, expected, actual in items:
         print(f"[{'OK' if expected == actual else 'NG'}] {name}：預期 {expected}，實際 {actual}")
@@ -352,7 +353,7 @@ def main() -> int:
     parser.add_argument("--keep", type=Path, help="keep the data in this (new or empty) directory")
     args = parser.parse_args()
     if args.keep:
-        if args.keep.exists() and any(args.keep.iterdir()):
+        if args.keep.exists() and (not args.keep.is_dir() or any(args.keep.iterdir())):
             parser.error(f"--keep needs a new or empty directory: {args.keep}")
         return run(args.keep.resolve())
     with tempfile.TemporaryDirectory(prefix="aios-r2r-demo-") as tmp:
