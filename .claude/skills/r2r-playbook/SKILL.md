@@ -218,9 +218,11 @@ Goal: an auditor can follow every figure back to its source without asking anyon
 Goal: the signed-off report is issued by a human with authority, and the period is locked.
 - Action `financial_report.publish` (sign-off id, audit package id, audience from tenant
   rules). It always requires the authorizing human. The published content must be the signed
-  content; if anything was posted to the period after sign-off, stop: the close goes back to
-  review.
-- After publication: action `period.lock`.
+  content; if anything was posted to the period or an earlier one after sign-off, open the
+  exception the simulation names (`exception_type`) and stop. There is no way back to review.
+- `EXPIRED` at execution: simulate again and act on the answer.
+- After publication: action `period.lock` (close run id). It needs the controller. A posting
+  after publication keeps it refused: open an exception and leave the case to a human.
 - Add a case summary comment: period, entities, days from period end to publication,
   journals posted, adjustments, reconciliations, human approvals, exceptions, cost.
 - Produces: `report.id`, `report.published_by_role`, `report.published_at`, `report.period_locked`.

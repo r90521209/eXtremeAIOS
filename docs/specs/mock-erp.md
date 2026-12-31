@@ -143,7 +143,7 @@ ERP 沒有遷移機制：後續切片新增資料表時，以 `demo reset` 重�
 - 寫入函式在同一個交易中重查：兩者是最新的 active（揭露資料取該報表版本最新的 active 套件）、由帳重算的報表與附表與儲存內容相同、總帳位置與報表版本產生時相同、簽核內容雜湊與閘道算的相同，然後記錄簽核與總帳位置。簽核者由閘道取自自己的核准紀錄；不是 `human:` 開頭就拒絕（預覽不記簽核者）。
 - 內容雜湊只有一份（`read_tools.signed_content_hash`，可在寫入交易內呼叫）：由儲存的內容重算報表雜湊與揭露雜湊（任一與記錄的雜湊不符即失敗），再把兩者雜湊在一起；揭露內容含報表版本編號，所以換版本雜湊就不同；不含揭露套件與簽核的編號、總帳位置與時間。閘道用 `get_signed_content_hash`、`get_latest_disclosure_package`（都只給閘道用）。
 - `get_document` 的 `statements_signoff` 附 `gl_position`。
-- 尚未實作：已有發布的報告就拒絕撤銷。本版沒有已發布報告的表與寫入；由加入發布的 XAIOS-223 在 `revoke_statements_signoff` 加上。
+- 已有發布的報告引用該簽核就拒絕撤銷（XAIOS-223 實作，見下）。
 
 **XAIOS-253（RA-5a-2 稽核證據包）實作的部分**：
 
@@ -151,6 +151,15 @@ ERP 沒有遷移機制：後續切片新增資料表時，以 `demo reset` 重�
 - `create_audit_package`：索引由閘道組成，只在預覽與執行時交給寫入函式，不在 payload。同一交易核對：索引的 SHA-256 等於 `index_hash`；索引屬於本案與本結帳執行；索引的簽核是本案本結帳執行的 active 簽核；索引的分錄（含內容雜湊）恰等於帳上該期間、範圍內公司狀態 posted 的分錄；沒有另一筆 active 證據包。回傳的異動列只有摘要（完整度、不完整的步驟、分錄、對帳、核准的筆數），不含索引，因為預覽會給代理與核准人看。
 - 補償 `discard_audit_package`：紀錄保留，狀態改 discarded，重複呼叫不改任何東西。`revoke_statements_signoff` 在同一交易把引用該簽核的 active 證據包改為 discarded（規格未寫，依 XAIOS-221 Q6）。
 - `get_document` 的 `audit_package` 回傳狀態、索引與索引雜湊。閘道另用只給自己用的 `get_posted_journals`（期間、公司清單；不分案件、不限筆數）。
+
+**XAIOS-223（RA-5b 發布與鎖帳）實作的部分**：
+
+- `financial_reports`（案件、結帳執行、期間、公司範圍、簽核、報表版本、揭露資料、證據包、內容雜湊、對象、狀態 published、授權者與角色、發布時間），子表 `financial_report_entities` 以（期間、公司）為主鍵，由資料庫保證同一期間的同一家公司最多出現在一份已發布的報告。發布只寫這兩張表，不寄信、不呼叫外部系統。
+- `publish_financial_report`：同一交易重查簽核是本案本結帳執行的 active 簽核、由儲存內容重算的雜湊等於簽核雜湊、總帳位置（該期間與所有更早期間）與簽核時相同、證據包 active 且引用同一簽核、索引雜湊相符；授權者由閘道取自自己的核准紀錄，不是 `human:` 開頭就拒絕（預覽不記）。
+- `lock_period`：同一交易重查本結帳執行的 active 簽核有已發布的報告、總帳位置未變、各公司期間仍由本執行結帳中；通過後各公司期間改為 `locked`（保留 `close_run_id`、記 `locked_at`），結帳執行改為 `completed`。
+- `revoke_statements_signoff`：有引用該簽核的已發布報告就拒絕；簽核與證據包都維持 active。
+- 兩個寫入都沒有補償。`get_document`、`search_documents` 支援 `financial_report`。
+- 尚未實作：鎖帳後拒絕寫入該期間（寫入操作表中 `lock_period` 的後半句；XAIOS-216 Q4 A）。
 
 沒有公司欄位的表（`ar_items`、`ap_items`、`stock_p2p`、`invoices`、`supplier_invoices`）屬於母公司 E-TW01。統制科目是 `control_for` 指向該子帳且啟用的科目，餘額取截至該期間的累計，資產為借減貸、負債為貸減借。驗證規則的定義（含 `round_amount_above_materiality`＝金額大於 `materiality_twd` 且為 1,000 的倍數、`posted_outside_business_days`＝ERP 模擬時鐘的日期落在週六或週日）見 `services/aios/gateway/actions/journal_batch_validate.py` 的模組說明。
 

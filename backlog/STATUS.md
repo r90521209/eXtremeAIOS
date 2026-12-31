@@ -662,7 +662,7 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - 已知限制（D58）：同一位會計主管可核准調整分錄與揭露又簽核，人的這一端沒有四眼原則。
 - D39 未實作，XAIOS-93 依 D45 撤掉；規格文字保留，待日後實作或改規格。
 - 尚未做：簽核還沒有 D76 的 1215 檢查（`grni_accrual_agrees`，XAIOS-274）。
-- 尚未做：已有發布的報告就拒絕撤銷簽核。本版沒有發布與報告表，由 XAIOS-223 加上。
+- 已有發布的報告就拒絕撤銷簽核：已由 XAIOS-223 實作。
 
 ### 稽核證據包（XAIOS-253，RA-5a-2）
 
@@ -673,6 +673,16 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - 已知缺口：沒有任何產品路徑會過帳應計分錄的暫存迴轉分錄；迴轉分錄的軌跡規則只以暫存資料庫人工檢查過。
 - 已知缺口：簽核只檢查 ERP 有一筆 active 的簽核列，沒有和它的閘道動作比對。
 - 尚未做：tracker 步驟完成規則（XAIOS-252）。完成後本票 AC2 的 Given（步驟 2 沒有動作）要改為直接在暫存資料庫造出。
+
+### 發布與鎖帳（XAIOS-223，RA-5b）
+
+- 步驟 15：`financial_report.publish`（一定由財務長核准）、`period.lock`（會計主管核准），都沒有補償。發布只在模擬 ERP 寫一列。流程定義步驟新增選用欄位 `invariant_exceptions`，`simulate_action` 回應新增選用欄位 `exception_type`。
+- `step-protocol` 技能（O2C、P2P、R2R 共用）加一句：模擬回應帶 `exception_type` 時照開。O2C、P2P 沒有宣告，回應與以前相同。
+- 驗收測試：`tests/integration/test_r2r_publish_and_lock.py`（三項）。契約測試 `test_gateway_server.py` 的回應欄位比對排除選用的 `exception_type`，比對的欄位集合與以前相同。
+- 未實作：鎖帳後拒絕寫入該期間（XAIOS-216 Q4 A；`docs/specs/gateway.md` 第 6 節 `period.lock` 列、`mock-erp.md` 的 `lock_period`）。
+- 未做：撤回或更正發布、解鎖期間、退回審查；XBRL、對外公告、多公司情境、案件結案（XAIOS-208）。
+- 已知限制：分錄若剛好在執行前重查與 ERP 寫入之間進來，寫入會被擋下，但動作結果是 `failed`，例外是 `execution_failed`。
+- 已知限制（D60(2)）：發布後、鎖帳前有新分錄，鎖帳會一直被拒，案件停住由人處理。
 
 ## 垂直切片的順序
 

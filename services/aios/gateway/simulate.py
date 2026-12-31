@@ -220,6 +220,18 @@ def _invariants(
     return results
 
 
+def _exception_type(
+    gateway: Gateway, step: Mapping[str, Any], action_type: str, invariant_results: list[dict[str, Any]]
+) -> str | None:
+    """The exception the process definition declares for a failed invariant of this action, else ``None``."""
+    failed = {entry["id"] for entry in invariant_results if not entry["passed"]}
+    definition = gateway.config.processes[step["process_id"]]["steps"][step["step_id"]]
+    for declared in definition.get("invariant_exceptions") or []:
+        if declared["action"] == action_type and declared["invariant"] in failed:
+            return str(declared["exception_type"])
+    return None
+
+
 def _case_facts(gateway: Gateway, case_id: str) -> Mapping[str, Any]:
     """The facts of the case work item, read from the tracker now."""
     item = gateway.tracker.get_item(case_id)["item"]
@@ -479,7 +491,7 @@ def _simulate(
             raise
         raise _internal(exc) from exc
 
-    return {
+    response = {
         "action_id": stored["action_id"],
         "state": stored["state"],
         "payload_hash": stored["payload_hash"],
@@ -489,6 +501,11 @@ def _simulate(
         "approval_reason": approval_reasons,
         "effect_preview": effect_preview,
     }
+    if stored["state"] == "rejected":
+        exception_type = _exception_type(gateway, step, action_type, stored["invariant_results"])
+        if exception_type is not None:
+            response["exception_type"] = exception_type
+    return response
 
 
 def _write_evidence(

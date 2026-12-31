@@ -132,6 +132,9 @@ _DOC_COLUMNS = {
     "entity_id, content_hash, signed_by, signed_role, signed_at, status",
     "audit_packages": "id, case_id, close_run_id, period, entities, signoff_id, evidence_index, index_hash, status, "  # XAIOS-253
     "assembled_at",
+    "financial_reports": "id, case_id, close_run_id, period, entities, signoff_id, statements_version_id, "  # XAIOS-223
+    "disclosure_package_id, audit_package_id, content_hash, audience, status, authorized_by, authorized_role, "
+    "published_at",
 }
 _SUPPLIER_COLUMNS = "id, name, contact_name, contact_email, payment_terms, approved_for, status, purchasing_block"
 # get_supplier is read only by the gateway (contract: undeclared) and adds the vendor master's payment data.
@@ -798,7 +801,8 @@ def get_entities(close_run_id: Any = None, case_id: Any = None) -> dict[str, Any
 
 @common.tool
 def get_period(period: Any, entity_id: Any = None) -> dict[str, Any]:
-    """Status of ``period`` per entity (open, closing, locked), the close run while closing, and the lock time."""
+    """Status of ``period`` per entity (open, closing, locked), the close run that is closing or has locked it, and
+    the lock time."""
     text = _period(period)
     entity = common.check_optional_str("entity_id", entity_id)
     clauses, values = "", [text]
