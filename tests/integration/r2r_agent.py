@@ -8,15 +8,24 @@ account reconciliation and the accrual with its human approval and independent r
 financial statements with their independent review; RA-4b, XAIOS-222: the disclosure package with its human
 approval; RA-5, XAIOS-207: the sign-off by the controller; RA-5a-2, XAIOS-253: the audit evidence package; RA-5b,
 XAIOS-223: publication on the CFO's authority and the period lock).
+
+RA-6 (XAIOS-208) adds :class:`R2rScriptedRun`: the main loop of ``.claude/agents/r2r-orchestrator.md`` inside one run
+the dispatcher started, built from the step methods above, and the independent reviews of steps 6, 8 and 11.
 """
 
 from __future__ import annotations
 
+import os
 import sqlite3
+from collections.abc import Awaitable, Callable
 from contextlib import closing
+from datetime import datetime
+from pathlib import Path
 from typing import Any
 
-from fake_agent import RUN_ID, TENANT, FakeAgent, tool
+import yaml
+from aios.common import clock
+from fake_agent import REPO, TENANT, FakeAgent, server_env, tool
 
 R2R_BOSS, R2R_CLOSE = "r2r-orchestrator", "r2r-close"
 R2R_JOURNALS, R2R_LEDGER = "r2r-journals", "r2r-ledger"
@@ -25,7 +34,8 @@ R2R_SIGNOFF = "r2r-signoff"
 VERIFIER = "assurance-verifier"
 CONTROLLER = "human:controller"
 PERIOD, ENTITY = "2026-10", "E-TW01"
-NEXT_PERIOD = "2026-11"
+PREVIOUS_PERIOD, NEXT_PERIOD = "2026-09", "2026-11"
+GRNI = "goods_received_not_invoiced"
 SUBLEDGERS = ("receivables", "payables", "inventory", "fixed_assets")
 RECONCILIATION_ACCOUNTS = ("1101", "1191", "1210", "1600", "2171", "2179", "2130")  # the tenant reconciliation list
 DISCLOSURE_SCHEDULES = ("receivables_aging", "payables_aging", "fixed_asset_movement",  # the tenant checklist
@@ -106,7 +116,8 @@ class R2rAgent(FakeAgent):
 
     async def execute_as(self, actor: str, action_id: str) -> dict[str, Any]:
         """Raw answer: a refusal such as NOT_APPROVED is data the caller looks at."""
-        return await self.call("gateway", "execute_action", {"actor": actor, "run_id": RUN_ID, "action_id": action_id})
+        arguments = {"actor": actor, "run_id": self.run_id, "action_id": action_id}
+        return await self.call("gateway", "execute_action", arguments)
 
     async def gateway_action(self, case_id: str, step: dict[str, Any], action_type: str, payload: dict[str, Any],
                              rationale: str, actor: str = R2R_CLOSE) -> dict[str, Any]:
@@ -217,8 +228,7 @@ class R2rAgent(FakeAgent):
             f"Post the batch validated in {report_id}; the subledgers are closed.", R2R_LEDGER)
         after = await self.ok("erp", "get_trial_balance", query)
         journals = await self.journals()
-        await self.write("evidence", "append_review", VERIFIER, case_id=case_id, step_id="gl_posting", verdict="pass",
-                         findings=[f"{j['id']}: {j['status']}, {j['amount_twd']}" for j in journals])
+        await self.review_after(case_id, "gl_posting")
         await self.r2r_finish(case_id, step, {"posting": {
             "batch_id": posted["executed"]["erp_refs"]["document_id"],
             "posted_count": sum(1 for j in journals if j["status"] == "posted"),
@@ -266,17 +276,8 @@ class R2rAgent(FakeAgent):
         ``early`` is the answer to an execute before the approval, ``pending`` what the ERP held at that moment.
         """
         step = await self.r2r_step(case_id, "accruals_adjustments", R2R_JOURNALS)
-        basis = await self.ok("erp", "get_calculation_basis", {
-            "basis_type": "goods_received_not_invoiced", "period": PERIOD, "entity_id": ENTITY})
-        basis_id = basis["basis_document_id"]
-        rationale = f"Accrue the goods received but not invoiced in {PERIOD}, from {basis_id}."
         before = await self.accrual_state()
-        done = await self.gateway_submit(
-            case_id, step, "adjusting_journal.post",
-            {"close_run_id": run_id, "entity_id": ENTITY, "adjustment_type": "goods_received_not_invoiced",
-             "basis_document_id": basis_id, "reconciliation_certificate_id": None, "rationale": rationale},
-            rationale, R2R_JOURNALS)
-        assert done["submitted"]["state"] == "pending_approval", done["submitted"]
+        basis, done = await self.accrual_submit(case_id, step, run_id)
         action_id = done["simulated"]["action_id"]
         early = await self.execute_as(R2R_JOURNALS, action_id)
         pending = await self.accrual_state()
@@ -290,15 +291,133 @@ class R2rAgent(FakeAgent):
         executed = await self.execute_as(R2R_JOURNALS, action_id)
         assert executed.get("state") == "verified", executed
         after = await self.accrual_state()
-        journal_id = executed["erp_refs"]["document_id"]
-        finding = f"{journal_id}: accrual from {basis_id}, {done['simulated']['derived']['amount_twd']}"
-        await self.write("evidence", "append_review", VERIFIER, case_id=case_id, step_id="accruals_adjustments",
-                         verdict="pass", findings=[finding])
-        await self.r2r_finish(case_id, step, {"adjustments": {
-            "posted_count": 1, "total_twd": float(done["simulated"]["derived"]["amount_twd"]),
-            "types": ["goods_received_not_invoiced"]}}, f"accrual {journal_id}", R2R_JOURNALS)
+        await self.accrual_record(case_id, step, executed, done["simulated"]["derived"])
         return {**done, "basis": basis, "before": before, "early": early, "pending": pending, "approval": approval,
                 "executed": executed, "after": after, "step": await self.step_of(case_id, "accruals_adjustments")}
+
+    async def accrual_submit(
+        self, case_id: str, step: dict[str, Any], run_id: str
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """RA-3, step 8: submit the accrual of the registered basis; it waits for the controller."""
+        basis = await self.ok("erp", "get_calculation_basis", {
+            "basis_type": GRNI, "period": PERIOD, "entity_id": ENTITY})
+        basis_id = basis["basis_document_id"]
+        rationale = f"Accrue the goods received but not invoiced in {PERIOD}, from {basis_id}."
+        done = await self.gateway_submit(
+            case_id, step, "adjusting_journal.post",
+            {"close_run_id": run_id, "entity_id": ENTITY, "adjustment_type": GRNI,
+             "basis_document_id": basis_id, "reconciliation_certificate_id": None, "rationale": rationale},
+            rationale, R2R_JOURNALS)
+        assert done["submitted"]["state"] == "pending_approval", done["submitted"]
+        return basis, done
+
+    async def accrual_record(
+        self, case_id: str, step: dict[str, Any], executed: dict[str, Any], derived: dict[str, Any]
+    ) -> None:
+        """RA-3, step 8 after the execution: the independent review, the facts and the end of the step."""
+        await self.review_after(case_id, "accruals_adjustments")
+        await self.r2r_finish(case_id, step, {"adjustments": {
+            "posted_count": 1, "total_twd": float(derived["amount_twd"]), "types": [GRNI]}},
+            f"accrual {executed['erp_refs']['document_id']}", R2R_JOURNALS)
+
+    # --- the independent review (assurance-verifier): read the ERP again and compare -----------------------------
+
+    async def review_after(self, case_id: str, step_id: str) -> None:
+        """The step methods review before they finish; a dispatched run leaves it to the orchestrator."""
+        await self.verify_step(case_id, step_id)
+
+    async def verify_step(self, case_id: str, step_id: str) -> str:
+        """``assurance-verifier``: re-derive the result of the step from primary records; ``pass`` only if all agree."""
+        case = (await self.ok("tracker", "get_case", {"case_id": case_id}))["case"]
+        run_id = case["facts"]["cutoff"]["close_run_id"]
+        check = {"gl_posting": self.check_posting, "accruals_adjustments": self.check_accrual,
+                 "financial_statements": self.check_statements}[step_id]
+        findings: list[tuple[bool, str]] = await check(case_id, run_id)
+        verdict = "pass" if findings and all(ok for ok, _ in findings) else "fail"
+        await self.write("evidence", "append_review", VERIFIER, case_id=case_id, step_id=step_id, verdict=verdict,
+                         findings=[f"{'ok' if ok else 'DIFFERS'}: {text}" for ok, text in findings])
+        return verdict
+
+    async def verified_actions(self, case_id: str, step_id: str, action_type: str) -> list[dict[str, Any]]:
+        """The verified requests of one type on the step, as the gateway holds them."""
+        found = []
+        for action_id in (await self.step_of(case_id, step_id))["action_ids"] or []:
+            record = (await self.ok("gateway", "get_action", {"action_id": action_id}))["action"]
+            if record["action_type"] == action_type and record["state"] == "verified":
+                found.append(record)
+        return found
+
+    async def balances(self, period: str) -> dict[str, float]:
+        """Debit less credit of every account of the trial balance through ``period``."""
+        trial = await self.ok("erp", "get_trial_balance", {"period": period, "entity_id": ENTITY})
+        return {line["account_id"]: line["balance"] for line in trial["lines"]}
+
+    async def booked_as_the_basis_says(self, journal: dict[str, Any], basis_type: str) -> tuple[bool, str]:
+        """The journal, its ledger lines and the registered basis carry one amount."""
+        basis = await self.ok("erp", "get_calculation_basis", {
+            "basis_type": basis_type, "period": PERIOD, "entity_id": ENTITY})
+        lines = (await self.ok("erp", "get_gl_entries", {"reference_id": journal["id"]}))["entries"]
+        debit = round(sum(line["debit"] for line in lines), 2)
+        credit = round(sum(line["credit"] for line in lines), 2)
+        agree = debit == credit == journal["amount_twd"] == basis["amount_twd"]
+        return agree, f"{journal['id']}: ledger {debit}/{credit}, {basis['basis_document_id']} {basis['amount_twd']}"
+
+    async def trial_balance_balances(self) -> tuple[bool, str]:
+        total = round(sum((await self.balances(PERIOD)).values()), 2)
+        return total == 0, f"trial balance of {ENTITY}: debits less credits {total}"
+
+    async def check_posting(self, case_id: str, run_id: str) -> list[tuple[bool, str]]:
+        """Step 6: every due template posted once, nothing left parked, amounts of the bases, books balanced."""
+        templates = (await self.ok("erp", "get_journal_templates", {"period": PERIOD, "entity_id": ENTITY}))["templates"]
+        batch = [j for j in await self.journals(entity_id=ENTITY) if j["close_run_id"] == run_id and j["template_id"]]
+        due = sorted(t["id"] for t in templates)
+        posted = sorted(j["template_id"] for j in batch if j["status"] == "posted")
+        findings = [(bool(due) and posted == due and len(batch) == len(due), f"posted {posted}, templates due {due}")]
+        basis_types = {t["id"]: t["basis_type"] for t in templates}
+        for journal in batch:
+            findings.append(await self.booked_as_the_basis_says(journal, basis_types[journal["template_id"]]))
+        findings.append(await self.trial_balance_balances())
+        return findings
+
+    async def check_accrual(self, case_id: str, run_id: str) -> list[tuple[bool, str]]:
+        """Step 8: one accrual of the basis, with its reversal, approved by a person, books balanced."""
+        accruals = [j for j in await self.journals(entity_id=ENTITY)
+                    if j["close_run_id"] == run_id and j["adjustment_type"] == GRNI]
+        findings = [(len(accruals) == 1 and accruals[0]["status"] == "posted", f"{len(accruals)} accrual journal(s)")]
+        reversals = (await self.ok("erp", "search_journals", {"period": NEXT_PERIOD}))["journals"]
+        for journal in accruals:
+            findings.append(await self.booked_as_the_basis_says(journal, GRNI))
+            date = journal["auto_reversal_date"]
+            reversal = [r["id"] for r in reversals if r["reverses_journal_id"] == journal["id"]]
+            findings.append((bool(date) and date.startswith(NEXT_PERIOD) and len(reversal) == 1,
+                             f"reversal date {date}, reversal journal {reversal}"))
+        approvals = [r.get("approval") or {} for r in await self.verified_actions(
+            case_id, "accruals_adjustments", "adjusting_journal.post")]
+        deciders = [a.get("decided_by") for a in approvals if a.get("decision") == "approved"]
+        findings.append((len(deciders) == 1 and str(deciders[0]).startswith("human:"), f"approved by {deciders}"))
+        findings.append(await self.trial_balance_balances())
+        return findings
+
+    async def check_statements(self, case_id: str, run_id: str) -> list[tuple[bool, str]]:
+        """Step 11: revenue, the change in cash and both sides of the balance sheet, from the trial balances."""
+        (generated,) = await self.verified_actions(case_id, "financial_statements", "financial_statements.generate")
+        version_id = generated["execution"]["erp_refs"]["document_id"]
+        statements = (await self.ok("erp", "get_financial_statements", {"version_id": version_id}))["statements"]
+        figures = {f"{name}.{line['line']}": line["value"]
+                   for name in ("balance_sheet", "income_statement", "cash_flow_statement") for line in statements[name]}
+        end, begin = await self.balances(PERIOD), await self.balances(PREVIOUS_PERIOD)
+        moved = {account: end.get(account, 0) - begin.get(account, 0) for account in {*end, *begin}}
+        revenue = round(-sum(value for account, value in moved.items() if account.startswith("4")), 2)
+        cash = round(moved.get("1101", 0), 2)
+        assets = round(sum(value for account, value in end.items() if account.startswith("1")), 2)
+        claims = round(-sum(value for account, value in end.items() if not account.startswith("1")), 2)
+        return [
+            (figures["income_statement.revenue"] == revenue, f"{version_id}: revenue {revenue}"),
+            (figures["cash_flow_statement.net_change_in_cash"] == cash, f"{version_id}: change in cash {cash}"),
+            (assets == claims == figures["balance_sheet.total_assets"]
+             == figures["balance_sheet.total_liabilities_and_equity"],
+             f"{version_id}: assets {assets}, liabilities and equity {claims}"),
+        ]
 
     async def simulate_statements(
         self, case_id: str, step: dict[str, Any], run_id: str, comparison_period: str | None = None,
@@ -323,13 +442,7 @@ class R2rAgent(FakeAgent):
         version = await self.ok("erp", "get_financial_statements", {"version_id": version_id})
         balance = await self.ok("erp", "get_trial_balance", {"period": PERIOD, "entity_id": ENTITY})
         probed = None if before_finish is None else await before_finish(step)
-        # Independent check: the asset accounts of the trial balance (1xxx) against the version's total.
-        assets = round(sum(line["balance"] for line in balance["lines"] if line["account_id"].startswith("1")), 2)
-        sheet = {line["line"]: line["value"] for line in version["statements"]["balance_sheet"]}
-        passed = balance["balanced"] and assets == sheet["total_assets"] == sheet["total_liabilities_and_equity"]
-        await self.write("evidence", "append_review", VERIFIER, case_id=case_id, step_id="financial_statements",
-                         verdict="pass" if passed else "fail",
-                         findings=[f"{version_id}: total assets {sheet['total_assets']}, trial balance {assets}"])
+        await self.review_after(case_id, "financial_statements")
         material = done["simulated"]["derived"]["material_variance_count"]
         await self.r2r_finish(case_id, step, {"statements": {
             "version_id": version_id, "material_variances": material,
@@ -402,11 +515,17 @@ class R2rAgent(FakeAgent):
         await self.write("tracker", "claim_item", R2R_REPORTING, item_id=step["id"], lease_minutes=20)
         executed = await self.execute_as(R2R_REPORTING, action_id)
         assert executed.get("state") == "verified", executed
+        return await self.disclosure_record(case_id, step, executed, submitted["simulated"]["derived"])
+
+    async def disclosure_record(
+        self, case_id: str, step: dict[str, Any], executed: dict[str, Any], derived: dict[str, Any]
+    ) -> dict[str, Any]:
+        """RA-4b, step 12 after the execution: read the package, record the facts and finish the step."""
         package_id = executed["erp_refs"]["document_id"]
         package = (await self.ok("erp", "get_document", {"doc_type": "disclosure_package",
                                                           "doc_id": package_id}))["document"]
         await self.r2r_finish(case_id, step, {"disclosure": {
-            "package_id": package_id, "figures_tied": submitted["simulated"]["derived"]["figures_tied"],
+            "package_id": package_id, "figures_tied": derived["figures_tied"],
             "open_items": len(package["open_items"])}}, f"disclosure package {package_id}", R2R_REPORTING)
         return {"executed": executed, "package": package,
                 "step": await self.step_of(case_id, "disclosure_preparation"),
@@ -565,7 +684,7 @@ class R2rAgent(FakeAgent):
                 ["case.close.is_group", "case.cutoff.close_run_id"])
         current = await self.step_of(case_id, step_id)
         return await self.call("tracker", "transition_item", {
-            "actor": R2R_BOSS, "run_id": RUN_ID, "item_id": step["id"], "to_status": "cancelled",
+            "actor": R2R_BOSS, "run_id": self.run_id, "item_id": step["id"], "to_status": "cancelled",
             "expected_version": current["version"], "outcome": "skipped",
             "note": f"{step_id}: single-entity close, skipped"})
 
@@ -574,3 +693,265 @@ class R2rAgent(FakeAgent):
         case = (await self.ok("tracker", "get_case", {"case_id": case_id}))["case"]
         await self.write("tracker", "patch_case_facts", R2R_CLOSE, case_id=case_id,
                          patch={"cutoff": {"close_run_id": close_run_id}}, expected_version=case["version"])
+
+
+# --- one dispatched run (XAIOS-208) --------------------------------------------------------------------------------
+
+ROLE_AGENTS = {"close_management": R2R_CLOSE, "journal_preparation": R2R_JOURNALS, "general_ledger": R2R_LEDGER,
+               "reconciliation": R2R_RECONCILIATION, "reporting": R2R_REPORTING, "signoff": R2R_SIGNOFF}
+
+
+class Stop(Exception):
+    """A step cannot go on in this run: it waits for a person (no type), or it needs an exception item."""
+
+    def __init__(self, exception_type: str | None = None, detail: str = "") -> None:
+        super().__init__(exception_type, detail)
+        self.exception_type, self.detail = exception_type, detail
+
+
+def _finished(step: dict[str, Any]) -> bool:
+    return step["status"] == "done" or (step["status"] == "cancelled" and step["outcome"] == "skipped")
+
+
+class R2rScriptedRun(R2rAgent):
+    """The orchestrator and its role agents inside ONE run the dispatcher started.
+
+    Everything is decided from the case state: the run keeps no memory of an earlier one. It never decides an
+    approval. A request that needs one is submitted and the run goes on to what else can advance; the run woken by
+    the decision takes the step up again, finds the request on it and executes it.
+    """
+
+    steps: dict[str, dict[str, Any]]
+
+    @classmethod
+    def attach(cls, data_root: Path, tmp_path: Path) -> R2rScriptedRun:
+        """An agent with the run id, mode and case id the dispatcher put in the environment of the run."""
+        agent = cls.__new__(cls)
+        agent.tmp_path, agent.data_root, agent.gateway_command = tmp_path, data_root, None
+        handed = {name: os.environ[name] for name in ("AIOS_MODE", "AIOS_RUN_ID", "AIOS_CASE_ID")}
+        agent.env, agent.sessions = {**server_env(data_root), **handed}, {}
+        agent.run_id, agent.traced_case = handed["AIOS_RUN_ID"], handed["AIOS_CASE_ID"]
+        agent.trace_tools = True  # the runtime hook traces every launched run (rule R5)
+        process = yaml.safe_load((REPO / "config" / "processes" / "r2r" / "process.yaml").read_text(encoding="utf-8"))
+        agent.steps = {step["id"]: step for step in process["steps"]}
+        return agent
+
+    def approve(self, approval_id: str, decider: str = "") -> None:
+        raise AssertionError("an agent does not decide approvals")
+
+    # --- the role agents: step protocol on an opened step ------------------------------------------------------
+
+    async def r2r_step(self, case_id: str, step_id: str, actor: str = R2R_CLOSE) -> dict[str, Any]:
+        """The orchestrator has opened the step; claim it, after a decided approval or for the first time."""
+        step = await self.step_of(case_id, step_id)
+        if step["status"] == "awaiting_approval":
+            await self.write("tracker", "transition_item", actor, item_id=step["id"], to_status="in_progress",
+                             expected_version=step["version"], note="approval decided, resuming")
+        return (await self.write("tracker", "claim_item", actor, item_id=step["id"], lease_minutes=20))["item"]
+
+    async def gateway_submit(self, case_id: str, step: dict[str, Any], action_type: str, payload: dict[str, Any],
+                             rationale: str, actor: str = R2R_CLOSE) -> dict[str, Any]:
+        """The request of the step for this content, or a new one; a new one that needs a person ends the step."""
+        for action_id in (await self.step_of(case_id, step["step_id"]))["action_ids"] or []:
+            record = (await self.ok("gateway", "get_action", {"action_id": action_id}))["action"]
+            if (record["action_type"], record["payload"]) == (action_type, payload) and record["state"] not in (
+                    "simulated", "rejected", "expired"):
+                return {"simulated": {"action_id": action_id, "derived": record["derived"]},
+                        "submitted": {"state": record["state"]}}
+        await self.write("evidence", "append_decision", actor, case_id=case_id,
+                         step_id=step["step_id"], summary=rationale)
+        simulated = await self.write("gateway", "simulate_action", actor, case_id=case_id,
+                                     step_item_id=step["id"], action_type=action_type, payload=payload)
+        if simulated["state"] == "rejected":
+            failed = [entry["id"] for entry in simulated["invariant_results"] if not entry["passed"]]
+            raise Stop(simulated.get("exception_type") or "invariant_rejected", f"{action_type} refused: {failed}")
+        submitted = await self.write("gateway", "submit_action", actor, action_id=simulated["action_id"],
+                                     rationale=rationale)
+        if submitted["state"] == "pending_approval":
+            raise Stop()
+        return {"simulated": simulated, "submitted": submitted}
+
+    async def settle(
+        self, actor: str, submit: Callable[[], Awaitable[dict[str, Any]]]
+    ) -> tuple[dict[str, Any], dict[str, Any]]:
+        """Execute the request ``submit`` returns; an expired one is simulated again and the answer acted on."""
+        for _ in range(2):
+            done = await submit()
+            executed = await self.execute_as(actor, done["simulated"]["action_id"])
+            if executed.get("state") == "verified":
+                return done, executed
+            if executed.get("error", {}).get("code") != "EXPIRED":
+                break
+        if executed.get("state") == "pending_approval":
+            raise Stop()
+        kind = "approval_rejected" if executed.get("state") == "denied" else "execution_failed"
+        raise Stop(kind, f"{done['simulated']['action_id']}: {executed}"[:300])
+
+    async def gateway_action(self, case_id: str, step: dict[str, Any], action_type: str, payload: dict[str, Any],
+                             rationale: str, actor: str = R2R_CLOSE) -> dict[str, Any]:
+        done, executed = await self.settle(
+            actor, lambda: self.gateway_submit(case_id, step, action_type, payload, rationale, actor))
+        return {**done, "executed": executed}
+
+    async def review_after(self, case_id: str, step_id: str) -> None:
+        """Nothing: the orchestrator delegates the review after the step is done."""
+
+    async def publish_and_lock(self, case_id: str, run_id: str, signoff_id: str, package_id: str) -> None:
+        """Step 15: publication on the CFO's approval, then the period lock on the controller's."""
+        step = await self.r2r_step(case_id, "financial_reporting", R2R_SIGNOFF)
+        published = await self.verified_actions(case_id, "financial_reporting", "financial_report.publish")
+        if published:
+            report_id = published[0]["execution"]["erp_refs"]["document_id"]
+        else:
+            _, executed = await self.settle(
+                R2R_SIGNOFF, lambda: self.publish_submit(case_id, step, signoff_id, package_id))
+            report_id = executed["erp_refs"]["document_id"]
+        await self.settle(R2R_SIGNOFF, lambda: self.lock_submit(case_id, step, run_id))
+        await self.reporting_finish(case_id, step, report_id)
+
+    async def work(self, case_id: str, step_id: str, facts: dict[str, Any]) -> None:
+        """What the role agent of ``step_id`` does with it."""
+        run_id = facts.get("cutoff", {}).get("close_run_id")
+        if step_id == "source_transactions":
+            await self.source_transactions(case_id)
+        elif step_id == "data_collection":
+            await self.data_collection(case_id, run_id)
+        elif step_id == "journal_preparation":
+            await self.journal_preparation(case_id, run_id)
+        elif step_id == "accounting_rule_validation":
+            await self.accounting_rule_validation(case_id, run_id)
+        elif step_id == "subledger_processing":
+            await self.subledger_processing(case_id, run_id)
+        elif step_id == "gl_posting":
+            await self.gl_posting(case_id, run_id, facts["validation"]["report_id"])
+        elif step_id == "account_reconciliation":
+            await self.account_reconciliation(case_id, run_id)
+        elif step_id == "accruals_adjustments":
+            step = await self.r2r_step(case_id, step_id, R2R_JOURNALS)
+
+            async def accrual() -> dict[str, Any]:
+                return (await self.accrual_submit(case_id, step, run_id))[1]
+
+            done, executed = await self.settle(R2R_JOURNALS, accrual)
+            await self.accrual_record(case_id, step, executed, done["simulated"]["derived"])
+        elif step_id == "financial_statements":
+            await self.financial_statements(case_id, run_id)
+        elif step_id == "disclosure_preparation":
+            done, executed = await self.settle(
+                R2R_REPORTING, lambda: self.disclosure_submit(case_id, facts["statements"]["version_id"]))
+            await self.disclosure_record(case_id, done["step_item"], executed, done["simulated"]["derived"])
+        elif step_id == "review_approval":
+            done, executed = await self.settle(R2R_SIGNOFF, lambda: self.signoff_submit(
+                case_id, facts["statements"]["version_id"], facts["disclosure"]["package_id"]))
+            await self.signoff_finish(case_id, done["step_item"], executed["erp_refs"]["document_id"])
+        elif step_id == "audit_evidence":
+            step = await self.r2r_step(case_id, step_id)
+            await self.audit_package(case_id, step, run_id)
+        elif step_id == "financial_reporting":
+            await self.publish_and_lock(case_id, run_id, facts["signoff"]["id"], facts["audit"]["package_id"])
+        else:
+            raise AssertionError(f"no role agent for step {step_id}")
+
+    async def delegate(self, case_id: str, step_id: str, facts: dict[str, Any]) -> None:
+        """One step to its role agent; what it cannot complete becomes an exception item and a blocked step."""
+        try:
+            await self.work(case_id, step_id, facts)
+        except Stop as stop:
+            if stop.exception_type is None:
+                return  # the gateway has moved the step to awaiting_approval
+            actor = ROLE_AGENTS[self.steps[step_id]["role"]]
+            await self.write("tracker", "create_item", actor, type="exception", case_id=case_id,
+                             fields={"exception_type": stop.exception_type, "step_id": step_id,
+                                     "summary_md": stop.detail},
+                             idempotency_key=f"{case_id}:{step_id}:{stop.exception_type}")
+            step = await self.step_of(case_id, step_id)
+            await self.write("tracker", "transition_item", actor, item_id=step["id"], to_status="blocked",
+                             expected_version=step["version"], note=stop.detail[:300] or stop.exception_type)
+
+    # --- the orchestrator --------------------------------------------------------------------------------------
+
+    async def open_failure(self, case_id: str, step_id: str) -> None:
+        await self.write("tracker", "create_item", R2R_BOSS, type="exception", case_id=case_id,
+                         fields={"exception_type": "verification_failed", "summary_md": f"{step_id} did not verify"},
+                         idempotency_key=f"{case_id}:{step_id}:verification_failed")
+
+    async def reviewed(self, case_id: str, step_id: str) -> bool:
+        """Delegate the independent review a done step still needs; False when it failed and the case is on hold."""
+        if self.steps[step_id].get("verification") != "independent":
+            return True
+        if (await self.step_of(case_id, step_id))["status"] != "done":
+            return True
+        records = (await self.ok("evidence", "get_case_evidence", {
+            "case_id": case_id, "step_id": step_id, "kinds": ["independent_review"]}))["records"]
+        if records or await self.verify_step(case_id, step_id) != "fail":
+            return True
+        await self.open_failure(case_id, step_id)
+        await self.write("evidence", "append_decision", R2R_BOSS, case_id=case_id, step_id=step_id,
+                         summary=f"The independent review of {step_id} failed. The case waits for a person.")
+        case = (await self.ok("tracker", "get_case", {"case_id": case_id}))["case"]
+        await self.write("tracker", "set_case_status", R2R_BOSS, case_id=case_id, to_status="on_hold",
+                         expected_version=case["version"], note=f"{step_id} did not verify")
+        return False
+
+    async def close_case(self, case_id: str) -> str:
+        """Check the chain and the evidence of every step, then close; anything missing leaves the case open."""
+        passed = (await self.ok("evidence", "verify_chain", {"case_id": case_id}))["ok"]
+        for step_id in self.steps:
+            answer = await self.ok("evidence", "check_step_completeness", {"case_id": case_id, "step_id": step_id})
+            passed = passed and answer["complete"]
+        if not passed:
+            await self.open_failure(case_id, "case_close")
+            return "blocked"
+        case = (await self.ok("tracker", "get_case", {"case_id": case_id}))["case"]
+        await self.write("tracker", "set_case_status", R2R_BOSS, case_id=case_id, to_status="closed",
+                         expected_version=case["version"], note="every step is done or skipped and evidenced")
+        return "closed"
+
+    def actionable(self, step: dict[str, Any], open_approvals: list[dict[str, Any]]) -> bool:
+        if step["status"] == "awaiting_approval":
+            return not any(a["action_id"] in (step["action_ids"] or []) for a in open_approvals)
+        if step["status"] == "in_progress":
+            lease = step["lease"]
+            return lease is None or datetime.fromisoformat(lease["expires_at"]) <= clock.now()
+        return step["status"] == "ready"
+
+    async def orchestrate(self, case_id: str) -> str:
+        """The main loop: repeat until nothing more can advance; returns the outcome of the run."""
+        for step in (await self.ok("tracker", "get_case", {"case_id": case_id}))["steps"]:
+            if not await self.reviewed(case_id, step["step_id"]):  # an earlier run stopped before the review
+                return "blocked"
+        while True:
+            seen = await self.ok("tracker", "get_case", {"case_id": case_id})
+            case, steps = seen["case"], {s["step_id"]: s for s in seen["steps"]}
+            if case["status"] != "open":
+                return "blocked"
+            due = next((s for s in self.steps
+                        if s in steps and self.actionable(steps[s], seen["open_approvals"])), None)
+            if due is not None:
+                await self.delegate(case_id, due, case["facts"])
+                if not await self.reviewed(case_id, due):
+                    return "blocked"
+                continue
+            opened = [s for s, definition in self.steps.items() if s not in steps and all(
+                dep in steps and _finished(steps[dep]) for dep in definition["depends_on"])]
+            if opened:
+                for step_id in opened:
+                    await self.open_next(case_id, step_id, case["facts"])
+                continue
+            if len(steps) == len(self.steps) and all(_finished(s) for s in steps.values()):
+                return await self.close_case(case_id)
+            return "blocked" if seen["open_exceptions"] else "waiting"
+
+    async def open_next(self, case_id: str, step_id: str, facts: dict[str, Any]) -> None:
+        """Open a step whose dependencies are met; skip it when its ``skip_when`` holds on the case facts."""
+        step = await self.open_r2r_step(case_id, step_id)
+        clauses = self.steps[step_id].get("skip_when", {}).get("all", [])
+        holds = bool(clauses)
+        for clause in clauses:
+            value: Any = {"case": facts}
+            for part in clause["fact"].split("."):
+                value = value[part]
+            holds = holds and clause["op"] == "eq" and value == clause["value"]
+        if holds:
+            answer = await self.skip_when_single_entity(case_id, step)
+            assert "error" not in answer, answer
