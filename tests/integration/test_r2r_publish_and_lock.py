@@ -235,20 +235,19 @@ def test_posting_after_signoff_refuses_publication_and_keeps_period_unlocked(
     async def late(a: R2rAgent) -> dict[str, Any]:
         step = await a.signoff_resume(case_id, first, "financial_reporting")
         executed = await a.execute_as(R2R_SIGNOFF, first["action_id"])
+        assert executed.get("error", {}).get("code") == "EXPIRED", executed
         again = await a.simulate_publish(case_id, step, signoff_id, package_id)
+        assert again["state"] == "rejected" and not _checks(again)["nothing_posted_since_signoff"], again
+        assert again.get("exception_type") == "verification_failed", again
         await a.write("tracker", "create_item", R2R_SIGNOFF, type="exception", case_id=case_id,
-                      fields={"exception_type": again.get("exception_type"), "step_id": "financial_reporting"},
+                      fields={"exception_type": again["exception_type"], "step_id": "financial_reporting"},
                       idempotency_key=f"{case_id}:late-posting")
         lock = await a.simulate_lock(case_id, step, run_id)
         case = await a.ok("tracker", "get_case", {"case_id": case_id})
-        return {"executed": executed, "again": again, "lock": lock, "exceptions": case["open_exceptions"],
+        return {"lock": lock, "exceptions": case["open_exceptions"],
                 "reports": await _reports(a), "period": await _period_status(a)}
 
     seen = agent.run(late)
-    assert seen["executed"].get("error", {}).get("code") == "EXPIRED", seen["executed"]
-    again = seen["again"]
-    assert again["state"] == "rejected" and not _checks(again)["nothing_posted_since_signoff"], again
-    assert again.get("exception_type") == "verification_failed"
     assert [e["exception_type"] for e in seen["exceptions"]] == ["verification_failed"]
     assert seen["lock"]["state"] == "rejected" and not _checks(seen["lock"])["nothing_posted_since_signoff"]
     assert seen["reports"] == [] and seen["period"] == "closing"
