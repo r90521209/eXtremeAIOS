@@ -11,6 +11,8 @@ One method per ``erp_op`` of config/processes/r2r/actions.yaml. So far:
   (the posted journal and its parked reversal in the next period, in one transaction).
 - XAIOS-228: :meth:`R2rErpWriter.generate_financial_statements` (the version and its ledger position, in one
   transaction); its compensation :meth:`R2rErpWriter.discard_statements_version` marks the version discarded.
+- XAIOS-222: :meth:`R2rErpWriter.create_disclosure_package` (schedules computed here, in the transaction); its
+  compensation :meth:`R2rErpWriter.discard_disclosure_package` marks the package discarded.
 
 Every method takes an idempotency key and ``preview`` and runs through
 :func:`aios.adapters.erp.mock.write_framework.execute` like the O2C and P2P writes.
@@ -36,9 +38,13 @@ from typing import Any
 
 from aios.adapters.erp.mock import db
 from aios.adapters.erp.mock.read_tools import (
+    REFERENCE_PATTERN,
+    SCHEDULE_NAMES,
     _trial_lines,
     account_mapping,
+    calculate_disclosure,
     calculate_statements,
+    disclosure_content_hash,
     gl_position,
     journal_content_hash,
     statement_references,
@@ -57,6 +63,7 @@ from aios.adapters.erp.mock.writes_p2p import (
     _erp_now,
     _row,
 )
+from aios.common.errors import ToolError
 from aios.common.ids import new_ulid
 
 __all__ = ["R2R_OPERATIONS", "R2rErpWriter"]
@@ -67,6 +74,7 @@ R2R_OPERATIONS = (
     "delete_parked_journal", "discard_validation_report", "reopen_subledger", "reverse_journal_batch",
     "record_reconciliation_certificate", "post_adjusting_journal", "revoke_reconciliation_certificate",
     "reverse_adjusting_journal", "generate_financial_statements", "discard_statements_version",
+    "create_disclosure_package", "discard_disclosure_package",
 )
 
 _PERIOD = re.compile(r"^[0-9]{4}-(0[1-9]|1[0-2])$")
@@ -962,5 +970,115 @@ class R2rErpWriter(P2pErpWriter):
 
         return execute(
             "discard_statements_version", idempotency_key, {"version_id": version_id}, apply,
+            preview=preview, faults=self._faults,
+        )
+
+    # --- XAIOS-222: disclosure package ----------------------------------------------------------------------------
+
+    def create_disclosure_package(
+        self,
+        idempotency_key: str,
+        *,
+        case_id: str,
+        statements_version_id: str,
+        schedule_ids: list[str],
+        narrative_sections: list[dict[str, str]],
+        content_hash: str,
+        preview: bool = False,
+    ) -> dict[str, Any]:
+        """Prepare one disclosure package of the latest statements version of the case's active close run.
+
+        The schedules are computed here from the books; no figure comes from the caller. ``content_hash`` is the
+        gateway's derived fact: the write is refused when the content computed now is not the one the gateway
+        checked, and when the ledger position is no longer the one of the statements version (D61).
+        """
+        request = {
+            "case_id": case_id, "statements_version_id": statements_version_id, "schedule_ids": schedule_ids,
+            "narrative_sections": narrative_sections, "content_hash": content_hash,
+        }
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            _text("statements_version_id", statements_version_id)
+            if (not isinstance(schedule_ids, list) or len(set(schedule_ids)) != len(schedule_ids)
+                    or not all(name in SCHEDULE_NAMES for name in schedule_ids)):
+                raise IntegrityRejected("input", "schedule_ids must name each disclosure schedule at most once")
+            if not isinstance(narrative_sections, list) or not all(
+                isinstance(s, Mapping) and isinstance(s.get("title"), str) and isinstance(s.get("text"), str)
+                for s in narrative_sections
+            ):
+                raise IntegrityRejected("input", "every narrative section needs a title and a text")
+            version = connection.execute(
+                "SELECT case_id, close_run_id, period, entity_id, status, rowid FROM statements_versions WHERE id = ?",
+                (statements_version_id,),
+            ).fetchone()
+            if version is None:
+                raise IntegrityRejected("reference", f"statements version {statements_version_id!r} does not exist")
+            owner, close_run_id, period, entity, status, sequence = version
+            if owner != case_id:
+                raise IntegrityRejected("reference", "the statements version belongs to another case")
+            newer = connection.execute(
+                "SELECT 1 FROM statements_versions WHERE period = ? AND status = 'active' AND rowid > ?",
+                (period, sequence),
+            ).fetchone()
+            if status != "active" or newer is not None:
+                raise IntegrityRejected("state", "the statements version is not the latest active version")
+            if _active_run(connection, close_run_id, case_id)[0] != period:
+                raise IntegrityRejected("state", "the statements version is not of the period of its close run")
+            recorded = [
+                dict(zip(("entity_id", "scope", "entry_count", "max_seq"), row, strict=True))
+                for row in connection.execute(
+                    "SELECT entity_id, scope, entry_count, max_seq FROM statements_gl_positions "
+                    "WHERE version_id = ? ORDER BY entity_id, scope DESC", (statements_version_id,)
+                )
+            ]
+            if recorded != gl_position(connection, period, [entity]):
+                raise IntegrityRejected("state", "the ledger changed since the statements version was generated")
+            try:
+                content = calculate_disclosure(connection, statements_version_id, schedule_ids, narrative_sections)
+            except ToolError as exc:
+                raise IntegrityRejected("reference", str(exc)) from exc
+            resolved = {reference["ref"] for reference in content["references"]}
+            if any(ref not in resolved for s in narrative_sections
+                   for field in (s["title"], s["text"]) for ref in REFERENCE_PATTERN.findall(field)):
+                raise IntegrityRejected("reference", "a reference of the narrative does not resolve")
+            if disclosure_content_hash(content) != content_hash:
+                raise IntegrityRejected("state", "the package differs from the content the gateway checked")
+            package_id = PREVIEW_ID if preview else f"DP-{new_ulid()}"
+            connection.execute(
+                "INSERT INTO disclosure_packages (id, case_id, close_run_id, statements_version_id, period, "
+                "entity_id, schedules, narrative_sections, refs, open_items, content_hash, status, prepared_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)",
+                (package_id, case_id, close_run_id, statements_version_id, period, entity,
+                 *(json.dumps(content[key], ensure_ascii=False)
+                   for key in ("schedules", "narrative_sections", "references", "open_items")),
+                 content_hash, _erp_now(connection)),
+            )
+            record = _row(connection, "disclosure_packages", package_id)
+            return {"document_type": "disclosure_package", "document_id": package_id,
+                    "changes": [{"table": "disclosure_packages", "action": "insert", "row": record}]}
+
+        return execute(
+            "create_disclosure_package", idempotency_key, request, apply, preview=preview, faults=self._faults
+        )
+
+    def discard_disclosure_package(
+        self, idempotency_key: str, *, package_id: str, preview: bool = False
+    ) -> dict[str, Any]:
+        """Compensation of ``create_disclosure_package``: marked discarded (a discarded one is a no-op)."""
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            _text("package_id", package_id)
+            row = connection.execute("SELECT status FROM disclosure_packages WHERE id = ?", (package_id,)).fetchone()
+            if row is None:
+                raise IntegrityRejected("reference", f"disclosure package {package_id!r} does not exist")
+            result = {"document_type": "disclosure_package", "document_id": package_id}
+            if row[0] == "discarded":
+                return {**result, "changes": []}
+            connection.execute("UPDATE disclosure_packages SET status = 'discarded' WHERE id = ?", (package_id,))
+            record = _row(connection, "disclosure_packages", package_id)
+            return {**result, "changes": [{"table": "disclosure_packages", "action": "update", "row": record}]}
+
+        return execute(
+            "discard_disclosure_package", idempotency_key, {"package_id": package_id}, apply,
             preview=preview, faults=self._faults,
         )

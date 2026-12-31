@@ -182,6 +182,17 @@ XAIOS-228 的實作說明（`financial_statements.generate`）：
 - 衍生事實 `content_hash` 涵蓋各行的值（含比較值）、勾稽、重大差異與說明，不含版本編號與總帳位置；寫入函式在交易內重算並比對，不同即拒絕。
 - 重大差異只看資產負債表與損益表的明細行（含「本期淨利（未結帳）」），不看小計、合計、權益變動表與現金流量表。比較需要的門檻讀不到時，`comparison_matches_policy` 不通過。
 
+XAIOS-222 的實作說明（`disclosure_package.prepare`）：
+
+- payload：`statements_version_id`、`schedule_ids`（附表名稱，不可重複）、`narrative_sections`（每段 `{title, text}`），不接受其他欄位。參照寫成 `{{ref:<版本編號>:<鍵>}}`，閘道只用自己讀到的報表參照與附表參照解析；不屬於 payload 版本、或屬於未列入 `schedule_ids` 的附表，都算解析不到。
+- 參照前後（忽略空白、不可見字元與 Markdown 強調符號）緊接數字（半形、全形、中文數字）、另一個參照、數字分隔符號加數字（分隔符號後可有空白）、HTML 註解或標籤，或後面緊接量級詞（千、萬、億、兆、百、仟、佰、十、倍、%、k、m、million 等，含括號或引號內）時，算在 `no_typed_figures`。把數值變成負數的寫法也算：緊貼參照的負號（前面是英文字母時除外；「- 」清單符號不算）、「負」，或括號內只有參照（會計負數寫法）。掃描器本身未改，偏向誤擋。
+- 每個參照只檢查前後各 64 個字元，所需時間與文字長度成正比；這個範圍內幾乎只有空白或不可見字元、而文字還沒結束時，視為不通過。
+- 不變條件的說明只指出段落序號與欄位，不回傳敘述原文。
+- 已知限制：參照周圍的其他改寫方式若改變了它的意思，只能由會計主管核准時看全文把關。
+- `schedules_from_erp` 另用閘道自己的讀取核對：帳齡合計對 `get_account_balance` 的 1191、2171；固定資產成本期末對 `get_subledger_summary` 的固定資產登記簿合計。
+- `cross_document_consistent`：版本 active、屬於本案 active 的結帳執行、期間相同、是該期間最新的 active 版本，且目前總帳位置與版本記錄的相同。
+- 衍生事實 `content_hash` 使核准到執行之間內容改變時轉 EXPIRED。案件事實 `disclosure.open_items` 是套件 `open_items` 的筆數。
+
 XAIOS-248 的實作說明：
 
 - `contract.finalize`：payload 為 `quote_id`、`customer_id`、`terms`（`payment_terms`，每行 `product_id`、`qty`、`unit_price`，不接受其他欄位）。`quote_accepted` 查報價存在、屬於該客戶且狀態 accepted；`terms_match_quote` 逐行比對品項、數量、單價與付款條件（不比行序）。衍生事實 `deviates_from_quote` 由閘道計算，報價讀不到時為空值。ERP 寫入不採用 payload 的條款。
