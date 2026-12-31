@@ -135,6 +135,10 @@ def test_data_api_matches_system_records(world: World) -> None:
             direct = [dict(r) for r in db.execute("SELECT rowid AS seq, * FROM outbox ORDER BY rowid DESC")]
         assert direct and outbox == direct  # newest first, field by field
         assert {m["case_id"] for m in outbox} == {world.p2p}
+        # Nothing is cached: a comment written after the first read shows in the next read.
+        adapter.comment(world.o2c, "A later note.", author="human:ops.duty")
+        later = _get(service, f"/api/cases/{world.o2c}")["recent_human_comments"]
+        assert len(later) == 2 and later[-1]["body"] == "A later note."
 
 
 def test_data_api_rejects_state_changing_requests(world: World) -> None:
