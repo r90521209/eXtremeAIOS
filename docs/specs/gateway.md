@@ -215,6 +215,14 @@ XAIOS-253 的實作說明（`audit_package.assemble`）：
 - 動作模組可提供 `erp_facts`，只在預覽與執行時交給 ERP，不存入動作紀錄、不回給代理。
 - 上表第 `audit_package.assemble` 列中「目前結案時沒有任何檢查強制」一句已被 D64 取代：tracker 結案時對每個步驟（含 14、15）執行 `check_step`。
 
+XAIOS-223 的實作說明（`financial_report.publish`、`period.lock`）：
+
+- payload：發布只有 `signoff_id`、`audit_package_id`、`audience`；鎖帳只有 `close_run_id`。授權者與角色在執行時取自閘道自己的核准紀錄（做法同簽核）。
+- `signed_version`：簽核 active、屬於本案、其結帳執行 active；由儲存內容重算的 `signed_content_hash` 等於簽核雜湊。`audit_package_complete`：證據包 active、屬於本案與同一簽核、索引雜湊重算相符、完整度等於 100。`not_already_published`：同期間、範圍內任一公司沒有已發布的報告；讀不到簽核時不通過。
+- `late_postings_since_signoff`（兩個動作共用 `actions/_r2r.py` 的一份）：逐公司比較該期間與所有更早期間的總帳位置，相同為 0，任一不同至少為 1；簽核不存在、已撤銷、屬於別的案件、公司範圍不一致或位置缺漏時為空值，不變條件不通過。
+- `period.lock` 的 `entities_locked` 是將被鎖定的公司清單；`report_published` 要求本結帳執行的 active 簽核有已發布的報告。
+- 例外類型宣告：流程定義的步驟可加 `invariant_exceptions`（`action`、`invariant`、`exception_type`）。設定檢查要求動作屬於該步驟、不變條件在動作目錄中、例外類型已宣告。`simulate_action` 的請求為 `rejected` 且宣告的不變條件沒通過時，回應帶 `exception_type`，其他情況沒有這個欄位。閘道不開例外單。目前只宣告發布的 `nothing_posted_since_signoff` → `verification_failed`；衍生事實為空值（例如沒有簽核）時該不變條件也沒通過，回應同樣帶此類型。
+
 XAIOS-248 的實作說明：
 
 - `contract.finalize`：payload 為 `quote_id`、`customer_id`、`terms`（`payment_terms`，每行 `product_id`、`qty`、`unit_price`，不接受其他欄位）。`quote_accepted` 查報價存在、屬於該客戶且狀態 accepted；`terms_match_quote` 逐行比對品項、數量、單價與付款條件（不比行序）。衍生事實 `deviates_from_quote` 由閘道計算，報價讀不到時為空值。ERP 寫入不採用 payload 的條款。
