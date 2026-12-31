@@ -21,7 +21,7 @@ from aios.adapters.erp.mock import db, sim_clock
 from aios.adapters.erp.mock.db import database_path, seed_path
 from aios.common import clock
 
-__all__ = ["SeedError", "align_dates", "reset", "seed_period"]
+__all__ = ["SeedError", "align_dates", "late_posting", "reset", "seed_period"]
 
 _SCHEMA_FILE = Path(__file__).with_name("schema.sql")
 # Date-dependent seed values are written relative to the start date of the demo (XAIOS-210), so they keep
@@ -318,6 +318,39 @@ def seed_period(period: str, seed_file: Path | None = None) -> dict[str, int]:
     except (OSError, sqlite3.Error) as exc:
         raise SeedError(f"cannot load the period dataset into {database_path()}: {exc}") from exc
     return {table: len(table_rows) for table, table_rows in rows.items()}
+
+
+LATE_POSTING = (("6300", 1000.0, 0.0), ("2201", 0.0, 1000.0))  # account, debit, credit
+
+
+def late_posting(period: str, entity: str, entry_no: str) -> None:
+    """One balanced entry that reaches the ledger of ``period`` from outside (XAIOS-208, scenario R15).
+
+    A demo tool, not a business write, like :func:`seed_period`: it stands for something that happened outside the
+    agents' reach, and no MCP tool or gateway action calls it. A locked or unknown period is refused.
+    """
+    try:
+        connection = sqlite3.connect(database_path(), isolation_level=None)
+        try:
+            connection.execute("PRAGMA foreign_keys = ON")
+            connection.execute("BEGIN IMMEDIATE")
+            row = connection.execute(
+                "SELECT status FROM periods WHERE period = ? AND entity_id = ?", (period, entity)
+            ).fetchone()
+            if row is None or row[0] == "locked":
+                raise SeedError(f"nothing is posted: the period {period} of {entity} is "
+                                f"{'unknown' if row is None else 'locked'}")
+            connection.executemany(
+                "INSERT INTO gl_entries (entry_no, case_id, period, account_id, debit, credit, reference_id, "
+                "entity_id) VALUES (?, NULL, ?, ?, ?, ?, ?, ?)",
+                [(entry_no, period, account, debit, credit, entry_no, entity)
+                 for account, debit, credit in LATE_POSTING],
+            )
+            connection.execute("COMMIT")
+        finally:
+            connection.close()  # an uncommitted transaction is rolled back
+    except (OSError, sqlite3.Error) as exc:
+        raise SeedError(f"cannot post into {database_path()}: {exc}") from exc
 
 
 def align_dates(today: date, seed_file: Path | None = None) -> int:

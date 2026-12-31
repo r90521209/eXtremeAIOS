@@ -684,6 +684,15 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - 已知限制：分錄若剛好在執行前重查與 ERP 寫入之間進來，寫入會被擋下，但動作結果是 `failed`，例外是 `execution_failed`。
 - 已知限制（D60(2)）：發布後、鎖帳前有新分錄，鎖帳會一直被拒，案件停住由人處理。
 
+### 腳本化情境 R02、R15（XAIOS-208，RA-6）
+
+- 交付：真實派工程式與四個 MCP server，只把 `claude` 換成腳本（`tests/integration/r2r_flows.py`，`run_r02`、`run_r15`；XAIOS-209 匯入使用）。`r2r_agent.py` 的 `R2rScriptedRun` 照主代理的主迴圈走，需要核准的動作由一次執行送出、被喚醒的執行完成；步驟 6、8、11 的獨立驗證改為重新推導，不符回 `fail`。R02 由開帳到結案，人只做開案與五次核准（會計主管四次、財務長一次）；R15 停在步驟 15（`verification_failed`）。
+- 人工指令：`python -m aios.tools.r2r_demo late-posting`（見 `docs/specs/mock-erp.md` 第 7 節）。
+- 共用程式修改：派工、閘道、tracker、證據的程式零修改。產品程式只新增上述示範指令（`services/aios/tools/r2r_demo.py`、`adapters/erp/mock/seed.py`）。
+- 驗收測試：`tests/integration/test_r2r_scripted_run.py`（三項，R02 只跑一次）。
+- 未做：兩家公司、真實代理、需求方指令與報表列印（XAIOS-209）。腳本不處理 `waiting` 步驟的喚醒（兩個情境不會出現）。
+- 已知限制（派工程式，本票未改）：步驟 15 有發布與鎖帳兩張核准單。發布已核准、鎖帳待決時，`approval_decided` 仍因舊的已核准單成立，派工程式每一輪都會再啟動一次執行（本機以腳本連跑三輪確認）；真實代理下會消耗每案件花費上限。
+
 ## 垂直切片的順序
 
 需求方 2026-12-05 決定：垂直切片先做 O2C。出處：Jira XAIOS-14；`docs/decisions.md` 的 Q7 已同步改為已決定。
