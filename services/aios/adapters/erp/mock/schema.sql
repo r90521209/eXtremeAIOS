@@ -598,6 +598,24 @@ CREATE TABLE statements_gl_positions (
     PRIMARY KEY (version_id, entity_id, scope)
 ) STRICT;
 
+-- disclosure_package.prepare (XAIOS-222): the schedules are computed by the ERP inside the write; the narrative
+-- keeps its {{ref:...}} references and refs holds the values they resolved to.
+CREATE TABLE disclosure_packages (
+    id                    TEXT PRIMARY KEY NOT NULL,
+    case_id               TEXT,
+    close_run_id          TEXT NOT NULL REFERENCES close_runs (id),
+    statements_version_id TEXT NOT NULL REFERENCES statements_versions (id),
+    period                TEXT NOT NULL,
+    entity_id             TEXT NOT NULL REFERENCES entities (id),
+    schedules             TEXT NOT NULL,  -- JSON array
+    narrative_sections    TEXT NOT NULL,  -- JSON array of {title, text}
+    refs                  TEXT NOT NULL,  -- JSON array of {ref, value}
+    open_items            TEXT NOT NULL,  -- JSON array
+    content_hash          TEXT NOT NULL,
+    status                TEXT NOT NULL CHECK (status IN ('active', 'discarded')),  -- discarded by the compensation
+    prepared_at           TEXT NOT NULL
+) STRICT;
+
 -- close.initiate (XAIOS-203): one run per close case; entities is the JSON array of entity ids in scope.
 CREATE TABLE close_runs (
     id         TEXT PRIMARY KEY NOT NULL,

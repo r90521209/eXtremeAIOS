@@ -236,6 +236,8 @@ tools:
     errors: [SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
     notes: The statements as the ERP computes them from the ledger now, nothing stored; read only by the gateway to compare them line by line with its own calculation.
   get_disclosure_schedule:
-    subset: undeclared
+    subset: declared
     input: {schedule: string, statements_version_id: string}
     output: {schedule: object, references: array}
+    errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
+    notes: One disclosure schedule (a name of the tenant disclosure checklist) of the period and entity of a statements version, computed from the ledger and subledgers now. Each figure carries a reference id usable as {{ref:...}} in narrative.
