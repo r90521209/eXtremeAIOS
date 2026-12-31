@@ -137,6 +137,14 @@ ERP 沒有遷移機制：後續切片新增資料表時，以 `demo reset` 重�
 - 附表的行：帳齡兩張為 `not_due`、`overdue_1_30`、`overdue_31_60`、`overdue_61_90`、`overdue_over_90`、`total`（天數 = 期末日 − 到期日；只計發票日在期末以前、仍有未收未付金額的項目）。`fixed_asset_movement` 為 `cost_`／`accumulated_depreciation_` 加 `beginning`、`movement`、`ending`，以及 `net_ending`。`related_party_balances_and_transactions` 的科目取自 `intercompany_pairs`，行為 `receivable_`／`payable_` 加 `ending`、`period_debit`、`period_credit`。`revenue_by_product` 只有 `total`（4101 本期貸減借），`entries` 列出分錄編號。
 - `get_document` 的 `disclosure_package` 把敘述的標題與內文包成不可信文字。
 
+**XAIOS-207（RA-5 簽核）實作的部分**：
+
+- `statements_signoffs`（案件、結帳執行、報表版本、揭露資料、期間、公司、內容雜湊、簽核者、角色、時間、狀態 active／revoked；每個結帳執行最多一筆 active，資料庫唯一索引）與子表 `statements_signoff_gl_positions`（簽核、公司、期間或更早、分錄筆數、最大 rowid）。寫入與補償：`record_statements_signoff`（動作目錄的名稱；下面寫入操作表寫作 `sign_off_statements`）、`revoke_statements_signoff`（紀錄保留，重複撤銷不改任何東西）。
+- 寫入函式在同一個交易中重查：兩者是最新的 active（揭露資料取該報表版本最新的 active 套件）、由帳重算的報表與附表與儲存內容相同、總帳位置與報表版本產生時相同、簽核內容雜湊與閘道算的相同，然後記錄簽核與總帳位置。簽核者由閘道取自自己的核准紀錄；不是 `human:` 開頭就拒絕（預覽不記簽核者）。
+- 內容雜湊只有一份（`read_tools.signed_content_hash`，可在寫入交易內呼叫）：由儲存的內容重算報表雜湊與揭露雜湊（任一與記錄的雜湊不符即失敗），再把兩者雜湊在一起；不含編號、總帳位置與時間。閘道用 `get_signed_content_hash`、`get_latest_disclosure_package`（都只給閘道用）。
+- `get_document` 的 `statements_signoff` 附 `gl_position`。
+- 尚未實作：已有發布的報告就拒絕撤銷。本版沒有已發布報告的表與寫入；由加入發布的 XAIOS-223 在 `revoke_statements_signoff` 加上。
+
 沒有公司欄位的表（`ar_items`、`ap_items`、`stock_p2p`、`invoices`、`supplier_invoices`）屬於母公司 E-TW01。統制科目是 `control_for` 指向該子帳且啟用的科目，餘額取截至該期間的累計，資產為借減貸、負債為貸減借。驗證規則的定義（含 `round_amount_above_materiality`＝金額大於 `materiality_twd` 且為 1,000 的倍數、`posted_outside_business_days`＝ERP 模擬時鐘的日期落在週六或週日）見 `services/aios/gateway/actions/journal_batch_validate.py` 的模組說明。
 
 子帳的來源（子帳關帳使用）：應收＝`ar_items.open_twd` 合計；應付＝`ap_items.open_twd` 合計；存貨＝`stock_p2p` 各存放狀態數量 × 品項標準成本；固定資產＝`fixed_assets.cost_twd` 合計。O2C 的 `customers.ar_open_twd` 是信用管理用的主檔數字，不是子帳。
