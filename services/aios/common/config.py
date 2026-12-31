@@ -242,6 +242,8 @@ def _check_invariant_exception(
         ck.err(f"{where} invariant '{invariant}' is not an invariant of {action} in the action catalog")
     if declared.get("exception_type") not in exception_types:
         ck.err(f"{where} exception type '{declared.get('exception_type')}' is not declared in exception_types")
+    if "derived_fact" in declared and declared["derived_fact"] not in (actions.get(action) or {}).get("derived", []):
+        ck.err(f"{where} derived fact '{declared['derived_fact']}' is not a derived fact of {action}")
 
 
 def validate_processes(ck: _Check, platform: dict):

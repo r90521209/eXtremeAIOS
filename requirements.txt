@@ -11,6 +11,11 @@ pytest-cov==7.1.0
 # and execnet>=2.1; pytest-cov combines worker coverage itself (xdist is a documented pytest-cov mode).
 pytest-xdist==3.8.0
 ruff==0.17.6
+# XAIOS-314: headless-browser tests of the console portal (ops-console.md section 9). The tests need the Chromium
+# browser too: `python -m playwright install chromium` (CI installs it; a missing browser fails the test).
+# Only the library is used (in a worker thread): the pytest-playwright fixtures leave an asyncio loop in the main
+# thread that breaks the MCP client tests that run after them.
+playwright==1.66.1
 
 # Needed from backlog task T01 onward. Pin exact versions when first installed and
 # confirm current usage against the official MCP Python SDK documentation.

@@ -83,6 +83,9 @@ jobs:
       - name: Install dependencies
         run: pip install -r requirements.txt
 
+      - name: Install Chromium for the console portal tests (XAIOS-314)
+        run: python -m playwright install --with-deps chromium
+
       - name: Install Claude Code CLI (preflight tests, version pinned in T11)
         run: npm install -g @anthropic-ai/claude-code@2.1.345
 
@@ -169,6 +172,9 @@ jobs:
 
       - name: Install dependencies
         run: pip install -r requirements.txt
+
+      - name: Install Chromium for the console portal tests (XAIOS-314)
+        run: python -m playwright install chromium
 
       - name: Install Claude Code CLI (preflight tests, version pinned in T11)
         run: npm install -g @anthropic-ai/claude-code@2.1.345

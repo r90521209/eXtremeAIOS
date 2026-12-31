@@ -313,6 +313,14 @@ R2R 通常只有一個進行中的案件（一次期間結帳），矩陣只有�
 - **`/api/metrics`**：由本服務計算：近 `days` 日內各類工單的狀態筆數與閘道狀態變化筆數（`aios.tools.metrics` 尚未實作）。
 - 讀取失敗的來源列在回應的 `unavailable`，其餘部分照常顯示。
 
+### 5.8 實作說明：原型外殼的靜態服務與內容安全政策（XAIOS-314）
+
+- **靜態路由**：`GET /` 回 `index.html`；`GET /portal/<檔>` 只服務白名單內的四個檔名（`index.html`、`app.js`、`styles.css`、`i18n/en.js`，見 `server.py` 的 `PORTAL_FILES`），含 `..`、`%`、反斜線或不在名單的路徑一律 404。檔案在 `services/aios/console/portal/`，由 `docs/specs/mindnex-portal/src/` 複製而來（`docs/` 下的原型保持原狀，當驗收基準）。守衛與資料介面相同：本機、`Host` 檢查，只收 GET、HEAD（其他 405），`Cache-Control: no-store`。
+- **內容安全政策**：`/` 與 `/portal/*` 的回應為 `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'`。只有 `style-src` 允許行內樣式（原型的 `style=` 屬性；樣式不能執行程式）；`script-src` 不放寬，也沒有 `script-src-attr`。`/api/*` 與 `/demo/*` 維持不含 `style-src` 的原政策。
+- **事件委派**：原型的 66 個行內事件（`onclick`、`onchange`）改為標籤上的 `data-act`（click）或 `data-act-change`、`data-act-dragover`、`data-act-dragleave`、`data-act-drop`，參數放 `data-args`（JSON 陣列）；`app.js` 末尾的 `ACT` 表登記動作，一組監聽器沿事件路徑由內往外執行（`stopPropagation` 與 `return false` 的行為保留）。新頁面用 `A('動作名',參數…)` 產生屬性，不寫 `on…=`。接真實資料的頁面（XAIOS-327、328）沿用此機制。
+- **移除的示範控制**：交易執行中心的「▶ 模擬推進下一階段」按鈕與 `adv()` 函式。其餘原型內容不變。
+- **測試工具**：`pytest-playwright` 與 Chromium（`python -m playwright install chromium`）；沒有瀏覽器時測試失敗，不略過。
+
 ## 6. 行為規則
 
 | 規則 | 違反時 |

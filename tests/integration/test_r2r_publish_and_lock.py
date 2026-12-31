@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from aios.adapters.erp.mock.gateway_erp import MockGatewayErp
 from aios.adapters.erp.mock.read_tools import (
     disclosure_content_hash,
     statements_content_hash,
@@ -97,6 +98,63 @@ def _change_a_signed_figure(agent: R2rAgent, signoff_id: str) -> list[tuple[str,
     _sql(agent, write_version, canonical_json(statements), new_version_hash, version_id)
     _sql(agent, write_package, new_package_hash, package_id)
     return [(write_version, (text, version_hash, version_id)), (write_package, (package_hash, package_id))]
+
+
+def _publish_directly(agent: R2rAgent, case_id: str, done: dict[str, str], audience: str, key: str) -> None:
+    """The publication write of the ERP interface itself, on the CFO's authority, without the gateway's checks."""
+    ((content_hash,),) = _sql(agent, "SELECT content_hash FROM statements_signoffs WHERE id = ?", done["signoff_id"])
+    with agent.in_context():
+        MockGatewayErp().execute(
+            "publish_financial_report",
+            {"signoff_id": done["signoff_id"], "audit_package_id": done["package_id"], "audience": audience},
+            {"content_hash": content_hash, "authorized_by": "human:cfo", "authorized_role": "cfo"},
+            case_id=case_id, idempotency_key=key)
+
+
+def test_unknown_signoff_is_rejected_without_verification_failed(audited: Audited, tmp_path: Path) -> None:
+    data_root, case_id, done = audited
+    agent = _copy(data_root, tmp_path / "main")
+    signoff_id, package_id = done["signoff_id"], done["package_id"]
+
+    async def simulate(a: R2rAgent) -> list[dict[str, Any]]:
+        step = await a.r2r_step(case_id, "financial_reporting", R2R_SIGNOFF)
+        missing = await a.simulate_publish(case_id, step, "SO-NONE", package_id)
+        _sql(a, "UPDATE statements_signoffs SET status = 'revoked' WHERE id = ?", signoff_id)
+        return [missing, await a.simulate_publish(case_id, step, signoff_id, package_id)]
+
+    for refused in agent.run(simulate):
+        assert refused["state"] == "rejected" and not _checks(refused)["nothing_posted_since_signoff"], refused
+        assert "exception_type" not in refused, refused
+
+
+def test_erp_refuses_publication_to_a_foreign_audience_or_with_incomplete_evidence(
+    audited: Audited, tmp_path: Path
+) -> None:
+    data_root, case_id, done = audited
+    agent = _copy(data_root, tmp_path / "main")
+
+    with pytest.raises(IntegrityRejected, match="report audiences"):
+        _publish_directly(agent, case_id, done, "everyone", "foreign-audience")
+
+    ((text,),) = _sql(agent, "SELECT evidence_index FROM audit_packages WHERE id = ?", done["package_id"])
+    index = canonical_json({**json.loads(text), "evidence_completeness_pct": "90"})
+    _sql(agent, "UPDATE audit_packages SET evidence_index = ?, index_hash = ? WHERE id = ?",
+         index, hashlib.sha256(index.encode("utf-8")).hexdigest(), done["package_id"])
+    with pytest.raises(IntegrityRejected, match="completeness"):
+        _publish_directly(agent, case_id, done, "management", "incomplete-evidence")
+
+    assert _sql(agent, "SELECT id FROM financial_reports WHERE status = 'published'") == []
+
+
+def test_audit_package_of_a_published_report_is_not_discarded(audited: Audited, tmp_path: Path) -> None:
+    data_root, case_id, done = audited
+    agent = _copy(data_root, tmp_path / "main")
+    _publish_directly(agent, case_id, done, "management", "publish-direct")
+
+    with agent.in_context(), pytest.raises(IntegrityRejected, match="published report"):
+        R2rErpWriter().discard_audit_package("discard-published", package_id=done["package_id"])
+
+    assert _sql(agent, "SELECT status FROM audit_packages WHERE id = ?", done["package_id"]) == [("active",)]
 
 
 def test_publish_requires_cfo_and_published_content_equals_signed_content(audited: Audited, tmp_path: Path) -> None:

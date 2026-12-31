@@ -42,7 +42,7 @@ import json
 import re
 import sqlite3
 from collections.abc import Mapping
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from aios.adapters.erp.mock import db
@@ -1366,6 +1366,10 @@ class R2rErpWriter(P2pErpWriter):
             result = {"document_type": "audit_package", "document_id": package_id}
             if row[0] == "discarded":
                 return {**result, "changes": []}
+            if connection.execute(
+                "SELECT 1 FROM financial_reports WHERE audit_package_id = ? AND status = 'published'", (package_id,)
+            ).fetchone() is not None:
+                raise IntegrityRejected("state", f"a published report rests on audit package {package_id!r}")
             return {**result, "changes": [_discard_package(connection, package_id)]}
 
         return execute(
@@ -1384,6 +1388,7 @@ class R2rErpWriter(P2pErpWriter):
         audit_package_id: str,
         audience: str,
         content_hash: str,
+        audiences: list[str] | None,
         authorized_by: str | None = None,
         authorized_role: str | None = None,
         preview: bool = False,
@@ -1392,8 +1397,11 @@ class R2rErpWriter(P2pErpWriter):
 
         In the same transaction the sign-off must be an active one of this case and close run, the hash computed again
         from the stored content must be the signed one, the ledger position must be the one of the sign-off, and the
-        audit package must be an active, unchanged one of this sign-off. A second report for the period and an entity
-        is refused by the key of ``financial_report_entities``. A real write without a human authorizer is refused.
+        audit package must be an active, unchanged one of this sign-off whose evidence completeness is 100. The audience
+        must be one of ``audiences``, the tenant report audiences as the ERP interface read them (never the payload;
+        ``None`` when they cannot be read, which refuses); like ``thresholds`` of the sign-off they are not part of the
+        request. A second report for the period and an entity is refused by the key of ``financial_report_entities``.
+        A real write without a human authorizer is refused.
         """
         request = {
             "case_id": case_id, "signoff_id": signoff_id, "audit_package_id": audit_package_id, "audience": audience,
@@ -1404,6 +1412,8 @@ class R2rErpWriter(P2pErpWriter):
             _text("signoff_id", signoff_id)
             _text("audit_package_id", audit_package_id)
             _text("audience", audience)
+            if audiences is None or audience not in audiences:
+                raise IntegrityRejected("state", "the audience is not one of the tenant report audiences")
             if not preview:
                 _text("authorized_role", authorized_role)
                 if not _text("authorized_by", authorized_by).startswith("human:"):
@@ -1434,6 +1444,12 @@ class R2rErpWriter(P2pErpWriter):
             ).fetchone()
             if audit is None or hashlib.sha256(audit[0].encode("utf-8")).hexdigest() != audit[1]:
                 raise IntegrityRejected("state", "there is no active, unchanged audit package of this sign-off")
+            try:
+                complete = Decimal(str(json.loads(audit[0]).get("evidence_completeness_pct"))) == 100
+            except InvalidOperation:
+                complete = False
+            if not complete:
+                raise IntegrityRejected("state", "the evidence completeness of the audit package is not 100")
             report_id = PREVIEW_ID if preview else f"FR-{new_ulid()}"
             connection.execute(
                 "INSERT INTO financial_reports (id, case_id, close_run_id, period, entities, signoff_id, "
