@@ -27,6 +27,7 @@ SLICE_A = {
     "search_documents",
     "get_events",
     "get_financial_statements",  # R2R (XAIOS-228)
+    "get_disclosure_schedule",  # R2R (XAIOS-222)
     "get_credit_status",
     "get_stock",
     "get_atp",

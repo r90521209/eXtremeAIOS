@@ -172,7 +172,7 @@ actions:
     external_effect: false
     erp_op: create_disclosure_package
     payload: [statements_version_id, schedule_ids, narrative_sections]
-    derived: [figures_total, figures_tied, typed_figures_found, schedules_complete]
+    derived: [figures_total, figures_tied, typed_figures_found, schedules_complete, content_hash]
     invariants:
       - {id: schedules_from_erp, rule: schedules are produced by the ERP from the ledger and subledgers}
       - {id: figures_are_references, rule: every figure in a narrative section is a reference resolved by the gateway}

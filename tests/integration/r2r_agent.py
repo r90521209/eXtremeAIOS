@@ -5,7 +5,8 @@ ports); the R2R roster identities and the R2R human command ``aios.tools.r2r_dem
 stories add their steps to this class (RA-1: source transactions and data collection; RA-2, XAIOS-204: journal
 preparation, accounting rule validation, subledger close and posting with its independent review; RA-3, XAIOS-205:
 account reconciliation and the accrual with its human approval and independent review; RA-4a-2, XAIOS-228: the
-financial statements with their independent review).
+financial statements with their independent review; RA-4b, XAIOS-222: the disclosure package with its human
+approval).
 """
 
 from __future__ import annotations
@@ -25,6 +26,28 @@ PERIOD, ENTITY = "2026-10", "E-TW01"
 NEXT_PERIOD = "2026-11"
 SUBLEDGERS = ("receivables", "payables", "inventory", "fixed_assets")
 RECONCILIATION_ACCOUNTS = ("1101", "1191", "1210", "1600", "2171", "2179", "2130")  # the tenant reconciliation list
+DISCLOSURE_SCHEDULES = ("receivables_aging", "payables_aging", "fixed_asset_movement",  # the tenant checklist
+                        "related_party_balances_and_transactions", "revenue_by_product")
+
+
+def disclosure_sections(version_id: str, schedules: tuple[str, ...] = DISCLOSURE_SCHEDULES) -> list[dict[str, str]]:
+    """Narrative notes whose figures are only references: two statement lines and one total per included schedule."""
+    def ref(key: str) -> str:
+        return f"{{{{ref:{version_id}:{key}}}}}"
+
+    notes = {
+        "receivables_aging": ("應收帳款", "receivables_aging.total"),
+        "payables_aging": ("應付帳款", "payables_aging.total"),
+        "fixed_asset_movement": ("固定資產期末成本", "fixed_asset_movement.cost_ending"),
+        "related_party_balances_and_transactions": (
+            "關係人應收款", "related_party_balances_and_transactions.receivable_ending"),
+        "revenue_by_product": ("營收（無產品維度）", "revenue_by_product.total"),
+    }
+    sections = [{"title": "營收與固定資產", "text": (
+        f"營收為 {ref('income_statement.revenue')}，固定資產淨額為 {ref('balance_sheet.fixed_assets_net')}。")}]
+    sections += [{"title": title, "text": f"{title}為 {ref(f'schedules.{key}')}。"}
+                 for name, (title, key) in notes.items() if name in schedules]
+    return sections
 
 
 class R2rAgent(FakeAgent):
@@ -306,6 +329,69 @@ class R2rAgent(FakeAgent):
                 "step": await self.step_of(case_id, "financial_statements"),
                 "evidence": await self.ok("evidence", "check_step_completeness",
                                           {"case_id": case_id, "step_id": "financial_statements"})}
+
+    async def close_through_statements(self, case_id: str) -> tuple[str, str]:
+        """Steps 1 to 11 along the normal path (9 and 10 skipped); the close run id and the statements version id."""
+        run_id = (await self.source_transactions(case_id))["run_id"]
+        await self.data_collection(case_id, run_id)
+        await self.journal_preparation(case_id, run_id)
+        validated = await self.accounting_rule_validation(case_id, run_id)
+        await self.subledger_processing(case_id, run_id)
+        await self.gl_posting(case_id, run_id, validated["report_id"])
+        await self.account_reconciliation(case_id, run_id)
+        await self.accruals_adjustments(case_id, run_id)
+        for skipped in ("intercompany_reconciliation", "consolidation"):
+            answer = await self.skip_when_single_entity(case_id, await self.open_r2r_step(case_id, skipped))
+            assert "error" not in answer, answer
+        statements = await self.financial_statements(case_id, run_id)
+        return run_id, statements["version"]["statements"]["version_id"]
+
+    async def simulate_disclosure(
+        self, case_id: str, step: dict[str, Any], version_id: str, sections: list[dict[str, str]],
+        schedules: tuple[str, ...] = DISCLOSURE_SCHEDULES,
+    ) -> dict[str, Any]:
+        """RA-4b: one simulation of the disclosure package, without submitting it."""
+        return await self.write(
+            "gateway", "simulate_action", R2R_REPORTING, case_id=case_id, step_item_id=step["id"],
+            action_type="disclosure_package.prepare",
+            payload={"statements_version_id": version_id, "schedule_ids": list(schedules),
+                     "narrative_sections": sections})
+
+    async def disclosure_submit(self, case_id: str, version_id: str) -> dict[str, Any]:
+        """RA-4b, step 12: read each schedule of the checklist and submit the package; it waits for the controller."""
+        step = await self.r2r_step(case_id, "disclosure_preparation", R2R_REPORTING)
+        for name in DISCLOSURE_SCHEDULES:
+            await self.ok("erp", "get_disclosure_schedule",
+                          {"schedule": name, "statements_version_id": version_id})
+        done = await self.gateway_submit(
+            case_id, step, "disclosure_package.prepare",
+            {"statements_version_id": version_id, "schedule_ids": list(DISCLOSURE_SCHEDULES),
+             "narrative_sections": disclosure_sections(version_id)},
+            "Disclosure package of the checklist schedules; every figure is a reference.", R2R_REPORTING)
+        assert done["submitted"]["state"] == "pending_approval", done["submitted"]
+        return {**done, "step_item": step, "action_id": done["simulated"]["action_id"]}
+
+    async def disclosure_finish(self, case_id: str, submitted: dict[str, Any]) -> dict[str, Any]:
+        """RA-4b, step 12: the controller approves, the agent resumes, executes and records the facts."""
+        step, action_id = submitted["step_item"], submitted["action_id"]
+        self.approve((await self.approval_of(case_id))["id"], CONTROLLER)
+        await self.ok("gateway", "get_action", {"action_id": action_id})
+        current = await self.step_of(case_id, "disclosure_preparation")
+        await self.write("tracker", "transition_item", R2R_REPORTING, item_id=step["id"], to_status="in_progress",
+                         expected_version=current["version"], note="approval granted, resuming")
+        await self.write("tracker", "claim_item", R2R_REPORTING, item_id=step["id"], lease_minutes=20)
+        executed = await self.execute_as(R2R_REPORTING, action_id)
+        assert executed.get("state") == "verified", executed
+        package_id = executed["erp_refs"]["document_id"]
+        package = (await self.ok("erp", "get_document", {"doc_type": "disclosure_package",
+                                                          "doc_id": package_id}))["document"]
+        await self.r2r_finish(case_id, step, {"disclosure": {
+            "package_id": package_id, "figures_tied": submitted["simulated"]["derived"]["figures_tied"],
+            "open_items": len(package["open_items"])}}, f"disclosure package {package_id}", R2R_REPORTING)
+        return {"executed": executed, "package": package,
+                "step": await self.step_of(case_id, "disclosure_preparation"),
+                "evidence": await self.ok("evidence", "check_step_completeness",
+                                          {"case_id": case_id, "step_id": "disclosure_preparation"})}
 
     def seed_foreign_close_run(self, run_id: str, case_id: str, entity: str = ENTITY) -> None:
         """Test setup, not an action: a close run of another case, written straight into the ERP database."""
