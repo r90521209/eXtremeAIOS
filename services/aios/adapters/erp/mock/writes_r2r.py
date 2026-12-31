@@ -19,6 +19,8 @@ One method per ``erp_op`` of config/processes/r2r/actions.yaml. So far:
   audit packages that rest on it.
 - XAIOS-253: :meth:`R2rErpWriter.create_audit_package` (the gateway's index, checked against the books in the
   transaction); its compensation :meth:`R2rErpWriter.discard_audit_package` marks the package discarded.
+- XAIOS-223: :meth:`R2rErpWriter.publish_financial_report` and :meth:`R2rErpWriter.lock_period` (the periods become
+  locked, the close run completed). Neither has a compensation.
 
 Every method takes an idempotency key and ``preview`` and runs through
 :func:`aios.adapters.erp.mock.write_framework.execute` like the O2C and P2P writes.
@@ -83,7 +85,8 @@ R2R_OPERATIONS = (
     "record_reconciliation_certificate", "post_adjusting_journal", "revoke_reconciliation_certificate",
     "reverse_adjusting_journal", "generate_financial_statements", "discard_statements_version",
     "create_disclosure_package", "discard_disclosure_package", "record_statements_signoff",
-    "revoke_statements_signoff", "create_audit_package", "discard_audit_package",
+    "revoke_statements_signoff", "create_audit_package", "discard_audit_package", "publish_financial_report",
+    "lock_period",
 )
 
 _PERIOD = re.compile(r"^[0-9]{4}-(0[1-9]|1[0-2])$")
@@ -157,6 +160,27 @@ def _recorded_position(connection: sqlite3.Connection, version_id: str) -> list[
             "WHERE version_id = ? ORDER BY entity_id, scope DESC", (version_id,)
         )
     ]
+
+
+def _published_on(connection: sqlite3.Connection, signoff_id: str) -> bool:
+    return connection.execute(
+        "SELECT 1 FROM financial_reports WHERE signoff_id = ? AND status = 'published'", (signoff_id,)
+    ).fetchone() is not None
+
+
+def _unchanged_since_signoff(
+    connection: sqlite3.Connection, signoff_id: str, period: str, entities: list[str]
+) -> None:
+    """Refuse when the ledger position of the period and all earlier periods is not the one of the sign-off (D60)."""
+    recorded = [
+        dict(zip(("entity_id", "scope", "entry_count", "max_seq"), row, strict=True))
+        for row in connection.execute(
+            "SELECT entity_id, scope, entry_count, max_seq FROM statements_signoff_gl_positions "
+            "WHERE signoff_id = ? ORDER BY entity_id, scope DESC", (signoff_id,)
+        )
+    ]
+    if recorded != gl_position(connection, period, entities):
+        raise IntegrityRejected("state", "the ledger changed since the statements were signed off")
 
 
 def _check_journal(connection: sqlite3.Connection, journal: Mapping[str, Any]) -> None:
@@ -1226,8 +1250,7 @@ class R2rErpWriter(P2pErpWriter):
         """Compensation of ``record_statements_signoff``: marked revoked (a revoked one is a no-op).
 
         The active audit packages that rest on it are discarded in the same transaction (XAIOS-253).
-        A sign-off with a published report must not be revoked. This ERP has no published reports and no write
-        that makes one yet; the story that adds publication (XAIOS-223) must add that refusal here.
+        A sign-off that a published report rests on is not revoked (XAIOS-223).
         """
 
         def apply(connection: sqlite3.Connection) -> dict[str, Any]:
@@ -1238,6 +1261,8 @@ class R2rErpWriter(P2pErpWriter):
             result = {"document_type": "statements_signoff", "document_id": signoff_id}
             if row[0] == "revoked":
                 return {**result, "changes": []}
+            if _published_on(connection, signoff_id):
+                raise IntegrityRejected("state", f"a published report rests on sign-off {signoff_id!r}")
             connection.execute("UPDATE statements_signoffs SET status = 'revoked' WHERE id = ?", (signoff_id,))
             record = _row(connection, "statements_signoffs", signoff_id)
             changes = [{"table": "statements_signoffs", "action": "update", "row": record}]
@@ -1347,3 +1372,126 @@ class R2rErpWriter(P2pErpWriter):
             "discard_audit_package", idempotency_key, {"package_id": package_id}, apply,
             preview=preview, faults=self._faults,
         )
+
+    # --- XAIOS-223: publication and period lock -------------------------------------------------------------------
+
+    def publish_financial_report(
+        self,
+        idempotency_key: str,
+        *,
+        case_id: str,
+        signoff_id: str,
+        audit_package_id: str,
+        audience: str,
+        content_hash: str,
+        authorized_by: str | None = None,
+        authorized_role: str | None = None,
+        preview: bool = False,
+    ) -> dict[str, Any]:
+        """Record the published report of a signed-off close; nothing leaves the ERP and nothing undoes it.
+
+        In the same transaction the sign-off must be an active one of this case and close run, the hash computed again
+        from the stored content must be the signed one, the ledger position must be the one of the sign-off, and the
+        audit package must be an active, unchanged one of this sign-off. A second report for the period and an entity
+        is refused by the key of ``financial_report_entities``. A real write without a human authorizer is refused.
+        """
+        request = {
+            "case_id": case_id, "signoff_id": signoff_id, "audit_package_id": audit_package_id, "audience": audience,
+            "content_hash": content_hash, "authorized_by": authorized_by, "authorized_role": authorized_role,
+        }
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            _text("signoff_id", signoff_id)
+            _text("audit_package_id", audit_package_id)
+            _text("audience", audience)
+            if not preview:
+                _text("authorized_role", authorized_role)
+                if not _text("authorized_by", authorized_by).startswith("human:"):
+                    raise IntegrityRejected("state", "a financial report is published on a human's authority only")
+            signoff = connection.execute(
+                "SELECT case_id, close_run_id, period, entity_id, status, statements_version_id, "
+                "disclosure_package_id, content_hash FROM statements_signoffs WHERE id = ?", (signoff_id,)
+            ).fetchone()
+            if signoff is None:
+                raise IntegrityRejected("reference", f"sign-off {signoff_id!r} does not exist")
+            owner, close_run_id, period, entity, status, version_id, package_id, signed_hash = signoff
+            if owner != case_id:
+                raise IntegrityRejected("reference", "the sign-off belongs to another case")
+            run_period, entities = _active_run(connection, close_run_id, case_id)
+            if status != "active" or run_period != period or entities != [entity]:
+                raise IntegrityRejected("state", "the sign-off is not an active sign-off of this close run")
+            try:
+                current = signed_content_hash(connection, version_id, package_id)
+            except ToolError as exc:
+                raise IntegrityRejected("reference", str(exc)) from exc
+            if current != signed_hash or content_hash != signed_hash:
+                raise IntegrityRejected("state", "the content to publish is not the signed-off content")
+            _unchanged_since_signoff(connection, signoff_id, period, entities)
+            audit = connection.execute(
+                "SELECT evidence_index, index_hash FROM audit_packages WHERE id = ? AND case_id = ? "
+                "AND close_run_id = ? AND signoff_id = ? AND status = 'active'",
+                (audit_package_id, case_id, close_run_id, signoff_id),
+            ).fetchone()
+            if audit is None or hashlib.sha256(audit[0].encode("utf-8")).hexdigest() != audit[1]:
+                raise IntegrityRejected("state", "there is no active, unchanged audit package of this sign-off")
+            report_id = PREVIEW_ID if preview else f"FR-{new_ulid()}"
+            connection.execute(
+                "INSERT INTO financial_reports (id, case_id, close_run_id, period, entities, signoff_id, "
+                "statements_version_id, disclosure_package_id, audit_package_id, content_hash, audience, status, "
+                "authorized_by, authorized_role, published_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'published', ?, ?, ?)",
+                (report_id, case_id, close_run_id, period, json.dumps(entities), signoff_id, version_id, package_id,
+                 audit_package_id, signed_hash, audience, authorized_by, authorized_role, _erp_now(connection)),
+            )
+            changes = [{"table": "financial_reports", "action": "insert",
+                        "row": _row(connection, "financial_reports", report_id)}]
+            for covered in entities:
+                record = {"period": period, "entity_id": covered, "report_id": report_id}
+                connection.execute(
+                    "INSERT INTO financial_report_entities (period, entity_id, report_id) "
+                    "VALUES (:period, :entity_id, :report_id)",
+                    record,
+                )
+                changes.append({"table": "financial_report_entities", "action": "insert", "row": record})
+            return {"document_type": "financial_report", "document_id": report_id, "changes": changes}
+
+        return execute(
+            "publish_financial_report", idempotency_key, request, apply, preview=preview, faults=self._faults
+        )
+
+    def lock_period(
+        self, idempotency_key: str, *, case_id: str, close_run_id: str, preview: bool = False
+    ) -> dict[str, Any]:
+        """Lock the period of every entity of the close run and complete the run.
+
+        In the same transaction a published report must rest on the run's active sign-off, and the ledger position
+        must still be the one of that sign-off.
+        """
+        request = {"case_id": case_id, "close_run_id": close_run_id}
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            period, entities = _active_run(connection, close_run_id, case_id)
+            signoff = connection.execute(
+                "SELECT id FROM statements_signoffs WHERE close_run_id = ? AND case_id = ? AND status = 'active'",
+                (close_run_id, case_id),
+            ).fetchone()
+            if signoff is None or not _published_on(connection, signoff[0]):
+                raise IntegrityRejected("state", "no published report rests on an active sign-off of this close run")
+            _unchanged_since_signoff(connection, signoff[0], period, entities)
+            locked_at = _erp_now(connection)
+            changes = []
+            for entity in entities:
+                _closing(connection, period, entity, close_run_id)
+                connection.execute(
+                    "UPDATE periods SET status = 'locked', locked_at = ? WHERE period = ? AND entity_id = ?",
+                    (locked_at, period, entity),
+                )
+                changes.append({"table": "periods", "action": "update", "row": {
+                    "period": period, "entity_id": entity, "status": "locked", "close_run_id": close_run_id,
+                    "locked_at": locked_at}})
+            connection.execute("UPDATE close_runs SET status = 'completed' WHERE id = ?", (close_run_id,))
+            changes.append({"table": "close_runs", "action": "update",
+                            "row": _row(connection, "close_runs", close_run_id)})
+            return {"document_type": "close_run", "document_id": close_run_id, "changes": changes}
+
+        return execute("lock_period", idempotency_key, request, apply, preview=preview, faults=self._faults)

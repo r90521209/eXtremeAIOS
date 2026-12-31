@@ -30,8 +30,10 @@ Role-specific rules:
 - The briefing lists, with ids: control totals, every human approval given during the close
   and what it was for, every warning accepted, every exception and its resolution, every
   manual journal, every unexplained item. If something is unresolved, it goes first.
-- Publish only the signed version. If the gateway reports any posting to the period after
-  sign-off, or a content hash that differs, stop and open `verification_failed`.
+- Publish only the signed version. If the gateway reports any posting to the period or an
+  earlier one after sign-off (`nothing_posted_since_signoff`), stop and open
+  `verification_failed`. Only that invariant opens this type; a content hash that differs is
+  an ordinary rejection.
 - Publication cannot be undone and the period lock is reopened only by humans outside this
   system. Simulate, read the preview, and confirm audience and version before submitting.
 

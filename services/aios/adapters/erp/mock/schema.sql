@@ -663,6 +663,34 @@ CREATE TABLE statements_signoff_gl_positions (
     PRIMARY KEY (signoff_id, entity_id, scope)
 ) STRICT;
 
+-- financial_report.publish (XAIOS-223): the published report. authorized_by and authorized_role are empty only inside
+-- a preview, which is rolled back; the write refuses anyone who is not a human. A publication cannot be undone.
+CREATE TABLE financial_reports (
+    id                    TEXT PRIMARY KEY NOT NULL,
+    case_id               TEXT,
+    close_run_id          TEXT NOT NULL REFERENCES close_runs (id),
+    period                TEXT NOT NULL,
+    entities              TEXT NOT NULL,  -- JSON array
+    signoff_id            TEXT NOT NULL REFERENCES statements_signoffs (id),
+    statements_version_id TEXT NOT NULL REFERENCES statements_versions (id),
+    disclosure_package_id TEXT NOT NULL REFERENCES disclosure_packages (id),
+    audit_package_id      TEXT NOT NULL REFERENCES audit_packages (id),
+    content_hash          TEXT NOT NULL,  -- signed_content_hash
+    audience              TEXT NOT NULL,
+    status                TEXT NOT NULL CHECK (status IN ('published')),
+    authorized_by         TEXT,
+    authorized_role       TEXT,
+    published_at          TEXT NOT NULL
+) STRICT;
+
+-- One row per entity a report covers: the key allows at most one published report per period and entity.
+CREATE TABLE financial_report_entities (
+    period    TEXT NOT NULL,
+    entity_id TEXT NOT NULL REFERENCES entities (id),
+    report_id TEXT NOT NULL REFERENCES financial_reports (id),
+    PRIMARY KEY (period, entity_id)
+) STRICT;
+
 -- close.initiate (XAIOS-203): one run per close case; entities is the JSON array of entity ids in scope.
 CREATE TABLE close_runs (
     id         TEXT PRIMARY KEY NOT NULL,

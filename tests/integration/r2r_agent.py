@@ -6,7 +6,8 @@ stories add their steps to this class (RA-1: source transactions and data collec
 preparation, accounting rule validation, subledger close and posting with its independent review; RA-3, XAIOS-205:
 account reconciliation and the accrual with its human approval and independent review; RA-4a-2, XAIOS-228: the
 financial statements with their independent review; RA-4b, XAIOS-222: the disclosure package with its human
-approval; RA-5, XAIOS-207: the sign-off by the controller; RA-5a-2, XAIOS-253: the audit evidence package).
+approval; RA-5, XAIOS-207: the sign-off by the controller; RA-5a-2, XAIOS-253: the audit evidence package; RA-5b,
+XAIOS-223: publication on the CFO's authority and the period lock).
 """
 
 from __future__ import annotations
@@ -427,11 +428,13 @@ class R2rAgent(FakeAgent):
         assert done["submitted"]["state"] == "pending_approval", done["submitted"]
         return {**done, "step_item": step, "action_id": done["simulated"]["action_id"]}
 
-    async def signoff_resume(self, case_id: str, submitted: dict[str, Any]) -> dict[str, Any]:
-        """The approval of the request was decided: the agent takes the step up again."""
+    async def signoff_resume(
+        self, case_id: str, submitted: dict[str, Any], step_id: str = "review_approval"
+    ) -> dict[str, Any]:
+        """The approval of the request was decided: the sign-off role takes the step up again."""
         step = submitted["step_item"]
         await self.ok("gateway", "get_action", {"action_id": submitted["action_id"]})
-        current = await self.step_of(case_id, "review_approval")
+        current = await self.step_of(case_id, step_id)
         await self.write("tracker", "transition_item", R2R_SIGNOFF, item_id=step["id"], to_status="in_progress",
                          expected_version=current["version"], note="approval decided, resuming")
         return (await self.write("tracker", "claim_item", R2R_SIGNOFF, item_id=step["id"], lease_minutes=20))["item"]
@@ -476,6 +479,59 @@ class R2rAgent(FakeAgent):
             "package_id": package_id, "evidence_completeness_pct": float(derived["evidence_completeness_pct"]),
             "chain_valid": derived["chain_valid"]}}, f"audit package {package_id}")
         return {**done, "package": package, "step": await self.step_of(case_id, "audit_evidence")}
+
+    async def close_through_audit_package(self, case_id: str) -> dict[str, str]:
+        """Steps 1 to 14 along the normal path; the close run, sign-off and audit package ids."""
+        done = await self.close_through_signoff(case_id)
+        step = await self.r2r_step(case_id, "audit_evidence")
+        assembled = await self.audit_package(case_id, step, done["run_id"])
+        return {**done, "package_id": assembled["package"]["id"]}
+
+    async def simulate_publish(
+        self, case_id: str, step: dict[str, Any], signoff_id: str, package_id: str, audience: str = "management"
+    ) -> dict[str, Any]:
+        """RA-5b, step 15: one simulation of the publication, without submitting it."""
+        return await self.write(
+            "gateway", "simulate_action", R2R_SIGNOFF, case_id=case_id, step_item_id=step["id"],
+            action_type="financial_report.publish",
+            payload={"signoff_id": signoff_id, "audit_package_id": package_id, "audience": audience})
+
+    async def publish_submit(
+        self, case_id: str, step: dict[str, Any], signoff_id: str, package_id: str
+    ) -> dict[str, Any]:
+        """RA-5b, step 15: simulate and submit the publication; it waits for the CFO."""
+        done = await self.gateway_submit(
+            case_id, step, "financial_report.publish",
+            {"signoff_id": signoff_id, "audit_package_id": package_id, "audience": "management"},
+            f"Publish the report of {PERIOD} signed off as {signoff_id}, audit package {package_id}, to management.",
+            R2R_SIGNOFF)
+        assert done["submitted"]["state"] == "pending_approval", done["submitted"]
+        return {**done, "step_item": step, "action_id": done["simulated"]["action_id"]}
+
+    async def simulate_lock(self, case_id: str, step: dict[str, Any], run_id: str) -> dict[str, Any]:
+        """RA-5b, step 15: one simulation of the period lock, without submitting it."""
+        return await self.write("gateway", "simulate_action", R2R_SIGNOFF, case_id=case_id, step_item_id=step["id"],
+                                action_type="period.lock", payload={"close_run_id": run_id})
+
+    async def lock_submit(self, case_id: str, step: dict[str, Any], run_id: str) -> dict[str, Any]:
+        """RA-5b, step 15: simulate and submit the period lock; it waits for the controller."""
+        done = await self.gateway_submit(
+            case_id, step, "period.lock", {"close_run_id": run_id},
+            f"The report of {PERIOD} is published: lock the period of the close run {run_id}.", R2R_SIGNOFF)
+        assert done["submitted"]["state"] == "pending_approval", done["submitted"]
+        return {**done, "step_item": step, "action_id": done["simulated"]["action_id"]}
+
+    async def reporting_finish(self, case_id: str, step: dict[str, Any], report_id: str) -> dict[str, Any]:
+        """RA-5b, step 15: read the report and the period, record the facts and finish the step."""
+        report = (await self.ok("erp", "get_document", {"doc_type": "financial_report",
+                                                         "doc_id": report_id}))["document"]
+        periods = (await self.ok("erp", "get_period", {"period": report["period"]}))["periods"]
+        locked = all(p["status"] == "locked" for p in periods if p["entity_id"] in report["entities"])
+        await self.r2r_finish(case_id, step, {"report": {
+            "id": report_id, "published_by_role": report["authorized_role"], "published_at": report["published_at"],
+            "period_locked": locked}}, f"report {report_id} published and period locked", R2R_SIGNOFF)
+        return {"report": report, "periods": periods, "step": await self.step_of(case_id, "financial_reporting"),
+                "evidence": await self.evidence_of(case_id, "financial_reporting")}
 
     def seed_foreign_close_run(self, run_id: str, case_id: str, entity: str = ENTITY) -> None:
         """Test setup, not an action: a close run of another case, written straight into the ERP database."""
