@@ -11,14 +11,16 @@ from __future__ import annotations
 import http.client
 import json
 import re
-from collections.abc import Iterator
+import threading
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 from aios.common import context
 from aios.common.context import REPO_ROOT
 from aios.console import ConsoleService
-from playwright.sync_api import Page
+from playwright.sync_api import Page, sync_playwright
 
 PROTOTYPE = REPO_ROOT / "docs" / "specs" / "mindnex-portal"
 NAV_INVENTORY = PROTOTYPE / "docs" / "nav_inventory.json"
@@ -83,15 +85,53 @@ def _visit_all(page: Page, role: str, count: int) -> list[str]:
     return texts
 
 
-def test_every_menu_page_opens_under_every_role(env: None, page: Page) -> None:
+def _in_browser(body: Callable[[Page], None]) -> None:
+    """Run ``body(page)`` with a headless Chromium inside a worker thread and join it.
+
+    The sync Playwright API leaves a running asyncio loop in the thread it is used in; in the main thread that
+    would break every later test that calls ``asyncio.run`` (the MCP client). So the loop lives and dies here.
+    A missing browser raises inside the thread and fails the test (never a skip).
+    """
+    failure: list[BaseException] = []
+
+    def work() -> None:
+        try:
+            with sync_playwright() as playwright:
+                browser = playwright.chromium.launch()
+                try:
+                    body(browser.new_context().new_page())
+                finally:
+                    browser.close()
+        except BaseException as exc:  # noqa: BLE001 - handed to the test thread
+            failure.append(exc)
+
+    worker = threading.Thread(target=work, name="browser")
+    worker.start()
+    worker.join()
+    if failure:
+        raise failure[0]
+
+
+def _csp(headers: dict[str, str]) -> dict[str, list[str]]:
+    return {d.split()[0]: d.split()[1:] for d in headers["content-security-policy"].split(";") if d.strip()}
+
+
+def test_every_menu_page_opens_under_every_role(env: None) -> None:
     inventory = json.loads(NAV_INVENTORY.read_text(encoding="utf-8"))
     with ConsoleService("normal", port=0, readonly_selfcheck=False).start() as service:
-        status, headers, _ = _fetch(service, "/")
-        assert status == 200
-        directives = {d.split()[0]: d.split()[1:] for d in headers["content-security-policy"].split(";") if d.strip()}
-        assert "'unsafe-inline'" not in directives["script-src"] and "script-src-attr" not in directives
-        assert _fetch(service, "/portal/app.js")[0] == 200 and _fetch(service, "/portal/../server.py")[0] == 404
+        for path in ("/", "/portal/app.js"):
+            status, headers, _ = _fetch(service, path)
+            assert status == 200, path
+            directives = _csp(headers)
+            assert directives["script-src"] == ["'self'"] and "script-src-attr" not in directives, path
+        api_directives = _csp(_fetch(service, "/api/health")[1])  # the data API keeps its own, stricter policy
+        assert "'unsafe-inline'" not in str(api_directives) and api_directives["script-src"] == ["'self'"]
+        assert _fetch(service, "/portal/../server.py")[0] == 404
+        _in_browser(lambda page: _check_every_page(service, inventory, page))
 
+
+def _check_every_page(service: ConsoleService, inventory: dict[str, Any], page: Page) -> None:
+    if True:
         ours = page
         problems = _watch(ours)
         ours.goto(f"http://127.0.0.1:{service.port}/")
@@ -116,8 +156,13 @@ def test_every_menu_page_opens_under_every_role(env: None, page: Page) -> None:
         assert problems == []
 
 
-def test_no_demo_controls_on_customer_facing_screen(env: None, page: Page) -> None:
+def test_no_demo_controls_on_customer_facing_screen(env: None) -> None:
     with ConsoleService("demo", port=0).start() as service:
+        _in_browser(lambda page: _check_no_demo_controls(service, page))
+
+
+def _check_no_demo_controls(service: ConsoleService, page: Page) -> None:
+    if True:
         problems = _watch(page)
         page.goto(f"http://127.0.0.1:{service.port}/")
         pages = ("ws", "txflow", "dash", "mon")  # the shell's start page and the pages the original had controls on
