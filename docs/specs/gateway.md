@@ -202,6 +202,15 @@ XAIOS-207 的實作說明（`financial_statements.sign_off`）：
 - 衍生事實 `content_hash` 是 `signed_content_hash`；讀不到時為空值且 `versions_current` 不通過。
 - 本版沒有 `grni_accrual_agrees`（D76，XAIOS-274）。
 
+XAIOS-253 的實作說明（`audit_package.assemble`）：
+
+- payload 只有 `close_run_id`。每次推導與檢查前，閘道先以本次執行的 `run_id`（取自閘道的執行環境，不採代理給的值）呼叫 `spool.ingest(run_id, final=False)`；併入的去重在證據鏈的檔案鎖內完成，沒有另設案件鎖。匯入、讀鏈、讀閘道紀錄或 ERP 失敗時，呼叫以錯誤結束，不產生模擬或寫入。
+- 要判定的步驟是流程定義中排在本動作所屬步驟之前的步驟，不寫死。`evidence_completeness_pct` 向下取兩位小數（規格未寫取位方式；向下取較嚴，只有全部完整才是 100）。不完整的步驟與原因寫在不變條件 `index_by_gateway` 的 `detail`（通過時也寫），核准單因此看得到。
+- `journals_without_trail`：閘道依自己的動作紀錄的 `erp_refs` 比對單據編號，每個動作都要是 `verified`、五種 R3 紀錄齊全、所在證據鏈驗證通過。範本與手工分錄要 `journal.park` 加上過帳批次的 `journal_batch.post`；調整分錄要 `adjusting_journal.post`；迴轉分錄（`reverses_journal_id` 有值）要原分錄的 `adjusting_journal.post`（可在前期案件）加上過帳批次的 `journal_batch.post`。目前沒有任何動作會過帳暫存的迴轉分錄（批次只含本結帳執行自己期間的分錄），這條只在該路徑出現後才會用到。
+- 規則以外多一個衍生事實 `index_hash`：核准到執行之間步驟 1 至 13 的證據、分錄、試算表、對帳或簽核有改變，動作轉 EXPIRED。索引不含步驟 14 的紀錄與沒有 `step_id` 的 `tool_call`。
+- 動作模組可提供 `erp_facts`，只在預覽與執行時交給 ERP，不存入動作紀錄、不回給代理。
+- 上表第 `audit_package.assemble` 列中「目前結案時沒有任何檢查強制」一句已被 D64 取代：tracker 結案時對每個步驟（含 14、15）執行 `check_step`。
+
 XAIOS-248 的實作說明：
 
 - `contract.finalize`：payload 為 `quote_id`、`customer_id`、`terms`（`payment_terms`，每行 `product_id`、`qty`、`unit_price`，不接受其他欄位）。`quote_accepted` 查報價存在、屬於該客戶且狀態 accepted；`terms_match_quote` 逐行比對品項、數量、單價與付款條件（不比行序）。衍生事實 `deviates_from_quote` 由閘道計算，報價讀不到時為空值。ERP 寫入不採用 payload 的條款。

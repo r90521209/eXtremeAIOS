@@ -651,6 +651,14 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - 尚未做：簽核還沒有 D76 的 1215 檢查（`grni_accrual_agrees`，XAIOS-274）。
 - 尚未做：已有發布的報告就拒絕撤銷簽核。本版沒有發布與報告表，由 XAIOS-223 加上。
 
+### 稽核證據包（XAIOS-253，RA-5a-2）
+
+- 步驟 14：`audit_package.assemble`、補償 `discard_audit_package`。閘道組成步驟 1 至 13 的索引；完整度未達 100 送會計主管；有已過帳分錄缺證據軌跡即拒絕；撤銷簽核時引用它的證據包作廢。
+- 驗收測試：`tests/integration/test_r2r_audit_package.py`（兩項）。
+- 已知限制（D58）：只檢查 ERP `journals` 表；直接寫入 `gl_entries` 的分錄（種子資料、O2C、P2P 過帳）不計入。
+- 現況：沒有任何動作會過帳應計分錄的暫存迴轉分錄；迴轉分錄的軌跡規則只以暫存資料庫人工檢查過。
+- 尚未做：tracker 步驟完成規則（XAIOS-252）。完成後本票 AC2 的 Given（步驟 2 沒有動作）要改為直接在暫存資料庫造出。
+
 ## 垂直切片的順序
 
 需求方 2026-12-05 決定：垂直切片先做 O2C。出處：Jira XAIOS-14；`docs/decisions.md` 的 Q7 已同步改為已決定。
