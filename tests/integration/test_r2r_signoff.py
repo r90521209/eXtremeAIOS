@@ -1,0 +1,122 @@
+"""RA-5 (XAIOS-207, Epic XAIOS-202): the controller signs the statements and disclosure, and the ERP records what
+was signed and the ledger position it was signed at.
+
+One test for the one acceptance criterion (D45). Real MCP server subprocesses, temporary data directories, no fixed
+ports. Steps 1 to 12 run through the real path (9 and 10 skipped).
+"""
+
+from __future__ import annotations
+
+import shutil
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+from typing import Any
+
+import pytest
+from aios.adapters.erp.mock.read_tools import signed_content_hash
+from fake_agent import TENANT
+from r2r_agent import ENTITY, PERIOD, R2R_SIGNOFF, R2rAgent
+
+pytestmark = pytest.mark.xdist_group("r2r_signoff")
+
+_LATE = "LATE-1"
+
+
+def _erp(agent: R2rAgent) -> sqlite3.Connection:
+    return sqlite3.connect(agent.data_root / TENANT / "erp.sqlite")
+
+
+def _ledger_position(agent: R2rAgent) -> dict[str, tuple[int, int]]:
+    """Entries and highest sequence of the period and of everything before it, read from the ledger itself."""
+    with closing(_erp(agent)) as con:
+        return {
+            scope: con.execute(
+                f"SELECT COUNT(*), COALESCE(MAX(rowid), 0) FROM gl_entries WHERE entity_id = ? AND period {op} ?",
+                (ENTITY, PERIOD)).fetchone()
+            for scope, op in (("period", "="), ("earlier", "<"))
+        }
+
+
+async def _signoffs(a: R2rAgent) -> list[dict[str, Any]]:
+    query = {"doc_type": "statements_signoff", "filters": {}}
+    return (await a.ok("erp", "search_documents", query))["documents"]
+
+
+def test_signoff_requires_the_controller_and_records_what_was_signed(tmp_path: Path) -> None:
+    main = tmp_path / "main"
+    main.mkdir()
+    agent = R2rAgent(main)
+    agent.trace_tools = True  # every call leaves its tool_call line, like the runtime hook (rule R5)
+    agent.reset_erp()
+    agent.seed_period()
+    case_id = agent.open_close_command()
+
+    async def submit(a: R2rAgent) -> dict[str, Any]:
+        _, version_id = await a.close_through_statements(case_id)
+        package = await a.disclosure_finish(case_id, await a.disclosure_submit(case_id, version_id))
+        package_id = package["package"]["id"]
+        submitted = await a.signoff_submit(case_id, version_id, package_id)
+        early = await a.execute_as(R2R_SIGNOFF, submitted["action_id"])
+        return {**submitted, "version_id": version_id, "package_id": package_id, "early": early,
+                "approval": await a.approval_of(case_id), "signoffs": await _signoffs(a)}
+
+    first = agent.run(submit)
+    assert first["approval"]["approver_role"] == "controller"
+    assert first["early"]["state"] == "pending_approval" and first["signoffs"] == []
+
+    # A decision of someone else stays on the approval item, so it is tried on a copy of the waiting request.
+    (tmp_path / "other").mkdir()
+    other = R2rAgent(tmp_path / "other")
+    other.trace_tools = True
+    shutil.copytree(agent.data_root, other.data_root, dirs_exist_ok=True)
+    other.approve(first["approval"]["id"], "human:sales.mgr")
+
+    async def not_the_controller(a: R2rAgent) -> dict[str, Any]:
+        answer = await a.execute_as(R2R_SIGNOFF, first["action_id"])
+        return {"answer": answer, "signoffs": await _signoffs(a)}
+
+    wrong = other.run(not_the_controller)
+    assert wrong["answer"]["state"] == "pending_approval" and wrong["signoffs"] == [], wrong["answer"]
+
+    # After the approval a balanced entry arrives in an earlier period. It changes no figure (both lines are on the
+    # same account), so only the ledger position of the statements version shows it (D60).
+    agent.approve(first["approval"]["id"], "human:controller")
+    with closing(_erp(agent)) as con, con:
+        for debit, credit in ((1000, 0), (0, 1000)):
+            con.execute(
+                "INSERT INTO gl_entries (entry_no, case_id, period, account_id, debit, credit, reference_id, entity_id) "
+                "VALUES (?, NULL, '2026-09', '1101', ?, ?, ?, ?)", (_LATE, debit, credit, _LATE, ENTITY))
+
+    async def late(a: R2rAgent) -> dict[str, Any]:
+        step = await a.signoff_resume(case_id, first)
+        answer = await a.execute_as(R2R_SIGNOFF, first["action_id"])
+        return {"step": step, "answer": answer, "signoffs": await _signoffs(a)}
+
+    expired = agent.run(late)
+    assert expired["answer"].get("error", {}).get("code") == "EXPIRED", expired["answer"]
+    assert expired["signoffs"] == []
+
+    with closing(_erp(agent)) as con, con:
+        con.execute("DELETE FROM gl_entries WHERE entry_no = ?", (_LATE,))
+
+    async def sign(a: R2rAgent) -> dict[str, Any]:
+        submitted = await a.signoff_submit(case_id, first["version_id"], first["package_id"], expired["step"])
+        a.approve((await a.approval_of(case_id))["id"], "human:controller")
+        step = await a.signoff_resume(case_id, submitted)
+        executed = await a.execute_as(R2R_SIGNOFF, submitted["action_id"])
+        assert executed.get("state") == "verified", executed
+        finished = await a.signoff_finish(case_id, step, executed["erp_refs"]["document_id"])
+        return {**finished, "signoffs": await _signoffs(a)}
+
+    done = agent.run(sign)
+    signoff = done["signoff"]
+    with closing(_erp(agent)) as con:
+        recomputed = signed_content_hash(con, first["version_id"], first["package_id"])
+    assert signoff["content_hash"] == recomputed
+    assert (signoff["signed_by"], signoff["signed_role"]) == ("human:controller", "controller")
+    assert signoff["status"] == "active" and [s["id"] for s in done["signoffs"]] == [signoff["id"]]
+    recorded = {row["scope"]: (row["entry_count"], row["max_seq"]) for row in signoff["gl_position"]}
+    assert recorded == _ledger_position(agent)
+    assert recorded["period"][0] > 0 and recorded["earlier"][0] > 0
+    assert done["step"]["status"] == "done" and done["evidence"]["complete"] is True, done["evidence"]

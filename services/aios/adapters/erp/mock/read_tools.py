@@ -59,6 +59,7 @@ __all__ = [
     "get_gl_position",
     "get_journal",
     "get_journal_templates",
+    "get_latest_disclosure_package",
     "get_material",
     "get_payment_applications",
     "get_period",
@@ -66,6 +67,7 @@ __all__ = [
     "get_product",
     "get_reconciliation_support",
     "get_requester",
+    "get_signed_content_hash",
     "get_statement_calculation",
     "get_stock",
     "get_subledger_summary",
@@ -74,6 +76,7 @@ __all__ = [
     "gl_position",
     "search_documents",
     "search_journals",
+    "signed_content_hash",
     "statement_lines",
     "statement_references",
     "statements_content_hash",
@@ -124,6 +127,8 @@ _DOC_COLUMNS = {
     "status, certified_at",
     "disclosure_packages": "id, case_id, close_run_id, statements_version_id, period, entity_id, schedules, "  # XAIOS-222
     "narrative_sections, refs, open_items, content_hash, status, prepared_at",
+    "statements_signoffs": "id, case_id, close_run_id, statements_version_id, disclosure_package_id, period, "  # XAIOS-207
+    "entity_id, content_hash, signed_by, signed_role, signed_at, status",
 }
 _SUPPLIER_COLUMNS = "id, name, contact_name, contact_email, payment_terms, approved_for, status, purchasing_block"
 # get_supplier is read only by the gateway (contract: undeclared) and adds the vendor master's payment data.
@@ -500,6 +505,13 @@ def get_document(doc_type: Any, doc_id: Any) -> dict[str, Any]:
             document["amount_twd"] = _lines_amount(document)
         if table == "sales_orders":
             document["shortage_qty"] = _shortage_qty(connection, document)
+        if table == "statements_signoffs":
+            document["gl_position"] = [
+                dict(r) for r in connection.execute(
+                    "SELECT entity_id, scope, entry_count, max_seq FROM main.statements_signoff_gl_positions "
+                    "WHERE signoff_id = ? ORDER BY entity_id, scope DESC", (key,)
+                )
+            ]
     return {"document": document}
 
 
@@ -1611,6 +1623,72 @@ def calculate_disclosure(
 def disclosure_content_hash(content: dict[str, Any]) -> str:
     """SHA-256 of the statements version, schedules, narrative and cited figures; no package id or time."""
     return hashlib.sha256(canonical_json(content).encode("utf-8")).hexdigest()
+
+
+def signed_content_hash(
+    connection: sqlite3.Connection, statements_version_id: str, disclosure_package_id: str
+) -> str:
+    """The content hash a sign-off records (XAIOS-207), computed again from the stored content of the statements
+    version and its disclosure package; also for the audit package and publication. Callable inside a write.
+
+    Raises ``ToolError`` (``NOT_FOUND``) when either cannot be read, the package is not of the version, or stored
+    content no longer matches its stored hash.
+    """
+    version = connection.execute(
+        "SELECT period, entity_id, comparison_period, statements, tie_outs, material_variances, "
+        "variance_explanations, content_hash FROM main.statements_versions WHERE id = ?", (statements_version_id,)
+    ).fetchone()
+    package = connection.execute(
+        "SELECT statements_version_id, period, entity_id, schedules, narrative_sections, refs, open_items, "
+        "content_hash FROM main.disclosure_packages WHERE id = ?", (disclosure_package_id,)
+    ).fetchone()
+    if version is None or package is None or package[0] != statements_version_id:
+        raise ToolError("NOT_FOUND", "no such statements version and disclosure package of it")
+    try:
+        statements_hash = statements_content_hash({
+            "period": version[0],
+            "entity_id": version[1],
+            "comparison_period": version[2],
+            **{key: json.loads(text) for key, text in zip(
+                ("statements", "tie_outs", "material_variances", "variance_explanations"), version[3:7], strict=True)},
+        })
+        package_hash = disclosure_content_hash({
+            "statements_version_id": package[0],
+            "statements_content_hash": statements_hash,
+            "period": package[1],
+            "entity_id": package[2],
+            **{key: json.loads(text) for key, text in zip(
+                ("schedules", "narrative_sections", "references", "open_items"), package[3:7], strict=True)},
+        })
+    except (TypeError, ValueError) as exc:
+        raise ToolError("NOT_FOUND", "the stored content cannot be read") from exc
+    if statements_hash != version[7] or package_hash != package[7]:
+        raise ToolError("NOT_FOUND", "the stored content does not match its recorded hash")
+    signed = {"statements_content_hash": statements_hash, "disclosure_content_hash": package_hash}
+    return hashlib.sha256(canonical_json(signed).encode("utf-8")).hexdigest()
+
+
+@common.tool
+def get_signed_content_hash(statements_version_id: Any, disclosure_package_id: Any) -> dict[str, Any]:
+    """:func:`signed_content_hash` (not a contract tool: read only by the gateway)."""
+    version_id = common.check_str("statements_version_id", statements_version_id)
+    package_id = common.check_str("disclosure_package_id", disclosure_package_id)
+    with closing(_connect()) as connection:
+        return {"content_hash": signed_content_hash(connection, version_id, package_id)}
+
+
+@common.tool
+def get_latest_disclosure_package(statements_version_id: Any) -> dict[str, Any]:
+    """The id of the latest active disclosure package of a statements version (not a contract tool)."""
+    version_id = common.check_str("statements_version_id", statements_version_id)
+    with closing(_connect()) as connection:
+        row = connection.execute(
+            "SELECT id FROM main.disclosure_packages WHERE statements_version_id = ? AND status = 'active' "
+            "ORDER BY rowid DESC LIMIT 1", (version_id,)
+        ).fetchone()
+    if row is None:
+        raise ToolError("NOT_FOUND", "no active disclosure package of this statements version")
+    return {"package_id": row[0]}
 
 
 @common.tool

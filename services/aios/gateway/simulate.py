@@ -126,14 +126,16 @@ def _load_module(action_type: str) -> Any:
 def _context(module: Any, gateway: Gateway, case_id: str | None) -> dict[str, Any]:
     """Extra arguments for a module that declares ``NEEDS_CONTEXT = True`` (XAIOS-203; only the R2R close actions).
 
-    ``context`` holds the case id, a copy of the case facts as read from the tracker now, and the tracker rules layer
-    (read-only use: ``search_items``). Every other module is called exactly as before.
+    ``context`` holds the case id, a copy of the case facts as read from the tracker now, the tracker rules layer
+    (read-only use: ``search_items``) and a copy of the agent roster (XAIOS-207: who may review). Every other module
+    is called exactly as before.
     """
     if getattr(module, "NEEDS_CONTEXT", False) is not True:
         return {}
     if case_id is None:
         _fault("the action module needs the case, but no case id was given")
-    return {"context": {"case_id": case_id, "case_facts": copy.deepcopy(dict(_case_facts(gateway, case_id))), "tracker": gateway.tracker}}
+    return {"context": {"case_id": case_id, "case_facts": copy.deepcopy(dict(_case_facts(gateway, case_id))),
+                        "tracker": gateway.tracker, "roster": copy.deepcopy(dict(gateway.roster))}}
 
 
 def _derive(

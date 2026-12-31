@@ -655,6 +655,15 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - 已知限制：參照周圍的其他改寫方式若改變了它的意思，只能由會計主管核准時看全文把關。
 - 已知限制：非會計主管的決定會留在核准單上（tracker 視為無效、維持 pending），核准指令無法再對同一張核准單決定。
 
+### 簽核（XAIOS-207，RA-5）
+
+- 步驟 13：`financial_statements.sign_off`、補償 `revoke_statements_signoff`。一定由會計主管核准；ERP 記錄簽核者、內容雜湊與總帳位置。
+- 驗收測試：`tests/integration/test_r2r_signoff.py::test_signoff_requires_the_controller_and_records_what_was_signed`。
+- 已知限制（D58）：同一位會計主管可核准調整分錄與揭露又簽核，人的這一端沒有四眼原則。
+- D39 未實作，XAIOS-93 依 D45 撤掉；規格文字保留，待日後實作或改規格。
+- 尚未做：簽核還沒有 D76 的 1215 檢查（`grni_accrual_agrees`，XAIOS-274）。
+- 尚未做：已有發布的報告就拒絕撤銷簽核。本版沒有發布與報告表，由 XAIOS-223 加上。
+
 ## 垂直切片的順序
 
 需求方 2026-12-05 決定：垂直切片先做 O2C。出處：Jira XAIOS-14；`docs/decisions.md` 的 Q7 已同步改為已決定。
