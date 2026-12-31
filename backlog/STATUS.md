@@ -572,6 +572,7 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - 已知限制（已由 XAIOS-259 解除，D62）：降級後，已由政策自動核准但尚未執行的請求在 `execute_action` 寫入前以目前的有效等級重新評估核准點；現在需要人工核准則轉為 `expired`、寫 `guard_denial`（`rule: autonomy`）、回 `EXPIRED`。人工核准的請求不重新評估。測試：`tests/unit/test_gateway_execute.py` 的 `test_d62_*`。
 - 已知限制：目錄宣告了補償但轉接器沒有對應 ERP 函式，或補償失敗時，動作維持 `failed` 並寫 `exception` 紀錄，不自動重試。停在 `executed` 的請求再次呼叫 `execute_action` 時只重跑讀回與補償，不再寫 ERP（XAIOS-230，已解除）。
 - 已知限制（中斷）：`failed` 已寫入、補償執行前當機或證據寫入失敗時，該寫入永遠不會被補償，行程被終止時也不會留下 `exception` 紀錄，之後的呼叫只回傳保存的 `failed`。補償已在 ERP 完成、但寫入 `compensated` 前中斷時，紀錄停在 `failed` 且沒有 `compensation` 證據，人工沖銷前必須先查 ERP。維持在 `executing` 的續行次數不計入 `attempts`。
+- 已知限制（直接輸入金額掃描，XAIOS-238）：掃描器不擋沒有任何貨幣標記、也沒有分隔符號的四位數以下裸數字（例如「營收 5000」、`1234 5678`）；核准時控制人看得到完整文字（XAIOS-234 Q2 A，Eric 2026-12-29）。幣別寫法以列舉清單辨識，清單外的寫法（例如 `Rs. 500`、`RM500`、`kr 500`、`500 zł`、`500 BTC`、`500 in Hong Kong dollars`、`USD around 500`、`USD up to 500`、`Amount (USD, approx.) : 500`）可能漏放，列為已知限制，由會計主管核准揭露資料時檢視全文，不再追加寫法（D75）。
 - 驗收測試：`tests/unit/test_gateway_execute.py` 的 `test_ac6`、`test_ac7`、`test_ac8`。
 
 ### 緊急停止所有寫入（XAIOS-294）
