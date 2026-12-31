@@ -1,0 +1,200 @@
+// ===== XAIOS-327：把系統的真實案件接到交易執行中心與 P-B01／P-B02 流程頁 =====
+// 資料只來自唯讀資料介面（/api/overview、/api/cases/{id}、/api/cases/{id}/evidence、/api/autonomy），每 10 秒重讀。
+// 規則（docs/specs/ops-console.md 第 6 節）：來自系統或外部的文字一律用 textContent 或建立節點寫入，不拼進 innerHTML；
+// 本檔所有畫面都用 el() 建立節點；沒有行內事件，動作用 data-act 加 app.js 的事件委派。
+// 資料介面讀不到時 REAL 是空的，兩頁就退回原型的假資料，不會白頁。
+(function(){
+const PROC_OF={'P-B01':'o2c','P-B02':'p2p'};
+const T=(zh,en)=>LANG=='en'?en:zh;
+const el=(tag,cls,...kids)=>{const e=document.createElement(tag);if(cls)e.className=cls;for(const k of kids){if(k==null||k===false)continue;e.append(k.nodeType?k:document.createTextNode(String(k)))}return e};
+const act=(e,name,...args)=>{e.dataset.act=name;if(args.length)e.dataset.args=JSON.stringify(args);e.setAttribute('role','button');e.tabIndex=0;return e};
+const title=s=>String(s).split(/[._]/).filter(Boolean).map(w=>w[0].toUpperCase()+w.slice(1)).join(' ');
+const fmt=t=>t?String(t).replace('T',' ').slice(0,16):'—';
+const val=v=>v==null?'—':typeof v=='object'?JSON.stringify(v):String(v);
+
+// ---- 步驟的中文名稱（規格第 5.4 節）；英文取原型 en.js 的流程譯名，沒有的以步驟代號轉標題 ----
+const NAMES={
+ o2c:{inquiry:'客戶詢價承接',quote:'報價',contract:'合約審查',order:'訂單建立',credit_check:'信用審核',availability:'庫存及交期確認',fulfillment:'生產或履約安排',shipment:'出貨',invoice:'開票',receivable:'應收帳款管理',collection:'收款及核銷',reconciliation:'對帳',revenue_recognition:'收入認列',revenue_report:'營收報告'},
+ p2p:{requisition:'請購建立',budget_check:'預算及權限檢查',supplier_selection:'供應商篩選',rfq:'詢價及比價',purchase_order:'採購訂單',contract:'採購合約',goods_receipt:'收貨',quality_inspection:'品質檢驗',invoice_matching:'發票登錄及驗證',three_way_match:'三方比對',accounts_payable:'應付帳款',payment_proposal:'付款提案',payment_approval:'付款人工核准',payment_execution:'付款執行及核銷',bank_reconciliation:'銀行對帳'}};
+const stepName=(pid,sid)=>{const zh=(NAMES[pid]||{})[sid];return LANG=='en'?((zh&&EN[zh])||title(sid)):(zh||title(sid))};
+// ---- 客戶、供應商、銀行的回應（ERP 事件）：名稱與畫在哪一步 ----
+const EVENTS={
+ 'customer.inquiry_received':['客戶來詢價','Customer inquiry received','inquiry'],'customer.accepted_quote':['客戶接受報價','Customer accepted the quote','quote'],'customer.rejected_quote':['客戶婉拒報價','Customer declined the quote','quote'],
+ 'contract.signed':['客戶簽約','Customer signed the contract','contract'],'production.completed':['生產完工','Production completed','fulfillment'],'delivery.confirmed':['客戶確認收貨','Customer confirmed delivery','shipment'],'bank.receipt':['銀行入帳客戶款項','Bank received the customer payment','collection'],
+ 'requisition.submitted':['需求單位提出請購','Requester submitted the requisition','requisition'],'supplier.quote_received':['供應商回覆報價','Supplier replied with a quote','rfq'],'supplier.po_confirmed':['供應商確認訂單','Supplier confirmed the order','purchase_order'],
+ 'supplier.contract_signed':['供應商簽約','Supplier signed the contract','contract'],'supplier.goods_delivered':['供應商交貨','Supplier delivered the goods','goods_receipt'],'quality.inspection_completed':['品質檢驗完成','Quality inspection completed','quality_inspection'],
+ 'supplier.invoice_received':['收到供應商發票','Supplier invoice received','invoice_matching'],'bank.payment_confirmed':['銀行確認付款','Bank confirmed the payment','payment_execution']};
+const evName=t=>EVENTS[t]?T(EVENTS[t][0],EVENTS[t][1]):T('外部回應','External response');
+// ---- 格子狀態（規格第 5.3 節）：樣式類別、符號、中英文 ----
+const ST={not_started:['','','尚未開始','Not started'],ready:['','○','待領取','Ready'],in_progress:['run','▶','進行中','In progress'],waiting_external:['warn','⧖','等待外部回應','Waiting for an external response'],
+ awaiting_approval:['hum','✋','待人類核准','Awaiting human approval'],blocked:['stuck','！','受阻','Blocked'],done:['done','✓','完成','Done'],skipped:['','–','略過','Skipped'],cancelled:['','✕','已取消','Cancelled']};
+const ACTIVE=['ready','in_progress','waiting_external','awaiting_approval','blocked'];
+const ROLES={sales_manager:['業務主管','Sales manager'],finance_manager:['財務主管','Finance manager'],controller:['會計主管','Controller'],credit_manager:['授信主管','Credit manager'],operations_manager:['營運主管','Operations manager'],procurement_manager:['採購主管','Procurement manager'],quality_manager:['品質主管','Quality manager'],budget_owner:['預算負責人','Budget owner']};
+const roleName=r=>r==null?'—':ROLES[r]?T(ROLES[r][0],ROLES[r][1]):String(r);
+const ACTIONS={'message.send':['寄送信件','Send message'],'quote.issue':['開立報價單','Issue quotation'],'contract.finalize':['合約定稿','Finalize contract'],'sales_order.create':['建立銷貨訂單','Create sales order'],'credit.decide':['授信決定','Credit decision'],'stock.reserve':['保留庫存','Reserve stock'],'production_order.create':['建立生產工單','Create production order'],'shipment.release':['放行出貨','Release shipment'],'invoice.issue':['開立發票','Issue invoice'],'payment.apply':['收款沖銷','Apply payment'],'reconciliation.close':['完成對帳','Close reconciliation'],'revenue.recognize':['認列收入','Recognize revenue'],'report.publish':['發布報告','Publish report'],
+ 'purchase_requisition.create':['建立請購單','Create requisition'],'budget.commit':['保留預算','Commit budget'],'sourcing.shortlist':['供應商篩選名單','Supplier shortlist'],'rfq.issue':['發出詢價','Issue RFQ'],'rfq.award':['決標','Award RFQ'],'supplier_message.send':['寄信給供應商','Send supplier message'],'purchase_order.issue':['開立採購單','Issue purchase order'],'purchase_contract.finalize':['採購合約定稿','Finalize purchase contract'],'goods_receipt.post':['收貨過帳','Post goods receipt'],'quality.record_result':['登錄檢驗結果','Record inspection result'],'supplier_invoice.register':['登錄供應商發票','Register supplier invoice'],'supplier_invoice.match':['發票三方比對','Match supplier invoice'],'ap.post':['應付帳款過帳','Post to accounts payable'],'supplier_payment.propose':['提出付款提案','Propose payment'],'supplier_payment.authorize':['付款核准授權','Authorize payment'],'supplier_payment.execute':['執行付款','Execute payment'],'payment_reconciliation.close':['完成付款對帳','Close payment reconciliation']};
+const actName=t=>ACTIONS[t]?T(ACTIONS[t][0],ACTIONS[t][1]):title(t||'action');
+const STATES={simulated:['已模擬','Simulated'],pending_approval:['待核准','Pending approval'],approved:['已核准','Approved'],rejected:['已退回','Rejected'],executed:['已執行','Executed'],verified:['已驗證','Verified'],failed:['失敗','Failed'],cancelled:['已取消','Cancelled']};
+const stateName=s=>STATES[s]?T(STATES[s][0],STATES[s][1]):val(s);
+const KINDS={decision:['決策理由','Decision'],simulation:['模擬','Simulation'],policy_evaluation:['政策評估','Policy evaluation'],approval:['核准','Approval'],execution:['執行','Execution'],verification:['驗證','Verification'],external_input:['外部輸入','External input'],work_item_change:['工單變更','Work item change'],review:['獨立審查','Independent review'],guard_denial:['守衛拒絕','Guard denial']};
+const kindName=k=>KINDS[k]?T(KINDS[k][0],KINDS[k][1]):val(k);
+const MODES={required:['每次都需人類核准','Always needs human approval'],conditional:['符合條件才需人類核准','Needs human approval on conditions'],off:['不需人類核准','No human approval']};
+const DECISIONS={auto_by_policy:['依政策自動通過','Passed automatically by policy'],approved:['人類核准','Approved by a person'],rejected:['人類退回','Rejected by a person']};
+
+// ---- 資料 ----
+const REAL={ok:true,sig:'',cases:[],proc:{},attention:[],human:{},sel:null,pin:false,open:null};
+async function getJ(path){const r=await fetch(path,{cache:'no-store'});if(!r.ok)throw new Error(path+' '+r.status);return r.json()}
+async function refresh(){
+ let next;
+ try{
+  const ov=await getJ('/api/overview');
+  const au=await getJ('/api/autonomy').catch(()=>({grants:[]}));
+  const level={};for(const g of au.grants||[])level[g.action]=g.level;
+  const proc={},list=[];
+  for(const p of ov.processes)if(Object.values(PROC_OF).includes(p.process_id)){proc[p.process_id]=p;for(const row of p.cases)list.push({pid:p.process_id,row})}
+  await Promise.all(list.map(async c=>{c.d=await getJ('/api/cases/'+encodeURIComponent(c.row.case_id))}));
+  const human={o2c:{},p2p:{}};
+  for(const c of list)for(const a of c.d.actions){const s=c.d.steps.find(x=>x.id===a.step_item_id);if(!s)continue;
+   const lv=level[a.action_type];
+   if((a.gate&&a.gate.approval_required===true)||(a.approval&&a.approval.decision&&a.approval.decision!=='auto_by_policy')||(lv!=null&&lv<=2))human[c.pid][s.step_id]=1}
+  next={ok:true,cases:list,proc,attention:ov.attention||[],human};
+ }catch(e){next={ok:false,cases:[],proc:{},attention:[],human:{}}}
+ const sig=JSON.stringify(next);
+ if(sig===REAL.sig)return;
+ REAL.sig=sig;Object.assign(REAL,next);
+ if(document.readyState==='complete'&&(page=='txflow'||page=='proc'))render();
+}
+const selected=()=>REAL.pin?null:(REAL.cases.find(c=>c.row.case_id===REAL.sel)||REAL.cases[0]||null);
+
+// ---- 共用的小零件 ----
+function kv(rows){const t=el('table'),b=el('tbody');for(const [k,v] of rows){const r=el('tr'),th=el('th',null,k),td=el('td');td.append(v&&v.nodeType?v:document.createTextNode(val(v)));r.append(th,td);b.append(r)}t.append(b);return t}
+function note(){return el('div','banner w',T('資料介面暫時讀不到，先顯示原型畫面。','The data interface cannot be read right now; the prototype screen is shown.'))}
+
+// ---- 交易執行中心 ----
+function procTag(pid){return pid=='o2c'?T('訂單至收款','Order-to-Cash'):T('採購至付款','Procure-to-Pay')}
+function realTx(c){
+ const {pid,row,d}=c,steps=REAL.proc[pid].steps,root=el('div');root.id='real-tx';
+ const card=el('div','card flex');
+ card.append(el('b',null,row.title),el('span','chip',procTag(pid)),el('span','chip '+(row.status=='open'?'b':'g'),row.status=='open'?T('進行中','Open'):T('已結案','Closed')),
+  el('span',null,T('案件編號：','Case: ')+row.case_id),el('span',null,(pid=='o2c'?T('客戶：','Customer: '):T('供應商：','Supplier: '))+val(row.customer||row.supplier)),
+  el('span',null,T('金額：NT$ ','Amount: NT$ ')+N0(row.amount_twd)),el('span',null,T('已開立 ','Opened ')+row.age_hours+T(' 小時',' h ago')));
+ root.append(card);
+ for(const a of REAL.attention.filter(x=>x.case_id===row.case_id))
+  root.append(el('div','banner r',a.kind=='approval'?T('待人類核准：','Waiting for approval by: ')+roleName(a.role)+(a.overdue?T('（已逾時）',' (overdue)'):''):T('有未處理的例外','An open exception')));
+ root.append(el('h3',null,T('整體流程（'+steps.length+' 步）','Process ('+steps.length+' steps)')));
+ const flow=el('div','flow'),events=d.erp_events||[],placed=new Set();
+ steps.forEach((s,i)=>{
+  const cell=row.cells[s.id]||{state:'not_started'},st=ST[cell.state]||['','?',cell.state,cell.state];
+  const b=act(el('div','st '+st[0]+(cell.stuck?' stuck':'')),'realStep',row.case_id,s.id);b.dataset.state=cell.state;
+  const human=!!REAL.human[pid][s.id]||cell.state=='awaiting_approval';
+  b.append(el('b',null,(i+1)+'. '+(human?'👤':'🤖')+' '+stepName(pid,s.id)),el('small',null,(st[1]?st[1]+' ':'')+T(st[2],st[3])+(cell.stuck?T('（停留過久）',' (stalled)'):'')));
+  for(const ev of events)if(EVENTS[ev.type]&&EVENTS[ev.type][2]===s.id){placed.add(ev.seq);const e=el('small','ev','✉ '+evName(ev.type)+' · '+fmt(ev.occurred_at));e.dataset.event=ev.type;b.append(e)}
+  flow.append(b)});
+ root.append(flow);
+ const rest=events.filter(e=>!placed.has(e.seq));
+ if(rest.length){root.append(el('h3',null,T('其他外部回應','Other external responses')));const ul=el('ul');for(const ev of rest){const li=el('li',null,evName(ev.type)+' · '+fmt(ev.occurred_at));li.dataset.event=ev.type;ul.append(li)}root.append(ul)}
+ return root}
+function afterTx(){
+ const main=$('#main'),tabs=main.querySelector('.tabs');if(!tabs)return;
+ if(!REAL.ok){main.insertBefore(note(),tabs);return}
+ if(!REAL.cases.length)return;
+ const sel=selected();
+ const real=REAL.cases.map(c=>{const b=act(el('button',c===sel?'on':''),'realTab',c.row.case_id);b.type='button';b.removeAttribute('role');b.append(procTag(c.pid)+' · '+c.row.title);return b});
+ tabs.prepend(...real);
+ if(!sel)return;
+ tabs.querySelectorAll('button:not([data-act=realTab])').forEach(b=>b.classList.remove('on'));
+ while(tabs.nextSibling)tabs.nextSibling.remove();
+ main.querySelectorAll('.banner.r,.banner.esc').forEach(b=>b.remove());
+ tabs.after(realTx(sel))}
+
+// ---- 一步的詳情（右側視窗）：模擬、送出、核准、執行、驗證、證據 ----
+function drawerShell(){
+ const dr=$('#drawer');dr.textContent='';DST=[''];
+ const bar=el('div','dbar',el('span','muted',T('說明視窗','Details')));
+ const x=act(el('button','x','✕'),'closeD');x.setAttribute('aria-label',T('關閉','Close'));x.removeAttribute('role');x.type='button';bar.append(x);
+ const body=el('div');body.dataset.real='1';dr.append(bar,body);dr.classList.add('on');return body}
+const sec=(id,name)=>{const s=el('section',null,el('h4',null,name));s.dataset.sec=id;return s};
+function pending(){return el('div','muted',T('此動作尚未進行到這一步。','This action has not reached this stage yet.'))}
+async function openStep(cid,sid){
+ const c=REAL.cases.find(x=>x.row.case_id===cid);if(!c)return;
+ REAL.open={kind:'step',cid,sid};
+ const {pid,row,d}=c,idx=REAL.proc[pid].steps.findIndex(s=>s.id===sid),cell=row.cells[sid]||{state:'not_started'},st=ST[cell.state]||['','?',cell.state,cell.state];
+ const body=drawerShell();
+ const human=!!REAL.human[pid][sid]||cell.state=='awaiting_approval';
+ body.append(el('h3',null,(idx+1)+'. '+(human?'👤':'🤖')+' '+stepName(pid,sid)),
+  kv([[T('案件','Case'),row.title],[T('狀態','Status'),(st[1]?st[1]+' ':'')+T(st[2],st[3])+(cell.stuck?T('（停留過久）',' (stalled)'):'')],[T('執行者','Performed by'),human?T('人類核准點（依政策）','Human approval point (by policy)'):T('AI Agent 自動執行','AI agent, automatic')]]));
+ const events=(d.erp_events||[]).filter(e=>EVENTS[e.type]&&EVENTS[e.type][2]===sid);
+ if(events.length){const s=sec('events',T('客戶、供應商、銀行的回應','Customer, supplier and bank responses'));for(const ev of events)s.append(kv([[evName(ev.type),fmt(ev.occurred_at)],[T('相關單據','Related document'),ev.related_document_id]]));body.append(s)}
+ const item=d.steps.find(s=>s.step_id===sid),actions=item?d.actions.filter(a=>a.step_item_id===item.id):[];
+ let records=[];
+ try{records=(await getJ('/api/cases/'+encodeURIComponent(cid)+'/evidence?step='+encodeURIComponent(sid)+'&limit=200')).records}catch(e){body.append(note())}
+ if(!REAL.open||REAL.open.kind!=='step'||REAL.open.cid!==cid||REAL.open.sid!==sid||!body.isConnected)return;
+ const S={sim:sec('sim',T('模擬','Simulation')),submit:sec('submit',T('送出','Submission')),approve:sec('approve',T('核准','Approval')),exec:sec('exec',T('執行','Execution')),verify:sec('verify',T('驗證','Verification'))};
+ for(const a of actions){
+  const head=()=>el('div','muted',actName(a.action_type)+' · '+a.action_id);
+  const rec=records.find(r=>r.action_id===a.action_id&&r.kind=='approval');
+  const inv=a.invariant_results||[];
+  S.sim.append(head(),kv([[T('動作','Action'),actName(a.action_type)],[T('動作編號','Action ID'),a.action_id],[T('模擬時間','Simulated at'),fmt(a.created_at)],
+   ...Object.entries(a.derived||{}).map(([k,v])=>[k,v]),[T('不變式檢查','Invariant checks'),inv.length?inv.filter(i=>i.passed).length+' / '+inv.length+T(' 通過',' passed'):'—']]));
+  const g=a.gate||{};
+  S.submit.append(head(),kv([[T('是否需人類核准','Human approval needed'),g.approval_required==null?'—':g.approval_required?T('是','Yes'):T('否','No')],[T('核准角色','Approver role'),roleName(g.approver_role)],
+   [T('核准模式','Gate mode'),MODES[g.mode]?T(MODES[g.mode][0],MODES[g.mode][1]):val(g.mode)],[T('自主等級','Autonomy level'),g.autonomy_level==null?'—':'L'+g.autonomy_level],
+   [T('送出理由','Rationale'),rec&&rec.data?rec.data.rationale:null]]));
+  const ap=a.approval&&a.approval.decision?a.approval:null,open=(d.open_approvals||[]).filter(o=>o.action_id===a.action_id);
+  S.approve.append(head(),ap?kv([[T('結果','Result'),DECISIONS[ap.decision]?T(DECISIONS[ap.decision][0],DECISIONS[ap.decision][1]):val(ap.decision)],[T('核准人','Decided by'),ap.decided_by],[T('核准時間','Decided at'),fmt(ap.decided_at)],[T('政策版本','Policy version'),a.policy_version]])
+   :open.length?kv([[T('結果','Result'),T('待人類核准','Awaiting human approval')],[T('核准角色','Approver role'),roleName(open[0].approver_role)]]):pending());
+  const ex=a.execution;
+  S.exec.append(head(),ex?kv([[T('ERP 操作','ERP operation'),ex.erp_op],[T('ERP 單據','ERP document'),ex.erp_refs?val(ex.erp_refs.document_type)+' '+val(ex.erp_refs.document_id):'—'],[T('嘗試次數','Attempts'),ex.attempts],[T('冪等鍵','Idempotency key'),ex.idempotency_key],[T('動作狀態','Action state'),stateName(a.state)]]):pending());
+  const vf=a.verification;
+  S.verify.append(head(),vf?kv([[T('結果','Result'),vf.passed?T('通過','Passed'):T('未通過','Failed')],[T('時間','At'),fmt(vf.at)],[T('說明','Detail'),vf.detail||'—']]):pending())}
+ if(!actions.length)for(const s of Object.values(S))s.append(el('div','muted',T('這一步沒有經過閘道的動作。','This step has no action through the gateway.')));
+ const ev=sec('evidence',T('證據','Evidence')),ol=el('ol');
+ for(const r of records){const li=el('li',null,fmt(r.ts)+' · '+kindName(r.kind)+' · '+val(r.actor&&r.actor.id)+' · '+(r.summary||'—'));li.dataset.ev=r.record_id;ol.append(li)}
+ ev.append(records.length?ol:el('div','muted',T('這一步還沒有證據紀錄。','No evidence records for this step yet.')));
+ body.append(S.sim,S.submit,S.approve,S.exec,S.verify,ev)}
+
+// ---- P-B01、P-B02 流程頁：系統的步驟、政策標出的人類核准點、目前停在各步的案件數 ----
+function counts(pid){const n={},who={};for(const c of REAL.cases)if(c.pid===pid)for(const [sid,cell] of Object.entries(c.row.cells))if(ACTIVE.includes(cell.state)){n[sid]=(n[sid]||0)+1;(who[sid]=who[sid]||[]).push(c.row)}return [n,who]}
+function afterProc(){
+ const box=$('#real-proc');if(!box)return;
+ const pid=PROC_OF[box.dataset.k],steps=REAL.proc[pid].steps,hs=steps.filter(s=>REAL.human[pid][s.id]),[n]=counts(pid);
+ box.append(el('div','sum',T('人類確認與核准點：'+hs.length+' 個（'+hs.map(s=>stepName(pid,s.id)).join('、')+'）','Human approval points: '+hs.length+' ('+hs.map(s=>stepName(pid,s.id)).join(', ')+')')));
+ box.append(el('div','help',T('共 '+steps.length+' 步；紫色標 👤 的是依政策需要人類核准的步驟，方框內的數字是目前停在該步的案件數。點選步驟看停在那裡的案件。','This process has '+steps.length+' steps; steps marked 👤 need a person under the policy; the number in a box is how many cases are at that step now. Click a step to see them.')));
+ const flow=el('div','flow');
+ steps.forEach((s,i)=>{const h=!!REAL.human[pid][s.id],k=n[s.id]||0;
+  const b=act(el('div','st '+(k?(h?'hum':'run'):'')),'realProcStep',pid,s.id);b.dataset.cases=String(k);
+  b.append(el('b',null,(i+1)+'. '+(h?'👤':'🤖')+' '+stepName(pid,s.id)),el('small',null,T('目前停在此步：'+k+' 件','Cases at this step: '+k)));flow.append(b)});
+ box.append(flow,el('div','muted',T('人類核准點依系統已出現的動作與自主等級推得；尚未出現過的動作不會標出。','Approval points come from the actions seen so far and the autonomy levels; actions that have not appeared yet are not marked.')))}
+function openProcStep(pid,sid){
+ const [n,who]=counts(pid),body=drawerShell(),h=!!REAL.human[pid][sid],idx=REAL.proc[pid].steps.findIndex(s=>s.id===sid);
+ REAL.open={kind:'proc',pid,sid};
+ body.append(el('h3',null,(idx+1)+'. '+(h?'👤':'🤖')+' '+stepName(pid,sid)),
+  kv([[T('執行者','Performed by'),h?T('人類核准點（依政策）','Human approval point (by policy)'):T('AI Agent 自動執行','AI agent, automatic')],[T('目前停在此步的案件','Cases at this step'),n[sid]||0]]));
+ const ul=el('ul');for(const r of who[sid]||[]){const li=el('li',null,r.title+' · '+r.case_id+' · '+T(ST[r.cells[sid].state][2],ST[r.cells[sid].state][3]));ul.append(li)}
+ body.append(ul)}
+
+// ---- 接上原型 ----
+const protoProc=PAGES.proc;
+PAGES.proc=k=>{
+ const pid=PROC_OF[k];
+ if(!pid||!REAL.proc[pid])return protoProc(k);
+ const [n,ab,en]=PR[k];
+ return `<h2>${k} ${ab} ${n}</h2><div class="sub">${en}　<span class="chip b">${ENABLED[k]}</span> <span class="chip">${PCN[pClass(k)]}</span></div><div id="real-proc" data-k="${k}"></div>`};
+const paint0=paint;
+paint=function(){
+ paint0();
+ if(page=='txflow')afterTx();else if(page=='proc')afterProc();
+ if(REAL.open&&$('#drawer.on [data-real]')){if(REAL.open.kind=='step')openStep(REAL.open.cid,REAL.open.sid);else openProcStep(REAL.open.pid,REAL.open.sid)}
+};
+const act0=Object.assign({},ACT);
+ACT.go=(e,v,id)=>{if(id=='txflow')REAL.pin=false;return act0.go(e,v,id)};
+ACT.setTx=(e,v,i)=>{REAL.pin=true;return act0.setTx(e,v,i)};
+ACT.txgo=(e,v,i)=>{REAL.pin=true;return act0.txgo(e,v,i)};
+ACT.txgoLink=(e,v,i)=>{REAL.pin=true;return act0.txgoLink(e,v,i)};
+ACT.closeD=()=>{REAL.open=null;closeD()};
+ACT.realTab=(e,v,id)=>{REAL.sel=id;REAL.pin=false;render()};
+ACT.realStep=(e,v,cid,sid)=>openStep(cid,sid);
+ACT.realProcStep=(e,v,pid,sid)=>openProcStep(pid,sid);
+refresh();
+setInterval(refresh,10000);
+})();
