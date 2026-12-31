@@ -17,7 +17,7 @@ wake_rules:
   - id: lease_expired
     when: a step is in_progress and its lease has expired
   - id: approval_decided
-    when: a step is awaiting_approval and its approval item is approved or rejected
+    when: a step is awaiting_approval and one of its approval items is approved or rejected and not yet consumed
   - id: event_arrived
     when: a step is waiting and an unconsumed ERP event matches its wake_on
   - id: timer_due

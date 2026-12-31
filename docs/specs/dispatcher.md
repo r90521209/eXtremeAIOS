@@ -46,6 +46,11 @@ ERP 事件的對應：事件帶有 `case_id` 或相關單據編號；以案件�
 - 示範模式的花費（D77）：以營運總覽頁的示範捷徑啟動時，使用示範模式自己的帳本，每次啟動從零開始，總額上限 20 美元；每次執行與每案件的上限照 `budget` 不變。
 - `new_case`：案件開啟、沒有步驟項目，**且沒有未解決的例外單**。
 - 每個 ERP 事件最多喚醒一次執行：事件編號在執行前寫入 `<資料目錄>/<租戶>/dispatcher/state.json`。執行結束後，原本等待該事件的步驟仍是 `waiting` 時，以 `service:dispatcher` 開例外單（類型 `other`），不再喚醒。派工程式開的例外單未解決前，該案件不再被喚醒。
+- `approval_decided`：每個核准決定最多喚醒一次正常結束的執行（XAIOS-331）。
+  - 只看步驟中尚未列入 `state.json` 的 `consumed_approvals`（核准單工作項目編號）的已決定（`approved` 或 `rejected`）核准單；沒有就換下一條規則。喚醒的範圍是啟動當下該步驟所有這樣的核准單，同一步驟同時決定的多張只喚醒一次。沒有這個欄位的舊狀態檔視為空清單。
+  - 執行正常結束後才列入，且只列入啟動當下的那幾張：執行期間才決定的核准單留到下一輪喚醒。以錯誤、花費上限或回合上限結束時不列入，照原有的重試與例外規則處理，決定不會遺失。
+  - 執行正常結束後，若該步驟仍是 `awaiting_approval`，且沒有任何待決定（`pending`）或啟動後才決定的核准單，以 `service:dispatcher` 開例外單（類型 `other`），不再喚醒。已撤回（`expired`）的核准單不算待決定。
+  - 上一項開出例外單時，那幾張核准單不列入：例外單未解決前案件不被喚醒；人解決例外單後，同一決定再喚醒一次，仍無進展就再開一張例外單。否則步驟沒有任何規則可以再喚醒，案件會停住。
 - `timer_due`：多個步驟同時到期時，以 `wake_at` 最早的步驟喚醒。執行正常結束後，該步驟仍是 `waiting` 且 `wake_at` 仍不晚於 ERP 的時間時，以 `service:dispatcher` 開例外單（類型 `other`），不再喚醒；改等未來的時間不算（XAIOS-195）。
 - 花費（`dispatcher.yaml` 的 `budget`）：執行前，案件累計（帳本中該 `case_id` 的行）達每案件上限就不啟動並開例外單；否則 `--max-budget-usd` 為 `min(每次上限, 每案件上限 − 案件累計)`。以 `error_max_budget_usd` 或回合上限結束的執行不重試，開例外單。帳本總額達 `milestone_usd × stop_fraction` 時拒絕啟動（結束碼 3）。
 - 啟動：`python -m aios.dispatcher.run --data-dir <dir> [--until-idle] [--ledger P] [--runs-dir D] [--claude EXE] [--max-iterations N]`。每個喚醒決定（含未喚醒與原因）寫一行到 `<資料目錄>/<租戶>/dispatcher/dispatcher-log.jsonl`。鎖檔在 `<資料目錄>/<租戶>/locks/<case_id>.lock`。
