@@ -282,6 +282,16 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
   - 一般模式的啟動自我檢查沒有專屬測試（D45）；測試用 `readonly_selfcheck=False` 略過它，因為暫存目錄必然可寫。由 D4 驗收總掃以預設參數啟動說明。
   - 證據鏈讀取不取鎖；寫入中的最後一行（尚未換行）不顯示，下一次讀取才出現。
 
+## D4-4a O2C 腳本模式，在核准點停下（XAIOS-316）
+
+- 完成內容：`services/aios/console/script_mode.py`（`ScriptRunner`：階段清單、`Wait`／`Done`、每 0.5 秒以規則層有效狀態輪詢、`nudge()`、退回時讀原因並交給 `Wait.on_rejected` 掛鉤）與 `services/aios/console/scripts/o2c.py`（S01、S01 含合約、S03、S04 四個階段清單）。`FakeAgent` 的 MCP 輔助程式搬到 `services/aios/console/mcp_agent.py`（`McpAgent`，不含任何決定核准的方法）；`tests/integration/fake_agent.py` 重新匯出並保留只有測試能做的部分（`approve`、`inject_decision`、快照、自行核准的整案流程）。開案寫 `facts.handler = "script"`：O2C 事實綱要新增 `handler`，並列入 `case_facts_fixed_at_creation`（代理不能改；`services/aios/common/config.py` 的檢查允許單層事實路徑）。
+- 測試：`tests/integration/test_demo_script_mode.py` 一個測試；四個刻意破壞（拿掉等核准、讀原始儲存狀態而非有效狀態、每案開頭重置 ERP、不寫處理者標記）都在副本上確認測試失敗。
+- 阻擋：依規格表順序（S01、S01 含合約、S03、S04）累積案件時，P-CN-0401 的種子庫存（在手 30000、已保留 5000，可用 25000）不夠 S01 10000 加 S01 含合約 20000 加 S04 10000，S01 含合約在 `stock.reserve` 被閘道退回（`not_over_reserve`，可用 15000、缺 5000）。依規格不放寬預期，需 SPEC-PR（種子庫存至少 45000 在手，並檢查 `assurance/scenarios.yaml` 與依賴 30000 的測試）。在副本把庫存加 100000 後四個案件都到達終點，時鐘與信用額度沒有互相干擾。
+- 已知限制：
+  - 階段之間的筆記（訂單編號等）只在記憶體；執行器程序結束，案件不能續跑。
+  - 給 AI 的理由與說明：階段腳本與 `submit_action` 的理由已是繁體中文；`McpAgent` 共用輔助程式內的決策摘要仍是英文（改了會動到既有測試的字串），待 XAIOS-317 前一併處理。
+  - 派工程式依標記不喚醒腳本案件屬 XAIOS-317；P2P 腳本屬 XAIOS-324；畫面核准與退回屬 XAIOS-325。
+
 ## O2C 腳本化 S01（含合約）與 S03（含生產）跑到結案（XAIOS-271）
 
 `tests/integration/test_fake_agent_s01_s03.py` 兩個測試（假代理，不花模型費用）：
