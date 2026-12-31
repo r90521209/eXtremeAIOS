@@ -487,6 +487,20 @@ class MockGatewayErp:
                 signed_role=derived.get("signed_role"),
                 **extra,
             )
+        if erp_op == "create_audit_package":
+            # The index is composed by the gateway (preview and execute only); it never comes from the payload.
+            return self._writer.create_audit_package(  # type: ignore[attr-defined]
+                key,
+                case_id=case_id,
+                close_run_id=payload.get("close_run_id"),
+                index_hash=derived["index_hash"],
+                evidence_index=derived.get("evidence_index"),
+                **extra,
+            )
+        if erp_op == "discard_audit_package":  # compensation of create_audit_package
+            return self._writer.discard_audit_package(  # type: ignore[attr-defined]
+                key, package_id=payload.get("document_id"), **extra
+            )
         if erp_op == "revoke_statements_signoff":  # compensation of record_statements_signoff
             return self._writer.revoke_statements_signoff(  # type: ignore[attr-defined]
                 key, signoff_id=payload.get("document_id"), **extra
@@ -681,6 +695,9 @@ class MockGatewayErp:
 
     def get_disclosure_schedule(self, schedule: Any, statements_version_id: Any) -> dict[str, Any]:
         return read_tools.get_disclosure_schedule(schedule, statements_version_id)
+
+    def get_posted_journals(self, period: Any, entity_ids: Any) -> dict[str, Any]:
+        return read_tools.get_posted_journals(period, entity_ids)
 
     def get_gl_position(self, period: Any, entity_id: Any) -> dict[str, Any]:
         return read_tools.get_gl_position(period, entity_id)

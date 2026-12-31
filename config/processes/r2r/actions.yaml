@@ -203,11 +203,12 @@ actions:
     external_effect: false
     erp_op: create_audit_package
     payload: [close_run_id]
-    derived: [evidence_completeness_pct, journals_without_trail, chain_valid, items_indexed]
+    derived: [evidence_completeness_pct, journals_without_trail, chain_valid, items_indexed, index_hash]
     invariants:
       - {id: signed_off, rule: statements are signed off}
       - {id: index_by_gateway, rule: the index is built by the gateway from the ERP and the evidence store}
       - {id: chains_valid, rule: every evidence chain of the case verifies}
+      - {id: journals_have_trail, rule: every posted journal of the period and scope has a complete evidence trail}
     compensation: discard_audit_package
     verify: {read: get_document, expect: audit package exists indexing every posted journal reconciliation approval and the sign-off}
 

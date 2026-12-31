@@ -63,6 +63,7 @@ __all__ = [
     "get_material",
     "get_payment_applications",
     "get_period",
+    "get_posted_journals",
     "get_price",
     "get_product",
     "get_reconciliation_support",
@@ -129,6 +130,8 @@ _DOC_COLUMNS = {
     "narrative_sections, refs, open_items, content_hash, status, prepared_at",
     "statements_signoffs": "id, case_id, close_run_id, statements_version_id, disclosure_package_id, period, "  # XAIOS-207
     "entity_id, content_hash, signed_by, signed_role, signed_at, status",
+    "audit_packages": "id, case_id, close_run_id, period, entities, signoff_id, evidence_index, index_hash, status, "  # XAIOS-253
+    "assembled_at",
 }
 _SUPPLIER_COLUMNS = "id, name, contact_name, contact_email, payment_terms, approved_for, status, purchasing_block"
 # get_supplier is read only by the gateway (contract: undeclared) and adds the vendor master's payment data.
@@ -167,7 +170,7 @@ def _document(row: sqlite3.Row) -> dict[str, Any]:
         del record["customer_id"]
     for column in ("lines", "supplier_ids", "attachment", "match_result", "entities", "items", "missing_items",
                    "journals", "errors", "warnings", "reconciling_items", "schedules", "narrative_sections", "refs",
-                   "open_items"):
+                   "open_items", "evidence_index"):
         if record.get(column) is not None:
             try:
                 record[column] = json.loads(record[column])
@@ -1038,6 +1041,21 @@ def search_journals(
     sql = f"SELECT {_JOURNAL_COLUMNS} FROM main.journals WHERE period = ?{clauses} ORDER BY id LIMIT ?"
     with closing(_connect()) as connection:
         rows = connection.execute(sql, (*values, common.check_limit(limit))).fetchall()
+    return {"journals": [_journal(r) for r in rows]}
+
+
+@common.tool
+def get_posted_journals(period: Any, entity_ids: Any) -> dict[str, Any]:
+    """Every posted journal of ``period`` of the entities, whichever case wrote it, without a limit (not a contract
+    tool: read only by the gateway, XAIOS-253)."""
+    text = _period(period)
+    entities = common.check_str_list("entity_ids", entity_ids)
+    marks = ", ".join("?" for _ in entities)
+    with closing(_connect()) as connection:
+        rows = connection.execute(
+            f"SELECT {_JOURNAL_COLUMNS} FROM main.journals WHERE period = ? AND status = 'posted' "
+            f"AND entity_id IN ({marks}) ORDER BY id", (text, *entities)
+        ).fetchall()
     return {"journals": [_journal(r) for r in rows]}
 
 

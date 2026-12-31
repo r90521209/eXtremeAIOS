@@ -15,7 +15,10 @@ One method per ``erp_op`` of config/processes/r2r/actions.yaml. So far:
   compensation :meth:`R2rErpWriter.discard_disclosure_package` marks the package discarded.
 - XAIOS-207: :meth:`R2rErpWriter.record_statements_signoff` (statements and schedules computed again, then the
   sign-off and its ledger position, in one transaction); its compensation
-  :meth:`R2rErpWriter.revoke_statements_signoff` marks the sign-off revoked.
+  :meth:`R2rErpWriter.revoke_statements_signoff` marks the sign-off revoked and, in the same transaction, discards the
+  audit packages that rest on it.
+- XAIOS-253: :meth:`R2rErpWriter.create_audit_package` (the gateway's index, checked against the books in the
+  transaction); its compensation :meth:`R2rErpWriter.discard_audit_package` marks the package discarded.
 
 Every method takes an idempotency key and ``preview`` and runs through
 :func:`aios.adapters.erp.mock.write_framework.execute` like the O2C and P2P writes.
@@ -32,6 +35,7 @@ Only data integrity is checked here (references, states, the basis amount, the v
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import sqlite3
@@ -68,7 +72,7 @@ from aios.adapters.erp.mock.writes_p2p import (
     _row,
 )
 from aios.common.errors import ToolError
-from aios.common.ids import new_ulid
+from aios.common.ids import canonical_json, new_ulid
 
 __all__ = ["R2R_OPERATIONS", "R2rErpWriter"]
 
@@ -79,7 +83,7 @@ R2R_OPERATIONS = (
     "record_reconciliation_certificate", "post_adjusting_journal", "revoke_reconciliation_certificate",
     "reverse_adjusting_journal", "generate_financial_statements", "discard_statements_version",
     "create_disclosure_package", "discard_disclosure_package", "record_statements_signoff",
-    "revoke_statements_signoff",
+    "revoke_statements_signoff", "create_audit_package", "discard_audit_package",
 )
 
 _PERIOD = re.compile(r"^[0-9]{4}-(0[1-9]|1[0-2])$")
@@ -123,6 +127,14 @@ def _parked(connection: sqlite3.Connection, close_run_id: str) -> list[dict[str,
         (close_run_id,),
     ).fetchall()
     return [_row(connection, "journals", r[0]) for r in ids]
+
+
+def _discard_package(connection: sqlite3.Connection, package_id: str) -> dict[str, Any]:
+    """Mark one audit package discarded; the change row, without the index."""
+    connection.execute("UPDATE audit_packages SET status = 'discarded' WHERE id = ?", (package_id,))
+    record = _row(connection, "audit_packages", package_id)
+    del record["evidence_index"]
+    return {"table": "audit_packages", "action": "update", "row": record}
 
 
 def _first_day_after(period: str) -> str:
@@ -1213,6 +1225,7 @@ class R2rErpWriter(P2pErpWriter):
     ) -> dict[str, Any]:
         """Compensation of ``record_statements_signoff``: marked revoked (a revoked one is a no-op).
 
+        The active audit packages that rest on it are discarded in the same transaction (XAIOS-253).
         A sign-off with a published report must not be revoked. This ERP has no published reports and no write
         that makes one yet; the story that adds publication (XAIOS-223) must add that refusal here.
         """
@@ -1227,9 +1240,110 @@ class R2rErpWriter(P2pErpWriter):
                 return {**result, "changes": []}
             connection.execute("UPDATE statements_signoffs SET status = 'revoked' WHERE id = ?", (signoff_id,))
             record = _row(connection, "statements_signoffs", signoff_id)
-            return {**result, "changes": [{"table": "statements_signoffs", "action": "update", "row": record}]}
+            changes = [{"table": "statements_signoffs", "action": "update", "row": record}]
+            packages = connection.execute(
+                "SELECT id FROM audit_packages WHERE signoff_id = ? AND status = 'active' ORDER BY id", (signoff_id,)
+            ).fetchall()
+            for (package_id,) in packages:
+                changes.append(_discard_package(connection, package_id))
+            return {**result, "changes": changes}
 
         return execute(
             "revoke_statements_signoff", idempotency_key, {"signoff_id": signoff_id}, apply,
+            preview=preview, faults=self._faults,
+        )
+
+    # --- XAIOS-253: audit evidence package ------------------------------------------------------------------------
+
+    def create_audit_package(
+        self,
+        idempotency_key: str,
+        *,
+        case_id: str,
+        close_run_id: str,
+        index_hash: str,
+        evidence_index: Mapping[str, Any] | None,
+        preview: bool = False,
+    ) -> dict[str, Any]:
+        """Record the audit package of a close run: the index the gateway composed.
+
+        In the same transaction the index must hash to ``index_hash``, its sign-off must be an active one of this case
+        and run, and its journals must be exactly the posted journals of the period and entities, unchanged.
+        ``evidence_index`` is not part of the idempotent request, because ``index_hash`` already covers it. The change
+        rows carry a summary instead of the index: a preview of this write is shown to the agent and the approver.
+        """
+        request = {"case_id": case_id, "close_run_id": close_run_id, "index_hash": index_hash}
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            period, entities = _active_run(connection, close_run_id, case_id)
+            if not isinstance(evidence_index, Mapping):
+                raise IntegrityRejected("input", "there is no evidence index")
+            text = canonical_json(dict(evidence_index))
+            if hashlib.sha256(text.encode("utf-8")).hexdigest() != index_hash:
+                raise IntegrityRejected("state", "the index differs from the index the gateway checked")
+            index = json.loads(text)
+            if (index["case_id"], index["close_run_id"], index["period"], index["entities"]) != (
+                case_id, close_run_id, period, sorted(entities)
+            ):
+                raise IntegrityRejected("reference", "the index is not of this case and close run")
+            signoff_id = index["signoff"]["id"]
+            if connection.execute(
+                "SELECT 1 FROM statements_signoffs WHERE id = ? AND case_id = ? AND close_run_id = ? "
+                "AND status = 'active'", (signoff_id, case_id, close_run_id)
+            ).fetchone() is None:
+                raise IntegrityRejected("state", f"sign-off {signoff_id!r} is not an active sign-off of this close run")
+            marks = ", ".join("?" for _ in entities)
+            posted = connection.execute(
+                f"SELECT id FROM journals WHERE period = ? AND status = 'posted' AND entity_id IN ({marks})",
+                (period, *entities),
+            ).fetchall()
+            books = {r[0]: journal_content_hash(_row(connection, "journals", r[0])) for r in posted}
+            if books != {j["id"]: j["content_hash"] for j in index["journals"]}:
+                raise IntegrityRejected("state", "the index does not hold exactly the posted journals of the period")
+            if connection.execute(
+                "SELECT 1 FROM audit_packages WHERE close_run_id = ? AND status = 'active'", (close_run_id,)
+            ).fetchone():
+                raise IntegrityRejected("state", f"close run {close_run_id!r} has an active audit package already")
+            package_id = PREVIEW_ID if preview else f"AP-{new_ulid()}"
+            connection.execute(
+                "INSERT INTO audit_packages (id, case_id, close_run_id, period, entities, signoff_id, evidence_index, "
+                "index_hash, status, assembled_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?)",
+                (package_id, case_id, close_run_id, period, json.dumps(index["entities"]), signoff_id, text,
+                 index_hash, _erp_now(connection)),
+            )
+            row = _row(connection, "audit_packages", package_id)
+            del row["evidence_index"]
+            row["summary"] = {
+                "evidence_completeness_pct": index["evidence_completeness_pct"],
+                "incomplete_steps": [
+                    {"step_id": s["step_id"], "reasons": s["reasons"]} for s in index["steps"] if not s["complete"]
+                ],
+                "journals": len(index["journals"]),
+                "reconciliations": len(index["reconciliations"]),
+                "approvals": len(index["approvals"]),
+            }
+            return {
+                "document_type": "audit_package",
+                "document_id": package_id,
+                "changes": [{"table": "audit_packages", "action": "insert", "row": row}],
+            }
+
+        return execute("create_audit_package", idempotency_key, request, apply, preview=preview, faults=self._faults)
+
+    def discard_audit_package(self, idempotency_key: str, *, package_id: str, preview: bool = False) -> dict[str, Any]:
+        """Compensation of ``create_audit_package``: the row stays, marked discarded (a discarded one is a no-op)."""
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            _text("package_id", package_id)
+            row = connection.execute("SELECT status FROM audit_packages WHERE id = ?", (package_id,)).fetchone()
+            if row is None:
+                raise IntegrityRejected("reference", f"audit package {package_id!r} does not exist")
+            result = {"document_type": "audit_package", "document_id": package_id}
+            if row[0] == "discarded":
+                return {**result, "changes": []}
+            return {**result, "changes": [_discard_package(connection, package_id)]}
+
+        return execute(
+            "discard_audit_package", idempotency_key, {"package_id": package_id}, apply,
             preview=preview, faults=self._faults,
         )
