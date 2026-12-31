@@ -8,9 +8,9 @@ the ERP, evaluates ``wake_rules`` of ``config/runtime/dispatcher.yaml`` in order
 ONE run at a time through :func:`aios.dispatcher.launch.launch_run`. The first iteration is the full scan.
 
 Controls: preflight first (a failure exits 1 and starts no agent); one lock file per case; every ERP event wakes at
-most one run (consumed ids are saved before the run); every approval decision wakes at most one run that ends
-normally (consumed ids are saved after it, and a run that leaves the step with nothing to wait for opens an
-exception); spend limits of the ``budget`` section (per run, per case, milestone); exceptions are opened through
+most one run (consumed ids are saved before the run); while a step has a pending approval, each decision on
+its other approvals wakes at most one run that ends normally (consumed ids are saved after it); a run that leaves
+the step with nothing to wait for opens an exception; spend limits of the ``budget`` section (per run, per case, milestone); exceptions are opened through
 the tracker rules layer as ``service:dispatcher``.
 
 State under ``<data-dir>/<tenant>/``: ``dispatcher/state.json`` (consumed events and approvals, blocked cases,
@@ -406,7 +406,7 @@ class Dispatcher:
         self._save_state()
 
     def _consume_approvals(self, case_id: str, run_id: str, step_item_id: str, approval_ids: list[str]) -> None:
-        """After a run that ended normally: these decisions have woken their run and wake no other.
+        """After a run that ended normally: these decisions wake no other while the step has a pending approval.
 
         When the step still awaits approval with nothing pending and no newer decision, no rule could wake the
         case again, so an exception is opened instead. The decisions are then not consumed: the open exception
