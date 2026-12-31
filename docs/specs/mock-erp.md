@@ -141,7 +141,7 @@ ERP 沒有遷移機制：後續切片新增資料表時，以 `demo reset` 重�
 
 - `statements_signoffs`（案件、結帳執行、報表版本、揭露資料、期間、公司、內容雜湊、簽核者、角色、時間、狀態 active／revoked；每個結帳執行最多一筆 active，資料庫唯一索引）與子表 `statements_signoff_gl_positions`（簽核、公司、期間或更早、分錄筆數、最大 rowid）。寫入與補償：`record_statements_signoff`（動作目錄的名稱；下面寫入操作表寫作 `sign_off_statements`）、`revoke_statements_signoff`（紀錄保留，重複撤銷不改任何東西）。
 - 寫入函式在同一個交易中重查：兩者是最新的 active（揭露資料取該報表版本最新的 active 套件）、由帳重算的報表與附表與儲存內容相同、總帳位置與報表版本產生時相同、簽核內容雜湊與閘道算的相同，然後記錄簽核與總帳位置。簽核者由閘道取自自己的核准紀錄；不是 `human:` 開頭就拒絕（預覽不記簽核者）。
-- 內容雜湊只有一份（`read_tools.signed_content_hash`，可在寫入交易內呼叫）：由儲存的內容重算報表雜湊與揭露雜湊（任一與記錄的雜湊不符即失敗），再把兩者雜湊在一起；不含編號、總帳位置與時間。閘道用 `get_signed_content_hash`、`get_latest_disclosure_package`（都只給閘道用）。
+- 內容雜湊只有一份（`read_tools.signed_content_hash`，可在寫入交易內呼叫）：由儲存的內容重算報表雜湊與揭露雜湊（任一與記錄的雜湊不符即失敗），再把兩者雜湊在一起；揭露內容含報表版本編號，所以換版本雜湊就不同；不含揭露套件與簽核的編號、總帳位置與時間。閘道用 `get_signed_content_hash`、`get_latest_disclosure_package`（都只給閘道用）。
 - `get_document` 的 `statements_signoff` 附 `gl_position`。
 - 尚未實作：已有發布的報告就拒絕撤銷。本版沒有已發布報告的表與寫入；由加入發布的 XAIOS-223 在 `revoke_statements_signoff` 加上。
 
