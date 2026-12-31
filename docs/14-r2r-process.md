@@ -161,7 +161,7 @@ R2R 的風險不在單筆交易，而在整體數字被做錯或被刻意做成�
 | adjusting_journal.post | 應計必須帶下期迴轉日 | 應計不迴轉造成重複 |
 | consolidation.run | 所有公司都已過帳、對帳、調整完成 | 用未完成的數字合併 |
 | financial_statements.generate | 每個有餘額的科目都有對應；三項勾稽通過；比較期間與租戶政策一致（D57） | 漏列、報表不平、不帶比較期間以避開重大差異的核准 |
-| disclosure_package.prepare | 敘述中沒有直接輸入的金額（判定規則與已知限制見 gateway.md，D61）；引用的數字與報表版本及產生時的帳一致 | 揭露與報表不一致、報表產生後帳被改 |
+| disclosure_package.prepare | 敘述中沒有直接輸入的金額（判定規則與已知限制見 gateway.md，D61、D75）；引用的數字與報表版本及產生時的帳一致 | 揭露與報表不一致、報表產生後帳被改 |
 | financial_report.publish | 發布內容等於簽核內容；簽核後，該期間及所有更早的期間都沒有新過帳（`nothing_posted_since_signoff`，D60） | 簽核後被改、簽核後又有分錄進入（含過帳到更早的期間） |
 | audit_package.assemble | 本期 journals 表中每張已過帳分錄都有完整的證據軌跡（`journals_have_trail`，D58） | 證據包漏掉沒有軌跡的分錄 |
 
