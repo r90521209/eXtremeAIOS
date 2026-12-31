@@ -6,7 +6,9 @@ own ERP reads (the version's figures and the schedules as the ERP computes them 
 a value is used.
 
 A reference must stand on its own: one next to a digit (ASCII, full-width or a Chinese numeral), another reference
-or followed by a magnitude word would read as another value, so it counts as a typed figure (D61). The rest of the
+or markup, followed by a magnitude word, or made negative (minus sign, 負, brackets around it alone) would read as
+another value, so it counts as a typed figure (D61). Other rewordings that change what a figure means are left to
+the controller, who reads the full text at approval. The rest of the
 narrative goes to the shared scanner with each resolved reference replaced by a separator.
 
 Derived facts: ``figures_total`` (references cited), ``figures_tied`` (true only when every invariant passes),
@@ -65,13 +67,22 @@ _AGING_ACCOUNTS = {"receivables_aging": "1191", "payables_aging": "2171"}
 _NUMERALS = frozenset("零〇一二三四五六七八九十百千萬万億亿兆兩两廿卅壹貳贰參叁肆伍陸陆柒捌玖拾佰仟")
 _WORDLIKE_NUMERALS = frozenset("參叁陸陆")  # everyday words (參見, 陸續): a numeral only next to another one
 _INVISIBLE = frozenset("\u115f\u1160\u2800\u3164\uffa0")  # blank characters that are not format characters
-_FILLER = r"[\s*`~]*"  # spaces and markdown emphasis, which do not separate a figure for a reader
+_EMPHASIS = "*`~"  # markdown emphasis, which a reader does not see
+# Spaces and emphasis, which do not separate a figure for a reader (what is left of them after NFKC).
+_FILLER = " \t\n\r\x0b\x0c\x1c\x1d\x1e\x1f\x85\u1680\u2028\u2029" + _EMPHASIS
 _GLUE = ".,'’_·"  # digit group and decimal separators (not the Chinese comma, which ends a clause)
+_MINUS = "-−‐‑‒–"  # hyphen and minus forms; not the em dash, which is Chinese punctuation
+_BRACKETS = "([{「『【〔《“‘\"'"
 _MAGNITUDE = re.compile(
-    r"[千萬万億亿兆百仟佰十拾%‰]|-?(?:k|m|mm|mn|mil|b|bn|mio|mln|tn|thousands?|millions?|billions?|trillions?|"
+    r"[千萬万億亿兆百仟佰十拾倍%‰]|-?(?:k|m|mm|mn|mil|b|bn|mio|mln|tn|thousands?|millions?|billions?|trillions?|"
     r"hundreds?|grand|lakhs?|crores?)(?![a-z])",
     re.IGNORECASE,
 )
+_MARKUP_AFTER = re.compile(r"<[!/a-zA-Z]")  # a comment or tag is not shown, so what follows it joins the figure
+_MARKUP_BEFORE = re.compile(r"(?:-->|</?[a-zA-Z][^<>]*>)\Z")
+# Only this many characters on each side of a reference are examined, so the check stays linear in the text.
+_WINDOW = 64
+_WINDOW_MARGIN = 8  # visible characters the rules need; fewer in a cut window cannot be judged
 
 
 def _visible(text: str) -> str:
@@ -94,28 +105,52 @@ def _numeral(text: str, index: int, step: int) -> bool:
     return ch in _NUMERALS or unicodedata.category(ch).startswith("N")
 
 
-def _glued(before: str, after: str) -> bool:
-    """Whether what surrounds a reference would change the value a reader takes from it."""
-    left = re.sub(_FILLER + "$", "", _visible(before))
-    right = re.sub("^" + _FILLER, "", _visible(after))
+def _digit(text: str, index: int) -> bool:
+    return 0 <= index < len(text) and unicodedata.category(text[index]) == "Nd"
+
+
+def _negated(before: str) -> bool:
+    """Whether a minus sign or 負 turns the figure that follows ``before`` negative."""
+    if before.rstrip(_FILLER).endswith("負"):
+        return True
+    sign = before.rstrip(_EMPHASIS)  # a sign touches its figure; "- " is a list bullet
+    if not sign or sign[-1] not in _MINUS:
+        return False
+    return len(sign) == 1 or not (sign[-2].isascii() and sign[-2].isalpha())  # not "non-"
+
+
+def _glued(field: str, start: int, end: int) -> bool:
+    """Whether what surrounds the reference at ``field[start:end]`` changes the value a reader takes from it."""
+    before = _visible(field[max(0, start - _WINDOW) : start])
+    after = _visible(field[end : end + _WINDOW])
+    cut_before, cut_after = start > _WINDOW, end + _WINDOW < len(field)
+    left, right = before.rstrip(_FILLER), after.lstrip(_FILLER)
+    if (cut_before and len(left) < _WINDOW_MARGIN) or (cut_after and len(right) < _WINDOW_MARGIN):
+        return True  # hardly anything but filler and invisible characters: cannot be judged
     if left.endswith("}}") or right.startswith("{{"):
         return True  # two references side by side read as one number
     if _numeral(left, len(left) - 1, -1) or _numeral(right, 0, 1):
         return True
-    if len(left) > 1 and left[-1] in _GLUE and _numeral(left, len(left) - 2, -1):
+    if left and left[-1] in _GLUE:  # "5,<ref>", "5, <ref>"
+        head = left[:-1].rstrip(_FILLER)
+        if _numeral(left, len(left) - 2, -1) or _digit(head, len(head) - 1) or (cut_before and not head):
+            return True
+    if right and right[0] in _GLUE:  # "<ref>,000", "<ref>, 000"
+        tail = right[1:].lstrip(_FILLER)
+        if _numeral(right, 1, 1) or _digit(tail, 0) or (cut_after and not tail):
+            return True
+    if _MARKUP_BEFORE.search(left) or _MARKUP_AFTER.match(right) or _negated(before):
         return True
-    if len(right) > 1 and right[0] in _GLUE and _numeral(right, 1, 1):
-        return True
+    if left.endswith("(") and right.startswith(")"):
+        return True  # an accounting negative: brackets around the figure alone
     # A unit in brackets or quotes right after a figure scales it too: "(百萬元)".
-    return _MAGNITUDE.match(re.sub(r"^[\s*`~(\[{「『【〔《“‘\"']*", "", right)) is not None
+    unit = right.lstrip(_FILLER + _BRACKETS)
+    return _MAGNITUDE.match(unit) is not None or (cut_after and not unit)
 
 
 def _typed_figures(field: str, known: set[str]) -> list[str]:
-    found = [
-        field[max(0, m.start() - 4) : m.start()] + "{{ref}}" + field[m.end() : m.end() + 4]
-        for m in REFERENCE_PATTERN.finditer(field)
-        if _glued(field[: m.start()], field[m.end() :])
-    ]
+    """The altered references and typed amounts of one narrative field (empty: none)."""
+    found = [m[0] for m in REFERENCE_PATTERN.finditer(field) if _glued(field, m.start(), m.end())]
     plain = REFERENCE_PATTERN.sub(lambda m: " | " if m[1] in known else m[0], field)
     return found + find_typed_amounts(plain)
 
@@ -202,21 +237,27 @@ def _examine(
         schedule_problems.append(_schedule_problem(name, schedule, erp))
 
     known = {r["ref"] for r in [*statement_refs, *(r for _, refs in schedules for r in refs)]}
+    # The details name a field by its position: narrative text is untrusted and is not echoed back.
     unresolved: list[str] = []
-    typed: list[str] = []
-    for section in payload["narrative_sections"]:
-        for field in (section["title"], section["text"]):
+    altered: list[str] = []
+    typed = 0
+    for index, section in enumerate(payload["narrative_sections"], 1):
+        for key in ("title", "text"):
+            field = section[key]
             rest = REFERENCE_PATTERN.sub(lambda m: "" if m[1] in known else m[0], field)
             if re.search(r"\{\{|\}\}|\{ref", _visible(rest)):
-                unresolved.append(section["title"][:40])
-            typed += _typed_figures(field, known)
+                unresolved.append(f"section {index} {key}")
+            found = _typed_figures(field, known)
+            if found:
+                altered.append(f"section {index} {key}")
+                typed += len(found)
 
     problems = {
         "schedules_from_erp": "; ".join(filter(None, schedule_problems)),
         "figures_are_references": "" if version is not None and not unresolved else
         "references that do not resolve to the statements version or an included schedule, in: "
-        + ", ".join(map(repr, unresolved or ["(the version cannot be read)"])),
-        "no_typed_figures": f"typed figures or altered references: {', '.join(map(repr, typed[:5]))}" if typed else "",
+        + ", ".join(unresolved or ["(the version cannot be read)"]),
+        "no_typed_figures": f"typed figures or altered references in: {', '.join(altered)}" if altered else "",
         "cross_document_consistent": _consistency_problem(version, erp, context),
         "required_schedules": _required_problem(payload, rules),
     }
@@ -227,7 +268,7 @@ def _examine(
             entity_id=version["entity_id"], statement_refs=statement_refs, schedules=schedules,
             narrative_sections=payload["narrative_sections"],
         )
-    return problems, content, len(typed)
+    return problems, content, typed
 
 
 def derive(

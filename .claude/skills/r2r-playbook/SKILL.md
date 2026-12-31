@@ -170,7 +170,8 @@ Goal: schedules and draft notes whose every figure traces to the statements or t
   (`{title, text}`); no amounts. A reference is `{{ref:<id>}}` with the `ref` ids returned by
   `get_financial_statements` and `get_disclosure_schedule` for that version.
 - Never put a digit, a Chinese numeral, another reference or a magnitude word (萬, million, ...)
-  directly before or after a reference.
+  directly before or after a reference, no minus sign or 負 before it, and never brackets around a
+  reference alone.
 - After execution read the package (`get_document` `disclosure_package`);
   `disclosure.open_items` is the number of its `open_items`.
 - Action `disclosure_package.prepare`. It always goes to a human in the default policy.
