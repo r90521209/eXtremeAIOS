@@ -228,6 +228,22 @@ def _check_complete_check(ck: _Check, step: str, index: int, check: Any, facts_s
         ck.err(f"{where} needs exactly one of equals and equals_case_id (D70)")
 
 
+def _check_invariant_exception(
+    ck: _Check, step: dict, where: str, declared: Any, actions: dict, exception_types: set[str]
+) -> None:
+    """D55 (5): which exception a rejection by one invariant of one of the step's actions calls for."""
+    if not isinstance(declared, dict):
+        ck.err(f"{where} must be a mapping")
+        return
+    action, invariant = declared.get("action"), declared.get("invariant")
+    if action not in (step.get("actions") or []) or action not in actions:
+        ck.err(f"{where} action '{action}' is not an action of the step")
+    elif invariant not in {entry.get("id") for entry in actions[action].get("invariants") or []}:
+        ck.err(f"{where} invariant '{invariant}' is not an invariant of {action} in the action catalog")
+    if declared.get("exception_type") not in exception_types:
+        ck.err(f"{where} exception type '{declared.get('exception_type')}' is not declared in exception_types")
+
+
 def validate_processes(ck: _Check, platform: dict):
     processes = {}
     for p in platform.get("processes") or []:
@@ -288,6 +304,11 @@ def validate_processes(ck: _Check, platform: dict):
                 _check_erp_check(ck, f"{pid}.{s['id']}", clause, facts_schema, erp_inputs)
             for index, check in enumerate(s.get("complete_check") or []):
                 _check_complete_check(ck, f"{pid}.{s['id']}", index, check, facts_schema, erp_inputs)
+            for index, declared in enumerate(s.get("invariant_exceptions") or []):
+                _check_invariant_exception(
+                    ck, s, f"{pid}.{s['id']}: invariant_exceptions[{index}]", declared, actions["actions"],
+                    {e.get("id") for e in proc["exception_types"]},
+                )
         _check_acyclic(ck, pid, steps)
         for a in action_ids - used_actions:
             ck.warn(f"{pid}: action '{a}' is not used by any step")
