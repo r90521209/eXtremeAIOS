@@ -7,7 +7,8 @@ Four item kinds (a "lead comment" is a gate report or a comment whose agent-id p
 holder of the `_lead` claim; an "AI account" is a jira_account_id listed in config/agents.yaml):
   ready_for_gate    a comment by a non-lead containing "ready for gate G1|G2" with no LATER comment starting
                     `[GATE REPORT G1|G2]`, while the ticket is not Awaiting Gate / Done
-  human_reply       an open ticket labelled human-input or spec-pr with a comment by a non-AI account and no later AI comment
+  human_reply       an open ticket labelled human-input or spec-pr with a comment by a non-AI account and no later lead comment
+                    (lead unknown: no later AI comment)
   worker_request    a comment by an AI account that is not the lead, addressed to the lead ("請 lead", or "lead" together
                     with reap / release / decide), with no later lead comment
   stale_claim_done  claim.py list shows a stale claim held by ANOTHER machine than the lead's, on a ticket that is Done
@@ -346,8 +347,10 @@ def detect_ticket(key, t, now, ai, done, lead_id, human_ticket, since=None, lead
             seen_gates.add(gate)
             items.append(make_item(key, c, "ready_for_gate", now, "ready for gate %s" % gate, since))
     if human_ticket:
-        last_ai = max([i for i, c in enumerate(allc) if str(c.get("authorId")) in ai] or [-1])
-        for c in allc[last_ai + 1:]:
+        # Without a lead_id the lead's comments cannot be recognised, so any AI comment answers: otherwise every answered reply
+        # would reappear and get_result() would record it as a miss of the last known lead.
+        answers = [i for i, c in enumerate(allc) if (is_lead_comment(c, lead_id) if lead_id else str(c.get("authorId")) in ai)]
+        for c in allc[max(answers or [-1]) + 1:]:
             if str(c.get("authorId")) not in ai and c["_t"] >= now - LOOKBACK_HOURS * 3600:
                 items.append(make_item(key, c, "human_reply", now, "reply by %s" % c.get("author"), since))
                 break
