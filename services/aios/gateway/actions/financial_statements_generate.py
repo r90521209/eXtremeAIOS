@@ -140,10 +140,10 @@ def _compute(
 
 
 def _exists(reference: str, erp: Any, tracker: Any) -> bool:
-    """Whether ``reference`` names a journal, a ledger reference, an ERP document or a case."""
+    """Whether ``reference`` names a journal, a ledger entry or its reference, an ERP document or a case."""
     if read(erp.get_journal(reference), "journal") is not None:
         return True
-    if read(erp.get_gl_entries(reference_id=reference), "entries"):
+    if any(reference in (entry["entry_no"], entry["reference_id"]) for entry in read(erp.get_gl_entries(), "entries")):
         return True
     if any(read(erp.get_document(kind, reference), "document") is not None for kind in DOC_TABLES):
         return True

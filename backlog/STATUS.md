@@ -623,6 +623,14 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - `get_case_evidence` 不指定種類時（預設最近 100 筆）也會列出 `tool_intent`，同樣筆數涵蓋的歷史較短；指定種類或步驟時不受影響。
 - 驗收測試：`tests/unit/test_posttool_trace.py`（AC1、AC2）、`tests/unit/test_evidence_completeness_wiring.py`（AC3～AC5）。
 
+### 財務報表（XAIOS-228，RA-4a-2）
+
+- 步驟 11：`financial_statements.generate`、補償 `discard_statements_version`、公開讀取 `get_financial_statements`。比較期間由租戶 `close.comparison` 決定（D57），示範政策為 `none`。
+- 驗收測試：`tests/integration/test_r2r_statements.py::test_etw01_statements_tie_out_and_revenue_equals_period_transactions`。
+- 已知限制：2026-10 以前沒有損益分錄，測試分不出損益表用的是「當期發生額」還是「累計」，由審查看計算。
+- 已知限制：勾稽抓不到同一類別內對錯報表行的情況。
+- 已知限制：差異說明不是人工必審；說明完整時動作可自動通過，掃描器漏放的寫法（D75）要到簽核時才由會計主管看到。
+
 ## 垂直切片的順序
 
 需求方 2026-12-05 決定：垂直切片先做 O2C。出處：Jira XAIOS-14；`docs/decisions.md` 的 Q7 已同步改為已決定。

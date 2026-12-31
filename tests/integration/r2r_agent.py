@@ -4,7 +4,8 @@ Same plumbing as :class:`fake_agent.FakeAgent` (real MCP server subprocesses, te
 ports); the R2R roster identities and the R2R human command ``aios.tools.r2r_demo`` instead of the O2C ones. Later R-A
 stories add their steps to this class (RA-1: source transactions and data collection; RA-2, XAIOS-204: journal
 preparation, accounting rule validation, subledger close and posting with its independent review; RA-3, XAIOS-205:
-account reconciliation and the accrual with its human approval and independent review).
+account reconciliation and the accrual with its human approval and independent review; RA-4a-2, XAIOS-228: the
+financial statements with their independent review).
 """
 
 from __future__ import annotations
@@ -17,7 +18,7 @@ from fake_agent import RUN_ID, TENANT, FakeAgent, tool
 
 R2R_BOSS, R2R_CLOSE = "r2r-orchestrator", "r2r-close"
 R2R_JOURNALS, R2R_LEDGER = "r2r-journals", "r2r-ledger"
-R2R_RECONCILIATION = "r2r-reconciliation"
+R2R_RECONCILIATION, R2R_REPORTING = "r2r-reconciliation", "r2r-reporting"
 VERIFIER = "assurance-verifier"
 CONTROLLER = "human:controller"
 PERIOD, ENTITY = "2026-10", "E-TW01"
@@ -265,6 +266,46 @@ class R2rAgent(FakeAgent):
             "types": ["goods_received_not_invoiced"]}}, f"accrual {journal_id}", R2R_JOURNALS)
         return {**done, "basis": basis, "before": before, "early": early, "pending": pending, "approval": approval,
                 "executed": executed, "after": after, "step": await self.step_of(case_id, "accruals_adjustments")}
+
+    async def simulate_statements(
+        self, case_id: str, step: dict[str, Any], run_id: str, comparison_period: str | None = None,
+        variance_explanations: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        """RA-4a-2: one simulation of the statements, without submitting it."""
+        return await self.write(
+            "gateway", "simulate_action", R2R_REPORTING, case_id=case_id, step_item_id=step["id"],
+            action_type="financial_statements.generate",
+            payload={"close_run_id": run_id, "comparison_period": comparison_period,
+                     "variance_explanations": variance_explanations})
+
+    async def financial_statements(self, case_id: str, run_id: str, before_finish: Any = None) -> dict[str, Any]:
+        """RA-4a-2, step 11: generate without a comparison (demo policy), then the verifier checks the version against
+        the trial balance. ``before_finish(step)`` runs while the step is still claimed."""
+        step = await self.r2r_step(case_id, "financial_statements", R2R_REPORTING)
+        done = await self.gateway_action(
+            case_id, step, "financial_statements.generate",
+            {"close_run_id": run_id, "comparison_period": None, "variance_explanations": None},
+            "Generate the statements from the ledger; the tenant policy compares no period.", R2R_REPORTING)
+        version_id = done["executed"]["erp_refs"]["document_id"]
+        version = await self.ok("erp", "get_financial_statements", {"version_id": version_id})
+        balance = await self.ok("erp", "get_trial_balance", {"period": PERIOD, "entity_id": ENTITY})
+        probed = None if before_finish is None else await before_finish(step)
+        # Independent check: the asset accounts of the trial balance (1xxx) against the version's total.
+        assets = round(sum(line["balance"] for line in balance["lines"] if line["account_id"].startswith("1")), 2)
+        sheet = {line["line"]: line["value"] for line in version["statements"]["balance_sheet"]}
+        passed = balance["balanced"] and assets == sheet["total_assets"] == sheet["total_liabilities_and_equity"]
+        await self.write("evidence", "append_review", VERIFIER, case_id=case_id, step_id="financial_statements",
+                         verdict="pass" if passed else "fail",
+                         findings=[f"{version_id}: total assets {sheet['total_assets']}, trial balance {assets}"])
+        material = done["simulated"]["derived"]["material_variance_count"]
+        await self.r2r_finish(case_id, step, {"statements": {
+            "version_id": version_id, "material_variances": material,
+            "tie_out_passed": all(tie["passed"] for tie in version["tie_outs"])}},
+            f"statements version {version_id}", R2R_REPORTING)
+        return {**done, "version": version, "trial_balance": balance, "probed": probed,
+                "step": await self.step_of(case_id, "financial_statements"),
+                "evidence": await self.ok("evidence", "check_step_completeness",
+                                          {"case_id": case_id, "step_id": "financial_statements"})}
 
     def seed_foreign_close_run(self, run_id: str, case_id: str, entity: str = ENTITY) -> None:
         """Test setup, not an action: a close run of another case, written straight into the ERP database."""

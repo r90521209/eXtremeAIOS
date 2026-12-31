@@ -175,6 +175,13 @@ XAIOS-205 的實作說明：
 
 依產品別的營收附表（`revenue_by_product`）：示範資料沒有產品維度（營收只有 4101 一個科目），附表只列一行，參照 4101 的分錄，並註明「無產品維度」；此項列為揭露的未結事項（open item），不是錯誤。
 
+XAIOS-228 的實作說明（`financial_statements.generate`）：
+
+- 閘道用 `get_trial_balance` 與只給閘道用的 `get_account_mapping` 自行計算四張報表，和 ERP 寫入、預覽用的是同一個函式；`source_is_ledger` 把結果和 `get_statement_calculation`（ERP 依總帳當下計算，不寫入）逐行比對。結帳執行必須屬於本案、只含一家公司、期間等於 `close.period`。
+- payload 的 `variance_explanations` 是 `{line, text, evidence}` 的陣列或 null。`line` 是資產負債表或損益表的明細行（例如 `balance_sheet.inventory`）；`evidence` 是分錄、總帳分錄編號或參照、ERP 單據、案件的編號，至少一個且全部存在；`text` 以 `{{ref:<報表>.<行>[.comparison|.change]}}` 引用數字（不含版本編號），解析不到或含直接輸入的金額即不通過。
+- 衍生事實 `content_hash` 涵蓋各行的值（含比較值）、勾稽、重大差異與說明，不含版本編號與總帳位置；寫入函式在交易內重算並比對，不同即拒絕。
+- 重大差異只看資產負債表與損益表的明細行（含「本期淨利（未結帳）」），不看小計、合計、權益變動表與現金流量表。比較需要的門檻讀不到時，`comparison_matches_policy` 不通過。
+
 XAIOS-248 的實作說明：
 
 - `contract.finalize`：payload 為 `quote_id`、`customer_id`、`terms`（`payment_terms`，每行 `product_id`、`qty`、`unit_price`，不接受其他欄位）。`quote_accepted` 查報價存在、屬於該客戶且狀態 accepted；`terms_match_quote` 逐行比對品項、數量、單價與付款條件（不比行序）。衍生事實 `deviates_from_quote` 由閘道計算，報價讀不到時為空值。ERP 寫入不採用 payload 的條款。
