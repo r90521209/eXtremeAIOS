@@ -363,6 +363,8 @@ python -m aios.tools.demo show <案件編號>        # 案件的所有 ERP 單�
 
 案件有多張 `issued` 報價而未給 `--quotation` 時，結束碼 1 並列出報價編號，不寫入；只有一張時可省略。
 
+**實作說明（XAIOS-208）**：R2R 的人工指令在 `aios.tools.r2r_demo`。其中 `late-posting --period 2026-10 --entity E-TW01 [--operator 姓名]` 代表外部世界直接進入總帳的分錄（情境 R15）：寫一筆平衡分錄（借 6300、貸 2201，1,000，無案件編號）；期間已鎖或不存在時拒絕（結束碼 1），不寫入。操作者記在 `_platform` 鏈的一筆 `external_input` 證據。這是示範工具，不是業務寫入（寫入在 `seed.py` 的 `late_posting`）：沒有 MCP 工具、閘道動作或名冊授權可以呼叫它，代理唯一的寫入路徑仍是閘道。
+
 `demo reset` 只重建 ERP 資料庫，不清除該租戶的證據目錄（`evidence/*.jsonl`）：證據鏈是稽核資料，不可改寫（原則 3、8），reset 也不例外（D43）。後果：
 
 - reset 之後記錄的新詢價，案號接續舊證據鏈的案號。案號取 `events` 與證據鏈檔兩者的最大序號加一（D38），所以不會回到 `CASE-0001`。
