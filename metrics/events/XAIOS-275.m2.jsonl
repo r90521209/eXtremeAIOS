@@ -1,0 +1,2 @@
+{"ts":"2026-12-31T20:20:04Z","event":"lead_miss","ticket":"XAIOS-275","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"kind":"ready_for_gate","minutes_late":989.8,"item":"XAIOS-275:12317:ready_for_gate","comment_id":12317}}
+{"ts":"2026-12-31T20:20:04Z","event":"lead_miss","ticket":"XAIOS-275","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"kind":"worker_request","minutes_late":997.9,"item":"XAIOS-275:12311:worker_request","comment_id":12311}}
