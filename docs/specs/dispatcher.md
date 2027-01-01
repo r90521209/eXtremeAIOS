@@ -42,7 +42,10 @@ ERP 事件的對應：事件帶有 `case_id` 或相關單據編號；以案件�
 
 ### 較嚴的規則與花費上限（D50）
 
-- 處理者標記（D77）：案件事實標記為由腳本處理時，任何規則都不喚醒該案件，喚醒決定照常寫入派工紀錄並註明原因。沒有標記的案件照現有規則處理。
+- 處理者標記（D77）：案件事實標記為由腳本處理時，任何規則都不喚醒該案件，喚醒決定照常寫入派工紀錄並註明原因。沒有標記的案件照現有規則處理。已實作（XAIOS-345）：`facts.handler` 為 `script`。
+- 暫停清單（XAIOS-345）：`<資料目錄>/<租戶>/dispatcher/parked.json` 是案件編號的清單，每輪重讀；清單中的案件任何規則都不喚醒（寫入派工紀錄並註明原因）。檔案存在但讀不到或格式不對時，該輪不喚醒任何案件。這份清單只會減少喚醒。
+- `--cap-usd X`（XAIOS-345）：里程碑上限取 `min(設定值, X)`，停止門檻取 `min(設定的 milestone_usd × stop_fraction, X)`，只能調低。不是有限正數時視為用法錯誤（結束碼 2）。不帶時不變。
+- 被強制結束時不漏記花費（XAIOS-345）：啟動 `claude` 前原子寫入 `dispatcher/running.json`（執行編號、案件、該次上限），帳本那一行寫完才刪除。派工程式啟動時（在預檢之前）發現殘留檔：帳本已有該執行編號就只刪檔；否則以該次上限全額記帳再刪檔；讀不到的檔以完整的 `per_run_usd` 記帳。收到 SIGTERM 時走正常的結束流程（終止 `claude`、記帳、放掉鎖）。
 - 示範模式的花費（D77）：以營運總覽頁的示範捷徑啟動時，使用示範模式自己的帳本，每次啟動從零開始，總額上限 20 美元；每次執行與每案件的上限照 `budget` 不變。
 - `new_case`：案件開啟、沒有步驟項目，**且沒有未解決的例外單**。
 - 每個 ERP 事件最多喚醒一次執行：事件編號在執行前寫入 `<資料目錄>/<租戶>/dispatcher/state.json`。執行結束後，原本等待該事件的步驟仍是 `waiting` 時，以 `service:dispatcher` 開例外單（類型 `other`），不再喚醒。派工程式開的例外單未解決前，該案件不再被喚醒。
@@ -54,7 +57,7 @@ ERP 事件的對應：事件帶有 `case_id` 或相關單據編號；以案件�
   - 同一理由，已列入的決定只在該步驟還有待決定（`pending`）的核准單時不再喚醒。待決定的核准單被撤回而步驟仍是 `awaiting_approval` 時，已列入的決定再喚醒一次；仍無進展就開上述例外單。
 - `timer_due`：多個步驟同時到期時，以 `wake_at` 最早的步驟喚醒。執行正常結束後，該步驟仍是 `waiting` 且 `wake_at` 仍不晚於 ERP 的時間時，以 `service:dispatcher` 開例外單（類型 `other`），不再喚醒；改等未來的時間不算（XAIOS-195）。
 - 花費（`dispatcher.yaml` 的 `budget`）：執行前，案件累計（帳本中該 `case_id` 的行）達每案件上限就不啟動並開例外單；否則 `--max-budget-usd` 為 `min(每次上限, 每案件上限 − 案件累計)`。以 `error_max_budget_usd` 或回合上限結束的執行不重試，開例外單。帳本總額達 `milestone_usd × stop_fraction` 時拒絕啟動（結束碼 3）。
-- 啟動：`python -m aios.dispatcher.run --data-dir <dir> [--until-idle] [--ledger P] [--runs-dir D] [--claude EXE] [--max-iterations N]`。每個喚醒決定（含未喚醒與原因）寫一行到 `<資料目錄>/<租戶>/dispatcher/dispatcher-log.jsonl`。鎖檔在 `<資料目錄>/<租戶>/locks/<case_id>.lock`。
+- 啟動：`python -m aios.dispatcher.run --data-dir <dir> [--until-idle] [--ledger P] [--runs-dir D] [--claude EXE] [--max-iterations N] [--poll-seconds S] [--cap-usd X]`。提示範本（`launch.prompt_template`）另有一行要求給人看的理由、摘要與說明用繁體中文（D77，只改語言）。每個喚醒決定（含未喚醒與原因）寫一行到 `<資料目錄>/<租戶>/dispatcher/dispatcher-log.jsonl`。鎖檔在 `<資料目錄>/<租戶>/locks/<case_id>.lock`。
 
 ## 3. 一次執行 `run_case`
 

@@ -1,4 +1,4 @@
-"""The dispatcher of the demo console, run as a child process (XAIOS-345; docs/specs/ops-console.md section 5.15).
+"""The dispatcher of the demo console, run as a child process (XAIOS-345; docs/specs/ops-console.md section 5.18).
 
 ``python -m aios.dispatcher.run`` on the console's own data directory, with this start's ledger and ``--cap-usd``.
 :meth:`DemoDispatcher.stop` ends it together with the claude it started (Linux and Windows) and charges a run it was

@@ -397,7 +397,7 @@ P01、P02、P12 在 `services/aios/console/scripts/p2p.py`，沿用上述執行�
 
 程式：`services/aios/console/demo_catalog.py`（第 5.6 節的 9 個案件）、`demo_session.py`（`DemoSession`，只在示範模式建立）、`portal/console.{html,js,css}`；通行碼沿用第 5.13 節的 `portal/demo-session.js`。
 
-- **端點**：`POST /demo/cases` 收 `{case, mode}`。未知案件或該案件沒有的模式回 400；真實 Agent（尚未提供，XAIOS-345）與下列檢查不過回 409 與中文原因；成功回 `{case_id, case}`。`GET /demo/state`（只收 GET，守衛與通行碼同其他示範路由，不快取）回目錄、每個案件各模式能否啟動與原因、本次啟動後已開案件的狀態。
+- **端點**：`POST /demo/cases` 收 `{case, mode}`（真實 Agent 另帶 `confirm`，見第 5.18 節）。未知案件或該案件沒有的模式回 400；下列檢查不過回 409 與中文原因；成功回 `{case_id, case}`。`GET /demo/state`（只收 GET，守衛與通行碼同其他示範路由，不快取）回目錄、每個案件各模式能否啟動與原因、本次啟動後已開案件的狀態。
 - **腳本在主控台程序內執行**，用主控台自己的資料目錄，不改程序的環境變數。啟動服務不寫任何檔案；資料目錄還沒有 ERP 時，第一次開案才載入種子。
 - **案件名稱**：產品畫面上的案件名稱像一般的訂單或請購（客戶或請購部門加品項與數量），不含案件代號（第 5.4 節不露出示範痕跡）；代號只在操控台顯示。O2C 由腳本開案時命名；P2P 腳本開案時以 `p2p_demo requisition` 新增的 `--title` 命名（不給時命名不變）。P01 與 P12 的請購內容相同，所以名稱相同。
 - **開案前的檢查**（同一把鎖內「檢查後開案」，只決定開不開案，閘道的控制照舊）：
@@ -407,6 +407,18 @@ P01、P02、P12 在 `services/aios/console/scripts/p2p.py`，沿用上述執行�
 - **操控台頁面**：`GET /console` 與 `/portal/console.*` 只在示範模式存在（一般模式 404），內容安全政策同產品頁，文字只用 `textContent` 寫入，每 2 秒讀一次 `/demo/state`（不重疊）。第 5.8 節的靜態白名單因此多了三個示範模式才有的檔案。
 - **通行碼**：視窗網址為 `/console#demo=<通行碼>`，處理方式同第 5.13 節。沒有通行碼或伺服器回 401、403、404 時，操控台清掉通行碼，不顯示任何示範控制。
 - **已知限制**：「重來」尚未提供（XAIOS-346），原因中的「請按重來」目前要靠重新啟動並換資料目錄達成；重新啟動主控台後，先前停住的腳本案件不能續跑，其中預算未承諾的 P2P 案件仍會擋住新的 P2P 案件。請購指令開案後半途失敗（例如 ERP 忙碌）會留下沒有步驟的案件，同樣擋住新的 P2P 案件，由「重來」解除。沒有收到開案回應時再按一次，可能多開一件相同的訂單案件（不影響已開的案件）。
+
+### 5.18 實作說明：真實 Agent 案件（XAIOS-345）
+
+程式：`services/aios/console/demo_session.py`、`dispatcher_process.py`（派工程式子程序）、`outside.py`（外部回應）、`demo_catalog.py`（`AGENT_CASES`：詢價原文、供應商價格與備註）、`portal/console.{html,js,css}`。派工程式的部分見 `dispatcher.md` 第 2 節。
+
+- **確認後才花錢**：`POST /demo/cases` 的內容為 `{case, mode: "agent", confirm: {estimate_usd, spent_usd}}`。兩個數字以「分」比對伺服器目前的值；沒帶或不同回 409，附 `estimate_usd`、`spent_usd`、`cap_usd`。之後依序：額度（`已花 + per_run_usd > 20` 或 `已花 >= 20` 回 409「本次啟動的真實 Agent 額度已用完」）→ 第 5.14 節的庫存、預算與 P2P 檢查（本次的真實 Agent 案件一併計入）→ 派工程式在執行且預檢通過（不持鎖等待，上限 170 秒，之後重查額度與案件檢查）→ 開案。任何拒絕都不開案。
+- **上限**：20 美元寫在程式（`CAP_USD`），以 `--cap-usd` 傳給派工程式，不能由設定調高。預估花費在 `console.yaml` 的 `demo.agent_estimates_usd`（附實測來源），只供顯示。帳本是資料根目錄的 `demo-ledger-<本次啟動>.jsonl`，執行紀錄在 `demo-runs-<本次啟動>/`，都在租戶目錄之外。
+- **派工程式子程序**：第一件確認過的真實 Agent 案件開案時啟動（先載入 ERP 種子）；停掉之後不在背景重啟，下一件確認過的案件可以再啟動，額度用完時不啟動。輪詢間隔 2 秒。`DemoDispatcher` 提供 `start()`、`stop()`、`status()`。停止時連同它啟動的 `claude` 一起結束（POSIX 先送 SIGTERM 再砍整個程序群組；Windows 砍程序樹），之後清掉它留下的鎖並結算 `running.json`。畫面上的停止原因是固定的中文，不含路徑與程式輸出。
+- **處理者標記**：案件建立的同一次寫入就帶 `facts.handler = "agent"`。
+- **外部回應**（`outside.py`）：一個迴圈看本次開的真實 Agent 案件。案件不是開啟中、有未解決例外，或正在執行中（案件鎖或 `running.json`）時不給。客戶、供應商、檢驗、銀行的回應只在對應步驟是 `waiting` 且 ERP 單據存在時給。模擬時鐘只在沒有任何執行、且沒有 ERP 事件還沒被派工程式處理時，推進到等待步驟的 `wake_at`（P2P 只推付款提案）。指令失敗或出現沒有準備價格的供應商時，案件標示失敗，不重試。S04 的 `shipment` 完成後寫入 `parked.json`，不再給回應。這個模組沒有任何決定核准的方法，也不匯入 `approve`；核准一律等人在畫面上決定。真實 Agent 的執行腳本（`tests/real_agent/`）改由它匯入同一套回應。
+- **狀態**：`GET /demo/state` 的每個 `agent` 模式帶 `estimate_usd`；`agent` 區塊有已花、上限、派工程式狀態（`not_started`、`checking`、`running`、`stopped`）、原因，以及預檢對四個伺服器的連線結果（尚未檢查時為 null）。真實 Agent 案件的欄位和腳本案件相同，另有 `mode`；狀態讀工單系統（等哪一張核准單、到終點、停在例外單）。
+- **已知限制**：真實 Agent 認得的是今天的日期，需要 XAIOS-346 的時鐘對齊（本票沒有做）；「重來」屬 XAIOS-346，啟動捷徑屬 XAIOS-347（目前主控台沒有命令列進入點，所以派工程式由第一件真實 Agent 案件啟動）。提示範本加了語言要求，S08、P14 需由人以真實 Agent 重跑（XAIOS-318）。主控台本身被強制終止時不會帶走派工程式；它仍受 20 美元上限限制，且沒有外部回應與畫面核准就不會一直被喚醒。
 
 ## 6. 行為規則
 

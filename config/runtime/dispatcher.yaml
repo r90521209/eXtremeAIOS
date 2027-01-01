@@ -84,6 +84,7 @@ launch:
     case_id: {case_id}
     run_id: {run_id}
     wake_reason: {wake_reason}
+    language: write every rationale, summary and note meant for people in Traditional Chinese
   wall_clock_timeout_minutes: 30
 
 # Spend limits (owner decision 2026-12-13, Epic XAIOS-172, D50). All amounts are USD of real model cost.

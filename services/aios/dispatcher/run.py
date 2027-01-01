@@ -120,6 +120,8 @@ def _parse(text: Any) -> datetime | None:
 class Dispatcher:
     """One data directory, one tenant; :meth:`iterate` is one pass of the main loop."""
 
+    parked: frozenset[str] = frozenset()  # read again by every iteration
+
     def __init__(
         self,
         data_dir: Path,
@@ -152,7 +154,6 @@ class Dispatcher:
         self.stop_usd = self.milestone * float(budget["stop_fraction"])
         if cap_usd is not None:  # it can only lower the two thresholds, never raise them
             self.milestone, self.stop_usd = min(self.milestone, cap_usd), min(self.stop_usd, cap_usd)
-        self.parked: frozenset[str] = frozenset()
         self.ledger = Path(ledger) if ledger is not None else REPO_ROOT / budget["ledger"]
         self.interval = float(config["poll"]["tracker_interval_seconds"])
         self.base = self.data_dir / tenant

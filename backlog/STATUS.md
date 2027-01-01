@@ -356,6 +356,13 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
 - 測試：`tests/integration/test_demo_operator_console.py` 三個測試，每個驗收條件一個；`test_demo_writes_require_token` 的 `create_case` 預期由 501 改為 400。
 - 已知限制：真實 Agent 屬 XAIOS-345；重來與時鐘屬 XAIOS-346；啟動捷徑屬 XAIOS-347。
 
+## D4-5b 操控台的真實 Agent 案件（XAIOS-345）
+
+- 完成內容：先確認預估與已花金額才開真實 Agent 案件；示範模式 20 美元上限（`--cap-usd`，只能調低）；派工程式被結束時以 `running.json` 補記花費；腳本案件與暫停清單不喚醒；外部回應自動給（`outside.py`，不決定核准）；提示範本要求繁體中文。細節見 `docs/specs/ops-console.md` 第 5.18 節與 `docs/specs/dispatcher.md` 第 2 節。
+- 測試：`tests/integration/test_demo_real_agent_cases.py` 三個測試，每個驗收條件一個，以假的 `claude` 執行；`test_demo_operator_console.py` 的「真實 Agent 尚未提供」預期隨功能改掉。
+- 未做：沒有以真實 Agent 執行過；改了提示範本，S08、P14 需由人重跑（XAIOS-318）。
+- 已知限制：時鐘對齊與重來屬 XAIOS-346；啟動捷徑屬 XAIOS-347。
+
 ## O2C 腳本化 S01（含合約）與 S03（含生產）跑到結案（XAIOS-271）
 
 `tests/integration/test_fake_agent_s01_s03.py` 兩個測試（假代理，不花模型費用）：

@@ -1,6 +1,6 @@
 """The demo session of the operator console: start the demo cases (XAIOS-317 scripted, XAIOS-345 real agent).
 
-Spec: docs/specs/ops-console.md sections 5.6, 5.14 and 5.15. Created by :class:`aios.console.server.ConsoleService` in
+Spec: docs/specs/ops-console.md sections 5.6, 5.14 and 5.18. Created by :class:`aios.console.server.ConsoleService` in
 demo mode only. The scripts run in this process on the console's own data directory; real-agent cases are woken by the
 dispatcher, a child process (``dispatcher_process``), and their outside parties answer through ``outside``. The
 environment of the process is never changed. Creating the session writes nothing: the ERP is seeded at the first start
@@ -233,14 +233,18 @@ class DemoSession:
                     modes[mode]["estimate_usd"] = self.estimates[case.key]
             catalog.append({"case": case.key, "name": case.name, "process": case.process, "end": case.end,
                             "approvals": case.approvals, "modes": modes})
-        dispatcher = self.dispatcher.status()
-        agent = {"spent_usd": round(spent, 2), "cap_usd": CAP_USD, "dispatcher": dispatcher.state,
-                 "reason": USED_UP if self._used_up(spent) else dispatcher.reason, "servers": dispatcher.servers}
+        agent = self._agent_block(spent)
         opened = []
         for case_id, key, mode in list(self._cases):
             view = self._script_view(case_id, key) if mode == MODE_SCRIPT else self._agent_view(case_id)
             opened.append({"case_id": case_id, "case": key, "name": CATALOG[key].name, "mode": mode, **view})
         return {"catalog": catalog, "agent": agent, "cases": opened}
+
+    def _agent_block(self, spent: float) -> dict[str, Any]:
+        """The money and the dispatcher of the real agent, with the preflight's result for the four servers."""
+        dispatcher = self.dispatcher.status()
+        return {"spent_usd": round(spent, 2), "cap_usd": CAP_USD, "dispatcher": dispatcher.state,
+                "reason": USED_UP if self._used_up(spent) else dispatcher.reason, "servers": dispatcher.servers}
 
     def _script_view(self, case_id: str, key: str) -> dict[str, Any]:
         status = self.runner.status(case_id)

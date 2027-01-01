@@ -1,6 +1,6 @@
 """XAIOS-345: real-agent cases on the demo operator console: confirmed cost, the 20 USD cap, outside answers.
 
-Spec: docs/specs/ops-console.md section 5.15. ``claude`` is always a scripted fake (a .py the launcher and the
+Spec: docs/specs/ops-console.md section 5.18. ``claude`` is always a scripted fake (a .py the launcher and the
 preflight run with Python), so nothing is spent: it is the fake of ``test_dispatcher_wake`` for the preflight, and for a
 run it drives the agents of ``aios.console`` one wake at a time. The console, its dispatcher child process and the MCP
 servers are real. One test per acceptance criterion (D45).

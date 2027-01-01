@@ -1,6 +1,6 @@
 """What the outside world answers to a case the real agent handles: customer, supplier, inspection, bank, clock.
 
-Spec: docs/specs/ops-console.md sections 5.6 and 5.15 (XAIOS-345, D77). The answers were written for the real-agent
+Spec: docs/specs/ops-console.md sections 5.6 and 5.18 (XAIOS-345, D77). The answers were written for the real-agent
 runners (``tests/real_agent/run_s01_d3.py``, ``run_p01_pb.py``), which import them from here. The demo console gives
 them through :class:`Outside`, each one only when the matching step is ``waiting`` for it and the ERP document it
 answers exists.
