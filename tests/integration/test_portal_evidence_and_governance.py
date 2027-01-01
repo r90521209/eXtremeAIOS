@@ -1,6 +1,6 @@
 """XAIOS-349: the portal's evidence trace with its chain check, and the assurance, autonomy and agent-roster pages.
 
-Spec: docs/specs/ops-console.md section 5.15. One test per acceptance criterion (D45). A headless Chromium on a console
+Spec: docs/specs/ops-console.md section 5.16. One test per acceptance criterion (D45). A headless Chromium on a console
 with a temporary data directory and a dynamic port.
 """
 
@@ -184,7 +184,7 @@ def _check_governance(service: ConsoleService, page: Page, files: Path) -> None:
         criteria = _yaml(files / f"certification{suffix}.yaml")["criteria"]
         row = page.locator(f"#main tr[data-process={pid}]")
         text = row.inner_text()
-        assert f"確信情境 {len(scenarios)} 個" in text and "尚無認證結果" in text and "通過" not in text, text
+        assert f"確信測試案例 {len(scenarios)} 個" in text and "尚無認證結果" in text and "通過" not in text, text
         row.click()
         page.wait_for_selector("#drawer [data-level]")
         shown = page.eval_on_selector_all("#drawer [data-real] > ul > li", "els=>els.map(e=>e.textContent)")
@@ -220,7 +220,7 @@ def _check_governance(service: ConsoleService, page: Page, files: Path) -> None:
             ref = grants[action]["certification_ref"]
             assert [name, level, ceiling, basis] == [
                 actions[action], f"L{grants[action]['level']}", "未另設上限" if cap is None else f"L{cap}",
-                f"認證（{ref}）" if ref else "示範設定"], action
+                f"認證（{ref}）" if ref else "初始設定（未經認證）"], action
         page.evaluate("ACT.closeD()")
     assert _others(page, "#main tr[data-real]") == _original(page, "auto", "#main tbody tr:nth-child(-n+2)")
 

@@ -360,7 +360,7 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
 
 ## D4-3b 產品畫面的資料串連、確信、自主管理、Agent 名冊（XAIOS-349）
 
-- 完成內容：資料串連列出交易案件的證據與整條鏈的驗證結果；確信、自主管理、Agent 名冊的 O2C、P2P 列改為系統的情境、認證標準、租戶自主政策與名冊。`/api/cases/{case_id}/evidence` 加 `chain`。細節見 `docs/specs/ops-console.md` 第 5.15 節。
+- 完成內容：資料串連列出交易案件的證據與整條鏈的驗證結果；確信、自主管理、Agent 名冊的 O2C、P2P 列改為系統的情境、認證標準、租戶自主政策與名冊。`/api/cases/{case_id}/evidence` 加 `chain`。細節見 `docs/specs/ops-console.md` 第 5.16 節。
 - 測試：`tests/integration/test_portal_evidence_and_governance.py` 兩個測試，每個驗收條件一個。
 - 已知限制：
   - 沒有認證執行結果的來源，確信頁固定寫「尚無認證結果」；保證執行器實作後要接上。

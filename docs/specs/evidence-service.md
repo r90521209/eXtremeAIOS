@@ -12,7 +12,7 @@ verify(case_id) -> ChainResult
 read(case_id, kinds=None, step_id=None, limit=None) -> list[Record]
 ```
 
-`verify` 的逐行檢查在 `check_content(content, case_id, tenant, check_blob)`：呼叫端給檔案位元組，它不開檔、不取鎖。`verify` 取鎖讀檔後呼叫它；唯讀操控台（`docs/specs/ops-console.md` 第 5.15 節）自行讀檔後呼叫同一個函式。
+`verify` 的逐行檢查在 `check_content(content, case_id, tenant, check_blob)`：呼叫端給檔案位元組，它不開檔、不取鎖。`verify` 取鎖讀檔後呼叫它；唯讀操控台（`docs/specs/ops-console.md` 第 5.16 節）自行讀檔後呼叫同一個函式。
 
 `append` 的步驟：
 
