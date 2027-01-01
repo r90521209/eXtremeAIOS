@@ -353,8 +353,8 @@ class Api:
         except ValueError:
             limit = 200
         limit = max(1, min(limit, 1000))
-        records = sources.evidence_records(case_id, self.redactor().clean, step, kinds or None, limit)
-        return {"case_id": case_id, "records": records}
+        records, check = sources.evidence_records(case_id, self.redactor().clean, step, kinds or None, limit)
+        return {"case_id": case_id, "records": records, "chain": check}
 
     # --- /api/metrics, /api/health --------------------------------------------------------------------
     def metrics(self, params: Mapping[str, list[str]]) -> dict[str, Any]:
