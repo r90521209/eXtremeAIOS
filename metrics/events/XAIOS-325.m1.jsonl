@@ -1,0 +1,2 @@
+{"ts":"2027-01-01T18:46:06Z","event":"claim_acquired","ticket":"XAIOS-325","agent":"m1/orch-20261212-ce4z","machine":"m1","session":"orch-20261212-ce4z","data":{}}
+{"ts":"2027-01-01T18:46:06Z","event":"stage_transition","ticket":"XAIOS-325","agent":"m1/orch-20261212-ce4z","machine":"m1","session":"orch-20261212-ce4z","data":{"from":"Ready","to":"In Progress"}}
