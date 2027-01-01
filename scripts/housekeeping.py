@@ -9,13 +9,19 @@ branch that happens to be on (this removes the v2 failure class "metrics commit 
   2. append buffered lines  .tmp/events/*.jsonl  to  metrics/events/<name>.jsonl  (skips lines already present);
      copy any --add files (paths relative to the repo root) from the shared checkout;
   3. GUARD: every file changed vs origin/main must match the housekeeping allowlist, otherwise nothing is pushed;
-  4. commit, push (plain push, never force), open a PR if none is open for the branch (skip with --no-pr);
-  5. empty the buffer only after a successful push.
+  4. commit; if the branch then has the same content as origin/main, stop here (already in main, no PR);
+  5. push (plain push, never force), open a PR if none is open for the branch (skip with --no-pr);
+  6. empty the buffer only once a PR is known to exist (or the content is already in main, or --no-pr after the push).
+     If the PR cannot be looked up or opened, the branch stays pushed and the buffer is kept: rerun the same command.
 Merging such a PR is the lead's job and is allowed without a human gate only under CLAUDE.md rule 4c.
 
-Exit: 0 ok / nothing to do, 1 error, 2 guard refused (a path outside the allowlist), 3 push rejected.
+GitHub is reached through the REST API only (`gh api`): Claude Code cloud sessions refuse GraphQL, which `gh pr` uses.
+Override for tests: $SDLC_GH_CMD.
+
+Exit: 0 ok / nothing to do, 1 error, 2 guard refused (a path outside the allowlist), 3 push rejected,
+      4 branch pushed but no PR.
 """
-import argparse, json, os, re, shutil, subprocess, sys
+import argparse, json, os, re, shlex, shutil, subprocess, sys
 
 ALLOW = [r"^metrics/", r"^docs/PRD\.md$", r"^docs/design/[^/]+\.(md|html)$", r"^docs/session-report-[^/]+\.md$"]
 
@@ -30,6 +36,32 @@ def git(cwd, *args, check=True):
     if check and r.returncode != 0:
         die("git %s failed: %s" % (" ".join(args[:2]), (r.stderr or r.stdout).strip()))
     return r
+
+
+def gh_api(repo, *args):
+    """`gh api` -> parsed JSON; raises RuntimeError with the reason when the call or its answer is unusable."""
+    argv = shlex.split(os.environ.get("SDLC_GH_CMD") or "gh", posix=True) + ["api", *args]
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, cwd=repo, encoding="utf-8", errors="replace")
+        if r.returncode != 0:
+            raise RuntimeError((r.stderr or r.stdout).strip()[:300] or "gh exited %d" % r.returncode)
+        return json.loads(r.stdout)
+    except (OSError, ValueError) as e:
+        raise RuntimeError(str(e)[:300])
+
+
+def open_pr(repo, branch, base, agent):
+    """URL of the open PR of this branch, creating it only after a successful lookup found none."""
+    path = "repos/{owner}/{repo}/pulls"    # gh api fills owner/repo from the git remote of cwd
+    found = gh_api(repo, "%s?state=open&head={owner}:%s&base=%s" % (path, branch, base))
+    try:
+        if found:
+            return found[0]["html_url"]
+        return gh_api(repo, "-X", "POST", path,
+                      "-f", "title=chore(metrics): housekeeping " + agent, "-f", "head=" + branch, "-f", "base=" + base,
+                      "-f", "body=Housekeeping only (metrics events / allowlisted docs). Self-merge per CLAUDE.md rule 4c.\n\nAgent-Id: " + agent)["html_url"]
+    except (KeyError, IndexError, TypeError):
+        raise RuntimeError("unexpected answer from gh api")
 
 
 def main():
@@ -106,8 +138,7 @@ def main():
         env_name = "sdlc-agent-" + a.machine
         git(wt, "-c", "user.name=" + env_name, "-c", "user.email=" + (git(repo, "config", "user.email", check=False).stdout.strip() or "agent@sdlc.invalid"),
             "commit", "-q", "-m", a.message or "chore(metrics): events from %s/%s" % (a.machine, a.session))
-    ahead = int(git(wt, "rev-list", "--count", base + "..HEAD").stdout.strip() or 0)
-    if ahead == 0:
+    if git(wt, "diff", "--quiet", base, "HEAD", check=False).returncode == 0:    # e.g. our PR was already merged
         for name in bufs:
             open(os.path.join(buf, name), "w").close()
         print(json.dumps({"ok": True, "action": "already-in-main"}))
@@ -115,24 +146,15 @@ def main():
     pr = git(wt, "push", "-q", a.remote, "HEAD:refs/heads/" + branch, check=False)
     if pr.returncode != 0:
         die("push rejected (buffer kept): " + pr.stderr.strip(), 3)
-    for name in bufs:
-        os.remove(os.path.join(buf, name))
     url = None
     if not a.no_pr:
-        gh = (os.environ.get("SDLC_GH_CMD") or "gh").split()
-        ex = subprocess.run(gh + ["pr", "list", "--head", branch, "--state", "open", "--json", "url", "--jq", ".[0].url"],
-                            capture_output=True, text=True, cwd=repo)
-        url = ex.stdout.strip() or None
-        if not url:
-            cr = subprocess.run(gh + ["pr", "create", "--base", a.base, "--head", branch, "--title",
-                                      "chore(metrics): housekeeping %s/%s" % (a.machine, a.session), "--body",
-                                      "Housekeeping only (metrics events / allowlisted docs). Self-merge per CLAUDE.md rule 4c.\n\n"
-                                      "Agent-Id: %s/%s" % (a.machine, a.session)],
-                                capture_output=True, text=True, cwd=repo)
-            url = cr.stdout.strip().splitlines()[-1] if cr.returncode == 0 and cr.stdout.strip() else None
-            if not url:
-                print(json.dumps({"ok": True, "action": "pushed-no-pr", "branch": branch, "warning": cr.stderr.strip()}))
-                return
+        try:
+            url = open_pr(repo, branch, a.base, "%s/%s" % (a.machine, a.session))
+        except RuntimeError as e:
+            die("branch %s is pushed but there is no PR: %s. The buffer is kept; rerun the same command to open the PR." % (branch, e),
+                4, action="pushed-no-pr", branch=branch)
+    for name in bufs:
+        os.remove(os.path.join(buf, name))
     print(json.dumps({"ok": True, "action": "flushed", "branch": branch, "files": added, "pr": url}))
 
 
