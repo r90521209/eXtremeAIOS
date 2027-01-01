@@ -1,1 +1,7 @@
 {"ts":"2026-12-29T05:40:39Z","event":"ready_for_gate","ticket":"XAIOS-253","agent":"m1/orch-20261212-ce4z","machine":"m1","session":"orch-20261212-ce4z","data":{"gate":"G1"}}
+{"ts":"2026-12-31T12:23:10Z","event":"stage_transition","ticket":"XAIOS-253","agent":"m1/orch-20261212-ce4z","machine":"m1","session":"orch-20261212-ce4z","data":{"from":"Ready","to":"In Progress"}}
+{"ts":"2026-12-31T12:46:27Z","event":"stage_transition","ticket":"XAIOS-253","agent":"m1/orch-20261212-ce4z","machine":"m1","session":"orch-20261212-ce4z","data":{"from":"In Progress","to":"Testing"}}
+{"ts":"2026-12-31T13:07:12Z","event":"reopen","ticket":"XAIOS-253","agent":"m1/orch-20261212-ce4z","machine":"m1","session":"orch-20261212-ce4z","data":{"stage":"Testing","reason_summary":"posted journal could borrow a batch or accrual id and count as traced"}}
+{"ts":"2026-12-31T13:13:32Z","event":"stage_transition","ticket":"XAIOS-253","agent":"m1/orch-20261212-ce4z","machine":"m1","session":"orch-20261212-ce4z","data":{"from":"In Progress","to":"Testing"}}
+{"ts":"2026-12-31T13:13:33Z","event":"stage_transition","ticket":"XAIOS-253","agent":"m1/orch-20261212-ce4z","machine":"m1","session":"orch-20261212-ce4z","data":{"from":"Testing","to":"In Review"}}
+{"ts":"2026-12-31T13:39:06Z","event":"ready_for_gate","ticket":"XAIOS-253","agent":"m1/orch-20261212-ce4z","machine":"m1","session":"orch-20261212-ce4z","data":{"gate":"G2","pr":366}}

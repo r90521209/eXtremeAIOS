@@ -17,6 +17,9 @@ case:
     item_type: case
     process_id: o2c
   initial_facts_required: [inquiry.raw_text, inquiry.channel]
+  # D77: who handles the case (the demo script runner writes `script` when it opens the case); an agent cannot set or
+  # change it, so an agent cannot mark itself out of the dispatcher's reach.
+  case_facts_fixed_at_creation: [handler]
   close_when:
     all_steps: [done, skipped]
   facts_schema: config/processes/o2c/facts.schema.yaml
