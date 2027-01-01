@@ -241,6 +241,8 @@ def _check_process_page(page: Page, process: dict[str, Any], key: str, names: li
         icon, text = _mark(step.get("gates"))
         assert (head, gate) == (f"{i + 1}. {icon}{name}", text), (key, step)
         assert count == sum(r["cells"][step["id"]]["state"] in active for r in process["cases"]), (key, step["id"])
+    if key == "P-B01":  # a fixed value: the marks really come from the policy gates, not from "unknown" on both sides
+        assert ["9. 👤 開票", "每次都需人類核准"] in [row[:2] for row in shown], shown
 
 
 def _check_txflow(service: ConsoleService, page: Page, o2c: str, p2p: str) -> None:

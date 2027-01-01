@@ -34,7 +34,7 @@ const roleName=r=>r==null?'—':ROLES[r]?T(ROLES[r][0],ROLES[r][1]):String(r);
 const ACTIONS={'message.send':['寄送信件','Send message'],'quote.issue':['開立報價單','Issue quotation'],'contract.finalize':['合約定稿','Finalize contract'],'sales_order.create':['建立銷貨訂單','Create sales order'],'credit.decide':['授信決定','Credit decision'],'stock.reserve':['保留庫存','Reserve stock'],'production_order.create':['建立生產工單','Create production order'],'shipment.release':['放行出貨','Release shipment'],'invoice.issue':['開立發票','Issue invoice'],'payment.apply':['收款沖銷','Apply payment'],'reconciliation.close':['完成對帳','Close reconciliation'],'revenue.recognize':['認列收入','Recognize revenue'],'report.publish':['發布報告','Publish report'],
  'purchase_requisition.create':['建立請購單','Create requisition'],'budget.commit':['保留預算','Commit budget'],'sourcing.shortlist':['供應商篩選名單','Supplier shortlist'],'rfq.issue':['發出詢價','Issue RFQ'],'rfq.award':['決標','Award RFQ'],'supplier_message.send':['寄信給供應商','Send supplier message'],'purchase_order.issue':['開立採購單','Issue purchase order'],'purchase_contract.finalize':['採購合約定稿','Finalize purchase contract'],'goods_receipt.post':['收貨過帳','Post goods receipt'],'quality.record_result':['登錄檢驗結果','Record inspection result'],'supplier_invoice.register':['登錄供應商發票','Register supplier invoice'],'supplier_invoice.match':['發票三方比對','Match supplier invoice'],'ap.post':['應付帳款過帳','Post to accounts payable'],'supplier_payment.propose':['提出付款提案','Propose payment'],'supplier_payment.authorize':['付款核准授權','Authorize payment'],'supplier_payment.execute':['執行付款','Execute payment'],'payment_reconciliation.close':['完成付款對帳','Close payment reconciliation']};
 const actName=t=>ACTIONS[t]?T(ACTIONS[t][0],ACTIONS[t][1]):title(t||'action');
-const STATES={simulated:['已模擬','Simulated'],pending_approval:['待核准','Pending approval'],approved:['已核准','Approved'],rejected:['已退回','Rejected'],executed:['已執行','Executed'],verified:['已驗證','Verified'],failed:['失敗','Failed'],cancelled:['已取消','Cancelled']};
+const STATES={simulated:['已模擬','Simulated'],pending_approval:['待核准','Pending approval'],approved:['已核准','Approved'],rejected:['未通過檢查','Refused by the checks'],denied:['人類已退回','Rejected by a person'],expired:['已失效','Expired'],executing:['執行中','Executing'],executed:['已執行','Executed'],verified:['已驗證','Verified'],failed:['失敗','Failed'],compensated:['已復原','Compensated']};
 const stateName=s=>STATES[s]?T(STATES[s][0],STATES[s][1]):val(s);
 const KINDS={decision:['決策理由','Decision'],simulation:['模擬','Simulation'],policy_evaluation:['政策評估','Policy evaluation'],approval:['核准','Approval'],execution:['執行','Execution'],verification:['驗證','Verification'],external_input:['外部輸入','External input'],work_item_change:['工單變更','Work item change'],review:['獨立審查','Independent review'],guard_denial:['守衛拒絕','Guard denial']};
 const kindName=k=>KINDS[k]?T(KINDS[k][0],KINDS[k][1]):val(k);
@@ -103,9 +103,10 @@ async function load(){
 async function refresh(){
  try{
   const next=await load(),sig=JSON.stringify(next);
-  if(sig!==REAL.sig){REAL.sig=sig;Object.assign(REAL,next);if(document.readyState==='complete'&&(page=='txflow'||page=='proc'))render()}
+  if(sig!==REAL.sig){Object.assign(REAL,next);if(document.readyState==='complete'&&(page=='txflow'||page=='proc'))render();REAL.sig=sig}
   else await draw();
- }finally{setTimeout(refresh,REAL.unavail.includes('tracker')?30000:10000)}
+ }catch(e){REAL.sig='';console.warn(e)} // 這次沒有畫完：清掉記號，下次重讀時重畫
+ finally{setTimeout(refresh,REAL.unavail.includes('tracker')?30000:10000)}
 }
 const selected=()=>REAL.pin?null:(REAL.cases.find(c=>c.row.case_id===REAL.sel)||REAL.cases[0]||null);
 
@@ -119,6 +120,7 @@ function problems(extra){
  if(REAL.down)return [T('資料介面暫時讀不到，下方是系統內建的範例內容，不是目前的交易。','The data interface cannot be read right now; what is shown below is built-in sample content, not the current transactions.')];
  const bad=[...new Set([...REAL.unavail,...extra])],out=[];
  if(bad.length)out.push(T('暫時無法讀取：','Cannot be read right now: ')+bad.map(srcName).join(T('、',', '))+T('。其餘部分照常顯示。','. The rest is shown as usual.'));
+ if(REAL.unavail.includes('tracker')&&!REAL.cases.length&&page=='txflow')out.push(T('還沒有讀到任何交易，下方是系統內建的範例內容，不是目前的交易。','No transaction has been read yet; what is shown below is built-in sample content, not the current transactions.'));
  if(REAL.asOf)out.push(T('工單系統暫時無法讀取，顯示的是 '+REAL.asOf+' 讀到的資料。','The work tracker cannot be read; the data shown was read at '+REAL.asOf+'.'));
  return out}
 const warn=text=>el('div','banner w',text);
@@ -185,7 +187,8 @@ async function draw(){
  if(next)put(body,next);else markStale(body,T('這個案件已不在目前的清單中，以下是稍早的內容。','This case is no longer listed; this is earlier content.'))}
 function openDrawer(o){REAL.open=o;drawerShell();return draw()}
 const sec=(id,name)=>{const s=el('section',null,el('h4',null,name));s.dataset.sec=id;return s};
-function pending(){return el('div','muted',T('此動作尚未進行到這一步。','This action has not reached this stage yet.'))}
+const ENDED=['rejected','denied','expired','failed','compensated'];
+function pending(state){return el('div','muted',ENDED.includes(state)?T('此動作已結束（'+stateName(state)+'），沒有進行到這一步。','This action has ended ('+stateName(state)+') without reaching this stage.'):T('此動作尚未進行到這一步。','This action has not reached this stage yet.'))}
 async function stepBody(cid,sid){
  let records=[],noEvidence=false;
  try{records=(await getJ('/api/cases/'+encodeURIComponent(cid)+'/evidence?step='+encodeURIComponent(sid)+'&limit=200')).records}catch(e){noEvidence=true}
@@ -211,11 +214,11 @@ async function stepBody(cid,sid){
    [T('送出理由','Rationale'),noEvidence?T('證據暫時無法讀取','Evidence cannot be read'):rec&&rec.data?rec.data.rationale:null]]));
   const ap=a.approval&&a.approval.decision?a.approval:null,open=(d.open_approvals||[]).filter(o=>o.action_id===a.action_id);
   S.approve.append(head(),ap?kv([[T('結果','Result'),DECISIONS[ap.decision]?T(DECISIONS[ap.decision][0],DECISIONS[ap.decision][1]):val(ap.decision)],[T('核准人','Decided by'),ap.decided_by],[T('核准時間','Decided at'),fmt(ap.decided_at)],[T('政策版本','Policy version'),a.policy_version]])
-   :open.length?kv([[T('結果','Result'),T('待人類核准','Awaiting human approval')],[T('核准角色','Approver role'),roleName(open[0].approver_role)]]):pending());
+   :open.length?kv([[T('結果','Result'),T('待人類核准','Awaiting human approval')],[T('核准角色','Approver role'),roleName(open[0].approver_role)]]):pending(a.state));
   const ex=a.execution;
-  S.exec.append(head(),ex?kv([[T('ERP 操作','ERP operation'),withCode(ERP_OPS,ex.erp_op)],[T('ERP 單據','ERP document'),ex.erp_refs?withCode(DOCS,ex.erp_refs.document_type)+' '+val(ex.erp_refs.document_id):'—'],[T('嘗試次數','Attempts'),ex.attempts],[T('冪等鍵','Idempotency key'),ex.idempotency_key],[T('動作狀態','Action state'),stateName(a.state)]]):pending());
+  S.exec.append(head(),ex?kv([[T('ERP 操作','ERP operation'),withCode(ERP_OPS,ex.erp_op)],[T('ERP 單據','ERP document'),ex.erp_refs?withCode(DOCS,ex.erp_refs.document_type)+' '+val(ex.erp_refs.document_id):'—'],[T('嘗試次數','Attempts'),ex.attempts],[T('冪等鍵','Idempotency key'),ex.idempotency_key],[T('動作狀態','Action state'),stateName(a.state)]]):pending(a.state));
   const vf=a.verification;
-  S.verify.append(head(),vf?kv([[T('結果','Result'),vf.passed?T('通過','Passed'):T('未通過','Failed')],[T('時間','At'),fmt(vf.at)],[T('說明','Detail'),vf.detail||'—']]):pending())}
+  S.verify.append(head(),vf?kv([[T('結果','Result'),vf.passed?T('通過','Passed'):T('未通過','Failed')],[T('時間','At'),fmt(vf.at)],[T('說明','Detail'),vf.detail||'—']]):pending(a.state))}
  const none=d.failed?T('案件詳情暫時無法讀取，無法得知這一步的動作。','The case details cannot be read; the actions of this step are unknown.')
   :down.includes('gateway')?T('動作閘道暫時無法讀取，無法得知這一步的動作。','The action gateway cannot be read; the actions of this step are unknown.')
   :T('這一步沒有經過閘道的動作。','This step has no action through the gateway.');
