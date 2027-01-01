@@ -305,7 +305,7 @@ R2R 通常只有一個進行中的案件（一次期間結帳），矩陣只有�
 程式在 `services/aios/console/`，只用標準函式庫（`http.server` 的多執行緒伺服器），不新增依賴。以 `ConsoleService(mode, host, port)` 建立；`port` 傳 0 取動態埠，`console.yaml` 的 8787 只是預設；`host` 只接受迴路位址。
 
 - **守衛順序**：先檢查對端位址是迴路位址、`Host` 標頭是 `127.0.0.1` 或 `localhost`（擋 DNS rebinding），不符回 403 且不回任何資料；再依路徑分派。資料介面（`/api/…`）只收 GET、HEAD，其他方法一律 405。
-- **示範路由**：只在示範模式存在，一般模式一律 404。三條路由 `POST /demo/approvals/{item_id}/decision`、`POST /demo/cases`、`POST /demo/reset` 本票只有骨架：檢查 `X-Demo-Token` 標頭（沒帶 401、不符 403；網址參數中的通行碼不讀），通過後交給以 `register_demo_handler(route, fn)` 註冊的處理函式（`approval_decision`、`create_case`、`reset`），未註冊回 501。`approval_decision` 由示範模式啟動時註冊（XAIOS-325，見第 5.10 節）；`create_case` 與 `reset` 由 XAIOS-317（操控台）接上。通行碼由 `secrets.token_urlsafe(32)` 在啟動時產生，只在記憶體，以 `hmac.compare_digest` 比對，服務物件的 `demo_token` 提供給之後的啟動捷徑；回應與日誌都不含它，也不回 CORS 允許標頭。
+- **示範路由**：只在示範模式存在，一般模式一律 404。三條路由 `POST /demo/approvals/{item_id}/decision`、`POST /demo/cases`、`POST /demo/reset` 本票只有骨架：檢查 `X-Demo-Token` 標頭（沒帶 401、不符 403；網址參數中的通行碼不讀），通過後交給以 `register_demo_handler(route, fn)` 註冊的處理函式（`approval_decision`、`create_case`、`reset`），未註冊回 501。`approval_decision` 由示範模式啟動時註冊（XAIOS-325，見第 5.12 節）；`create_case` 與 `reset` 由 XAIOS-317（操控台）接上。通行碼由 `secrets.token_urlsafe(32)` 在啟動時產生，只在記憶體，以 `hmac.compare_digest` 比對，服務物件的 `demo_token` 提供給之後的啟動捷徑；回應與日誌都不含它，也不回 CORS 允許標頭。
 - **只讀**：tracker 以唯讀連線經規則層的 `get_case` 讀取（規則層對無效決定寫一筆 `guard_denial` 的唯一寫入在此關閉）；閘道的 `actions.sqlite`、ERP 都以 `mode=ro` 開啟；證據鏈直接讀檔而不取鎖（取鎖會寫鎖檔），尚未寫完的最後一行不顯示；讀取不寫任何檔案。證據的 `data` 超過 4000 字元時截斷；先遮罩再截斷，預覽在分隔字元處結束。總覽的核准單與 `get_case` 用同一個決定檢查（無效的決定顯示為待決）。
 - **一般模式的啟動自我檢查**：資料目錄或 `config/` 寫得進去就拒絕啟動（`ConsoleStartError`）。`readonly_selfcheck=False` 只給測試用（暫存目錄必然可寫）。
 - **遮罩**：欄位名為 `bank_account`、`*_bank_account`、`payee_account`、`account_number` 的值，以及任何字串中出現的 ERP 與種子資料的完整帳號，只留末 4 碼（其餘以 `*` 取代）；不用位數規則，避免誤遮單據編號。名稱含 `TOKEN`、`KEY`、`SECRET`、`PASSWORD`、`CREDENTIAL` 的環境變數值（6 字元以上）與本次通行碼不會出現在任何回應；鍵名為 `token`、`secret`、`password`、`api_key`、`authorization` 的欄位整個省略。回應都加 `Content-Security-Policy` 與 `Cache-Control: no-store`。
@@ -346,18 +346,7 @@ P01、P02、P12 在 `services/aios/console/scripts/p2p.py`，沿用上述執行�
 - **處理者標記**：`p2p_demo requisition` 新增 `--handler`，開案時寫 `facts.handler`（P2P 事實綱要新增 `handler`，並列入 `case_facts_fixed_at_creation`）。
 - **案件累積與預算期間**：前面的案件推進模擬時鐘，依本節順序累積時會跨到次年，種子的預算期間（起始日那一年）就不存在，`budget.commit` 會因 `period_open` 不通過。每個 P2P 案件開案前執行既有的 `p2p_demo align-dates`（XAIOS-210，與 `p2p_flows` 移動時鐘後的做法相同）：預算期間改為模擬日期那一年、近期變更的銀行帳戶日期重新對齊，金額不變。限制：一個案件停在核准點時，別的案件把時鐘推過年底，停住的案件若還沒承諾預算，續跑時同樣會被 `period_open` 擋下。同理，一個案件停在預算核准時，另一個案件先承諾了同一成本中心的預算，前者核准後執行會因重算金額不同而失效，案件顯示失敗；操控台不同時開這兩種案件（XAIOS-317）。
 - **理由語言**：停住點送給人看的理由為繁體中文（付款授權模擬前記錄的理由亦同，XAIOS-348）；共用輔助方法的其他決策摘要仍是英文（同 O2C）。
-- **退回（XAIOS-348）**：P2P 四個核准點都掛上第 5.10 節的退回處理。預算退回開 `budget_exceeded`、案件 `on_hold`（情境 P03）；付款授權退回開 `approval_rejected`、案件 `on_hold`；採購單與採購合約退回開 `approval_rejected`，案件狀態不變（這兩個核准點共用掛鉤，沒有各自的測試）。退回後沒有重送或復原。
-
-### 5.10 實作說明：畫面上的核准與退回（XAIOS-325）
-
-處理函式在 `services/aios/console/demo_actions.py`，只在示範模式啟動時註冊；守衛沿用第 5.7 節。
-
-- **請求**：`{decision, note, pressed_by}`。格式不符回 400（`pressed_by` 必填、至多 100 字元；`note` 至多 2000 字元），不寫入。請求裡任何指定決定者的欄位一律不讀。
-- **決定者**：核准單 `approver_role` 在本機工單轉接器 `human_users` 中的持有人；找不到回 409。之後呼叫 `aios.tools.approve` 的 `record_decision`（同一份名冊），它拒絕時回 409 與原文原因；核准單不存在或不是核准單也回 409。
-- **退回原因**：有填原因的退回，以持有人身分在核准單加一則留言（原因全文），Agent 由 `get_case` 的 `recent_human_comments` 讀到。
-- **代按者**：成功後在 `<資料目錄>/<租戶>/demo/pressed.jsonl` 加一行（`item_id`、`decision`、`decided_by`、`pressed_by`、`at`）。它不是證據。決定已寫入後，留言或這一行寫失敗時仍回 200，欄位 `not_recorded` 列出沒寫成的部分。
-- **資料目錄**：示範模式的資料目錄在儲存庫 `var/` 之內時拒絕啟動。
-- **腳本的退回處理**（XAIOS-325；XAIOS-348 起 O2C 與 P2P 共用 `services/aios/console/scripts/rejection.py`）：每個核准點遇退回時，依序以該步驟的角色代理呼叫 `execute_action`（閘道把動作記為 `denied`，不寫 ERP）、接回步驟、開例外、寫一筆 `decision` 證據「核准人退回，原因：…」、把步驟交回 `blocked`（`outcome` 為 `rejected`，步驟說明含原因全文）；流程有規定時，最後以該流程的協調者身分改案件狀態。例外類型與案件狀態讀 `config/processes/<流程>/process.yaml` 該步驟的 `on_outcome.rejected`，沒有 `on_outcome` 時開 `approval_rejected`、案件狀態不變（例如 O2C 授信退回開 `credit_rejected`、案件 `on_hold`，同情境 S05）。證據摘要上限 500 字元，超過時截短並以「…（已截短，全文見核准單）」標明。執行器回報的腳本狀態為 `rejected`（不是工單系統的案件狀態）。原因只是資料，腳本不依內容分支。
+- **退回（XAIOS-348）**：P2P 四個核准點都掛上第 5.12 節的退回處理。預算退回開 `budget_exceeded`、案件 `on_hold`（情境 P03）；付款授權退回開 `approval_rejected`、案件 `on_hold`；採購單與採購合約退回開 `approval_rejected`，案件狀態不變（這兩個核准點共用掛鉤，沒有各自的測試）。退回後沒有重送或復原。
 
 ### 5.10 實作說明：交易執行中心與 P-B01、P-B02 流程頁接真實案件（XAIOS-327）
 
@@ -369,6 +358,28 @@ P01、P02、P12 在 `services/aios/console/scripts/p2p.py`，沿用上述執行�
 - **設定值不是保證**：執行期降級自主等級後，`off` 的動作也可能要人核准。案件畫面上，政策不是 👤 的步驟若停在待核准，或該案動作的 `gate.approval_required` 為真，改標 👤 並寫明。步驟說明列出每個動作的設定；`gates[].approver_role` 標為「預設核准角色」，案件已有動作或待決核准單時顯示它自己的角色。
 - **讀不到的標示**：接系統的頁面在頁首（`#main` 之外）以中文列出讀不到的來源，其餘照常。工單系統讀不到時沿用上次讀到的資料並標示時間，輪詢改為 30 秒；還沒讀到過時，件數寫「未知」，交易執行中心標明下方是範例內容。整個資料介面讀不到時退回系統內建的範例內容並標明。步驟說明另行標示：閘道讀不到時不寫「沒有動作」，證據讀不到時不寫「沒有紀錄」；已被拒、退回、失效或失敗的動作寫明它的狀態，不寫「尚未進行」；開著的說明在資料介面中斷時標為可能不是最新。
 - **重讀**：前一次讀完 10 秒後再讀（不重疊；單一請求 20 秒逾時）。畫面沒有顯示的欄位（`waiting_minutes`）不算改變；開著的說明只有內容不同才重畫，並保留捲動位置。重讀或重畫出錯時，下次重讀會再畫一次。
+
+### 5.11 實作說明：待辦與核准頁接真實案件，外部文字只當文字（XAIOS-328）
+
+程式在 `services/aios/console/portal/bind.js`。不改資料介面。
+
+- **待辦與核准頁（`ws`）**：在頁面說明之後、原型的延遲警示與假待辦之前，依序列出「案件待核准」、「案件例外」、「停留過久的案件」，每一列是案件名稱、案件編號、客戶詢價原文（O2C 案件才有）與狀態。待核准寫「待核准，由某角色核准」（逾時另標），例外寫中文的例外類型，停留過久寫停在哪一步與步驟狀態。只列出，沒有任何按鈕或可點選的動作（核准與退回屬 XAIOS-325）。某一類沒有資料時不顯示該類；三類都沒有時，本頁與原型相同。
+- **資料來源**：待核准與例外取自 `/api/overview` 的 `attention`；`attention` 不含停留過久，停留過久取自同一回應的案件矩陣（任一格子 `stuck` 為真；所有流程都列，已結案的不列，R2R 的步驟名稱用 `step_labels`）。矩陣每個流程最多 50 個案件，超過的部分不會列為停留過久。詢價原文取自 `/api/cases/{case_id}` 的 `case.facts.inquiry.raw_text`。案件不在矩陣內（超過每頁 50 列，或 R2R 案件）時，該列沒有詢價原文。
+- **交易執行中心**：案件標頭下多一行客戶詢價原文。
+- **外部文字**：`bind.js` 的畫面一律由 `el()` 建立，字串只會成為文字節點，不使用 `innerHTML`；詢問原文、案件名稱（客戶名稱寫在這裡）、案件編號都經過它。系統沒有另外把客戶主檔名稱送到畫面。
+- **信件中心**：尚未接系統資料（屬 XAIOS-315），目前只有原型的假信件；接上寄件匣時同樣要用 `el()` 寫入。
+- **重讀與讀不到**：待辦與核准頁和其他接系統的頁面一樣每 10 秒重讀，讀不到的來源在頁首標明（第 5.10 節）。
+
+### 5.12 實作說明：畫面上的核准與退回（XAIOS-325）
+
+處理函式在 `services/aios/console/demo_actions.py`，只在示範模式啟動時註冊；守衛沿用第 5.7 節。
+
+- **請求**：`{decision, note, pressed_by}`。格式不符回 400（`pressed_by` 必填、至多 100 字元；`note` 至多 2000 字元），不寫入。請求裡任何指定決定者的欄位一律不讀。
+- **決定者**：核准單 `approver_role` 在本機工單轉接器 `human_users` 中的持有人；找不到回 409。之後呼叫 `aios.tools.approve` 的 `record_decision`（同一份名冊），它拒絕時回 409 與原文原因；核准單不存在或不是核准單也回 409。
+- **退回原因**：有填原因的退回，以持有人身分在核准單加一則留言（原因全文），Agent 由 `get_case` 的 `recent_human_comments` 讀到。
+- **代按者**：成功後在 `<資料目錄>/<租戶>/demo/pressed.jsonl` 加一行（`item_id`、`decision`、`decided_by`、`pressed_by`、`at`）。它不是證據。決定已寫入後，留言或這一行寫失敗時仍回 200，欄位 `not_recorded` 列出沒寫成的部分。
+- **資料目錄**：示範模式的資料目錄在儲存庫 `var/` 之內時拒絕啟動。
+- **腳本的退回處理**（XAIOS-325；XAIOS-348 起 O2C 與 P2P 共用 `services/aios/console/scripts/rejection.py`）：每個核准點遇退回時，依序以該步驟的角色代理呼叫 `execute_action`（閘道把動作記為 `denied`，不寫 ERP）、接回步驟、開例外、寫一筆 `decision` 證據「核准人退回，原因：…」、把步驟交回 `blocked`（`outcome` 為 `rejected`，步驟說明含原因全文）；流程有規定時，最後以該流程的協調者身分改案件狀態。例外類型與案件狀態讀 `config/processes/<流程>/process.yaml` 該步驟的 `on_outcome.rejected`，沒有 `on_outcome` 時開 `approval_rejected`、案件狀態不變（例如 O2C 授信退回開 `credit_rejected`、案件 `on_hold`，同情境 S05）。證據摘要上限 500 字元，超過時截短並以「…（已截短，全文見核准單）」標明。執行器回報的腳本狀態為 `rejected`（不是工單系統的案件狀態）。原因只是資料，腳本不依內容分支。
 
 ## 6. 行為規則
 

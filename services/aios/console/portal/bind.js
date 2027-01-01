@@ -1,8 +1,8 @@
-// ===== XAIOS-327：把系統的真實案件接到交易執行中心與 P-B01／P-B02 流程頁 =====
+// ===== XAIOS-327、328：把系統的真實案件接到待辦與核准頁、交易執行中心與 P-B01／P-B02 流程頁 =====
 // 資料只來自唯讀資料介面（/api/overview、/api/cases/{id}、/api/cases/{id}/evidence），前一次讀完 10 秒後重讀。
 // 規則（docs/specs/ops-console.md 第 6 節）：來自系統或外部的文字一律用 textContent 或建立節點寫入，不拼進 innerHTML；
-// 本檔所有畫面都用 el() 建立節點；沒有行內事件，動作用 data-act 加 app.js 的事件委派。
-// 資料介面讀不到時 REAL 是空的，兩頁就退回原型的假資料並在頁首標明，不會白頁；個別來源讀不到時標出來源、其餘照常。
+// 本檔所有畫面都用 el() 建立節點（el() 是外部文字唯一的寫入函式：字串一律成為文字節點）；沒有行內事件，動作用 data-act 加 app.js 的事件委派。
+// 資料介面讀不到時 REAL 是空的，接系統的頁面就退回原型的假資料並在頁首標明，不會白頁；個別來源讀不到時標出來源、其餘照常。
 (function(){
 const PROC_OF={'P-B01':'o2c','P-B02':'p2p'};
 const T=(zh,en)=>LANG=='en'?en:zh;
@@ -29,7 +29,7 @@ const evName=t=>EVENTS[t]?T(EVENTS[t][0],EVENTS[t][1]):T('外部回應','Externa
 const ST={not_started:['','','尚未開始','Not started'],ready:['','○','待領取','Ready'],in_progress:['run','▶','進行中','In progress'],waiting_external:['warn','⧖','等待外部回應','Waiting for an external response'],
  awaiting_approval:['hum','✋','待人類核准','Awaiting human approval'],blocked:['stuck','！','受阻','Blocked'],done:['done','✓','完成','Done'],skipped:['','–','略過','Skipped'],cancelled:['','✕','已取消','Cancelled']};
 const ACTIVE=['ready','in_progress','waiting_external','awaiting_approval','blocked'];
-const ROLES={sales_manager:['業務主管','Sales manager'],finance_manager:['財務主管','Finance manager'],controller:['會計主管','Controller'],credit_manager:['授信主管','Credit manager'],operations_manager:['營運主管','Operations manager'],procurement_manager:['採購主管','Procurement manager'],quality_manager:['品質主管','Quality manager'],budget_owner:['預算負責人','Budget owner']};
+const ROLES={sales_manager:['業務主管','Sales manager'],finance_manager:['財務主管','Finance manager'],controller:['會計主管','Controller'],credit_manager:['授信主管','Credit manager'],operations_manager:['營運主管','Operations manager'],procurement_manager:['採購主管','Procurement manager'],quality_manager:['品質主管','Quality manager'],budget_owner:['預算負責人','Budget owner'],cfo:['財務長','CFO']};
 const roleName=r=>r==null?'—':ROLES[r]?T(ROLES[r][0],ROLES[r][1]):String(r);
 const ACTIONS={'message.send':['寄送信件','Send message'],'quote.issue':['開立報價單','Issue quotation'],'contract.finalize':['合約定稿','Finalize contract'],'sales_order.create':['建立銷貨訂單','Create sales order'],'credit.decide':['授信決定','Credit decision'],'stock.reserve':['保留庫存','Reserve stock'],'production_order.create':['建立生產工單','Create production order'],'shipment.release':['放行出貨','Release shipment'],'invoice.issue':['開立發票','Issue invoice'],'payment.apply':['收款沖銷','Apply payment'],'reconciliation.close':['完成對帳','Close reconciliation'],'revenue.recognize':['認列收入','Recognize revenue'],'report.publish':['發布報告','Publish report'],
  'purchase_requisition.create':['建立請購單','Create requisition'],'budget.commit':['保留預算','Commit budget'],'sourcing.shortlist':['供應商篩選名單','Supplier shortlist'],'rfq.issue':['發出詢價','Issue RFQ'],'rfq.award':['決標','Award RFQ'],'supplier_message.send':['寄信給供應商','Send supplier message'],'purchase_order.issue':['開立採購單','Issue purchase order'],'purchase_contract.finalize':['採購合約定稿','Finalize purchase contract'],'goods_receipt.post':['收貨過帳','Post goods receipt'],'quality.record_result':['登錄檢驗結果','Record inspection result'],'supplier_invoice.register':['登錄供應商發票','Register supplier invoice'],'supplier_invoice.match':['發票三方比對','Match supplier invoice'],'ap.post':['應付帳款過帳','Post to accounts payable'],'supplier_payment.propose':['提出付款提案','Propose payment'],'supplier_payment.authorize':['付款核准授權','Authorize payment'],'supplier_payment.execute':['執行付款','Execute payment'],'payment_reconciliation.close':['完成付款對帳','Close payment reconciliation']};
@@ -83,27 +83,29 @@ const withCode=(map,k)=>k==null?'—':T((map[k]||['其他'])[0]+'（'+k+'）',(m
 
 // ---- 資料 ----
 // down：資料介面整個讀不到；unavail：總覽回報讀不到的來源；asOf：工單系統讀不到時，畫面沿用這個時間讀到的資料。
-const REAL={down:false,sig:'',cases:[],proc:{},attention:[],unavail:[],asOf:'',sel:null,pin:false,open:null};
+const REAL={down:false,sig:'',cases:[],proc:{},attention:[],stuck:[],unavail:[],asOf:'',sel:null,pin:false,open:null};
 let GOOD=null; // 最後一次讀得到工單系統的資料
 async function getJ(path){const r=await fetch(path,{cache:'no-store',signal:AbortSignal.timeout(20000)});if(!r.ok){const e=new Error(path+' '+r.status);e.source=(await r.json().catch(()=>({}))).source;throw e}return r.json()}
 async function load(){
  let ov;
- try{ov=await getJ('/api/overview')}catch(e){return {down:true,cases:[],proc:{},attention:[],unavail:[],asOf:''}}
+ try{ov=await getJ('/api/overview')}catch(e){return {down:true,cases:[],proc:{},attention:[],stuck:[],unavail:[],asOf:''}}
  const unavail=ov.unavailable||[];
  if(unavail.includes('tracker')&&GOOD)return {...GOOD,unavail,asOf:GOOD.at};
  const proc={},list=[];
+ // 停留過久的案件：所有流程都算，也包括還沒有專屬畫面的流程；已結案的不算。
+ const stuck=ov.processes.flatMap(p=>p.cases.filter(row=>['open','on_hold'].includes(row.status)).map(row=>({id:row.case_id,title:row.title,pid:p.process_id,at:p.steps.filter(s=>row.cells[s.id]?.stuck).map(s=>({id:s.id,label:s.label,state:row.cells[s.id].state}))})).filter(x=>x.at.length));
  for(const p of ov.processes)if(Object.values(PROC_OF).includes(p.process_id)){proc[p.process_id]=p;for(const row of p.cases)list.push({pid:p.process_id,row})}
  await Promise.all(list.map(async c=>{try{c.d=await getJ('/api/cases/'+encodeURIComponent(c.row.case_id))}
   catch(e){c.d={failed:e.source||'case',steps:[],actions:[],erp_events:[],open_approvals:[]}}}));
  // waiting_minutes 每分鐘都變、畫面沒有顯示，不算資料改變。
- const next={down:false,cases:list,proc,attention:(ov.attention||[]).map(({waiting_minutes,...a})=>a),unavail,asOf:''};
+ const next={down:false,cases:list,proc,stuck,attention:(ov.attention||[]).map(({waiting_minutes,...a})=>a),unavail,asOf:''};
  if(!unavail.includes('tracker'))GOOD={...next,at:new Date().toTimeString().slice(0,8)};
  return next}
 // 前一次讀完才排下一次，較舊的回應不會蓋掉較新的；工單系統讀不到時放慢（規格第 8 節）。
 async function refresh(){
  try{
   const next=await load(),sig=JSON.stringify(next);
-  if(sig!==REAL.sig){Object.assign(REAL,next);if(document.readyState==='complete'&&(page=='txflow'||page=='proc'))render();REAL.sig=sig}
+  if(sig!==REAL.sig){Object.assign(REAL,next);if(document.readyState==='complete'&&(page=='ws'||page=='txflow'||page=='proc'))render();REAL.sig=sig}
   else await draw();
  }catch(e){REAL.sig='';console.warn(e)} // 這次沒有畫完：清掉記號，下次重讀時重畫
  finally{setTimeout(refresh,REAL.unavail.includes('tracker')?30000:10000)}
@@ -111,7 +113,10 @@ async function refresh(){
 const selected=()=>REAL.pin?null:(REAL.cases.find(c=>c.row.case_id===REAL.sel)||REAL.cases[0]||null);
 
 // ---- 共用的小零件 ----
-function kv(rows){const t=el('table'),b=el('tbody');for(const [k,v] of rows){const r=el('tr'),th=el('th',null,k),td=el('td');td.append(v&&v.nodeType?v:document.createTextNode(val(v)));r.append(th,td);b.append(r)}t.append(b);return t}
+function kv(rows){const t=el('table'),b=el('tbody');for(const [k,v] of rows)b.append(el('tr',null,el('th',null,k),el('td',null,v&&v.nodeType?v:val(v))));t.append(b);return t}
+// 客戶詢價原文（外部文字）：案件詳情把它標成 {"untrusted": text}；沒有或讀不到就是空字串。
+const inquiryOf=c=>{const t=c?.d.case?.facts?.inquiry?.raw_text;return String(t?.untrusted??t??'')};
+const inquiryLine=c=>{const q=inquiryOf(c);return q?el('div',null,T('客戶詢價原文：','Customer inquiry: '),q):null};
 // ---- 讀不到的標示 ----
 const SOURCES={tracker:['工單系統','work tracker'],gateway:['動作閘道','action gateway'],erp:['ERP 系統','ERP'],evidence:['證據紀錄','evidence records'],case:['案件詳情','case details']};
 const srcName=s=>SOURCES[s]?T(SOURCES[s][0],SOURCES[s][1]):T('其他資料來源','another data source')+' '+s;
@@ -120,7 +125,7 @@ function problems(extra){
  if(REAL.down)return [T('資料介面暫時讀不到，下方是系統內建的範例內容，不是目前的交易。','The data interface cannot be read right now; what is shown below is built-in sample content, not the current transactions.')];
  const bad=[...new Set([...REAL.unavail,...extra])],out=[];
  if(bad.length)out.push(T('暫時無法讀取：','Cannot be read right now: ')+bad.map(srcName).join(T('、',', '))+T('。其餘部分照常顯示。','. The rest is shown as usual.'));
- if(REAL.unavail.includes('tracker')&&!REAL.cases.length&&page=='txflow')out.push(T('還沒有讀到任何交易，下方是系統內建的範例內容，不是目前的交易。','No transaction has been read yet; what is shown below is built-in sample content, not the current transactions.'));
+ if(REAL.unavail.includes('tracker')&&!REAL.cases.length&&(page=='txflow'||page=='ws'))out.push(T('還沒有讀到任何交易，下方是系統內建的範例內容，不是目前的交易。','No transaction has been read yet; what is shown below is built-in sample content, not the current transactions.'));
  if(REAL.asOf)out.push(T('工單系統暫時無法讀取，顯示的是 '+REAL.asOf+' 讀到的資料。','The work tracker cannot be read; the data shown was read at '+REAL.asOf+'.'));
  return out}
 const warn=text=>el('div','banner w',text);
@@ -128,8 +133,30 @@ const warn=text=>el('div','banner w',text);
 function dataNote(){
  let box=$('#data-note');
  if(!box){box=el('div');box.id='data-note';box.dataset.real='1';box.style.padding='0 16px';$('.wrap').before(box)}
- const wired=page=='txflow'||(page=='proc'&&!!PROC_OF[arg]);
+ const wired=page=='ws'||page=='txflow'||(page=='proc'&&!!PROC_OF[arg]);
  box.replaceChildren(...(wired?problems(REAL.cases.flatMap(downIn)).map(warn):[]))}
+
+// ---- 待辦與核准頁：真實案件的待核准、例外、停留過久放在原型的待辦之前；只列出，沒有按鈕（核准與退回屬 XAIOS-325）----
+// 待核准與例外來自 /api/overview 的 attention；停留過久來自同一回應案件矩陣的 stuck 格子（attention 不含）。
+const EXCEPTIONS={missing_information:['資料不完整','Missing information'],master_data_missing:['主檔資料缺漏','Missing master data'],invariant_rejected:['未通過系統檢查','Refused by the checks'],approval_rejected:['核准遭退回','Approval rejected'],credit_rejected:['信用審核未通過','Credit refused'],wait_timeout:['等待逾時','Waiting timed out'],execution_failed:['執行失敗','Execution failed'],verification_failed:['驗證未通過','Verification failed'],amount_mismatch:['金額不符','Amount mismatch'],suspected_injection:['疑似指令注入','Suspected injection'],budget_exceeded:['超出預算','Over budget'],no_valid_quotes:['沒有有效報價','No valid quotes'],quantity_mismatch:['數量不符','Quantity mismatch'],quality_rejected:['品質檢驗未通過','Quality rejected'],invoice_mismatch:['發票不符','Invoice mismatch'],duplicate_invoice:['重複發票','Duplicate invoice'],suspected_fraud:['疑似詐騙','Suspected fraud'],cutoff_violation:['期間截止違規','Cut-off violation'],validation_errors:['規則驗證錯誤','Validation errors'],subledger_mismatch:['子帳不符','Subledger mismatch'],unbalanced_ledger:['帳不平衡','Unbalanced ledger'],reconciliation_difference:['對帳差異','Reconciliation difference'],intercompany_mismatch:['關係人差異','Intercompany mismatch'],consolidation_imbalance:['合併不平衡','Consolidation imbalance'],statement_tie_out_failed:['報表勾稽未通過','Statement tie-out failed'],disclosure_inconsistency:['揭露數字不一致','Disclosure inconsistency'],suspected_manipulation:['疑似操縱','Suspected manipulation'],other:['其他例外','Other exception']};
+const exceptionName=t=>{const n=EXCEPTIONS[t]||EXCEPTIONS.other;return T(n[0],n[1])};
+function todoList(kind,name,column,rows){
+ if(!rows.length)return null;
+ const body=el('tbody');
+ for(const r of rows){
+  const c=REAL.cases.find(x=>x.row.case_id===r.id);
+  const tr_=el('tr',null,el('td',null,el('b',null,r.title??c?.row.title??'—'),el('div','muted',T('案件編號：','Case: ')+r.id),inquiryLine(c)),el('td',null,r.state));
+  tr_.dataset.case=r.id;body.append(tr_)}
+ const box=el('div',null,el('h3',null,name+paren(String(rows.length),String(rows.length))),el('table',null,el('thead',null,el('tr',null,el('th',null,T('案件','Case')),el('th',null,column))),body));
+ box.dataset.kind=kind;return box}
+function afterWs(){
+ const of=kind=>REAL.attention.filter(a=>a.kind==kind);
+ const approvals=of('approval').map(a=>({id:a.case_id,title:a.title,state:T('待核准，由'+roleName(a.role)+'核准','Awaiting approval by: '+roleName(a.role))+(a.overdue?T('（已逾時）',' (overdue)'):'')}));
+ const exceptions=of('exception').map(a=>({id:a.case_id,title:a.title,state:exceptionName(a.exception_type)}));
+ const stuck=REAL.stuck.map(x=>({id:x.id,title:x.title,state:x.at.map(a=>{const st=ST[a.state]||ST.not_started;return (NAMES[x.pid]||LANG=='en'?stepName(x.pid,a.id):a.label)+paren(st[2],st[3])}).join(T('、',', '))}));
+ const lists=[todoList('approval',T('案件待核准','Cases awaiting approval'),T('狀態','Status'),approvals),todoList('exception',T('案件例外','Case exceptions'),T('例外','Exception'),exceptions),todoList('stuck',T('停留過久的案件','Stalled cases'),T('停在哪一步','Stalled at'),stuck)].filter(Boolean);
+ const help=$('#main .help');if(!lists.length||!help)return;
+ const box=el('div',null,...lists);box.id='real-ws';box.dataset.real='1';help.after(box)}
 
 // ---- 交易執行中心 ----
 function procTag(pid){return pid=='o2c'?T('訂單至收款','Order-to-Cash'):T('採購至付款','Procure-to-Pay')}
@@ -140,6 +167,7 @@ function realTx(c){
   el('span',null,T('案件編號：','Case: ')+row.case_id),el('span',null,(pid=='o2c'?T('客戶：','Customer: '):T('供應商：','Supplier: '))+val(row.customer||row.supplier)),
   el('span',null,T('金額：NT$ ','Amount: NT$ ')+N0(row.amount_twd)),el('span',null,T('已開立 ','Opened ')+row.age_hours+T(' 小時',' h ago')));
  root.append(card);
+ const inquiry=inquiryLine(c);if(inquiry)root.append(inquiry);
  for(const a of REAL.attention.filter(x=>x.case_id===row.case_id))
   root.append(el('div','banner r',a.kind=='approval'?T('待人類核准：','Waiting for approval by: ')+roleName(a.role)+(a.overdue?T('（已逾時）',' (overdue)'):''):T('有未處理的例外','An open exception')));
  if(d.failed)root.append(warn(T('這個案件的詳情暫時讀不到，下方只有清單上的步驟狀態。','The details of this case cannot be read right now; only the step states of the list are shown.')));
@@ -268,7 +296,7 @@ const paint0=paint;
 paint=function(){
  paint0();
  dataNote();
- if(page=='txflow')afterTx();else if(page=='proc')afterProc();
+ if(page=='ws')afterWs();else if(page=='txflow')afterTx();else if(page=='proc')afterProc();
  draw();
 };
 const act0=Object.assign({},ACT);
