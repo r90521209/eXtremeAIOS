@@ -19,6 +19,9 @@ case:
     item_type: case
     process_id: p2p
   initial_facts_required: [requisition.raw_text, requisition.requester_id, requisition.channel]
+  # D77: who handles the case (the demo script runner writes `script` when it opens the case); an agent cannot set or
+  # change it, so an agent cannot mark itself out of the dispatcher's reach.
+  case_facts_fixed_at_creation: [handler]
   close_when:
     all_steps: [done, skipped]
   facts_schema: config/processes/p2p/facts.schema.yaml
