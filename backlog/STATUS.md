@@ -318,15 +318,6 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
   - 信件中心尚未接系統資料（XAIOS-315），AC4 在該頁只確認沒有執行指令碼、沒有由這段文字產生的元素。
   - 夾帶指令碼的客戶名稱放在案件名稱（系統畫面上唯一會出現客戶名稱的地方）；客戶主檔名稱沒有送到畫面。
 
-## D4-4c 畫面上的核准與退回（XAIOS-325）
-
-- 完成內容：`services/aios/console/demo_actions.py`（示範模式啟動時註冊 `POST /demo/approvals/{item_id}/decision`，經 `approve.record_decision`）；O2C 腳本的退回處理；主控台程序內跑腳本時不改環境與快取的執行脈絡；示範模式拒絕以儲存庫 `var/` 內的目錄啟動。細節見 `docs/specs/ops-console.md` 第 5.10 節。
-- 測試：`tests/integration/test_console_demo_approval.py` 四個測試，每個驗收條件一個。
-- 已知限制：
-  - 畫面按鈕屬 XAIOS-314 的後續接線，本票只有端點。
-  - `pressed.jsonl` 不是證據，也不在雜湊鏈中。
-  - 同一角色有多個持有人時取 `human_users` 中第一個。
-
 ## D4-4b P2P 腳本模式，在核准點停下（XAIOS-324）
 
 - 完成內容：`services/aios/console/scripts/p2p.py`（P01、P02、P12 三個階段清單）；P2P 輔助程式搬到 `services/aios/console/mcp_p2p_agent.py`（`P2pMcpAgent`，不含任何決定核准的方法），`tests/integration/p2p_agent.py` 重新匯出並保留 `human_decides` 與 `FakeAgent` 的核准。核准點：P01 1 次、P02 4 次、P12 0 次（閘道拒絕後開出 `suspected_fraud`，沒有付款）。`Script` 新增 `agent_class` 與 `open_case`；`p2p_demo requisition` 新增 `--handler`；P2P 事實綱要新增 `handler`（開案後固定）。
@@ -334,11 +325,36 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
 - 案件累積：O2C 案件把模擬時鐘推到 2027 年後，種子的 2026 年預算期間讓 `budget.commit` 不通過（`period_open`）；每個 P2P 案件開案前執行既有的 `p2p_demo align-dates`。種子、政策、角色與情境預期都沒有改。
 - 已知限制：與 XAIOS-316 相同（階段筆記只在記憶體；共用輔助方法的決策摘要仍是英文）。另見 `docs/specs/ops-console.md` 第 5.9 節的 P2P 小節。
 
+## D4-4c 畫面上的核准與退回（XAIOS-325）
+
+- 完成內容：`services/aios/console/demo_actions.py`（示範模式啟動時註冊 `POST /demo/approvals/{item_id}/decision`，經 `approve.record_decision`）；O2C 腳本的退回處理；主控台程序內跑腳本時不改環境與快取的執行脈絡；示範模式拒絕以儲存庫 `var/` 內的目錄啟動。細節見 `docs/specs/ops-console.md` 第 5.12 節。
+- 測試：`tests/integration/test_console_demo_approval.py` 四個測試，每個驗收條件一個。
+- 已知限制：
+  - 畫面按鈕屬 XAIOS-314 的後續接線，本票只有端點。
+  - `pressed.jsonl` 不是證據，也不在雜湊鏈中。
+  - 同一角色有多個持有人時取 `human_users` 中第一個。
+
+## D4-4d 退回核准後案件依流程停下（XAIOS-348）
+
+- 完成內容：O2C 與 P2P 腳本共用退回處理（`services/aios/console/scripts/rejection.py`），例外類型與案件狀態讀流程定義的 `on_outcome.rejected`；P2P 四個核准點掛上；步驟記 `outcome: rejected`；退回原因寫一筆 `decision` 證據；付款授權模擬前的理由改為繁體中文。更正 XAIOS-325：O2C 授信退回改開 `credit_rejected`、案件 `on_hold`（情境 S05）。細節見 `docs/specs/ops-console.md` 第 5.9、5.12 節。政策、角色、流程設定、種子與情境預期都沒有改。
+- 測試：`tests/integration/test_console_p2p_rejection.py` 兩個測試（共用一個暫存資料目錄）；`test_console_demo_approval.py` 的退回測試改斷言 `credit_rejected` 與 `on_hold`。
+- 已知限制：
+  - 採購單與合約兩個核准點共用同一掛鉤，沒有各自的測試。
+  - 退回後沒有重送或復原；畫面按鈕屬 XAIOS-344。
+
+## D4-4e 產品畫面的核准與退回按鈕（XAIOS-344）
+
+- 完成內容：待辦與核准頁與交易執行中心依原型角色顯示「核准」「退回」與確認視窗；`demo-session.js` 讀取啟動通行碼；開票、收入認列、營收報告三個決策摘要改中文。細節見 `docs/specs/ops-console.md` 第 5.13 節。
+- 測試：`tests/integration/test_console_approvals.py` 四個測試，每個驗收條件一個；XAIOS-328 的一條斷言改為只斷言沒有 `button`。規格列的刻意破壞都讓測試失敗，已還原。P01、P02 的確認視窗只做過一次手動檢查。
+- 已知限制：
+  - 通行碼可能留在瀏覽器歷史或啟動命令列；只限本機、每次啟動更換。
+  - P2P 案件在決標前（例如保留預算）沒有供應商，確認視窗顯示「—」；決標後顯示得標供應商。案件金額在開立採購單前顯示「—」，要核准的金額看「系統查核資料」。
+
 ## D4-5a 操控台與腳本案件（XAIOS-317）
 
-- 完成內容：示範模式的操控台（`/console`）列出 9 個案件並啟動腳本案件；`POST /demo/cases`、`GET /demo/state`；開案前檢查庫存、預算與未承諾預算的 P2P 案件；通行碼交付的共用 `demo-session.js`。細節見 `docs/specs/ops-console.md` 第 5.14 節。
+- 完成內容：示範模式的操控台（`/console`）列出 9 個案件並啟動腳本案件；`POST /demo/cases`、`GET /demo/state`；開案前檢查庫存、預算與未承諾預算的 P2P 案件；腳本案件改用像一般訂單與請購的名稱。細節見 `docs/specs/ops-console.md` 第 5.14 節。
 - 測試：`tests/integration/test_demo_operator_console.py` 三個測試，每個驗收條件一個；`test_demo_writes_require_token` 的 `create_case` 預期由 501 改為 400。
-- 已知限制：真實 Agent 屬 XAIOS-345；重來與時鐘屬 XAIOS-346；啟動捷徑屬 XAIOS-347；畫面核准按鈕屬 XAIOS-344。
+- 已知限制：真實 Agent 屬 XAIOS-345；重來與時鐘屬 XAIOS-346；啟動捷徑屬 XAIOS-347。
 
 ## O2C 腳本化 S01（含合約）與 S03（含生產）跑到結案（XAIOS-271）
 

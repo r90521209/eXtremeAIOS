@@ -1,11 +1,12 @@
-// XAIOS-317：示範通行碼的交付（操控台與產品畫面共用；XAIOS-344、XAIOS-347 照用）。
-// 視窗網址為 #demo=<通行碼>：載入時讀出，立即從網址列移除，只存在本分頁的 sessionStorage，之後只放在 X-Demo-Token 標頭。
+// ===== 啟動通行碼（XAIOS-344；產品畫面與操控台共用，XAIOS-317 沿用）=====
+// 視窗網址為 /#demo=<通行碼>：載入時讀出，立即用 history.replaceState 從網址列移除，存在本分頁的 sessionStorage，
+// 只經 X-Demo-Token 標頭送出（# 之後的部分不會送到伺服器）。不寫入日誌，也不顯示在畫面上。
 (function(){
-const KEY='aiosDemoToken';
-const found=/^#demo=(.*)$/.exec(location.hash);
-if(found){
- history.replaceState(null,'',location.pathname+location.search);
- if(found[1])sessionStorage.setItem(KEY,found[1]);
-}
-window.demoSession={token:()=>sessionStorage.getItem(KEY)};
+const KEY='demoToken';
+const found=/^#demo=(.+)$/.exec(location.hash);
+if(found){sessionStorage.setItem(KEY,found[1]);history.replaceState(null,'',location.pathname+location.search)}
+window.DemoSession={
+ present:()=>!!sessionStorage.getItem(KEY),
+ headers:()=>({'X-Demo-Token':sessionStorage.getItem(KEY)||''}),
+ clear:()=>sessionStorage.removeItem(KEY)};
 })();

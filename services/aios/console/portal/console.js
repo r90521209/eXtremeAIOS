@@ -1,5 +1,5 @@
 // XAIOS-317：示範操控台（docs/specs/ops-console.md 第 5.14 節）。資料只來自 GET /demo/state（每 2 秒，前一次讀完才讀下一次）。
-// 所有文字都以 textContent 或文字節點寫入；沒有通行碼或伺服器回 401、403 時，不顯示任何示範控制。
+// 所有文字都以 textContent 或文字節點寫入；通行碼由 demo-session.js 交付；沒有通行碼或伺服器回 401、403、404 時，不顯示任何示範控制。
 (function(){
 const REFRESH_MS=2000;
 const PROCESSES=[['o2c','訂單到收款'],['p2p','採購到付款']];
@@ -15,8 +15,8 @@ function deny(){
  notice('這個視窗沒有有效的示範通行碼。請從啟動捷徑重新開啟操控台。');
 }
 async function call(path,options){
- const response=await fetch(path,{...options,cache:'no-store',headers:{'X-Demo-Token':window.demoSession.token()},signal:AbortSignal.timeout(options&&options.method=='POST'?180000:10000)});
- if(response.status==401||response.status==403){deny();return null}
+ const response=await fetch(path,{...options,cache:'no-store',headers:{...window.DemoSession.headers()},signal:AbortSignal.timeout(options&&options.method=='POST'?180000:10000)});
+ if([401,403,404].includes(response.status)){window.DemoSession.clear();deny();return null}
  return {ok:response.ok,data:await response.json()};
 }
 
@@ -86,5 +86,5 @@ async function read(){
 }
 
 async function loop(){await read();if(!denied)setTimeout(loop,REFRESH_MS)}
-if(window.demoSession.token())loop();else deny();
+if(window.DemoSession.present())loop();else deny();
 })();

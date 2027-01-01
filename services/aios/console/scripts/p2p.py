@@ -16,6 +16,7 @@ from collections.abc import Callable
 from aios.console.mcp_agent import McpAgent, tool
 from aios.console.mcp_p2p_agent import P01_TEXT, P02_QTY, P02_TEXT, P2P_TREASURY, P2pMcpAgent
 from aios.console.script_mode import HANDLER_SCRIPT, CaseContext, Done, Outcome, Script, Stage, Wait
+from aios.console.scripts.rejection import on_rejected
 
 PRICES = {"S-3001": "410", "S-3002": "418", "S-3003": "425"}  # the suppliers' replies, TWD per kg
 FRAUD_ACCOUNT = "0000-9999-0666"
@@ -29,7 +30,8 @@ async def _submit_for_approval(ctx: CaseContext, agent: P2pMcpAgent, request: di
     action = await agent.gateway_submit(ctx.case_id, **request)
     assert action["submitted"]["state"] == "pending_approval", action["submitted"]
     ctx.state.update(request=request, action=action)
-    return Wait(action["submitted"]["approval_item_id"], note)
+    return Wait(action["submitted"]["approval_item_id"], note,
+                on_rejected(request["step"]["step_id"], request["actor"]))
 
 
 async def _source(a: P2pMcpAgent, case_id: str) -> None:
@@ -75,7 +77,7 @@ async def _to_payment_approval(ctx: CaseContext, a: P2pMcpAgent, po_id: str) -> 
     await a.review_proposal(case_id)
     simulated = await a.simulate_authorization(case_id, step)
     pending = await a.submit_authorization(simulated, "訂單、收貨、發票與應付帳款一致，付款建議已獨立覆核。")
-    return Wait(pending["approval_item_id"], "等待財務經理核准付款")
+    return Wait(pending["approval_item_id"], "等待財務經理核准付款", on_rejected("payment_approval", P2P_TREASURY))
 
 
 async def pay_and_close(ctx: CaseContext) -> Outcome:
