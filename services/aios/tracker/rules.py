@@ -1105,6 +1105,11 @@ class TrackerRules:
         unsettled = any(state != "verified" and state not in _IGNORED_ACTION_STATES for state in states)
         if unsettled or (states and "verified" not in states):
             missing_evidence("the step's actions are not verified; check each with get_action, or open an exception.")
+        process = self._processes.get(item["process_id"], {}).get("proc", {})
+        # D63: such a process (R2R) needs a verified action even on a step with no action_ids; the type is not checked.
+        if process.get("steps_require_verified_action") and "verified" not in states:
+            missing_evidence("every step of this process needs at least one verified action and this one has none; "
+                             "carry out the step's action and check it with get_action, or open an exception.")
         definition = self._definition_of(item)
         if definition is None:
             missing_evidence("the step has no definition in its process.")
