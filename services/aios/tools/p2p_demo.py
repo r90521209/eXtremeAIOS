@@ -6,7 +6,8 @@ The human commands of the Procure-to-Pay demo live here; the O2C tool ``aios.too
 Commands:
 
 ``requisition --requester E-2001 --text "..." [--channel internal_form] [--handler script|agent]``
-    (``--handler`` writes the D77 handler marker ``facts.handler`` when the case is opened.)
+    (``--handler`` writes the D77 handler marker ``facts.handler`` when the case is opened; ``--title`` names the case,
+    by default after the requester's id.)
     An employee asks to buy something. The command opens the P2P case in the work tracker (process ``p2p``,
     initial facts ``requisition.raw_text``, ``requisition.requester_id``, ``requisition.channel`` as required by
     ``config/processes/p2p/process.yaml``) and then records the request through ``record_customer_input`` (D31,
@@ -95,7 +96,7 @@ def _cmd_requisition(args: argparse.Namespace) -> int:
     if "error" in requester:  # checked first: no tracker case is opened for an unknown requester
         return _fail(str(requester["error"]["message"]))
     transaction_id = args.transaction_id or f"demo-{uuid.uuid4().hex}"
-    title = f"P2P requisition {args.requester}"
+    title = args.title or f"P2P requisition {args.requester}"
     facts: dict[str, object] = {"requisition": {"raw_text": args.text, "requester_id": args.requester,
                                                 "channel": args.channel}}
     if args.handler is not None:  # D77: who handles the case, fixed when it is opened
@@ -250,6 +251,7 @@ def _parser() -> argparse.ArgumentParser:
     requisition.add_argument("--operator", default="demo-operator")
     requisition.add_argument("--transaction-id")
     requisition.add_argument("--handler", choices=["script", "agent"], help="who handles the case (D77)")
+    requisition.add_argument("--title", help="name of the case (default: after the requester's id)")
     requisition.set_defaults(run=_cmd_requisition)
     quote = sub.add_parser("supplier-quote", help="one supplier answers the case's RFQ")
     quote.add_argument("--data-dir", dest="data_dir", help="data root of the services (sets AIOS_DATA_DIR)")

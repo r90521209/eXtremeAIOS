@@ -13,7 +13,6 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
-from aios.adapters.tracker.local import LocalTrackerAdapter
 from aios.console.mcp_agent import McpAgent, tool
 from aios.console.mcp_p2p_agent import P01_QTY, P01_TEXT, P02_QTY, P02_TEXT, P2P_TREASURY, P2pMcpAgent
 from aios.console.script_mode import HANDLER_SCRIPT, CaseContext, Done, Outcome, Script, Stage, Wait
@@ -175,10 +174,8 @@ async def p12_to_fraud_exception(ctx: CaseContext) -> Outcome:
 
 
 def _requisition(title: str, text: str) -> Callable[[McpAgent], str]:
-    """Open a P2P case with the existing requisition command; the handler marker is written at creation.
-
-    The command names the case after the requester's id; the script then gives it the name the product page shows
-    (``title``).
+    """Open a P2P case with the existing requisition command; the handler marker and the name the product page shows
+    (``title``) are written at creation.
 
     Cases accumulate and the ones before move the simulated clock, possibly into another year, where the seed's budget
     period ("the year of the start date") would not exist. As ``p2p_flows`` does after it moves the clock (XAIOS-210),
@@ -188,11 +185,7 @@ def _requisition(title: str, text: str) -> Callable[[McpAgent], str]:
         assert isinstance(agent, P2pMcpAgent)
         aligned = tool(agent.env, "p2p_demo", "align-dates")
         assert aligned.returncode == 0, aligned.stderr
-        case_id = agent.requisition_command(text, handler=HANDLER_SCRIPT)
-        with agent.in_context():
-            tracker = LocalTrackerAdapter()
-            tracker.update(case_id, {"title": title}, tracker.get(case_id)["version"])
-        return case_id
+        return agent.requisition_command(text, handler=HANDLER_SCRIPT, title=title)
 
     return open_case
 

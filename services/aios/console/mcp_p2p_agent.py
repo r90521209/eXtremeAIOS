@@ -35,13 +35,14 @@ class P2pMcpAgent(McpAgent):
     """P2P step protocol for the requisition and sourcing roles."""
 
     def requisition_command(self, text: str = P01_TEXT, requester: str = P2P_REQUESTER,
-                            handler: str | None = None) -> str:
+                            handler: str | None = None, title: str | None = None) -> str:
         """The human command; returns the new case id (it stands for the employee, not an agent action).
 
-        ``handler`` is the D77 handler marker written when the case is opened.
+        ``handler`` is the D77 handler marker written when the case is opened; ``title`` names the case.
         """
         done = tool(self.env, "p2p_demo", "requisition", "--data-dir", str(self.data_root),
-                    "--requester", requester, "--text", text, *(["--handler", handler] if handler else []))
+                    "--requester", requester, "--text", text, *(["--handler", handler] if handler else []),
+                    *(["--title", title] if title else []))
         assert done.returncode == 0, done.stderr
         return done.stdout.strip()
 
