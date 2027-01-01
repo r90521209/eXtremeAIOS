@@ -356,6 +356,14 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
 - 測試：`tests/integration/test_demo_operator_console.py` 三個測試，每個驗收條件一個；`test_demo_writes_require_token` 的 `create_case` 預期由 501 改為 400。
 - 已知限制：真實 Agent 屬 XAIOS-345；重來與時鐘屬 XAIOS-346；啟動捷徑屬 XAIOS-347。
 
+## D4-3a 產品畫面的數字、信件中心與日期（XAIOS-315）
+
+- 完成內容：控制塔、營運總覽、職務儀表板的數字為原型起點加本次啟動後的真實增量；信件中心最上面列寄件匣的信；原型的固定日期改由啟動當天推算（`/portal/today.js`）。細節見 `docs/specs/ops-console.md` 第 5.15 節。
+- 測試：`tests/integration/test_portal_numbers_mail_dates.py` 三個測試，每個驗收條件一個；`test_console_portal.py` 的逐頁比對改在原型的「今天」啟動主控台。規格列的刻意破壞都讓測試失敗，已還原。
+- 已知限制：
+  - 寄件匣沒有時間欄，資料目錄沿用舊資料時，先前寄的信也標「本次寄出」。
+  - 客戶接受報價等部分 ERP 事件取系統時間、其他取模擬時鐘；兩者對齊屬 XAIOS-346。
+
 ## O2C 腳本化 S01（含合約）與 S03（含生產）跑到結案（XAIOS-271）
 
 `tests/integration/test_fake_agent_s01_s03.py` 兩個測試（假代理，不花模型費用）：

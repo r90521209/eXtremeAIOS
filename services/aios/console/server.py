@@ -61,6 +61,7 @@ PORTAL_FILES = {
     "demo-session.js": "text/javascript; charset=utf-8",  # shared by the product page and the operator console
     "styles.css": "text/css; charset=utf-8",
     "i18n/en.js": "text/javascript; charset=utf-8",
+    "today.js": "text/javascript; charset=utf-8",  # not a file: ConsoleService.today_script
 }
 # The operator console's files, from the same folder: served in demo mode only.
 CONSOLE_FILES = {
@@ -229,6 +230,10 @@ class ConsoleService:
             )
 
     # --- response bodies -----------------------------------------------------------------------------
+    def today_script(self) -> bytes:
+        """``/portal/today.js``: the base day of the portal's dates, the local date of this start."""
+        return f"const BASE_DAY='{self.started_at.astimezone().date().isoformat()}';\n".encode()
+
     def redactor(self) -> redact.Redactor:
         try:
             accounts = redact.known_accounts(erp_db.database_path(), erp_db.seed_path())
@@ -289,7 +294,7 @@ def _make_handler(service: ConsoleService) -> type[BaseHTTPRequestHandler]:
                 self._send(404, {"error": "not_found"})
                 return
             try:
-                body = (PORTAL_DIR / name).read_bytes()
+                body = service.today_script() if name == "today.js" else (PORTAL_DIR / name).read_bytes()
             except OSError:
                 self._send(404, {"error": "not_found"})
                 return
