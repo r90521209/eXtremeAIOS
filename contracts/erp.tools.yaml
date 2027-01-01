@@ -147,7 +147,7 @@ tools:
     input: {since: "string?", payment_id: "string?", direction: "string?"}
     output: {lines: array}
     errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
-    notes: Statement lines; reference is the bank payment id. Account numbers are not returned.
+    notes: Statement lines; reference is the bank payment id for a supplier payment and the remittance reference for a customer receipt. Account numbers are not returned.
 
   # ---- R2R reads
   get_entities:
