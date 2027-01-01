@@ -14,7 +14,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from aios.console.mcp_agent import McpAgent, tool
-from aios.console.mcp_p2p_agent import P01_TEXT, P02_TEXT, P2P_TREASURY, P2pMcpAgent
+from aios.console.mcp_p2p_agent import P01_TEXT, P02_QTY, P02_TEXT, P2P_TREASURY, P2pMcpAgent
 from aios.console.script_mode import HANDLER_SCRIPT, CaseContext, Done, Outcome, Script, Stage, Wait
 
 PRICES = {"S-3001": "410", "S-3002": "418", "S-3003": "425"}  # the suppliers' replies, TWD per kg
@@ -117,7 +117,7 @@ async def p01_to_payment_approval(ctx: CaseContext) -> Outcome:
 async def p02_to_budget_approval(ctx: CaseContext) -> Outcome:
     a, case_id = ctx.agent, ctx.case_id
     assert isinstance(a, P2pMcpAgent)
-    made = await a.requisition(case_id, qty=1200, needed_in_days=34)
+    made = await a.requisition(case_id, qty=P02_QTY, needed_in_days=34)
     requisition_id, cost_center = made["requisition"]["id"], made["cost_center"]
     request = await a.budget_request(case_id, requisition_id, cost_center)
     return await _submit_for_approval(

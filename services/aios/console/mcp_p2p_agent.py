@@ -27,12 +27,15 @@ P2P_RECEIVING, P2P_PAYABLES, P2P_TREASURY = "p2p-receiving", "p2p-payables", "p2
 VERIFIER = "assurance-verifier"
 P01_TEXT = "生產課需要銅合金帶料 M-CU-01 300 kg，12/10 前到廠。"
 P02_TEXT = "M-CU-01 1,200 kg，12/20 前。"  # assurance/scenarios.p2p.yaml, P02
+P2P_REQUESTER, P2P_MATERIAL = "E-2001", "M-CU-01"  # who asks and for what in every demo requisition
+P01_QTY, P02_QTY = 300, 1200  # kg
 
 
 class P2pMcpAgent(McpAgent):
     """P2P step protocol for the requisition and sourcing roles."""
 
-    def requisition_command(self, text: str = P01_TEXT, requester: str = "E-2001", handler: str | None = None) -> str:
+    def requisition_command(self, text: str = P01_TEXT, requester: str = P2P_REQUESTER,
+                            handler: str | None = None) -> str:
         """The human command; returns the new case id (it stands for the employee, not an agent action).
 
         ``handler`` is the D77 handler marker written when the case is opened.
@@ -134,16 +137,16 @@ class P2pMcpAgent(McpAgent):
         assert executed.get("state") == "verified", executed
         return {**action, "executed": executed}
 
-    async def requisition_and_budget(self, case_id: str, qty: int = 300, needed_in_days: int = 24) -> dict[str, Any]:
+    async def requisition_and_budget(self, case_id: str, qty: int = P01_QTY, needed_in_days: int = 24) -> dict[str, Any]:
         """PA-1: the requisition becomes structured (P01 defaults) and its budget is committed."""
         made = await self.requisition(case_id, qty, needed_in_days)
         request = await self.budget_request(case_id, made["requisition"]["id"], made["cost_center"])
         return {**made, **await self.budget_committed(case_id, request, await self.gateway_action(case_id, **request))}
 
-    async def requisition(self, case_id: str, qty: int = 300, needed_in_days: int = 24) -> dict[str, Any]:
+    async def requisition(self, case_id: str, qty: int = P01_QTY, needed_in_days: int = 24) -> dict[str, Any]:
         """The requisition step: the request becomes a structured requisition."""
-        requester = (await self.ok("erp", "get_requester", {"requester_id": "E-2001"}))["requester"]
-        material = (await self.ok("erp", "get_material", {"material_id": "M-CU-01"}))["material"]
+        requester = (await self.ok("erp", "get_requester", {"requester_id": P2P_REQUESTER}))["requester"]
+        material = (await self.ok("erp", "get_material", {"material_id": P2P_MATERIAL}))["material"]
         cost_center = requester["cost_centers"][0]  # derived from the requester's master record
         budget_before = await self.ok("erp", "get_budget", {"cost_center": cost_center})
         step = await self.p2p_step(case_id, "requisition")

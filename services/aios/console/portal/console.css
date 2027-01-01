@@ -1,0 +1,27 @@
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;font-family:"Microsoft JhengHei","PingFang TC","Noto Sans TC","Noto Sans CJK TC",Segoe UI,sans-serif;background:#eef1f5;color:#1d2936;font-size:16px;line-height:1.5}
+header{background:#24364d;color:#fff;padding:10px 20px;display:flex;align-items:baseline;gap:16px}
+h1{font-size:22px;margin:0}h2{font-size:19px;margin:0 0 10px}h3{font-size:16px;margin:14px 0 8px;color:#4a5b70}h4{font-size:18px;margin:0 0 4px}
+p{margin:4px 0}
+#notice{margin:16px 20px;padding:14px 18px;background:#fff1d6;border:2px solid #a26b00;border-radius:8px;font-size:18px}
+main{display:grid;grid-template-columns:minmax(0,2fr) minmax(300px,1fr);gap:20px;padding:16px 20px;align-items:start}
+.cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(270px,1fr));gap:12px}
+.card,.run{background:#fff;border:1px solid #cfd7e2;border-radius:10px;padding:12px 14px}
+.card{display:flex;flex-direction:column}
+.meta{color:#55657a;font-size:14px;overflow-wrap:anywhere}
+.buttons{display:flex;gap:8px;flex-wrap:wrap;margin-top:auto;padding-top:8px}
+button{font:inherit;font-weight:700;font-size:16px;padding:9px 16px;border-radius:8px;border:2px solid #2f6fb3;background:#2f6fb3;color:#fff;cursor:pointer}
+button.agent{background:#fff;color:#2f6fb3}
+button:disabled{background:#e4e8ee;border-color:#c3ccd8;color:#6b7889;cursor:not-allowed}
+button:focus-visible{outline:3px solid #e29a00;outline-offset:2px}
+.refused{color:#a32d20;font-weight:700}
+.note{font-weight:700}
+.run{margin-bottom:10px;border-left:6px solid #2f6fb3}
+.run.waiting{border-left-color:#6a4fb0;background:#f6f2fd}
+.run.done{border-left-color:#2e7d4f}
+.run.rejected,.run.failed,.run.expired{border-left-color:#b8392b}
+.run.stopped{border-left-color:#8a96a6}
+.head{display:flex;justify-content:space-between;gap:10px;align-items:start;font-size:17px}
+.badge{white-space:nowrap;font-size:14px;font-weight:700;border:1px solid currentColor;border-radius:999px;padding:1px 10px}
+@media (max-width:900px){main{grid-template-columns:1fr}}
