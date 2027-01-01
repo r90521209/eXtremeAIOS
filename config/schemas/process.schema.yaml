@@ -37,6 +37,10 @@ properties:
   process_id: {type: string, pattern: "^[a-z0-9_]+$"}
   name: {type: string}
   version: {type: string}
+  steps_require_verified_action:
+    type: boolean
+    default: false
+    description: "A step of this process becomes done only with at least one verified action, even without action_ids (D63)."
   case:
     type: object
     required: [key_prefix, trigger, close_when, facts_schema]

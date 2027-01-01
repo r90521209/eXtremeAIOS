@@ -608,7 +608,8 @@ def get_ap_items(supplier_id: Any = None, invoice_id: Any = None, only_open: Any
 
 @common.tool
 def get_bank_statement_lines(since: Any = None, payment_id: Any = None, direction: Any = None) -> dict[str, Any]:
-    """Bank statement lines (P2P, XAIOS-185). ``reference`` is the payment id; no account number is returned.
+    """Bank statement lines (P2P, XAIOS-185). ``reference`` is the payment id for a supplier payment (debit) and the
+    remittance reference for a customer receipt (credit, D81); no account number is returned.
 
     ``line_type`` is ``transaction`` or ``opening_balance``; an opening balance is not a payment or receipt.
     """
