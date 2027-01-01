@@ -41,14 +41,15 @@ const kindName=k=>KINDS[k]?T(KINDS[k][0],KINDS[k][1]):val(k);
 const MODES={required:['每次都需人類核准','Always needs human approval'],conditional:['符合條件才需人類核准','Needs human approval on conditions'],off:['依政策不需人類核准','No human approval under the policy']};
 const modeName=m=>MODES[m]?T(MODES[m][0],MODES[m][1]):T('核准設定未知','Approval setting unknown');
 // ---- 步驟的人類核准點：只看 /api/overview 的 gates（政策），不從案件紀錄推論；讀不到政策就是「未知」----
-const MARKS={required:['👤','每次都需人類核准','Always needs human approval'],conditional:['👤','符合條件才需人類核准','Needs human approval on conditions'],off:['🤖','依政策不需人類核准','No human approval under the policy'],unknown:['','核准設定未知','Approval setting unknown'],waiting:['👤','此案件目前待人類核准','This case is awaiting human approval'],asked:['👤','此案件的動作需人類核准','An action of this case needs human approval']};
-const FREE_TEXT=['message.send','supplier_message.send']; // 只有自由文字信件才需核准：步驟還有其他動作時，不因它們標成「符合條件」
+const MARKS={required:['👤','每次都需人類核准','Always needs human approval'],conditional:['👤','符合條件才需人類核准','Needs human approval on conditions'],off:['🤖','依政策不需人類核准','No human approval under the policy'],mail:['🤖','依政策不需人類核准（部分信件除外）','No human approval under the policy (except some emails)'],unknown:['','核准設定未知','Approval setting unknown'],waiting:['👤','此案件目前待人類核准','This case is awaiting human approval'],asked:['👤','此案件的動作需人類核准','An action of this case needs human approval']};
+const MAIL_ACTIONS=['message.send','supplier_message.send']; // 只有部分信件範本（如自由文字、最後催款）需核准：步驟還有其他動作時，不因它們標成「符合條件」，另標「部分信件除外」
 function markOf(gates){
  if(!gates||!gates.length)return 'unknown';
- const own=gates.filter(g=>!FREE_TEXT.includes(g.action)),base=own.length?own:gates;
+ const own=gates.filter(g=>!MAIL_ACTIONS.includes(g.action)),base=own.length?own:gates;
  if(gates.some(g=>g.mode=='required'))return 'required';
  if(base.some(g=>g.mode=='conditional'))return 'conditional';
- return gates.every(g=>MODES[g.mode])?'off':'unknown'}
+ if(!gates.every(g=>MODES[g.mode]))return 'unknown';
+ return gates.some(g=>g.mode=='conditional')?'mail':'off'} // 走到這裡的 conditional 只會來自信件動作
 const needsHuman=m=>m=='required'||m=='conditional';
 const markText=m=>T(MARKS[m][1],MARKS[m][2]);
 const stepHead=(pid,sid,i,m)=>(i+1)+'. '+(MARKS[m][0]?MARKS[m][0]+' ':'')+stepName(pid,sid);

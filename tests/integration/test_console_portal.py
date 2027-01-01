@@ -222,8 +222,9 @@ def _mark(gates: list[dict[str, Any]] | None) -> tuple[str, str]:
         return "👤 ", "每次都需人類核准"
     if any(g["mode"] == "conditional" for g in own):
         return "👤 ", "符合條件才需人類核准"
-    if gates and all(g["mode"] == "off" for g in gates):
-        return "🤖 ", "依政策不需人類核准"
+    if gates and all(g["mode"] in ("off", "conditional") for g in gates):  # a conditional left here is a mail action
+        mail = any(g["mode"] == "conditional" for g in gates)
+        return "🤖 ", "依政策不需人類核准" + ("（部分信件除外）" if mail else "")
     return "", "核准設定未知"
 
 
