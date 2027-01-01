@@ -704,6 +704,14 @@
 - **放棄**：保留凍結但一段時間後自動解除（仍會停住，效益不大）；提供遠端解除指令（解除權仍在人，但多一條要保護的路徑）。
 - **來源**：需求方 2027-01-01 決定（規劃端 session）。
 
+## D80 認領不刪分支；merge_pr.py 只走 REST，讓 lead 與 worker 都能在雲端執行
+
+- **決定**：`claim.py` 的釋放、回收（reap）與超過全域上限時的退讓，都改為在認領分支的 tip 上推一個含 `Claim-Released:` 的空 commit（fast-forward，跟心跳一樣有互斥保證），不再刪分支。tip 是釋放 commit 的分支視為空位：不列出、不算 WIP，下一次認領直接接在它上面。新增 `claim.py cleanup`，由排程工作流程 `claim-cleanup.yml`（每天一次，也可手動執行）以 lease 刪除已釋放超過 10 分鐘的分支。`merge_pr.py` 讀 PR、變更檔案、CI 與合併全部改走 REST API（`gh api`），合併仍限定在檢查過的 head sha；檢查條件不變。
+- **原因**：2027-01-01 雲端試驗證實，Claude Code 雲端 session 的 GitHub 代理拒絕刪分支（`git push --delete` 與 REST DELETE 都是 403），也拒絕 GraphQL（`gh pr view`、`gh pr merge`）；推分支與 REST 讀取、合併可用。原本的做法使雲端 m1 的認領永遠放不掉、卡住 WIP 上限，也使 lead 無法在雲端執行（XAIOS-333）。
+- **代價**：已釋放的分支最多留一天才被刪；清理靠 GitHub Actions，每天約一分鐘的用量。
+- **放棄**：由固定一台本機定期刪分支（要靠那台開著）；保留刪分支、只在本機 lead 執行（lead 無法搬到雲端）。
+- **來源**：需求方 2027-01-01 決定（規劃端 session，雲端 m2 只讀試驗結果）。
+
 ---
 
 ## 待需求方決定的事項
