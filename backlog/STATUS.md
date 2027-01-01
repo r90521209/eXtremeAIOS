@@ -302,6 +302,21 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
   - 給 AI 的理由與說明：階段腳本與 `submit_action` 的理由已是繁體中文；`McpAgent` 共用輔助程式內的決策摘要仍是英文（改了會動到既有測試的字串），待 XAIOS-317 前一併處理。
   - 派工程式依標記不喚醒腳本案件屬 XAIOS-317；P2P 腳本屬 XAIOS-324；畫面核准與退回屬 XAIOS-325。
 
+## D4-4b P2P 腳本模式，在核准點停下（XAIOS-324）
+
+- 完成內容：`services/aios/console/scripts/p2p.py`（P01、P02、P12 三個階段清單）；P2P 輔助程式搬到 `services/aios/console/mcp_p2p_agent.py`（`P2pMcpAgent`，不含任何決定核准的方法），`tests/integration/p2p_agent.py` 重新匯出並保留 `human_decides` 與 `FakeAgent` 的核准。核准點：P01 1 次、P02 4 次、P12 0 次（閘道拒絕後開出 `suspected_fraud`，沒有付款）。`Script` 新增 `agent_class` 與 `open_case`；`p2p_demo requisition` 新增 `--handler`；P2P 事實綱要新增 `handler`（開案後固定）。
+- 測試：`tests/integration/test_demo_script_mode.py` 加一個測試，與 O2C 測試共用同一個暫存資料目錄（模組 fixture、同一個 xdist 群組；單獨執行 P2P 測試時會先跑四個 O2C 案件）。
+- 案件累積：O2C 案件把模擬時鐘推到 2027 年後，種子的 2026 年預算期間讓 `budget.commit` 不通過（`period_open`）；每個 P2P 案件開案前執行既有的 `p2p_demo align-dates`。種子、政策、角色與情境預期都沒有改。
+- 已知限制：與 XAIOS-316 相同（階段筆記只在記憶體；共用輔助方法的決策摘要仍是英文）。另見 `docs/specs/ops-console.md` 第 5.9 節的 P2P 小節。
+
+## D4-2 交易執行中心與流程頁接真實案件（XAIOS-327）
+
+- 完成內容：交易執行中心與 P-B01、P-B02 流程頁顯示系統的真實案件、步驟狀態、客戶供應商銀行的回應與步驟詳情；人類核准點依 `/api/overview` 的政策 `gates` 標示（由 XAIOS-339 提供，沒有時寫「核准設定未知」）；讀不到的來源逐一標示。細節見 `docs/specs/ops-console.md` 第 5.10 節。
+- 測試：`tests/integration/test_console_portal.py` 增一個測試（腳本化 Agent 實際跑出一個 O2C 與一個 P2P 案件）。
+- 已知限制：
+  - 步驟中文名稱同時寫在 `bind.js`（第 5.4 節的名稱表）與 `config/runtime/console.yaml` 的 `step_labels`（較短的欄位標籤），改名要兩邊看。
+  - 讀不到來源、開著說明時斷線、保留捲動位置只做過手動檢查，沒有自動測試（本票只一個測試，D45）。
+
 ## O2C 腳本化 S01（含合約）與 S03（含生產）跑到結案（XAIOS-271）
 
 `tests/integration/test_fake_agent_s01_s03.py` 兩個測試（假代理，不花模型費用）：
@@ -786,6 +801,15 @@ python tests/integration/run_r2r_demo.py --keep <新的或空的目錄>   # 保�
 - 權益變動表不在本指令的輸出中（需求只列損益表、資產負債表、現金流量表）。
 - 單據的狀態值與部分代號照系統原文（例如 `active`、`posted`、`locked`）。
 - R2R 各步驟的已知限制見上面各故事的小節；仍未做的有鎖帳後拒絕寫入、下一期迴轉分錄的過帳與 1215 勾稽（XAIOS-256、274）、差異說明的證據規則（XAIOS-319）、簽核綁定獨立驗證（XAIOS-323）、步驟 15 有兩張核准單時派工程式重複啟動（XAIOS-331，跑真實代理前要處理）。
+
+## O2C 開票與收款入總帳（XAIOS-322，D81）
+
+- 認列營收記借 1191（含稅）、貸 4101、貸 2204；沖銷收款記借 1101、貸 1191；客戶匯款同時寫入銀行對帳單收入明細。
+- 驗收測試：`tests/integration/test_o2c_ledger.py`（兩項）。
+- 已知限制：收款日與沖銷日在不同月份時，銀行未達帳沒有處理（示範在同一月完成）。
+- 已知限制：已登錄但尚未沖銷的收款，銀行對帳單上有、1101 沒有，也不會列為調節項目。
+- 已知限制：`payment.apply` 還不會拒絕已鎖帳的期間，由 XAIOS-337 補上。
+- 未做：銷貨成本與製成品存貨分錄；預收款、合約負債、部分收款的帳務；營業稅申報。
 
 ## 垂直切片的順序
 
