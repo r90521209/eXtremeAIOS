@@ -53,7 +53,16 @@ MCP 工具 ──> rules.py（規則層，與產品無關） ──> 轉接器�
 
 - 透過轉接器的 `resolve_human()` 取得決定者的人員角色。
 - 核准單的決定者若不具備 `approver_role`，回傳的標準狀態仍是 `pending`，並附上 `invalid_decision` 註記；同時寫一筆 `guard_denial` 證據。
-- 決定者若是代理使用的服務帳號，同樣視為無效。
+- 決定者若是代理使用的服務帳號，同樣視為無效。沒有記下決定者的決定也無效。
+
+「決定是否有效」只有一個判斷（規則層的 `invalid_decision_reason`，原因為 `decider_unknown`、`agent_service_account`、`missing_approver_role`）；讀取、`approve` 指令、`expire_approval` 與派工程式都用它（XAIOS-321）：
+
+- 無效的決定視同尚未決定。具備 `approver_role` 的人可以對同一張單重新決定；閘道撤回該動作時（`expire_approval`），該單轉為 `expired`；派工程式不因它喚醒（`dispatcher.md` 第 2 節）。
+- 有效的決定不能改，不論誰來改。有效與否以判斷當時的角色資料為準。
+- 覆蓋或轉為 `expired` 之前，案件鏈上必須已有這個版本的 `guard_denial`（`rule: invalid_decision`，含決定者與儲存狀態，`refs` 含版本），沒有就先補寫；寫不進去就拒絕，核准單不變。紀錄只增不減。
+- 角色資料讀取失敗不算「無效」：該次操作失敗，什麼都不改。
+- 寫入帶核准單的版本號；同時有人決定時，後到的被拒。
+
 本機 adapter 沒有工單系統的介面，人改用指令（不是 MCP 工具，代理不能呼叫，D73）：`python3 -m aios.tools.case resolve-exception <item_id> --as human:<帳號> --resolution "…"`（`open` 的例外單轉為 `resolved`，寫入 `resolution`）與 `python3 -m aios.tools.case cancel <case_id> --as human:<帳號> --reason "…"`（`open` 或 `on_hold` 的案件轉為 `cancelled`）。執行者須為 `human:<id>` 且不在名冊，說明不可空白，不檢查角色；項目不存在、類型或狀態不符時拒絕，不改任何東西、不寫證據（結束碼 1）。成功時先在案件鏈寫一筆 `work_item_change`（actor 為該人，`data.operation` 為 `resolve_exception` 或 `cancel_case`，不帶 `step_id`），寫入成功才改 tracker（寫不進去結束碼 4）。這兩個指令不碰 ERP、閘道動作與核准單。
 
 ## 4. `get_case` 的回傳
@@ -88,7 +97,10 @@ MCP 工具 ──> rules.py（規則層，與產品無關） ──> 轉接器�
 
 - SQLite，一個檔案：`items`、`comments`、`changes`（遞增序號，供 `changes_since`）。
 - 版本號為整數，每次寫入加一。
-- 人員的決定由 `python -m aios.tools.approve <item_id> --as human:fin.mgr --decision approved --note "…"` 或保證執行器注入。
+- 人員的決定由 `python -m aios.tools.approve <item_id> --as human:fin.mgr --decision approved --note "…"` 或保證執行器注入。指令接受兩種核准單（XAIOS-321）：
+  - `pending`：寫入決定，不檢查角色（讀取時判斷，見第 3 節）。
+  - `approved` 或 `rejected` 但該決定無效：決定者具備 `approver_role` 才能覆蓋，覆蓋前依第 3 節確認紀錄。
+  - 其他情況（有效的決定、`expired`、覆蓋者不具角色、決定者是名冊中的代理、版本已變）拒絕，結束碼 1，核准單不變。角色讀不到或紀錄寫不進去，結束碼 4，核准單不變。
 
 ## 6. Jira 轉接器
 

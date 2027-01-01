@@ -729,6 +729,13 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - 升級影響：舊的 `state.json` 沒有新欄位，升級前已處理、步驟仍在 `awaiting_approval` 的決定會再喚醒一次。
 - 未做：處理者標記（D77，XAIOS-317）；步驟停在 `awaiting_approval` 而核准單全部撤回（`expired`）、沒有任何決定、且不是由核准決定喚醒的執行造成時，仍沒有規則會喚醒（原有行為）。一次執行正常結束卻沒有處理某個決定、同一步驟另有待決的核准單時，要等那一張決定後才再喚醒。
 
+### 無效的決定之後仍可由正確的人決定（XAIOS-321）
+
+- 交付：「決定是否有效」抽成一個函式 `invalid_decision_reason`，讀取、`approve.py`、`expire_approval`、派工程式共用。無效的決定可由具備 `approver_role` 的人覆蓋，撤回動作時轉為 `expired`，不喚醒派工程式；覆蓋或轉為 `expired` 前案件鏈上必有 `guard_denial`，寫不進去就不改。規則見 `docs/specs/tracker-service.md` 第 3、5 節與 `docs/specs/dispatcher.md` 第 2 節。
+- 驗收測試：`tests/unit/test_approve_tool.py`（AC1、AC2）、`tests/integration/test_dispatcher_wake.py`（AC3）。
+- 已知限制：有效與否以判斷當時的角色資料為準；決定者事後失去角色，該決定即視為無效（讀取時原本就如此），可被覆蓋。`expire_approval` 寫不進紀錄時，閘道請求已是 `expired`，核准單維持原狀，重複撤回不會再呼叫它。
+- 未做：登入與身分驗證；Jira 轉接器。
+
 ## R-A 驗收示範（XAIOS-209）
 
 在專案根目錄執行（不呼叫模型、不花費用，使用暫存資料目錄、不寫 `var/`；需要 `requirements.txt` 的套件）：
