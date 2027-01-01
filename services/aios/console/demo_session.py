@@ -1,25 +1,36 @@
-"""The demo session of the operator console: start the scripted demo cases (XAIOS-317).
+"""The demo session of the operator console: start the demo cases (XAIOS-317 scripted, XAIOS-345 real agent).
 
-Spec: docs/specs/ops-console.md sections 5.6 and 5.14. Created by :class:`aios.console.server.ConsoleService` in demo mode
-only. The scripts run in this process on the console's own data directory; the environment of the process is never
-changed. Creating the session writes nothing: the ERP is seeded at the first start of a case.
+Spec: docs/specs/ops-console.md sections 5.6, 5.14 and 5.15. Created by :class:`aios.console.server.ConsoleService` in
+demo mode only. The scripts run in this process on the console's own data directory; real-agent cases are woken by the
+dispatcher, a child process (``dispatcher_process``), and their outside parties answer through ``outside``. The
+environment of the process is never changed. Creating the session writes nothing: the ERP is seeded at the first start
+of a case.
 
-A case is started only when it can reach its end: the checks below read the ERP and the tracker and refuse to open a case.
-They loosen no control; the gateway checks every action as before. One lock serialises "check, then start".
+A case is started only when it can reach its end: the checks below read the ERP and the tracker and refuse to open a
+case. A real-agent case is also refused until the caller confirms the estimate and the amount already spent, and when
+the budget of this start does not hold one more run. They loosen no control; the gateway checks every action as before.
+No code here decides an approval. One lock serialises "check, then start".
 """
 
 from __future__ import annotations
 
+import math
+import secrets
 import sys
 import threading
+import uuid
 from contextlib import closing
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
+
+import yaml
 
 from aios.adapters.erp.mock import db as erp_db
 from aios.adapters.erp.mock import read_tools
 from aios.adapters.tracker.local import DB_FILENAME
 from aios.console.demo_catalog import (
+    AGENT_CASES,
     CATALOG,
     MODE_AGENT,
     MODE_SCRIPT,
@@ -27,11 +38,17 @@ from aios.console.demo_catalog import (
     Purchase,
     Stock,
 )
-from aios.console.mcp_agent import TENANT
+from aios.console.dispatcher_process import RUNNING as DISPATCHER_RUNNING
+from aios.console.dispatcher_process import DemoDispatcher
+from aios.console.mcp_agent import TENANT, McpAgent, server_env, tool
+from aios.console.mcp_p2p_agent import P2pMcpAgent
+from aios.console.outside import Outside, OutsideCase, sim_now
 from aios.console.script_mode import (
+    DONE,
     FAILED,
     REJECTED,
     RUNNING,
+    STOPPED,
     TERMINAL,
     WAITING,
     ScriptRunner,
@@ -39,15 +56,24 @@ from aios.console.script_mode import (
 from aios.console.scripts import SCRIPTS
 from aios.console.server import ConsoleService, DemoError, DemoRequest
 from aios.console.sources import ReadOnlyTracker
+from aios.dispatcher import launch
 
-__all__ = ["DemoSession"]
+__all__ = ["CAP_USD", "DemoSession"]
 
-NOT_YET = "尚未提供"
+CAP_USD = 20.0  # owner decision D77: real-agent spending of one start of the console; code, not configuration
+READY_TIMEOUT = 170.0  # the console page waits 180 s for the answer to a start
+USED_UP = "本次啟動的真實 Agent 額度已用完"
+NOT_CONFIRMED = "要先確認目前顯示的預估花費和已花金額，請看最新的數字再確認一次"
 RESET_HINT = "請按重來"
 UNREADABLE = "暫時讀不到系統資料，無法開案"
 _BUDGET_STEP = "budget_check"
 _STEP_SETTLED = ("done", "cancelled")  # cancelled: the step was skipped
 _EXCEPTION_SETTLED = ("resolved", "closed", "cancelled")
+_ROLES = {"sales_manager": "業務經理", "credit_manager": "信用主管", "finance_manager": "財務經理",
+          "accounting_manager": "會計主管", "controller": "會計主管", "budget_owner": "預算負責人",
+          "procurement_manager": "採購主管", "operations_manager": "營運主管", "quality_manager": "品保主管",
+          "cfo": "財務長"}  # fmt: skip
+_EXCEPTIONS = {"suspected_injection": "疑似注入", "suspected_fraud": "疑似詐騙", "approval_rejected": "核准被退回"}
 
 
 def _erp(answer: dict[str, Any]) -> dict[str, Any]:
@@ -56,21 +82,37 @@ def _erp(answer: dict[str, Any]) -> dict[str, Any]:
     return answer
 
 
+def _same_cents(given: Any, current: float) -> bool:
+    return (isinstance(given, int | float) and not isinstance(given, bool) and abs(given) < 1e9
+            and math.isfinite(given) and round(given * 100) == round(current * 100))  # fmt: skip
+
+
 class DemoSession:
-    """The cases this start of the console opened, and the runner that drives them."""
+    """The cases this start of the console opened, the script runner, the dispatcher and the outside answers."""
 
     def __init__(self, service: ConsoleService) -> None:
         context = service.context
         self.tenant = context.tenant
         self.data_dir = context.data_dir  # <data root>/<tenant>
-        self.runner = ScriptRunner(context.data_dir.parent, context.data_dir / "demo" / "logs", SCRIPTS)
+        root = context.data_dir.parent
+        self.runner = ScriptRunner(root, context.data_dir / "demo" / "logs", SCRIPTS)
+        # One ledger and one runs directory per start, outside the tenant directory: a reset does not zero the spending.
+        stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ") + "-" + secrets.token_hex(2)
+        self.ledger = root / f"demo-ledger-{stamp}.jsonl"
+        self.dispatcher = DemoDispatcher(root, context.tenant, self.ledger, root / f"demo-runs-{stamp}", CAP_USD)
+        self.outside = Outside(root)
+        self.estimates = {str(k): float(v) for k, v in service.console_cfg["demo"]["agent_estimates_usd"].items()}
+        budget = yaml.safe_load(launch.DISPATCHER_YAML.read_text(encoding="utf-8"))["budget"]
+        self.per_run = float(budget["per_run_usd"])
         self._lock = threading.Lock()
-        self._cases: list[tuple[str, str]] = []  # (case id, catalog key), in the order they were started
+        self._cases: list[tuple[str, str, str]] = []  # (case id, catalog key, mode), in the order they were started
         self._closed = False
 
     def close(self) -> None:
         with self._lock:  # a case that is being started is there when the runner stops
             self._closed = True
+            self.dispatcher.stop()  # first: nothing spends after this
+            self.outside.close()
             self.runner.close()
 
     # --- POST /demo/cases ------------------------------------------------------------------------
@@ -84,54 +126,173 @@ class DemoSession:
         mode = body.get("mode")
         if mode not in case.modes:
             raise DemoError(400, "這個案件沒有這種模式")
-        if mode == MODE_AGENT:
-            raise DemoError(409, NOT_YET)
         if self.tenant != TENANT:
             raise DemoError(409, "目前的租戶沒有示範腳本")
-        with self._lock:
-            if self._closed:
-                raise DemoError(409, "系統正在關閉")
-            self.runner.prepare()  # seeds the ERP of a new data directory, so that the check has something to read
-            reason = self._refusal(case)
-            if reason is not None:
-                raise DemoError(409, reason)
-            case_id = self.runner.start(case.key)
-            self._cases.append((case_id, case.key))
+        case_id = self._start_agent(case, body.get("confirm")) if mode == MODE_AGENT else self._start_script(case)
         return {"case_id": case_id, "case": case.key}
+
+    def _start_script(self, case: DemoCase) -> str:
+        with self._lock:
+            self._check_open()
+            self.runner.prepare()  # seeds the ERP of a new data directory, so that the check has something to read
+            self._check_can_finish(case)
+            case_id = self.runner.start(case.key)
+            self._cases.append((case_id, case.key, MODE_SCRIPT))
+        return case_id
+
+    def _start_agent(self, case: DemoCase, confirm: Any) -> str:
+        """Confirmed amounts, budget, stock, a dispatcher whose preflight passed, then the case: in that order."""
+        with self._lock:
+            self._check_open()
+            self._check_confirmed(case.key, confirm)
+            self._check_budget()
+            self.runner.prepare()  # the ERP is there before the dispatcher starts
+            self._check_can_finish(case)
+            self.dispatcher.start()
+        self.dispatcher.wait_ready(READY_TIMEOUT)  # not under the lock: scripted cases go on meanwhile
+        with self._lock:
+            self._check_open()
+            self._check_budget()
+            self._check_can_finish(case)
+            status = self.dispatcher.status()
+            if status.state != DISPATCHER_RUNNING:
+                raise DemoError(409, status.reason or "派工程式的預檢還沒完成，請稍後再試")
+            case_id = self._open_agent_case(case)
+        return case_id
+
+    def _check_open(self) -> None:
+        if self._closed:
+            raise DemoError(409, "系統正在關閉")
+
+    def _check_can_finish(self, case: DemoCase) -> None:
+        reason = self._refusal(case)
+        if reason is not None:
+            raise DemoError(409, reason)
+
+    def _spent(self) -> float:
+        return launch.cumulative_usd(self.ledger, cap_usd=CAP_USD)
+
+    def _used_up(self, spent: float) -> bool:
+        """The dispatcher's own rule: no run that could take the total over the cap is started."""
+        return spent >= CAP_USD or spent + self.per_run > CAP_USD
+
+    def _amounts(self, key: str) -> dict[str, float]:
+        return {"estimate_usd": self.estimates[key], "spent_usd": round(self._spent(), 2), "cap_usd": CAP_USD}
+
+    def _check_confirmed(self, key: str, confirm: Any) -> None:
+        amounts = self._amounts(key)
+        if not (isinstance(confirm, dict) and _same_cents(confirm.get("estimate_usd"), amounts["estimate_usd"])
+                and _same_cents(confirm.get("spent_usd"), amounts["spent_usd"])):
+            raise DemoError(409, NOT_CONFIRMED, amounts)
+
+    def _check_budget(self) -> None:
+        if self._used_up(self._spent()):
+            raise DemoError(409, USED_UP)
+
+    def _open_agent_case(self, case: DemoCase) -> str:
+        """Open the case with the ``agent`` handler marker in the same write, and register its outside answers."""
+        data = AGENT_CASES[case.key]
+        root = self.data_dir.parent
+        suffix = uuid.uuid4().hex[:8]
+        if case.process == "o2c":
+            inquiry = {"raw_text": data.inquiry, "channel": "email", "customer_id": data.customer}
+            case_id = McpAgent(root, data_root=root).create_case(
+                data.title, inquiry, handler=MODE_AGENT, key=f"demo-agent:{case.key}:{suffix}")
+        else:
+            # As for the scripted cases: the budget period follows the simulated date (XAIOS-210).
+            if tool(server_env(root), "p2p_demo", "align-dates").returncode != 0:
+                raise DemoError(409, UNREADABLE)
+            needed = max(sim_now(root).date(), datetime.now(UTC).date()) + timedelta(days=30)
+            case_id = P2pMcpAgent(root, data_root=root).requisition_command(
+                data.requisition.format(needed=needed.isoformat()), handler=MODE_AGENT, title=data.title)
+        self.outside.add(OutsideCase(
+            case_id, case.process, customer=data.customer, prices=data.prices, quote_notes=data.quote_notes,
+            invoice_args=data.invoice_args, park_after=data.park_after))  # fmt: skip
+        self._cases.append((case_id, case.key, MODE_AGENT))  # after outside.add: the state reads it from there
+        return case_id
 
     # --- GET /demo/state -------------------------------------------------------------------------
 
     def state(self, request: DemoRequest) -> dict[str, Any]:
-        """The catalog, whether each case can be started and why not, and the cases opened by this start. Read only."""
+        """The catalog, whether each case can be started and why not, the dispatcher and the cases of this start."""
         seeded = erp_db.database_path().exists()
+        spent = self._spent()
         catalog = []
         for case in CATALOG.values():
             modes: dict[str, dict[str, Any]] = {}
             for mode in case.modes:
-                reason = NOT_YET if mode == MODE_AGENT else None
-                if mode == MODE_SCRIPT and seeded:  # before the first start there is nothing to check against
+                reason = USED_UP if mode == MODE_AGENT and self._used_up(spent) else None
+                if reason is None and seeded:  # before the first start there is nothing to check against
                     try:
                         reason = self._refusal(case)
                     except Exception as exc:  # noqa: BLE001 - class only; the start checks again
                         print(f"console: {type(exc).__name__} checking a demo case", file=sys.stderr, flush=True)
                         reason = UNREADABLE
                 modes[mode] = {"startable": reason is None, "reason": reason}
+                if mode == MODE_AGENT:
+                    modes[mode]["estimate_usd"] = self.estimates[case.key]
             catalog.append({"case": case.key, "name": case.name, "process": case.process, "end": case.end,
                             "approvals": case.approvals, "modes": modes})
+        dispatcher = self.dispatcher.status()
+        agent = {"spent_usd": round(spent, 2), "cap_usd": CAP_USD, "dispatcher": dispatcher.state,
+                 "reason": USED_UP if self._used_up(spent) else dispatcher.reason, "servers": dispatcher.servers}
         opened = []
-        for case_id, key in list(self._cases):
-            status = self.runner.status(case_id)
-            opened.append({
-                "case_id": case_id, "case": key, "name": CATALOG[key].name, "state": status.state,
-                "stage": status.stage + 1, "stages": len(SCRIPTS[key].stages),
-                "approval_id": status.approval_id if status.state == WAITING else None,
-                "note": None if status.state == RUNNING else status.note,
-                "reason": status.reason if status.state == REJECTED else None,
-                "error": status.error if status.state == FAILED else None,
-            })
-        return {"catalog": catalog, "cases": opened}
+        for case_id, key, mode in list(self._cases):
+            view = self._script_view(case_id, key) if mode == MODE_SCRIPT else self._agent_view(case_id)
+            opened.append({"case_id": case_id, "case": key, "name": CATALOG[key].name, "mode": mode, **view})
+        return {"catalog": catalog, "agent": agent, "cases": opened}
+
+    def _script_view(self, case_id: str, key: str) -> dict[str, Any]:
+        status = self.runner.status(case_id)
+        return {
+            "state": status.state, "stage": status.stage + 1, "stages": len(SCRIPTS[key].stages),
+            "approval_id": status.approval_id if status.state == WAITING else None,
+            "note": None if status.state == RUNNING else status.note,
+            "reason": status.reason if status.state == REJECTED else None,
+            "error": status.error if status.state == FAILED else None,
+        }
+
+    def _agent_view(self, case_id: str) -> dict[str, Any]:
+        """Where a real-agent case stands, read from the tracker."""
+        outside = self.outside.cases[case_id]
+        data = next(AGENT_CASES[key] for other, key, _ in self._cases if other == case_id)
+        view: dict[str, Any] = {"state": RUNNING, "stage": None, "stages": None, "approval_id": None, "note": None,
+                                "reason": None, "error": None}
+        if outside.failed:
+            return {**view, "state": FAILED, "error": outside.failed}
+        try:
+            tracker = ReadOnlyTracker()
+            item = tracker.get(case_id)
+            steps = {s["step_id"]: s["status"] for s in tracker.search(type="step", case_id=case_id)}
+            kinds = [str(e.get("exception_type")) for e in tracker.search(type="exception", case_id=case_id)
+                     if e["status"] not in _EXCEPTION_SETTLED]  # fmt: skip
+            pending = [a for a in tracker.search(type="approval", case_id=case_id) if a["status"] == "pending"]
+        except Exception as exc:  # noqa: BLE001 - class only
+            print(f"console: {type(exc).__name__} reading an agent case", file=sys.stderr, flush=True)
+            return {**view, "note": "暫時讀不到案件狀態"}
+        if item["status"] == "closed":
+            return {**view, "state": DONE, "note": "案件結案"}
+        if item["status"] == "cancelled":
+            return {**view, "state": REJECTED, "note": "案件已取消"}
+        if data.end_exception in kinds:
+            return {**view, "state": DONE, "note": f"已到終點：開出{_EXCEPTIONS[data.end_exception]}例外"}
+        if kinds:
+            names = "、".join(sorted({_EXCEPTIONS.get(kind, "其他") for kind in kinds}))
+            return {**view, "state": STOPPED, "note": f"停在例外單：{names}"}
+        if data.park_after and steps.get(data.park_after) == "done":
+            return {**view, "state": DONE, "note": "已出貨（本案例不補到結案）"}
+        if pending:
+            role = pending[0]["approver_role"]
+            return {**view, "state": WAITING, "approval_id": pending[0]["id"], "note": f"等待{_ROLES.get(role, role)}核准"}
+        return view
 
     # --- the checks before a case is opened ------------------------------------------------------
+
+    def _finished(self, case_id: str) -> bool:
+        """A case of this start that will not go on: the runner's state, or for an agent case the tracker's."""
+        if case_id in self.outside.cases:
+            return self._agent_view(case_id)["state"] in TERMINAL
+        return self.runner.status(case_id).state in TERMINAL
 
     def _refusal(self, case: DemoCase) -> str | None:
         """Why the case would not reach its end if it were started now; ``None`` when nothing speaks against it."""
@@ -150,10 +311,10 @@ class DemoSession:
     def _short_of_stock(self, need: Stock) -> str | None:
         """Free stock (as ``get_atp`` reads it) against this case and the running ones that have not taken theirs yet."""
         pending = 0
-        for case_id, key in list(self._cases):
+        for case_id, key, _ in list(self._cases):
             other = CATALOG[key].stock
             if (other is not None and other.product_id == need.product_id
-                    and self.runner.status(case_id).state not in TERMINAL and not self._holds_stock(case_id)):
+                    and not self._finished(case_id) and not self._holds_stock(case_id)):
                 pending += other.qty
         atp = _erp(read_tools.get_atp(need.product_id, need.qty + pending))
         if atp["shortage"] > 0:
@@ -174,7 +335,7 @@ class DemoSession:
     def _short_of_budget(need: Purchase) -> str | None:
         """Remaining budget of the requester's cost center against the estimate the gateway will derive.
 
-        No period is asked for: the P2P script re-dates the budget period to the simulated date when it opens the case.
+        No period is asked for: the P2P case re-dates the budget period to the simulated date when it is opened.
         Cases that have not committed yet need no counting here: no second P2P case starts while one has not.
         """
         requester = _erp(read_tools.get_requester(need.requester_id))["requester"]
@@ -190,20 +351,20 @@ class DemoSession:
     def _unfinished_purchase(self) -> str | None:
         """An unfinished P2P case of this data directory whose budget step is not done yet.
 
-        Whether a case is finished is the runner's state for the cases this start opened (done, rejected, expired,
-        failed, stopped); only for a case the runner does not know is it read from the tracker (not open, or it has an
-        unsettled exception).
+        Whether a case is finished is, for the cases this start opened, the runner's state or (real agent) the
+        tracker's (done, rejected, expired, failed, stopped); only for a case of another start is it read from the
+        tracker as: not open, or it has an unsettled exception.
         """
         if not (self.data_dir / DB_FILENAME).exists():
             return None
         tracker = ReadOnlyTracker()
-        keys = dict(self._cases)
+        keys = {case_id: key for case_id, key, _ in list(self._cases)}
         for item in tracker.search(type="case"):
             case_id = item["id"]
             if item["process_id"] != "p2p":
                 continue
             if case_id in keys:
-                finished = self.runner.status(case_id).state in TERMINAL
+                finished = self._finished(case_id)
             else:
                 finished = item["status"] != "open" or any(
                     e["status"] not in _EXCEPTION_SETTLED for e in tracker.search(type="exception", case_id=case_id))
