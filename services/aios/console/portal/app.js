@@ -8,7 +8,14 @@ function A(name,...a){return AC('click',name,...a)}
 const $=s=>document.querySelector(s);const pad=(n,w=4)=>String(n).padStart(w,'0');
 const N0=v=>v==null||isNaN(v)?'—':Math.round(v).toLocaleString('en-US');
 const ts=()=>{const d=new Date();return d.getFullYear()+'-'+pad(d.getMonth()+1,2)+'-'+pad(d.getDate(),2)+' '+d.toTimeString().slice(0,8)};
-const TODAY=new Date(2026,11,27);const fd=d=>d.getFullYear()+'-'+pad(d.getMonth()+1,2)+'-'+pad(d.getDate(),2);const addM=(d,m)=>{const x=new Date(d);x.setMonth(x.getMonth()+m);return x};const addD=(d,n)=>{const x=new Date(d);x.setDate(x.getDate()+n);return x};
+const TODAY=new Date(BASE_DAY+'T00:00:00'); // 基準日由 /portal/today.js 提供（主控台本次啟動的當地日期）
+// ---- 原型的日期一律由基準日推算。原型的「今天」是 2026-12-27：PD／MD 保持和它相差的天數；PM／ME 是帳務用的月份與月底。----
+const PD=s=>{const [y,m,d]=s.split('-');return fd(addD(TODAY,Math.round((Date.UTC(y,m-1,d)-Date.UTC(2026,11,27))/864e5)))};
+const MD=s=>PD('2026-'+s).slice(5);
+const PM=n=>fd(new Date(TODAY.getFullYear(),TODAY.getMonth()+n,1)).slice(0,7);
+const ME=n=>fd(new Date(TODAY.getFullYear(),TODAY.getMonth()+n+1,0));
+const DSPAN=(a,b)=>{const x=PD(a),y=PD(b);return x+'～'+(x.slice(0,7)==y.slice(0,7)?y.slice(8):y)};
+const fd=d=>d.getFullYear()+'-'+pad(d.getMonth()+1,2)+'-'+pad(d.getDate(),2);const addM=(d,m)=>{const x=new Date(d);x.setMonth(x.getMonth()+m);return x};const addD=(d,n)=>{const x=new Date(d);x.setDate(x.getDate()+n);return x};
 // ---- 語言：中文全中文、英文全英文（畫面、資訊框、提示訊息一律翻譯）----
 let LANG='zh',EN_KEYS=null;
 function enKeys(){if(!EN_KEYS)EN_KEYS=Object.keys(EN).filter(k=>/[\u3400-\u9fff\uff00-\uffef（）、，：；「」【】○～→←×・…]/.test(k)).sort((a,b)=>b.length-a.length);return EN_KEYS}
@@ -216,12 +223,12 @@ const STEPK={'核准|簽署|審核|決議':'本步驟為正式核准關卡。','
 const CTX={};
 
 // ===== 兩端共用：TEN-001 費用與用量（同一截止時點計算，兩端一致）=====
-const BILL={ten:'TEN-001',cust:'台北精密工業股份有限公司',period:'2026-12',start:'2026-12-01 00:00:00',asof:'2026-12-27 18:00:00',
+const BILL={ten:'TEN-001',cust:'台北精密工業股份有限公司',period:PM(0),start:PM(0)+'-01 00:00:00',asof:fd(TODAY)+' 18:00:00',
  quota:200000,carry:120000,used:365000,cap:400000,
- lines:[['M','A 平台核心與 AI Control Tower（完整版）','每月','2026-12',1200000],['M','B AI 營運流程模組 15 項＋產業 Agent 1 項（已含數量折扣）','每月','2026-12',1187500],['M','C AI Executive Intelligence（完整版）','每月','2026-12',550000],['M','D AI Assurance 進階（完整版）','每月','2026-12',300000],['M','E ERP 連線 × 2','每月','2026-12',120000],['M','H 支援升級 7×24','每月','2026-12',250000],['M','H 加購 P1～P2','每月','2026-12',100000],
-  ['U','F AI 使用超額（已用 365,000；內含 200,000＋累積 120,000）','依用量','截至截止時點',45000],['S','G-12 稽核與會計師查核支援 2 人日','依實際','2026-12-18～19',40000],['S','緊急超時服務 3 小時','依實際','2026-12-22',15000]],
- hist:[{inv:'INV-2026-1186',item:'2026-11 月費與用量',cutoff:'2026-11-30 23:59:59',date:'2026-11-30',due:'2026-12-30',untax:3707500,paid:null},
-  {inv:'INV-2026-1187',item:'一次性第二期 30%（UAT 完成、正式上線）',cutoff:'2026-11-14 23:59:59',date:'2026-11-15',due:'2026-12-15',untax:10632000,paid:'2026-12-10'}],
+ lines:[['M','A 平台核心與 AI Control Tower（完整版）','每月',PM(0),1200000],['M','B AI 營運流程模組 15 項＋產業 Agent 1 項（已含數量折扣）','每月',PM(0),1187500],['M','C AI Executive Intelligence（完整版）','每月',PM(0),550000],['M','D AI Assurance 進階（完整版）','每月',PM(0),300000],['M','E ERP 連線 × 2','每月',PM(0),120000],['M','H 支援升級 7×24','每月',PM(0),250000],['M','H 加購 P1～P2','每月',PM(0),100000],
+  ['U','F AI 使用超額（已用 365,000；內含 200,000＋累積 120,000）','依用量','截至截止時點',45000],['S','G-12 稽核與會計師查核支援 2 人日','依實際',DSPAN('2026-12-18','2026-12-19'),40000],['S','緊急超時服務 3 小時','依實際',PD('2026-12-22'),15000]],
+ hist:[{inv:'INV-2026-1186',item:PM(-1)+' 月費與用量',cutoff:ME(-1)+' 23:59:59',date:ME(-1),due:fd(addD(new Date(ME(-1)+'T00:00:00'),30)),untax:3707500,paid:null},
+  {inv:'INV-2026-1187',item:'一次性第二期 30%（UAT 完成、正式上線）',cutoff:PD('2026-11-14')+' 23:59:59',date:PD('2026-11-15'),due:PD('2026-12-15'),untax:10632000,paid:PD('2026-12-10')}],
  func:[['O2C','84,000'],['單據辨識（OCR）','60,000'],['情境模擬','70,000'],['Executive Intelligence 查詢','51,000'],['R2R 結帳與報導','62,000'],['其他','38,000']]};
 const bSum=ls=>ls.reduce((s,l)=>s+l[4],0);
 const tax5=v=>Math.round(v*.05);
@@ -281,26 +288,26 @@ let TX=[{id:'TXN-O2C-26-0091',p:'P-B01',party:'台灣精機股份有限公司（
  {id:'TXN-P2P-26-0412',p:'P-B02',party:'鴻達材料有限公司（外部供應商）',doc:'對供應商採購單 PO-P-0412',amt:'NT$ 3,600,000',stage:2,asm:1,appr:[0,0,0],late:{},stuck:'bank',exec:'AI CFO 財務長（付款）'},
  {id:'TXN-P2P-26-0410',p:'P-B02',party:'長興化學股份有限公司（外部供應商）',doc:'對供應商採購單 PO-P-0410',amt:'NT$ 860,000',stage:8,appr:[1,1,1],late:{},exec:'AI CFO 財務長（付款）'}];
 let SEQT={O2C:92,P2P:413},SEQD={O2C:14,P2P:9};
-let INBOX=[{id:'IB1',t:'12-27 07:40',src:'Mail Agent 自動收件：o2c.agent@ai.tpm.com.tw',doc:'PO-TJ-77812（PDF）',proc:'P-B01 O2C',conf:'97%',st:'已辨識，已存放至 O2C'},
- {id:'IB2',t:'12-27 07:52',src:'Mail Agent 自動收件：p2p.agent@ai.tpm.com.tw',doc:'鴻達材料 報價回覆（PDF）',proc:'P-B02 P2P',conf:'95%',st:'已辨識，已存放至 P2P'},
- {id:'IB3',t:'12-27 08:15',src:'掃描上傳：PO-HC-5530.jpg',doc:'PO-HC-5530（掃描檔）',proc:'P-B01 O2C',conf:'41%',st:'',stuck:'交期欄位辨識信心度 41%，等待人類確認，已逾 SLA 2 小時'}];
-let ORD=[{id:'DOC-O2C-0013',k:'O2C',f:'PO-TJ-77812.pdf',party:'台灣精機股份有限公司',src:'收件匣：Mail Agent',at:'12-27 07:41',ai:'已檢視',tx:'TXN-O2C-26-0091'},{id:'DOC-O2C-0014',k:'O2C',f:'PO-YM-2207.pdf',party:'（待 AI 檢視擷取）',src:'收件匣：上傳',at:'12-27 09:05',ai:'待 AI 檢視',tx:null},
- {id:'DOC-P2P-0008',k:'P2P',f:'PO-P-0412.pdf',party:'鴻達材料有限公司',src:'系統產生',at:'12-26 15:30',ai:'已檢視',tx:'TXN-P2P-26-0412'},{id:'DOC-P2P-0009',k:'P2P',f:'PO-P-0415.pdf',party:'長興化學股份有限公司',src:'系統產生',at:'12-27 09:10',ai:'已檢視',tx:null}];
+let INBOX=[{id:'IB1',t:MD('12-27')+' 07:40',src:'Mail Agent 自動收件：o2c.agent@ai.tpm.com.tw',doc:'PO-TJ-77812（PDF）',proc:'P-B01 O2C',conf:'97%',st:'已辨識，已存放至 O2C'},
+ {id:'IB2',t:MD('12-27')+' 07:52',src:'Mail Agent 自動收件：p2p.agent@ai.tpm.com.tw',doc:'鴻達材料 報價回覆（PDF）',proc:'P-B02 P2P',conf:'95%',st:'已辨識，已存放至 P2P'},
+ {id:'IB3',t:MD('12-27')+' 08:15',src:'掃描上傳：PO-HC-5530.jpg',doc:'PO-HC-5530（掃描檔）',proc:'P-B01 O2C',conf:'41%',st:'',stuck:'交期欄位辨識信心度 41%，等待人類確認，已逾 SLA 2 小時'}];
+let ORD=[{id:'DOC-O2C-0013',k:'O2C',f:'PO-TJ-77812.pdf',party:'台灣精機股份有限公司',src:'收件匣：Mail Agent',at:MD('12-27')+' 07:41',ai:'已檢視',tx:'TXN-O2C-26-0091'},{id:'DOC-O2C-0014',k:'O2C',f:'PO-YM-2207.pdf',party:'（待 AI 檢視擷取）',src:'收件匣：上傳',at:MD('12-27')+' 09:05',ai:'待 AI 檢視',tx:null},
+ {id:'DOC-P2P-0008',k:'P2P',f:'PO-P-0412.pdf',party:'鴻達材料有限公司',src:'系統產生',at:MD('12-26')+' 15:30',ai:'已檢視',tx:'TXN-P2P-26-0412'},{id:'DOC-P2P-0009',k:'P2P',f:'PO-P-0415.pdf',party:'長興化學股份有限公司',src:'系統產生',at:MD('12-27')+' 09:10',ai:'已檢視',tx:null}];
 let MAIL=[{f:'o2c.agent@ai.tpm.com.tw',to:'AI CFO 財務長',cc:'—',s:'[草稿待核准] TXN-O2C-26-0091 信用超限核准',st:'草稿已送核准人'},{f:'p2p.agent@ai.tpm.com.tw',to:'長興化學股份有限公司',cc:'核准人 3 位',s:'採購確認函 PO-P-0410',st:'已寄出'}];
 let SUP=[{id:'SUP-0001',n:'長興化學股份有限公司',tax:'11223344',risk:'低',st:'Active',sanc:'無命中',appr:[]},{id:'SUP-0002',n:'鴻達材料有限公司',tax:'22334455',risk:'中',st:'Active',sanc:'無命中',appr:[]},
  {id:'SUP-0007',n:'大洋國際貿易有限公司',tax:'55667788',risk:'高',st:'Pending Approval',sanc:'名稱近似（已人工排除）',req:'OPR',appr:[{k:'REV',who:'覆核人員 李○○',ok:1},{k:'IND',who:'獨立核准人',ok:0}]}];
-let BANK=[{id:'BA-0001',sup:'SUP-0001 長興化學股份有限公司',bank:'臺灣銀行 004',acct:'012345678901',st:'Verified',at:'2026-03-02'},{id:'BA-0002',sup:'SUP-0002 鴻達材料有限公司',bank:'第一銀行 007',acct:'556677889900',st:'Inactive（供應商通知停用）',at:'2025-08-15'}];
+let BANK=[{id:'BA-0001',sup:'SUP-0001 長興化學股份有限公司',bank:'臺灣銀行 004',acct:'012345678901',st:'Verified',at:PD('2026-03-02')},{id:'BA-0002',sup:'SUP-0002 鴻達材料有限公司',bank:'第一銀行 007',acct:'556677889900',st:'Inactive（供應商通知停用）',at:PD('2025-08-15')}];
 const BCRF=['供應商提出異動','系統建立異動申請','暫停新帳戶付款資格','AI 風險評估',['獨立驗證','以既有可信聯絡管道回撥','H'],['獨立核准','依獨立核准人順位','H'],'AI UTCE 授權與職務分離檢核','Universal ERP Connector 同步','ERP 回應驗證','帳戶啟用（可付款）'];
 let BCR=null,BKVIEW=[],BKSHOW=null;
-let ERP={st:'timeout',retry:0,last:'2026-12-27 08:02'};
-let CONN=[{id:'CON-01',sys:'SAP S/4HANA（正式）',prod:'SAP S/4HANA',ver:'2023 FPS02',dep:'On-Premise',env:'Production',ep:'https://erp.tpm.local/sap/opu/odata4/…',auth:'OAuth 2.0 Client Credentials（存於密鑰管理服務）',prof:'PRD-STD-01',cert:'2027-06-30'},
- {id:'CON-02',sys:'SAP S/4HANA（測試）',prod:'SAP S/4HANA',ver:'2023 FPS02',dep:'On-Premise',env:'Test (QAS)',ep:'https://erp-qas.tpm.local/…',auth:'OAuth 2.0 Client Credentials（存於密鑰管理服務）',prof:'QAS-STD-01',cert:'2027-06-30'},
- {id:'CON-03',sys:'HRM 人資系統',prod:'Other ERP Systems',ver:'v8',dep:'SaaS',env:'Production',ep:'https://hrm.vendor.com/api/…',auth:'API Key（存於密鑰管理服務）',prof:'HRM-01',cert:'2027-01-03'}];
+let ERP={st:'timeout',retry:0,last:PD('2026-12-27')+' 08:02'};
+let CONN=[{id:'CON-01',sys:'SAP S/4HANA（正式）',prod:'SAP S/4HANA',ver:'2023 FPS02',dep:'On-Premise',env:'Production',ep:'https://erp.tpm.local/sap/opu/odata4/…',auth:'OAuth 2.0 Client Credentials（存於密鑰管理服務）',prof:'PRD-STD-01',cert:PD('2027-06-30')},
+ {id:'CON-02',sys:'SAP S/4HANA（測試）',prod:'SAP S/4HANA',ver:'2023 FPS02',dep:'On-Premise',env:'Test (QAS)',ep:'https://erp-qas.tpm.local/…',auth:'OAuth 2.0 Client Credentials（存於密鑰管理服務）',prof:'QAS-STD-01',cert:PD('2027-06-30')},
+ {id:'CON-03',sys:'HRM 人資系統',prod:'Other ERP Systems',ver:'v8',dep:'SaaS',env:'Production',ep:'https://hrm.vendor.com/api/…',auth:'API Key（存於密鑰管理服務）',prof:'HRM-01',cert:PD('2027-01-03')}];
 const conSt=c=>c.id=='CON-01'?(ERP.st=='ok'?'Connected':ERP.st=='incident'?'Error（瑞智處理中）':ERP.st=='fixed'?'已修復，待重試與對帳':'Connection Error（逾時）'):'Connected';
-let SYNC=[{id:'TRX-26122701',cor:'COR-0412',idem:'IDK-P2P-0412-PO',src:'MINDNEX',dst:'SAP S/4HANA',obj:'Purchase Order',at:'12-27 07:58',st:'Success',code:'—',msg:'—'},
- {id:'TRX-26122702',cor:'COR-0091',idem:'IDK-O2C-0091-SO',src:'MINDNEX',dst:'SAP S/4HANA',obj:'Sales Order',at:'12-27 08:02',st:'Failed',code:'ERP-TIMEOUT-504',msg:'Gateway timeout after 30s（SAP OData）'},
- {id:'TRX-26122703',cor:'COR-0090',idem:'IDK-O2C-0090-AR',src:'SAP S/4HANA',dst:'MINDNEX',obj:'Accounts Receivable',at:'12-27 06:00',st:'Reconciled',code:'—',msg:'—'},
- {id:'TRX-26122704',cor:'COR-MD-0002',idem:'IDK-SUP-0002-V5',src:'MINDNEX',dst:'SAP S/4HANA',obj:'Supplier Master',at:'12-26 17:20',st:'Success',code:'—',msg:'—'}];
+let SYNC=[{id:'TRX-26122701',cor:'COR-0412',idem:'IDK-P2P-0412-PO',src:'MINDNEX',dst:'SAP S/4HANA',obj:'Purchase Order',at:MD('12-27')+' 07:58',st:'Success',code:'—',msg:'—'},
+ {id:'TRX-26122702',cor:'COR-0091',idem:'IDK-O2C-0091-SO',src:'MINDNEX',dst:'SAP S/4HANA',obj:'Sales Order',at:MD('12-27')+' 08:02',st:'Failed',code:'ERP-TIMEOUT-504',msg:'Gateway timeout after 30s（SAP OData）'},
+ {id:'TRX-26122703',cor:'COR-0090',idem:'IDK-O2C-0090-AR',src:'SAP S/4HANA',dst:'MINDNEX',obj:'Accounts Receivable',at:MD('12-27')+' 06:00',st:'Reconciled',code:'—',msg:'—'},
+ {id:'TRX-26122704',cor:'COR-MD-0002',idem:'IDK-SUP-0002-V5',src:'MINDNEX',dst:'SAP S/4HANA',obj:'Supplier Master',at:MD('12-26')+' 17:20',st:'Success',code:'—',msg:'—'}];
 let LOG=[];let ESC={r1:1,r2:2,r3:3,dlg:{CFO:'CEO',COO:'CEO',CIO:'CTO'}};
 let role='CFO',page='ws',arg=null,sim=false,curTx=0,rtab='F',otab='inbox',mtab='cus';
 const can=s=>effRoles(role).some(r=>(SEC[r]||[]).includes(s));
@@ -362,21 +369,21 @@ PAGES.intake=()=>`<h2>外部單據收件與存放（O2C／P2P） ${info('外部�
 const dropZone=w=>`<div class="drop" id="drop" data-act-dragover="dragOver" data-act-dragleave="dragLeave" ${AC('drop','dropF',w)}>📥 將單據檔案（PDF／圖片／Excel）或信件（.eml／.msg）拖曳到此處存入<br><br><label class="btn">加入檔案<input type="file" multiple style="display:none" ${AC('change','addFiles','檔案上傳',w)}></label><label class="btn s">加入信件<input type="file" accept=".eml,.msg" multiple style="display:none" ${AC('change','addFiles','信件存入',w)}></label></div>`;
 function dropF(e,w){e.preventDefault();$('#drop').classList.remove('over');addF(e.dataTransfer.files,'拖曳存入',w)}
 function addF(files,src,w){let n=0;for(const f of files){n++;const t=new Date().toTimeString().slice(0,5),isMail=/\.(eml|msg)$/i.test(f.name),kb=Math.max(1,Math.round(f.size/1024));
- if(w=='inbox'){const k=/供應商|supplier|vendor/i.test(f.name)?'P2P':'O2C';const row={id:'IB'+Date.now()+n,t:'12-27 '+t,src:src+'：'+f.name+'（'+kb+' KB）',doc:isMail?'信件（含附件）':'單據檔案',proc:k=='O2C'?'P-B01 O2C':'P-B02 P2P',conf:'辨識中…',st:'⏳ 辨識中'};INBOX.unshift(row);
-  setTimeout(()=>{row.conf='93%';row.st='已辨識，已存放至 '+k;ORD.unshift({id:`DOC-${k}-${pad(++SEQD[k])}`,k,f:f.name,party:'（待 AI 檢視擷取）',src:'收件匣：'+src,at:'12-27 '+t,ai:'待 AI 檢視',tx:null});if(page=='intake')render()},1200)}
- else ORD.unshift({id:`DOC-${w}-${pad(++SEQD[w])}`,k:w,f:f.name+'（'+kb+' KB）',party:'（待 AI 檢視擷取）',src:src,at:'12-27 '+t,ai:'待 AI 檢視',tx:null})}render()}
-function showDoc(id){const x=INBOX.find(r=>r.id==id)||INBOX[0];const isS=!!x.stuck;drawer(`<h3>單據辨識結果 ${info('單據辨識')} ${RO_TAG}</h3><div class="muted">${x.src}</div><div class="doc">PURCHASE ORDER  No. ${x.doc.includes('HC-5530')?'PO-HC-5530':'PO-TJ-77812'}
+ if(w=='inbox'){const k=/供應商|supplier|vendor/i.test(f.name)?'P2P':'O2C';const row={id:'IB'+Date.now()+n,t:MD('12-27')+' '+t,src:src+'：'+f.name+'（'+kb+' KB）',doc:isMail?'信件（含附件）':'單據檔案',proc:k=='O2C'?'P-B01 O2C':'P-B02 P2P',conf:'辨識中…',st:'⏳ 辨識中'};INBOX.unshift(row);
+  setTimeout(()=>{row.conf='93%';row.st='已辨識，已存放至 '+k;ORD.unshift({id:`DOC-${k}-${pad(++SEQD[k])}`,k,f:f.name,party:'（待 AI 檢視擷取）',src:'收件匣：'+src,at:MD('12-27')+' '+t,ai:'待 AI 檢視',tx:null});if(page=='intake')render()},1200)}
+ else ORD.unshift({id:`DOC-${w}-${pad(++SEQD[w])}`,k:w,f:f.name+'（'+kb+' KB）',party:'（待 AI 檢視擷取）',src:src,at:MD('12-27')+' '+t,ai:'待 AI 檢視',tx:null})}render()}
+function showDoc(id){const x=INBOX.find(r=>r.id==id)||INBOX[0];const isS=!!x.stuck,due=PD('2027-02-15'),vague=PD('2027-03-15').replace(/^(.{6})./,'$1?');drawer(`<h3>單據辨識結果 ${info('單據辨識')} ${RO_TAG}</h3><div class="muted">${x.src}</div><div class="doc">PURCHASE ORDER  No. ${x.doc.includes('HC-5530')?'PO-HC-5530':'PO-TJ-77812'}
 Buyer: ${x.doc.includes('HC-5530')?'Hsinchu Opto Co., Ltd.':'Taiwan Precision Machinery Co., Ltd.'}
 1  RZ-AX200  2,000  NT$ 4,800  9,600,000
 2  RZ-CB15     800  NT$ 3,000  2,400,000
-Total NT$ 12,000,000   Delivery: ${isS?'2027-0?-15':'2027-02-15'}   Payment: Net 60</div>`+dtbl([['客戶','已比對客戶主檔 ✔（99%）'],['總額','NT$ 12,000,000（99%）'],['交期',isS?'<span class="red">2027-0?-15（模糊，信心度 41%）</span>':'2027-02-15（95%）'],['付款條件','月結 60 天；與合約不符（45 天）（96%）']])+
- (isS&&!ro()?`<div class="banner w">低信心欄位需人類確認；或由 Mail Agent 向客戶確認（AI 先擬草稿，經您核准後寄出）。</div><label>確認交期：<input id="dd" value="2027-03-15"></label> <button class="btn" ${A('ibFix',x.id)}>👤 確認並存放</button> <button class="btn s" ${A('ibAsk',x.id)}>🤖 Mail Agent 向客戶確認交期</button>${x.ask?'<div class="chip b">已寄出詢問（'+x.ask+'），等待客戶回覆；回覆後仍由人類確認</div>':''}`:''))}
+Total NT$ 12,000,000   Delivery: ${isS?vague:due}   Payment: Net 60</div>`+dtbl([['客戶','已比對客戶主檔 ✔（99%）'],['總額','NT$ 12,000,000（99%）'],['交期',isS?'<span class="red">'+vague+'（模糊，信心度 41%）</span>':due+'（95%）'],['付款條件','月結 60 天；與合約不符（45 天）（96%）']])+
+ (isS&&!ro()?`<div class="banner w">低信心欄位需人類確認；或由 Mail Agent 向客戶確認（AI 先擬草稿，經您核准後寄出）。</div><label>確認交期：<input id="dd" value="${PD('2027-03-15')}"></label> <button class="btn" ${A('ibFix',x.id)}>👤 確認並存放</button> <button class="btn s" ${A('ibAsk',x.id)}>🤖 Mail Agent 向客戶確認交期</button>${x.ask?'<div class="chip b">已寄出詢問（'+x.ask+'），等待客戶回覆；回覆後仍由人類確認</div>':''}`:''))}
 function ibAsk(id){const x=INBOX.find(r=>r.id==id);x.ask=new Date().toTimeString().slice(0,5);MAIL.unshift({f:'o2c.agent@ai.tpm.com.tw',to:'新竹光電股份有限公司（採購窗口）',cc:'AI Operator 陳○○',s:'請確認 PO-HC-5530 交期（原單據模糊）',st:'已寄出（經 AI Operator 核准草稿）'});LOG.unshift([ts(),RN0[role],'Mail Agent 詢問 PO-HC-5530 交期']);showDoc(id)}
-function ibFix(id){const x=INBOX.find(r=>r.id==id);x.stuck=null;x.conf='100%（人類確認）';x.st='已確認，已存放至 O2C';ORD.unshift({id:`DOC-O2C-${pad(++SEQD.O2C)}`,k:'O2C',f:'PO-HC-5530（掃描檔）',party:'新竹光電股份有限公司',src:'收件匣（人類確認交期）',at:'12-27 '+new Date().toTimeString().slice(0,5),ai:'已檢視',tx:null});LOG.unshift([ts(),RN0[role],'確認 PO-HC-5530 交期欄位']);closeD();render()}
+function ibFix(id){const x=INBOX.find(r=>r.id==id);x.stuck=null;x.conf='100%（人類確認）';x.st='已確認，已存放至 O2C';ORD.unshift({id:`DOC-O2C-${pad(++SEQD.O2C)}`,k:'O2C',f:'PO-HC-5530（掃描檔）',party:'新竹光電股份有限公司',src:'收件匣（人類確認交期）',at:MD('12-27')+' '+new Date().toTimeString().slice(0,5),ai:'已檢視',tx:null});LOG.unshift([ts(),RN0[role],'確認 PO-HC-5530 交期欄位']);closeD();render()}
 function ordBlock(k){const Lr=ORD.filter(x=>x.k==k);return `<div class="sum">${k=='O2C'?'客戶訂單':'對供應商採購單'}共 ${Lr.length} 份：待 AI 檢視 ${Lr.filter(x=>x.ai=='待 AI 檢視').length} 份、已檢視待啟動 ${Lr.filter(x=>x.ai=='已檢視'&&!x.tx).length} 份、已啟動作業 ${Lr.filter(x=>x.tx).length} 份</div>`+(ro()?'':dropZone(k))+
  tbl(['文件編號','檔案',k=='O2C'?'外部客戶':'供應商','來源','存入時間','AI 檢視','後續作業'],Lr.map(x=>[x.id,x.f,x.party,x.src,x.at,x.ai=='待 AI 檢視'?`<span class="chip y">待 AI 檢視</span>${ro()?'':` <button class="btn" ${A('aiView',x.id)}>🤖 AI 檢視</button>`}`:x.ai=='AI 檢視中'?'⏳ AI 檢視中':`<span class="chip g">已檢視</span> <button class="btn s" ${A('ordShow',x.id)}>檢視內容</button>`,x.tx?`<a href="#" ${A('txgoLink',TX.findIndex(t=>t.id==x.tx))}>${x.tx}</a>`:x.ai=='已檢視'&&!ro()?`<button class="btn g" ${A('ordStart',x.id)}>▶ 啟動後續作業</button>`:'—']),i=>'')}
 function aiView(id){const x=ORD.find(r=>r.id==id);x.ai='AI 檢視中';render();setTimeout(()=>{x.ai='已檢視';if(x.party.startsWith('（'))x.party=x.k=='O2C'?'裕民電機股份有限公司':'長興化學股份有限公司';render();ordShow(id)},900)}
-function ordShow(id){const x=ORD.find(r=>r.id==id);const sp=SUP.find(s=>s.n==x.party);drawer(`<h3>AI 檢視結果：${x.id} ${RO_TAG}</h3><div class="muted">${x.f}｜${x.party}</div>`+dtbl(x.k=='O2C'?[['單據類型','客戶採購單（等同本公司訂單）'],['客戶',x.party+'｜客戶主檔 ✔（98%）'],['品項／數量','RZ-AX200 × 500｜產品主檔 ✔'],['金額','NT$ 2,400,000｜價格表 ✔'],['交期','2027-02-28｜產能檢查待執行']]:[['單據類型','本公司對供應商採購單'],['供應商',x.party+'｜'+(sp?'供應商主檔 '+sp.id+'（'+sp.st+'）':'⚠ 主檔不存在')],['品項／數量','原料 CH-220 × 3 噸｜請購單 PR-26-0601 ✔'],['金額','NT$ 860,000｜預算檢查 ✔']])+`<div class="card ai"><h4>🤖 AI 檢視摘要（AI 建議）</h4>主檔比對通過，可啟動後續作業。啟動後依序經 AI Control Tower、AI Assurance、AI CEO 預審，再依步驟送人類確認與核准。</div>`)}
+function ordShow(id){const x=ORD.find(r=>r.id==id);const sp=SUP.find(s=>s.n==x.party);drawer(`<h3>AI 檢視結果：${x.id} ${RO_TAG}</h3><div class="muted">${x.f}｜${x.party}</div>`+dtbl(x.k=='O2C'?[['單據類型','客戶採購單（等同本公司訂單）'],['客戶',x.party+'｜客戶主檔 ✔（98%）'],['品項／數量','RZ-AX200 × 500｜產品主檔 ✔'],['金額','NT$ 2,400,000｜價格表 ✔'],['交期',PD('2027-02-28')+'｜產能檢查待執行']]:[['單據類型','本公司對供應商採購單'],['供應商',x.party+'｜'+(sp?'供應商主檔 '+sp.id+'（'+sp.st+'）':'⚠ 主檔不存在')],['品項／數量','原料 CH-220 × 3 噸｜請購單 PR-26-0601 ✔'],['金額','NT$ 860,000｜預算檢查 ✔']])+`<div class="card ai"><h4>🤖 AI 檢視摘要（AI 建議）</h4>主檔比對通過，可啟動後續作業。啟動後依序經 AI Control Tower、AI Assurance、AI CEO 預審，再依步驟送人類確認與核准。</div>`)}
 function ordStart(id){const x=ORD.find(r=>r.id==id),p=x.k=='O2C'?'P-B01':'P-B02';const t={id:`TXN-${x.k}-26-${pad(SEQT[x.k]++)}`,p,party:x.party+(x.k=='O2C'?'（外部客戶）':'（外部供應商）'),doc:(x.k=='O2C'?'客戶採購單 ':'對供應商採購單 ')+x.f,amt:x.k=='O2C'?'NT$ 2,400,000':'NT$ 860,000',stage:1,appr:HUMAN[p].map(()=>0),late:{},exec:x.k=='O2C'?'AI COO 營運長（交期）':'AI CFO 財務長（付款）'};TX.push(t);x.tx=t.id;curTx=TX.length-1;go('txflow')}
 const preIdx=t=>HUMAN[t.p].map((h,i)=>i).filter(i=>HUMAN[t.p][i][0]<=(PRECUT[t.p]||99));
 const postIdx=t=>HUMAN[t.p].map((h,i)=>i).filter(i=>HUMAN[t.p][i][0]>(PRECUT[t.p]||99));
@@ -407,7 +414,7 @@ PAGES.thr=()=>`<h2>門檻建議器（AI 建議，待企業核定） ${info('門�
 PAGES.tower=()=>`<h2>AI Control Tower 控制塔 ${info('AI Control Tower')}</h2>`+help('所有 AI 作業、工具、API 與 ERP 寫入均經 12 步控制。','點選步驟開啟右側說明。')+flowHTML(CHAIN,5,{hum:5})+tbl(['控制','今日'],[['通過','1,284'],['擋下（政策）','3'],['擋下（權限）','1'],['送人類核准','17']]);
 PAGES.assure=()=>`<h2>AI Assurance 確信 ${info('AI Assurance')}</h2>`+help('8 模組確信；Agent 新版本或自主等級升級前須通過。','點選步驟開啟右側說明。')+flowHTML(ASM,8)+tbl(['Agent','版本','結果'],[['O2C Agent','v3.2','通過'],['P2P Agent','v2.9','瑞智測試中（未推送）'],['IA-MFG-02 品質追溯與召回（進階產業 Agent）','v1.0','通過（含產業驗證資料集）']]);
 PAGES.auto=()=>`<h2>AI Autonomy 自主管理</h2>`+help('L1 輔助、L2 協作、L3 受控、L4 條件自主、L5 自適應；本租戶上限 L4（L5 須董事會核准）。','升級須 AI Assurance 結果與權責核准。')+flowHTML(AUTOF,4,{hum:4})+tbl(['流程','目前等級','上限'],[['P-B01 O2C','L3','L4'],['P-B02 P2P','L3','L4'],['P-C01 R2R','L2','L4']]);
-PAGES.aipol=()=>`<h2>AI 政策與合規（ISO/IEC 42001）</h2>`+help('AI 政策、風險、透明度與證據保存。','認證狀態以實際有效證書為準。')+tbl(['項目','狀態'],[['AI 政策','v1.3（2026-10 核准）'],['AI 輸出標示','全部標示「AI 建議」'],['證據保存','10 年'],['ISO/IEC 42001','導入中（未取得前不得宣稱）']]);
+PAGES.aipol=()=>`<h2>AI 政策與合規（ISO/IEC 42001）</h2>`+help('AI 政策、風險、透明度與證據保存。','認證狀態以實際有效證書為準。')+tbl(['項目','狀態'],[['AI 政策','v1.3（'+PM(-2)+' 核准）'],['AI 輸出標示','全部標示「AI 建議」'],['證據保存','10 年'],['ISO/IEC 42001','導入中（未取得前不得宣稱）']]);
 PAGES.sod=()=>`<h2>職務分離規則</h2>`+help('AI UTCE 於執行前檢核職務分離；合併角色時另行檢核。','違反時擋下並通知 AI CAO。')+tbl(['規則','內容'],[['請購／核准','同一人不得請購又核准'],['付款','付款人工核准者不得維護銀行帳戶'],['銀行帳戶','獨立驗證者與獨立核准者不得同一人'],['角色合併',SODW.map(x=>RN0[x[0]]+'／'+RN0[x[1]]).join('、')+' 合併須補償控制']]);
 PAGES.authset=()=>`<h2>授權、核准與升級設定</h2>`+help('設定各流程人類核准點、獨立核准人順位與企業指定、逐級升級倍數及代理人。','修改 → 寫入軌跡 → 生效。')+
  `<h3>流程核准點</h3>`+tbl(['流程','流程步驟','確認事項','核准人'],Object.keys(HUMAN).filter(k=>ENABLED[k]).flatMap(k=>HUMAN[k].map(h=>[k+' '+PR[k][1],'#'+h[0],h[1],dispName(h[2])])))+
@@ -442,19 +449,19 @@ PAGES.bank=()=>{const bs=stkGet('bank');return `<h2>MDM-02 銀行帳戶主檔 ${
  (ro()?'':!BCR?`<button class="btn" ${A('bcrCreate')}>建立銀行帳戶異動申請</button>`:BCR.i<10?`<button class="btn" ${A('bkNext')}>${BCR.i==4?'👤 完成獨立驗證（已回撥）':BCR.i==5?'👤 獨立核准':'▶ 推進下一步'}</button>`:'<div class="banner g">帳戶已啟用，可付款。</div>')+(BKVIEW.length?`<h3>完整帳號查看紀錄</h3>`+tbl(['時間','人員','帳戶'],BKVIEW):'')};
 function bkReveal(id){BKSHOW=id;BKVIEW.unshift([ts(),RN0[role],id]);render();setTimeout(()=>{BKSHOW=null;if(page=='bank')render()},15000)}
 function bkNext(){if(BCR.i==5){const a=bankApprover();if(!a)return stkOpen('bank');if(!effRoles(role).includes(a.role))return alert('本步驟須由 '+RN0[a.role]+' 獨立核准')}if(BCR.i==4&&effRoles(role).includes('CFO'))return alert('職務分離：AI CFO 不得擔任銀行帳戶獨立驗證');if(BCR.i==7&&ERP.st!='ok')return stkOpen('erp');BCR.i++;LOG.unshift([ts(),RN0[role],'BCR-26-0031 → '+(Array.isArray(BCRF[BCR.i])?BCRF[BCR.i][0]:BCRF[BCR.i]||'完成')]);if(BCR.i>=10){BANK.push({id:'BA-0003',sup:'SUP-0002 鴻達材料有限公司',bank:'合作金庫 006',acct:'778899001122',st:'Verified',at:fd(TODAY)});const t=TX.find(x=>x.stuck=='bank');if(t){t.stuck=null;t.stage=3}}render()}
-PAGES.omd=()=>`<h2>MDM-03 其他主檔</h2>`+help('客戶、料號、會計科目等主檔；由 Master Data Agent 檢核品質。','點選列檢視。')+tbl(['主檔','筆數','品質分數','最近同步'],[['客戶主檔','2,184','98.6%','12-27 06:00'],['料號主檔','18,420','97.9%','12-27 06:00'],['會計科目','1,036','100%','12-26 22:00'],['員工主檔（不含個別薪酬）','1,512','99.2%','12-27 05:00']]);
+PAGES.omd=()=>`<h2>MDM-03 其他主檔</h2>`+help('客戶、料號、會計科目等主檔；由 Master Data Agent 檢核品質。','點選列檢視。')+tbl(['主檔','筆數','品質分數','最近同步'],[['客戶主檔','2,184','98.6%',MD('12-27')+' 06:00'],['料號主檔','18,420','97.9%',MD('12-27')+' 06:00'],['會計科目','1,036','100%',MD('12-26')+' 22:00'],['員工主檔（不含個別薪酬）','1,512','99.2%',MD('12-27')+' 05:00']]);
 PAGES.idm=()=>`<h2>身分與存取（SSO／MFA／帳號）</h2>`+help('企業單一登入、多因子驗證與帳號生命週期；H2R 離職時自動撤銷權限。','點選列檢視。')+tbl(['項目','設定'],[['SSO','Microsoft Entra ID（SAML 2.0）'],['MFA','全員強制'],['帳號數','1,512 人類帳號；42 AI Agent 身分'],['離職撤銷','P-C02 第 11 步觸發，即時撤銷'],['特權帳號','每季審查']]);
-let BGA=[{id:'BGA-26-014',who:'瑞智工程師 李○○',scope:'CON-01 連接器日誌（唯讀）',from:'12-27 09:00',to:'12-27 13:00',st:'已授權（限時）',inc:'INC-INT-0031'}];
+let BGA=[{id:'BGA-26-014',who:'瑞智工程師 李○○',scope:'CON-01 連接器日誌（唯讀）',from:MD('12-27')+' 09:00',to:MD('12-27')+' 13:00',st:'已授權（限時）',inc:'INC-INT-0031'}];
 PAGES.bgauth=()=>`<h2>瑞智例外存取授權 ${info('例外存取')}</h2>`+help('瑞智技術支援存取貴公司環境須經 AI CIO 授權；最小範圍、限時、全程記錄，結束自動撤銷。','檢視申請 → 👤 授權／拒絕。')+tbl(['編號','申請人','範圍','期間','事件','狀態','操作'],BGA.map((b,i)=>[b.id,b.who,b.scope,b.from+'～'+b.to,b.inc,b.st,b.st=='待授權'&&effRoles(role).includes('CIO')?`<button class="btn" ${A('bgaSet',i,'已授權（限時）')}>👤 授權</button><button class="btn s" ${A('bgaSet',i,'已拒絕')}>拒絕</button>`:'']),i=>'')+(ro()?'':`<button class="btn s" ${A('bgaAdd')}>模擬瑞智提出申請</button>`);
 PAGES.export=()=>`<h2>資料下載與保存</h2>`+help('貴公司資料可依權限匯出；證據保存最低 5 年（本租戶 10 年）。','申請匯出 → 核准 → 加浮水印下載並留紀錄。')+tbl(['項目','內容'],[['證據保存','10 年（WORM）'],['匯出格式','CSV／JSON／PDF'],['匯出核准','AI CIO 資訊長'],['終止合約','提供完整資料匯出後刪除並出具刪除證明']]);
-PAGES.erp=()=>`<h2>INT-01 ERP 連線管理 ${info('ERP 寫入')}</h2>`+help('管理 ERP 連接器、驗證方式與憑證到期。','點選列檢視；憑證 30 天內到期以黃色提醒。')+(ERP.st!='ok'?`<div class="banner r">${red('erp')}</div>`:'')+tbl(['編號','系統','產品','版本','部署','環境','驗證','憑證到期','狀態'],CONN.map(c=>[c.id,c.sys,c.prod,c.ver,c.dep,c.env,c.auth,c.cert<'2027-01-27'?`<span class="chip y">${c.cert}</span>`:c.cert,c.id=='CON-01'&&ERP.st!='ok'?red('erp',conSt(c)):'<span class="chip g">'+conSt(c)+'</span>']),i=>'');
+PAGES.erp=()=>`<h2>INT-01 ERP 連線管理 ${info('ERP 寫入')}</h2>`+help('管理 ERP 連接器、驗證方式與憑證到期。','點選列檢視；憑證 30 天內到期以黃色提醒。')+(ERP.st!='ok'?`<div class="banner r">${red('erp')}</div>`:'')+tbl(['編號','系統','產品','版本','部署','環境','驗證','憑證到期','狀態'],CONN.map(c=>[c.id,c.sys,c.prod,c.ver,c.dep,c.env,c.auth,c.cert<PD('2027-01-27')?`<span class="chip y">${c.cert}</span>`:c.cert,c.id=='CON-01'&&ERP.st!='ok'?red('erp',conSt(c)):'<span class="chip g">'+conSt(c)+'</span>']),i=>'');
 PAGES.map=()=>`<h2>INT-02 資料對應與同步</h2>`+help('MINDNEX 物件與 ERP 欄位對應；冪等鍵防止重複建立。','點選列檢視細部。')+tbl(['物件','MINDNEX 欄位','ERP 欄位','轉換'],[['Sales Order','order.customerId','SoldToParty','主檔對照'],['Sales Order','order.amount','TotalNetAmount','幣別 TWD'],['Purchase Order','po.supplierId','Supplier','主檔對照'],['Supplier Master','supplier.taxId','TaxNumber1','8 碼檢核']])+`<h3>同步紀錄</h3>`+tbl(['交易','Correlation','冪等鍵','來源','目的','物件','時間','狀態'],SYNC.map(s=>[s.id,s.cor,s.idem,s.src,s.dst,s.obj,s.at,s.st=='Failed'?red('erp',s.st):s.st]));
 PAGES.mon=()=>{const f=SYNC.filter(s=>s.st=='Failed');return `<h2>INT-03 整合監控與異常</h2>`+help('監控同步失敗、重試與對帳；無法自行排除時轉瑞智事件。','重試 → 轉瑞智事件 → 瑞智修正 → 重試並對帳。')+(ERP.st!='ok'?fixBox('erp',ro()?'':ERP.st=='timeout'?`<button class="btn" ${A('erpRetry')}>重試（${ERP.retry}）</button> <button class="btn s" ${A('erpSet','incident')}>轉瑞智事件（P2）</button>`:ERP.st=='incident'?`<button class="btn s" ${A('erpSet','fixed')}>模擬：瑞智已修正</button>`:`<button class="btn" ${A('erpOk')}>重試並對帳</button>`):'<div class="banner g">全部連線正常。</div>')+tbl(['交易','物件','錯誤碼','訊息','狀態'],f.map(s=>[s.id,s.obj,s.code,s.msg,red('erp',s.st)]))};
 // ---- 服務與費用 ----
 const SVC=[['A 平台核心與 AI Control Tower','完整版'],['B AI 營運流程模組',Object.keys(ENABLED).length+' 項流程（見下表）'],['C AI Executive Intelligence（16 角色）','完整版'],['D AI Assurance 進階','完整版'],['E ERP 連線','2 條（SAP S/4HANA 正式、HRM）'],['產業 Agent','IA-MFG-02 品質追溯與召回（進階）'],['H 支援','7×12（隨 A 附送）＋升級 7×24＋加購 P1～P2']];
 PAGES.plan=()=>`<h2>已導入的服務與版本</h2>`+help('僅顯示貴公司已導入的服務；未導入項目不顯示。所有客戶一律使用最新版本。','點選列檢視說明。')+tbl(['服務','版本／範圍'],SVC)+`<h3>已導入流程</h3>`+tbl(['流程','名稱','分級','版本'],Object.keys(ENABLED).map(k=>[k+' '+PR[k][1],PR[k][0],PCN[pClass(k)],ENABLED[k]]))+`<div class="banner i">${INFO['版本更新']}</div>`;
-PAGES.accept=()=>`<h2>導入驗收</h2>`+help('導入里程碑與驗收紀錄。','由貴公司指定驗收人簽認。')+tbl(['里程碑','內容','狀態'],[['M1 簽約','啟動導入','已完成'],['M2 UAT 完成、正式上線','15 項流程上線','已驗收（2026-11-14）'],['M3 穩定運行 30 天','穩定運行與 SLA 達成','進行中（預計 2026-12-31）']]);
-let TKT=[{id:'INC-INT-0031',lv:'P2',t:'CON-01 ERP 連線逾時',at:'12-27 08:20',st:'瑞智處理中',resp:'2 小時內',who:'瑞智工程師 李○○'},{id:'REQ-0288',lv:'P4',t:'報表欄位操作諮詢',at:'12-26 10:05',st:'已結案',resp:'2 個工作天內',who:'瑞智支援 王○○'}];
+PAGES.accept=()=>`<h2>導入驗收</h2>`+help('導入里程碑與驗收紀錄。','由貴公司指定驗收人簽認。')+tbl(['里程碑','內容','狀態'],[['M1 簽約','啟動導入','已完成'],['M2 UAT 完成、正式上線','15 項流程上線','已驗收（'+PD('2026-11-14')+'）'],['M3 穩定運行 30 天','穩定運行與 SLA 達成','進行中（預計 '+PD('2026-12-31')+'）']]);
+let TKT=[{id:'INC-INT-0031',lv:'P2',t:'CON-01 ERP 連線逾時',at:MD('12-27')+' 08:20',st:'瑞智處理中',resp:'2 小時內',who:'瑞智工程師 李○○'},{id:'REQ-0288',lv:'P4',t:'報表欄位操作諮詢',at:MD('12-26')+' 10:05',st:'已結案',resp:'2 個工作天內',who:'瑞智支援 王○○'}];
 PAGES.sla=()=>`<h2>支援、事件與 SLA ${info('支援')}</h2>`+help('提報事件、追蹤回應時間；事件分級 '+INFO['事件分級'],'選擇等級與說明 → 提報 → 瑞智工程師接收提醒後處理。')+tbl(['項目','內容'],[['支援方案','7×12（08:30～21:30，P3～P4）隨 A 附送；升級 7×24；加購 P1～P2'],['P1 重大','30 分鐘內回應'],['P2 嚴重','2 小時內回應'],['P3 一般','1 個工作天內'],['P4 諮詢','2 個工作天內']])+`<h3>事件與服務請求</h3>`+tbl(['編號','等級','主旨','提報時間','回應時限','處理人','狀態'],TKT.map(x=>[x.id,x.lv,x.t,x.at,x.resp,x.who,x.st]))+(ro()?'':`<h3>提報事件</h3><select id="tl"><option>P1</option><option>P2</option><option selected>P3</option><option>P4</option></select> <input id="tt" style="width:50%" value="AI Agent 回覆內容異常"> <button class="btn" ${A('tktAdd')}>提報</button>`);
 let FCHK={};
 PAGES.fees=()=>{const s=bSum(BILL.lines),over=Math.max(0,BILL.used-BILL.quota-BILL.carry);return `<h2>費用與用量 ${info('費用與用量')}</h2>`+help(INFO['費用與用量'],'檢視截至截止時點的費用 → 收到瑞智發票後，以發票號碼比對。')+
@@ -506,11 +513,11 @@ const ACT={
  bcrCreate:()=>{BCR={id:'BCR-26-0031',i:3};LOG.unshift([ts(),RN0[role],'建立 BCR-26-0031']);render()},
  bkNext:()=>bkNext(),
  bgaSet:(e,v,i,st)=>{BGA[i].st=st;render()},
- bgaAdd:()=>{BGA.unshift({id:'BGA-26-0'+(15+BGA.length),who:'瑞智工程師 王○○',scope:'AI Agent 執行紀錄（唯讀）',from:'12-28 09:00',to:'12-28 12:00',st:'待授權',inc:'INC-AGT-0040'});render()},
+ bgaAdd:()=>{BGA.unshift({id:'BGA-26-0'+(15+BGA.length),who:'瑞智工程師 王○○',scope:'AI Agent 執行紀錄（唯讀）',from:MD('12-28')+' 09:00',to:MD('12-28')+' 12:00',st:'待授權',inc:'INC-AGT-0040'});render()},
  erpRetry:()=>{ERP.retry++;if(ERP.retry>=3){alert('已重試 3 次仍失敗，建議轉瑞智事件')}render()},
  erpSet:(e,v,st)=>{ERP.st=st;render()},
  erpOk:()=>{ERP.st='ok';SYNC.forEach(s=>{if(s.st=='Failed'){s.st='Reconciled'}});render()},
- tktAdd:()=>{TKT.unshift({id:'INC-'+pad(TKT.length+41),lv:$('#tl').value,t:$('#tt').value,at:'12-27 '+new Date().toTimeString().slice(0,5),st:'已受理',resp:{P1:'30 分鐘內',P2:'2 小時內',P3:'1 個工作天內',P4:'2 個工作天內'}[$('#tl').value],who:'瑞智值班工程師'});render()},
+ tktAdd:()=>{TKT.unshift({id:'INC-'+pad(TKT.length+41),lv:$('#tl').value,t:$('#tt').value,at:MD('12-27')+' '+new Date().toTimeString().slice(0,5),st:'已受理',resp:{P1:'30 分鐘內',P2:'2 小時內',P3:'1 個工作天內',P4:'2 個工作天內'}[$('#tl').value],who:'瑞智值班工程師'});render()},
  fchk:(e,v,inv)=>{FCHK[inv]=1;LOG.unshift([ts(),RN0[role],'比對 '+inv+' 一致']);render()},
  nrcDel:(e,v,i)=>{NRC.splice(i,1);render()},
  nrcAdd:()=>{const m=$('#ne').value;if(!/^[^@\s]+@[^@\s]+$/.test(m))return alert('Email 格式錯誤');NRC.push([$('#nr').value,m,'選填']);render()}
