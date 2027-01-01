@@ -318,7 +318,7 @@ R2R 通常只有一個進行中的案件（一次期間結帳），矩陣只有�
 
 ### 5.8 實作說明：原型外殼的靜態服務與內容安全政策（XAIOS-314）
 
-- **靜態路由**：`GET /` 回 `index.html`；`GET /portal/<檔>` 只服務白名單內的四個檔名（`index.html`、`app.js`、`styles.css`、`i18n/en.js`，見 `server.py` 的 `PORTAL_FILES`），含 `..`、`%`、反斜線或不在名單的路徑一律 404。檔案在 `services/aios/console/portal/`，由 `docs/specs/mindnex-portal/src/` 複製而來（`docs/` 下的原型保持原狀，當驗收基準）。守衛與資料介面相同：本機、`Host` 檢查，只收 GET、HEAD（其他 405），`Cache-Control: no-store`。
+- **靜態路由**：`GET /` 回 `index.html`；`GET /portal/<檔>` 只服務白名單內的五個檔名（`index.html`、`app.js`、`bind.js`、`styles.css`、`i18n/en.js`，見 `server.py` 的 `PORTAL_FILES`），含 `..`、`%`、反斜線或不在名單的路徑一律 404。檔案在 `services/aios/console/portal/`，由 `docs/specs/mindnex-portal/src/` 複製而來（`docs/` 下的原型保持原狀，當驗收基準）。守衛與資料介面相同：本機、`Host` 檢查，只收 GET、HEAD（其他 405），`Cache-Control: no-store`。
 - **內容安全政策**：`/` 與 `/portal/*` 的回應為 `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'`。只有 `style-src` 允許行內樣式（原型的 `style=` 屬性；樣式不能執行程式）；`script-src` 不放寬，也沒有 `script-src-attr`。`/api/*` 與 `/demo/*` 維持不含 `style-src` 的原政策。
 - **事件委派**：原型的 66 個行內事件（`onclick`、`onchange`）改為標籤上的 `data-act`（click）或 `data-act-change`、`data-act-dragover`、`data-act-dragleave`、`data-act-drop`，參數放 `data-args`（JSON 陣列）；`app.js` 末尾的 `ACT` 表登記動作，一組監聽器沿事件路徑由內往外執行（`stopPropagation` 與 `return false` 的行為保留）。新頁面用 `A('動作名',參數…)` 產生屬性，不寫 `on…=`。接真實資料的頁面（XAIOS-327、328）沿用此機制。
 - **移除的示範控制**：交易執行中心的「▶ 模擬推進下一階段」按鈕與 `adv()` 函式。其餘原型內容不變。
@@ -336,6 +336,17 @@ R2R 通常只有一個進行中的案件（一次期間結帳），矩陣只有�
 - **案件累積**：`ScriptRunner.prepare()` 只在資料目錄還沒有 ERP 時才載入種子；案件開頭不重置 ERP。為了讓案件在同一個 ERP 中互不干擾，輔助程式依案件挑選自己的單據（收款依發票號碼、營收日記帳依發票編號、營收期間取自發票日期）。
 - **處理者標記**：開案時寫 `facts.handler = "script"`（O2C 事實綱要新增 `handler`，值為 `script` 或 `agent`，列入 `case_facts_fixed_at_creation`，代理不能改）。派工程式依標記不喚醒腳本案件屬 XAIOS-317。
 - **案件互相干擾與庫存決定（XAIOS-326 選項 A）**：依本節的順序（S01、S01 含合約、S03、S04）累積時，P-CN-0401 原本可用庫存 25000 不夠 S01 的 10000、S01 含合約的 20000 與 S04 的 10000。需求方決定把租戶種子 P-CN-0401 的 `on_hand` 由 30000 改為 50000（`reserved` 仍為 5000），示範與驗證共用；時鐘與信用額度沒有互相干擾。
+
+### 5.10 實作說明：交易執行中心與 P-B01、P-B02 流程頁接真實案件（XAIOS-327）
+
+程式在 `services/aios/console/portal/bind.js`（原型之外唯一的接系統程式）。畫面一律以建立節點與 `textContent` 寫入；真實資料的容器標 `data-real`，原型的英文字典（`trDom`）不改寫其中的內容。
+
+- **使用的資料**：`/api/overview`（流程步驟與 `gates`、案件矩陣、待處理事項、`unavailable`）、`/api/cases/{case_id}`（步驟、動作請求、待決核准單、ERP 事件、`unavailable`）、`/api/cases/{case_id}/evidence?step=`（開著步驟說明時）。不改資料介面。
+- **步驟名稱**：中文用第 5.4 節的名稱表（`bind.js` 的 `NAMES`）；英文取 `i18n/en.js` 的流程譯名，沒有的以步驟代號轉成標題（例如 `credit_check` 成 `Credit Check`）。
+- **人類核准點**：只看 `/api/overview` 的 `processes[].steps[].gates`（政策），不從案件紀錄推論。任一動作為 `required`：👤「每次都需人類核准」；否則任一 `conditional`：👤「符合條件才需人類核准」；全部 `off`：🤖「依政策不需人類核准」；`gates` 缺少、為空或有 `null`（且沒有前兩者）：不標圖示，寫「核准設定未知」。`message.send`、`supplier_message.send` 只有部分信件範本需要核准（租戶政策：`message.send` 的 `free_text` 與 `dunning_final`，`supplier_message.send` 的 `free_text`），步驟還有其他動作時，它們的 `conditional` 不算核准點；此時若其他動作全部 `off`，標 🤖「依政策不需人類核准（部分信件除外）」，也不計入核准點數。步驟只有信件動作時仍標「符合條件才需人類核准」。流程頁分別計算「每次」與「符合條件」的步驟數。
+- **設定值不是保證**：執行期降級自主等級後，`off` 的動作也可能要人核准。案件畫面上，政策不是 👤 的步驟若停在待核准，或該案動作的 `gate.approval_required` 為真，改標 👤 並寫明。步驟說明列出每個動作的設定；`gates[].approver_role` 標為「預設核准角色」，案件已有動作或待決核准單時顯示它自己的角色。
+- **讀不到的標示**：接系統的頁面在頁首（`#main` 之外）以中文列出讀不到的來源，其餘照常。工單系統讀不到時沿用上次讀到的資料並標示時間，輪詢改為 30 秒；還沒讀到過時，件數寫「未知」，交易執行中心標明下方是範例內容。整個資料介面讀不到時退回系統內建的範例內容並標明。步驟說明另行標示：閘道讀不到時不寫「沒有動作」，證據讀不到時不寫「沒有紀錄」；已被拒、退回、失效或失敗的動作寫明它的狀態，不寫「尚未進行」；開著的說明在資料介面中斷時標為可能不是最新。
+- **重讀**：前一次讀完 10 秒後再讀（不重疊；單一請求 20 秒逾時）。畫面沒有顯示的欄位（`waiting_minutes`）不算改變；開著的說明只有內容不同才重畫，並保留捲動位置。重讀或重畫出錯時，下次重讀會再畫一次。
 
 ## 6. 行為規則
 
