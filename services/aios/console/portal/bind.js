@@ -95,7 +95,8 @@ async function load(){
  const unavail=ov.unavailable||[];
  let mail;
  try{const o=await getJ('/api/outbox');mail={mails:o.messages.map(m=>({...m,subject:o.subjects[m.id]})),mailDown:o.unavailable.length>0}}catch(e){mail={mails:[],mailDown:true}}
- if(unavail.includes('tracker')&&GOOD)return {...GOOD,...mail,unavail,asOf:GOOD.at};
+ const {since,...gate}=ov.tiles.gateway_today;
+ if(unavail.includes('tracker')&&GOOD)return {...GOOD,...mail,gate,unavail,asOf:GOOD.at};
  const proc={},list=[];
  // 停留過久的案件：所有流程都算，也包括還沒有專屬畫面的流程；已結案的不算。
  const stuck=ov.processes.flatMap(p=>p.cases.filter(row=>['open','on_hold'].includes(row.status)).map(row=>({id:row.case_id,title:row.title,pid:p.process_id,at:p.steps.filter(s=>row.cells[s.id]?.stuck).map(s=>({id:s.id,label:s.label,state:row.cells[s.id].state}))})).filter(x=>x.at.length));
@@ -103,7 +104,6 @@ async function load(){
  await Promise.all(list.map(async c=>{try{c.d=await getJ('/api/cases/'+encodeURIComponent(c.row.case_id))}
   catch(e){c.d={failed:e.source||'case',steps:[],actions:[],erp_events:[],open_approvals:[]}}}));
  // waiting_minutes 每分鐘都變、畫面沒有顯示，不算資料改變。
- const {since,...gate}=ov.tiles.gateway_today;
  const next={down:false,cases:list,proc,stuck,attention:(ov.attention||[]).map(({waiting_minutes,...a})=>a),unavail,asOf:'',done:ov.tiles.completed_since_start,gate,...mail};
  if(!unavail.includes('tracker'))GOOD={...next,at:new Date().toTimeString().slice(0,8)};
  return next}
