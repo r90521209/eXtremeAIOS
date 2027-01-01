@@ -684,15 +684,17 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - D39 未實作，XAIOS-93 依 D45 撤掉；規格文字保留，待日後實作或改規格。
 - 尚未做：簽核還沒有 D76 的 1215 檢查（`grni_accrual_agrees`，XAIOS-274）。
 - 已有發布的報告就拒絕撤銷簽核：已由 XAIOS-223 實作。
+- XAIOS-323：`append_review` 加選填 `reviewed`；簽核要求最新的驗證紀錄列出本報表版本的編號與內容雜湊，並以現行政策重查比較期間；`assurance-verifier` 驗證 `financial_statements` 時必填。驗收測試：`tests/integration/test_r2r_signoff.py`（另加兩項）。
+- 已知限制（XAIOS-323）：`reviewed` 由驗證者填寫，只證明驗證者聲明驗了這一版；既有案件的驗證紀錄沒有 `reviewed`，簽核前要重新驗證；簽核之後、發布之前政策才改變不處理；P2P 付款授權的驗證仍只比對鏈上順序。
 
 ### 稽核證據包（XAIOS-253，RA-5a-2）
 
 - 步驟 14：`audit_package.assemble`、補償 `discard_audit_package`。閘道組成步驟 1 至 13 的索引；完整度未達 100 送會計主管；有已過帳分錄缺證據軌跡即拒絕；撤銷簽核時引用它的證據包作廢。
-- 驗收測試：`tests/integration/test_r2r_audit_package.py`（兩項）。
+- 驗收測試：`tests/integration/test_r2r_audit_package.py`（三項）。
 - 已知限制（D58）：只檢查 ERP `journals` 表；直接寫入 `gl_entries` 的分錄（種子資料、O2C、P2P 過帳）不計入。
 - 分錄軌跡不採信分錄列上的批次或迴轉編號：批次要由驗證報告以現在的內容雜湊列出該分錄，調整分錄要等於動作紀錄，迴轉分錄要是原分錄的下月鏡像。
 - 已知缺口：沒有任何產品路徑會過帳應計分錄的暫存迴轉分錄；迴轉分錄的軌跡規則只以暫存資料庫人工檢查過。
-- 已知缺口：簽核只檢查 ERP 有一筆 active 的簽核列，沒有和它的閘道動作比對。
+- 簽核列要有本案 `verified` 的簽核動作指向它、執行證據齊全，`signed_off` 才通過（XAIOS-323）。
 - 尚未做：tracker 步驟完成規則（XAIOS-252）。完成後本票 AC2 的 Given（步驟 2 沒有動作）要改為直接在暫存資料庫造出。
 
 ### 發布與鎖帳（XAIOS-223，RA-5b）
@@ -710,7 +712,7 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - `invariant_exceptions` 加選用欄位 `derived_fact`；發布的宣告只在 `late_postings_since_signoff` 大於 0 時帶 `verification_failed`。
 - ERP 發布寫入重查租戶的 `report_audiences` 與證據包完整度 100；`discard_audit_package` 拒絕作廢已發布報告引用的證據包。
 - 驗收測試：`tests/integration/test_r2r_publish_and_lock.py`（另加三項）。
-- 未做：總帳位置定義（D60）、簽核綁定獨立驗證（XAIOS-323）、鎖帳後拒絕寫入。
+- 未做：總帳位置定義（D60）、簽核綁定獨立驗證（已由 XAIOS-323 完成）、鎖帳後拒絕寫入。
 
 ### 腳本化情境 R02、R15（XAIOS-208，RA-6）
 
