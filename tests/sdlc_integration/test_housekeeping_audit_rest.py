@@ -40,6 +40,8 @@ FAKE_GH = textwrap.dedent('''\
         open(pr, "w").close()
         print(json.dumps({"html_url": "https://example.invalid/pull/1"}))
     elif rest.startswith("pulls?state=open&head={owner}:hk/m1-s1&base=main"):
+        if fail == "lookup":
+            sys.exit("HTTP 403: cannot look up")
         print(json.dumps([{"html_url": "https://example.invalid/pull/1"}] if os.path.exists(pr) else []))
     elif rest.startswith("pulls?state=closed&base=main&"):
         if fail == "list":
@@ -110,17 +112,32 @@ class Housekeeping(FakeGhCase):
         self.assertEqual({c[0] for c in self.calls()}, {"api"})
 
     def test_a_failed_pr_is_not_success_and_a_rerun_opens_it(self) -> None:
+        (self.root / "fail").write_text("lookup")
+        code, res = self.flush()
+        self.assertEqual((code, res["ok"], res.get("action")), (4, False, "pushed-no-pr"), res)
+        self.assertEqual(self.posts(), [])
+        pushed = git(self.remote, "rev-parse", BRANCH)
+
         (self.root / "fail").write_text("create")
         code, res = self.flush()
         self.assertEqual((code, res["ok"], res.get("action")), (4, False, "pushed-no-pr"), res)
-        pushed = git(self.remote, "rev-parse", BRANCH)
+        self.assertEqual(git(self.remote, "rev-parse", BRANCH), pushed)        # a rerun pushes nothing new
         self.assertEqual(self.buffer.read_text(encoding="utf-8"), EVENT + "\n")
+
+        # main gains another line in the same event file before the next rerun
+        other = '{"event": "session_end", "n": 0}'
+        events = self.work / "metrics" / "events" / "X-1.jsonl"
+        events.parent.mkdir(parents=True)
+        events.write_text(other + "\n", encoding="utf-8", newline="\n")
+        git(self.work, "add", "metrics")
+        git(self.work, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "other")
+        git(self.work, "push", "-q", "origin", "main")
 
         (self.root / "fail").unlink()
         code, res = self.flush()
         self.assertEqual((code, res.get("pr")), (0, "https://example.invalid/pull/1"), res)
-        self.assertEqual(git(self.remote, "rev-parse", BRANCH), pushed)
-        self.assertEqual(git(self.remote, "show", BRANCH + ":metrics/events/X-1.jsonl").splitlines(), [EVENT])
+        self.assertEqual(len(self.posts()), 2)                                 # the failed one and the one that opened the PR
+        self.assertEqual(git(self.remote, "show", BRANCH + ":metrics/events/X-1.jsonl").splitlines(), [other, EVENT])
 
 
 class Audit(FakeGhCase):

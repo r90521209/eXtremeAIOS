@@ -5,7 +5,8 @@
 
 What it does, in an ISOLATED git worktree (.tmp/hk-<machine>) so it can never touch the shared checkout, whatever
 branch that happens to be on (this removes the v2 failure class "metrics commit landed on the story branch"):
-  1. fetch; (re)create branch  hk/<machine>-<session>  from origin/main when absent / already merged;
+  1. fetch; (re)create branch  hk/<machine>-<session>  from origin/main when absent / already merged, else merge main into it
+     (conflicts in metrics/events/*.jsonl keep the lines of both sides; any other conflict: exit 1, nothing pushed);
   2. append buffered lines  .tmp/events/*.jsonl  to  metrics/events/<name>.jsonl  (skips lines already present);
      copy any --add files (paths relative to the repo root) from the shared checkout;
   3. GUARD: every file changed vs origin/main must match the housekeeping allowlist, otherwise nothing is pushed;
@@ -37,6 +38,41 @@ def git(cwd, *args, check=True):
     if check and r.returncode != 0:
         die("git %s failed: %s" % (" ".join(args[:2]), (r.stderr or r.stdout).strip()))
     return r
+
+
+def identity(repo, machine):
+    """git options giving the commits made here an author, whether or not git has one configured."""
+    email = git(repo, "config", "user.email", check=False).stdout.strip() or "agent@sdlc.invalid"
+    return ["-c", "user.name=sdlc-agent-" + machine, "-c", "user.email=" + email]
+
+
+def blob_lines(wt, stage, path):
+    """(bytes, lines) of one side of an unmerged file; empty when that side does not have the file."""
+    r = subprocess.run(["git", "-C", wt, "show", ":%d:%s" % (stage, path)], capture_output=True)
+    raw = r.stdout if r.returncode == 0 else b""
+    return raw, [ln.rstrip("\r") for ln in raw.decode("utf-8").split("\n") if ln.strip()]
+
+
+def merge_base(wt, base, branch, ident):
+    """Merge base into the open branch. Only append-only event logs are resolved here; anything else stops the flush."""
+    m = git(wt, *ident, "merge", "-q", "--no-edit", base, check=False)
+    if m.returncode == 0:
+        return
+    unmerged = git(wt, "diff", "--name-only", "--diff-filter=U").stdout.splitlines()
+    others = [f for f in unmerged if not re.fullmatch(r"metrics/events/[^/]+\.jsonl", f)]
+    if not unmerged or others:
+        git(wt, "merge", "--abort", check=False)
+        die("cannot merge %s into %s: %s. Nothing was pushed and the buffer is kept. Merge %s into %s by hand, push it, then rerun."
+            % (base, branch, "conflicts in " + ", ".join(others) if others else (m.stderr or m.stdout).strip()[:300], base, branch), files=others)
+    for path in unmerged:
+        raw, theirs = blob_lines(wt, 3, path)    # base's side
+        extra = [ln for ln in blob_lines(wt, 2, path)[1] if ln not in set(theirs)]
+        if extra:
+            raw = ("\n".join(theirs + extra) + "\n").encode("utf-8")
+        with open(os.path.join(wt, path), "wb") as f:
+            f.write(raw)
+        git(wt, "add", "--", path)
+    git(wt, *ident, "commit", "-q", "--no-edit")
 
 
 def clear_buffers(buf, copied):
@@ -116,8 +152,9 @@ def main():
         shutil.rmtree(wt, ignore_errors=True)
     git(repo, "worktree", "prune", check=False)
     git(repo, "worktree", "add", "-q", "-B", branch, wt, base if fresh else "refs/remotes/" + remote_branch)
+    ident = identity(repo, a.machine)
     if not fresh:
-        git(wt, "merge", "-q", "--no-edit", base, check=False)       # keep an open branch current with main
+        merge_base(wt, base, branch, ident)       # keep an open branch current with main
 
     added, copied = [], {}
     for name in bufs:
@@ -148,9 +185,7 @@ def main():
         git(wt, "reset", "-q", "--hard", "HEAD", check=False)
         die("housekeeping guard refused: files outside the allowlist: %s" % ", ".join(bad), 2, files=bad)
     if changed:
-        env_name = "sdlc-agent-" + a.machine
-        git(wt, "-c", "user.name=" + env_name, "-c", "user.email=" + (git(repo, "config", "user.email", check=False).stdout.strip() or "agent@sdlc.invalid"),
-            "commit", "-q", "-m", a.message or "chore(metrics): events from %s/%s" % (a.machine, a.session))
+        git(wt, *ident, "commit", "-q", "-m", a.message or "chore(metrics): events from %s/%s" % (a.machine, a.session))
     if git(wt, "diff", "--quiet", base, "HEAD", check=False).returncode == 0:    # e.g. our PR was already merged
         clear_buffers(buf, copied)
         print(json.dumps({"ok": True, "action": "already-in-main"}))
