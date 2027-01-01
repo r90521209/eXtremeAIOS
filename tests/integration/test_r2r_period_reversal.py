@@ -138,7 +138,7 @@ def _refused_posting(november: dict[str, Any], root: Path, actor: str, prepare: 
             gateway.submit_action(actor, RUN_ID, simulated["action_id"], "Post the batch.")
         state = gateway.get_action(simulated["action_id"])["action"]["state"]
         batch = {entry["journal_id"] for entry in november["report"]["journals"]}
-        journals = gateway.erp.search_journals(NEXT)["journals"]
+        journals = gateway.erp.search_journals(NEXT, limit=100)["journals"]  # the default page holds only 20
         entries = gateway.erp.get_gl_entries(period=NEXT)["entries"]
         (denial,) = [
             chain.full_data(r) for r in chain.read(case_id, kinds=["guard_denial"])
@@ -146,7 +146,8 @@ def _refused_posting(november: dict[str, Any], root: Path, actor: str, prepare: 
         ]
         records = gateway.store.list_all()
     assert (refused.value.code, state) == ("SEPARATION_OF_DUTIES", "simulated")
-    assert {j["status"] for j in journals if j["id"] in batch} == {"parked"}
+    assert november["reversal"]["id"] in batch
+    assert {j["id"]: j["status"] for j in journals if j["id"] in batch} == dict.fromkeys(batch, "parked")
     assert not batch & {e["reference_id"] for e in entries}
     return {"denial": denial, "records": records}
 
