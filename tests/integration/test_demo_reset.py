@@ -101,6 +101,7 @@ def _reset_on_screen(service: ConsoleService, operator: Page, data_dir: Path, ol
 
     operator.click("#reset")
     expect(operator.locator("#confirm")).to_contain_text("目前沒有正在執行的真實 Agent")
+    expect(operator.locator("#confirm")).not_to_contain_text("null")
     assert not (data_dir.parent / "previous").exists()  # nothing happens before the confirmation
     operator.click("#confirm-yes")
     expect(operator.locator("#outcome")).to_contain_text("已重來", timeout=120_000)
