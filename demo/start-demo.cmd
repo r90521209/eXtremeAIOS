@@ -16,6 +16,8 @@ goto done
 "%AIOS_PYTHON%" -m aios.console.demo_start %*
 goto done
 :venv
+rem The MCP servers that claude starts are "python3" from PATH: the virtual environment must come first (README).
+set "PATH=%~dp0..\.venv\Scripts;%PATH%"
 "%~dp0..\.venv\Scripts\python.exe" -m aios.console.demo_start %*
 goto done
 :launcher

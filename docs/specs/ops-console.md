@@ -385,7 +385,7 @@ P01、P02、P12 在 `services/aios/console/scripts/p2p.py`，沿用上述執行�
 
 程式在 `services/aios/console/portal/bind.js` 與 `demo-session.js`。不改資料介面，不新增寫入路徑；送出走第 5.12 節的端點。
 
-- **通行碼**：視窗網址為 `/#demo=<通行碼>`。`demo-session.js`（操控台 XAIOS-317 沿用）載入時讀出，立即以 `history.replaceState` 從網址列移除，存在該分頁的 `sessionStorage`，只經 `X-Demo-Token` 標頭送出。對外只有 `DemoSession.present()`、`DemoSession.headers()`、`DemoSession.clear()`。只在頁面載入時讀取：同一分頁只改 `#` 之後的部分不會重新讀取。
+- **通行碼**：視窗網址為 `/#demo=<通行碼>`。`demo-session.js`（操控台 XAIOS-317 沿用）載入時讀出，立即以 `history.replaceState` 從網址列移除，存在該分頁的 `sessionStorage`，只經 `X-Demo-Token` 標頭送出。對外只有 `DemoSession.present()`、`DemoSession.headers()`、`DemoSession.clear()`、`DemoSession.openProduct()`（第 5.19 節）。只在頁面載入時讀取：同一分頁只改 `#` 之後的部分不會重新讀取。
 - **位置**：待辦與核准頁每一列「案件待核准」，以及交易執行中心該案件的「待人類核准」橫幅。步驟說明不放按鈕。點待核准列（按鈕以外）開啟該案件，點按鈕不會跳頁。
 - **誰看得到（只是顯示規則，不是控制）**：依選單目前的角色與第 5.4 節的角色對照；兼任不擴大。其他角色、`cfo` 的核准單、沒有通行碼時沒有按鈕。誰能決定仍由 `record_decision` 與規則層判斷，畫面不傳決定者。
 - **確認視窗**：兩顆按鈕開同一個 `#modal`，看過資訊後才送出。內容為核准單編號、動作編號、核准角色、案件名稱與編號、客戶或供應商、案件金額、詢價原文（有才列）、動作名稱、系統查核資料（動作的 `derived`，布林值寫「是／否」）與「AI 的理由（AI 建議，未經查證）」。理由取動作的 `payload.rationale`，沒有時取該步驟在動作建立前最新的 `decision` 證據摘要，不取核准人的退回紀錄。讀不到動作資料時寫「暫時讀不到」且「核准」不可按；理由讀完（含讀取失敗）之前「核准」也不可按。案件不在矩陣內（超過每流程 50 列）時屬於讀不到，只能退回。
@@ -419,7 +419,21 @@ P01、P02、P12 在 `services/aios/console/scripts/p2p.py`，沿用上述執行�
 - **處理者標記**：案件建立的同一次寫入就帶 `facts.handler = "agent"`。
 - **外部回應**（`outside.py`）：一個迴圈看本次開的真實 Agent 案件。案件不是開啟中、有未解決例外，或正在執行中（案件鎖或 `running.json`）時不給。客戶、供應商、檢驗、銀行的回應只在對應步驟是 `waiting` 且 ERP 單據存在時給。模擬時鐘只在沒有任何執行、且沒有 ERP 事件還沒被派工程式處理時，推進到等待步驟的 `wake_at`（P2P 只推付款提案）。指令失敗或出現沒有準備價格的供應商時，案件標示失敗，不重試。S04 的 `shipment` 完成後寫入 `parked.json`，不再給回應；迴圈處理每一件案件之前都先檢查這個條件；別件案件的指令正在執行時，要等它結束（最多 120 秒）。這個模組沒有任何決定核准的方法，也不匯入 `approve`；核准一律等人在畫面上決定。真實 Agent 的執行腳本（`tests/real_agent/`）改由它匯入同一套回應。
 - **狀態**：`GET /demo/state` 的每個 `agent` 模式帶 `estimate_usd`；`agent` 區塊有已花、上限、派工程式狀態（`not_started`、`checking`、`running`、`stopped`）、原因，以及預檢對四個伺服器的連線結果（尚未檢查時為 null）。真實 Agent 案件的欄位和腳本案件相同，另有 `mode`；狀態讀工單系統（等哪一張核准單、到終點、停在例外單）；派工程式停止時，還沒到終點的真實 Agent 案件顯示「已停止」並寫明不會再前進（開案前的檢查仍把它當作未結束）。
-- **已知限制**：一個資料目錄只支援一個主控台與一個派工程式；同時開兩個時，帳本與上限各自計算、會互相把對方的案件列入暫停清單，沒有任何機制阻止。真實 Agent 認得的是今天的日期，需要 XAIOS-346 的時鐘對齊（本票沒有做）；「重來」屬 XAIOS-346，啟動捷徑屬 XAIOS-347（目前主控台沒有命令列進入點，所以派工程式由第一件真實 Agent 案件啟動）。提示範本加了語言要求，S08、P14 需由人以真實 Agent 重跑（XAIOS-318）。主控台本身被強制終止時，派工程式由 `--stop-with-parent` 跟著結束（它的標準輸入是主控台握著的管線），不會留下一個繼續用舊帳本花費的派工程式。Windows 上這條路徑未實測；當時執行中的花費留在 `running.json`，下一次派工程式啟動時記到那一次啟動的帳本。
+- **已知限制**：一個資料目錄只支援一個主控台與一個派工程式；同時開兩個時，帳本與上限各自計算、會互相把對方的案件列入暫停清單，沒有任何機制阻止。真實 Agent 認得的是今天的日期，需要 XAIOS-346 的時鐘對齊（本票沒有做）；「重來」屬 XAIOS-346，啟動捷徑見第 5.19 節（以它啟動時派工程式隨系統啟動；其他方式建立的主控台仍由第一件真實 Agent 案件啟動）。提示範本加了語言要求，S08、P14 需由人以真實 Agent 重跑（XAIOS-318）。主控台本身被強制終止時，派工程式由 `--stop-with-parent` 跟著結束（它的標準輸入是主控台握著的管線），不會留下一個繼續用舊帳本花費的派工程式。Windows 上這條路徑未實測；當時執行中的花費留在 `running.json`，下一次派工程式啟動時記到那一次啟動的帳本。
+
+### 5.19 實作說明：啟動程式與捷徑（XAIOS-347）
+
+程式：`services/aios/console/demo_start.py`（`python -m aios.console.demo_start [--data-root D] [--port N] [--browser EXE]`）、`demo/start-demo.cmd`。操作說明見 `docs/demo-laptop.md`。
+
+- **資料根目錄**：預設 Windows `%LOCALAPPDATA%\AIOS-demo`，其他 `~/.local/share/aios-demo`。在儲存庫 `var/` 之內即拒絕。啟動程式只建立根目錄與 `launcher.lock`；租戶目錄、示範標記檔與新一輪由主控台依第 5.17 節建立。
+- **檢查**（寫入任何東西、開任何視窗之前；失敗印中文原因、結束碼 2）：Python 套件（`yaml`、`jsonschema`、`mcp`）、資料目錄位置、瀏覽器、同一資料根目錄是否已在執行（`launcher.lock` 的作業系統檔案鎖，整個執行期間持有，程序死亡時由系統釋放）、連接埠。找不到 `claude`（`AIOS_CLAUDE_BIN` 或 PATH）只提醒，不拒絕。
+- **瀏覽器**：`--browser` 或 `AIOS_BROWSER_BIN`（`.py` 以本 Python 執行），否則 Edge、再來 Chrome（Windows 查安裝目錄與登錄的 App Paths，其他用 PATH）。本次專屬的暫存設定目錄，`--app` 視窗，加 `--no-first-run --no-default-browser-check --disable-background-mode --disable-extensions --disable-sync`。先以產品畫面網址啟動，設定目錄被鎖住後再以操控台網址呼叫一次。第一個程序結束代表兩個視窗都關了；若它在 10 秒內就結束而設定目錄仍被鎖住（瀏覽器自行重新啟動），改看鎖定檔（需在示範筆電確認，XAIOS-318）。
+- **派工程式**：找得到 `claude` 時，服務啟動後立即啟動（`DemoSession.start_dispatcher()`），讓預檢在第一件真實 Agent 案件前做完。沒有人確認過花費，所以先照第 5.18 節暫停以前的真實 Agent 案件；資料中有沒有處理者標記的開啟中案件時不先啟動。
+- **重新開啟產品畫面**：操控台按鈕，以記憶體中的通行碼用 `window.open` 開 `/#demo=<通行碼>`。
+- **停止**：瀏覽器程序結束、Ctrl+C、SIGTERM、SIGHUP，或 Windows 關閉啟動視窗（`SetConsoleCtrlHandler`）。順序：派工程式（含它啟動的 `claude`，中斷的執行全額記帳）、主控台、瀏覽器程序、暫存設定目錄。Windows 另以 `KILL_ON_JOB_CLOSE` 的工作物件保底。
+- **通行碼**：只出現在瀏覽器命令列；不印出、不寫日誌、啟動程式不寫檔。
+- **捷徑**：純 ASCII、CRLF（`.gitattributes`）。直譯器依序為 `AIOS_PYTHON`（指定用）、儲存庫的 `.venv\Scripts\python.exe`（同時把 `.venv\Scripts` 放到 PATH 最前面）、`py -3`、`python`。失敗時停住視窗，除非設了 `AIOS_DEMO_NO_PAUSE`。
+- **已知限制**：命令列看得到通行碼；不同資料根目錄加不同連接埠可以同時開兩套；非 Windows 上啟動程式被強制結束時瀏覽器視窗會留著。
 
 ## 6. 行為規則
 

@@ -363,6 +363,12 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
 - 未做：沒有以真實 Agent 執行過；改了提示範本，S08、P14 需由人重跑（XAIOS-318）。
 - 已知限制：時鐘對齊與重來屬 XAIOS-346；啟動捷徑屬 XAIOS-347。
 
+## D4-5d 啟動程式與捷徑（XAIOS-347）
+
+- 完成內容：`demo/start-demo.cmd` 與 `python -m aios.console.demo_start`：先檢查（套件、資料目錄、瀏覽器、重複啟動、連接埠），以示範模式啟動主控台與派工程式，開產品畫面與操控台兩個視窗，兩個視窗都關掉就全部停止；操控台可重新開啟產品畫面。細節見 `docs/specs/ops-console.md` 第 5.19 節，操作見 `docs/demo-laptop.md`。
+- 測試：`tests/integration/test_demo_start.py` 三個測試，每個驗收條件一個，以假的瀏覽器與假的 `claude` 執行。
+- 未做：雙擊捷徑、兩個螢幕、瀏覽器自行重新啟動的情形需在示範筆電確認（XAIOS-318）。
+
 ## O2C 腳本化 S01（含合約）與 S03（含生產）跑到結案（XAIOS-271）
 
 `tests/integration/test_fake_agent_s01_s03.py` 兩個測試（假代理，不花模型費用）：
