@@ -1,7 +1,12 @@
 """The dispatcher main loop (milestone D3, XAIOS-173): wake an orchestrator run when something changed.
 
 ``python -m aios.dispatcher.run --data-dir <dir> [--until-idle] [--ledger P] [--runs-dir D] [--claude EXE]
-[--max-iterations N] [--poll-seconds S]``. Spec: docs/specs/dispatcher.md sections 1-3 and 8, decision D50.
+[--max-iterations N] [--poll-seconds S] [--cap-usd X]``. Spec: docs/specs/dispatcher.md sections 1-3 and 8,
+decisions D50 and D77.
+
+``--cap-usd`` only lowers the milestone and stop thresholds of the ``budget`` section. A case whose facts say
+``handler = "script"`` or that is listed in ``dispatcher/parked.json`` is never woken (an unreadable list wakes
+nothing). A ``dispatcher/running.json`` left by a killed process is charged to the ledger at start.
 
 No process logic and no model call live here. Each iteration reads the cases from the tracker and the events from
 the ERP, evaluates ``wake_rules`` of ``config/runtime/dispatcher.yaml`` in order for every open case and starts
@@ -23,7 +28,9 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
+import signal
 import sys
 import time
 from collections.abc import Sequence
@@ -35,7 +42,28 @@ import yaml
 
 from aios.dispatcher import launch, preflight
 
-__all__ = ["Dispatcher", "main"]
+__all__ = ["Dispatcher", "main", "parked_path", "read_parked"]
+
+HANDLER_SCRIPT = "script"
+
+
+def parked_path(base: Path) -> Path:
+    """``dispatcher/parked.json`` of the tenant directory ``base``: case ids that are never woken (D77)."""
+    return base / "dispatcher" / "parked.json"
+
+
+def read_parked(base: Path) -> frozenset[str] | None:
+    """The parked case ids; none while there is no file, ``None`` when the file cannot be read (wake nothing)."""
+    try:
+        data = json.loads(parked_path(base).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return frozenset()
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(data, list) or not all(isinstance(item, str) for item in data):
+        return None
+    return frozenset(data)
+
 
 REPO_ROOT = launch.REPO_ROOT
 DEFAULT_RUNS_DIR = REPO_ROOT / "experiments" / "d3" / "runs"
@@ -101,6 +129,7 @@ class Dispatcher:
         runs_dir: Path = DEFAULT_RUNS_DIR,
         claude: str | None = None,
         config_path: Path = launch.DISPATCHER_YAML,
+        cap_usd: float | None = None,
     ) -> None:
         from aios.adapters.tracker.local import LocalTrackerAdapter
         from aios.common.config import load_for_service
@@ -121,6 +150,9 @@ class Dispatcher:
         self.per_case = float(budget["per_case_usd"])
         self.milestone = float(budget["milestone_usd"])
         self.stop_usd = self.milestone * float(budget["stop_fraction"])
+        if cap_usd is not None:  # it can only lower the two thresholds, never raise them
+            self.milestone, self.stop_usd = min(self.milestone, cap_usd), min(self.stop_usd, cap_usd)
+        self.parked: frozenset[str] = frozenset()
         self.ledger = Path(ledger) if ledger is not None else REPO_ROOT / budget["ledger"]
         self.interval = float(config["poll"]["tracker_interval_seconds"])
         self.base = self.data_dir / tenant
@@ -195,6 +227,10 @@ class Dispatcher:
         case_id = case["id"]
         if case["status"] != "open":
             return None, f"case is {case['status']}", [], None, None
+        if (case.get("facts") or {}).get("handler") == HANDLER_SCRIPT:
+            return None, "handled by a script (facts.handler); never woken", [], None, None
+        if case_id in self.parked:
+            return None, "parked (dispatcher/parked.json); never woken", [], None, None
         items = self.adapter.search(case_id=case_id)
         steps = [i for i in items if i["type"] == "step"]
         exceptions = [i for i in items if i["type"] == "exception"]
@@ -433,6 +469,11 @@ class Dispatcher:
         """One pass: ``(actions, exit code)``; ``actions`` counts runs started and exceptions opened."""
         self.iteration += 1
         actions = 0
+        parked = read_parked(self.base)
+        if parked is None:
+            self._log("", False, None, "dispatcher/parked.json cannot be read; no case is woken in this iteration")
+            return 0, 0
+        self.parked = parked
         for case in self.adapter.search(type="case", status=["open"]):
             case_id = case["id"]
             if self._is_blocked(case_id):
@@ -471,6 +512,17 @@ class Dispatcher:
         return actions, 0
 
 
+def _exit_cleanly_on_sigterm() -> None:
+    """A stop runs the ``finally`` blocks: the probe or run in progress is killed, charged and its lock released."""
+    def stop(signum: int, _frame: Any) -> None:
+        raise SystemExit(128 + signum)
+
+    try:
+        signal.signal(signal.SIGTERM, stop)
+    except ValueError:  # not the main thread (called in-process): nothing to install
+        pass
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m aios.dispatcher.run")
     parser.add_argument("--data-dir", required=True, help="data root for all AIOS services")
@@ -481,10 +533,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--claude", help=f"claude executable (default ${launch.CLAUDE_BIN_ENV}, else PATH)")
     parser.add_argument("--max-iterations", type=int)
     parser.add_argument("--poll-seconds", type=float, help="wait between iterations (default poll.tracker_interval_seconds)")
+    parser.add_argument("--cap-usd", type=float, help="lower the milestone and stop thresholds to this (never raises)")
     args = parser.parse_args(argv)
+    if args.cap_usd is not None and not (math.isfinite(args.cap_usd) and args.cap_usd > 0):
+        parser.error("--cap-usd must be a finite number above 0")  # exit 2
 
     data_dir = Path(args.data_dir).resolve()
     claude = args.claude or os.environ.get(launch.CLAUDE_BIN_ENV)
+    _exit_cleanly_on_sigterm()
+    # Before anything else: a run a killed dispatcher left behind is paid for, whether or not the preflight passes.
+    config = yaml.safe_load(launch.DISPATCHER_YAML.read_text(encoding="utf-8"))["budget"]
+    ledger = Path(args.ledger) if args.ledger else REPO_ROOT / config["ledger"]
+    launch.settle_leftover(launch.running_path(data_dir, args.tenant), ledger, float(config["per_run_usd"]))
     result = preflight.run_preflight(data_dir, None, None, PREFLIGHT_TIMEOUT, claude)
     out = data_dir / args.tenant / "dispatcher" / "preflight.json"
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -497,7 +557,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                       AIOS_RUN_ID="dispatcher")  # fmt: skip
     dispatcher = Dispatcher(
         data_dir, tenant=args.tenant, ledger=Path(args.ledger) if args.ledger else None,
-        runs_dir=Path(args.runs_dir), claude=claude,
+        runs_dir=Path(args.runs_dir), claude=claude, cap_usd=args.cap_usd,
     )  # fmt: skip
     if args.poll_seconds is not None:
         dispatcher.interval = args.poll_seconds

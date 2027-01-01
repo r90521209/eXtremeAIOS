@@ -86,6 +86,60 @@ def cumulative_usd(ledger: Path, *, case_id: str | None = None, cap_usd: float =
     return total
 
 
+def running_path(data_dir: Path, tenant: str) -> Path:
+    """The marker of the run in progress: written before claude starts, removed once its cost is in the ledger."""
+    return Path(data_dir) / tenant / "dispatcher" / "running.json"
+
+
+def _write_running(path: Path, run_id: str, case_id: str, budget: float) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_suffix(".tmp")
+    temp.write_text(json.dumps({"run_id": run_id, "case_id": case_id, "max_budget_usd": budget}) + "\n",
+                    encoding="utf-8")
+    os.replace(temp, path)
+
+
+def _in_ledger(ledger: Path, run_id: str) -> bool:
+    if not ledger.is_file():
+        return False
+    for line in ledger.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            if json.loads(line).get("run_id") == run_id:
+                return True
+        except (ValueError, AttributeError):
+            continue
+    return False
+
+
+def settle_leftover(path: Path, ledger: Path, per_run_usd: float) -> float | None:
+    """Charge a run whose process was killed before it wrote its ledger line; the amount added, else ``None``.
+
+    The whole budget of that run is charged (what it spent is unknown). An unreadable marker counts as a full
+    ``per_run_usd``. A run that already has its ledger line is not charged again. The marker is removed last.
+    """
+    if not path.is_file():
+        return None
+    run_id, case_id, budget = None, None, per_run_usd
+    try:
+        entry = json.loads(path.read_text(encoding="utf-8"))
+        run_id, case_id, value = entry["run_id"], entry["case_id"], float(entry["max_budget_usd"])
+        if math.isfinite(value) and value > 0:
+            budget = value
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    added: float | None = None
+    if not (isinstance(run_id, str) and _in_ledger(ledger, run_id)):
+        before = cumulative_usd(ledger)
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        line = {"time": _utc_now().isoformat(), "run_id": run_id, "case_id": case_id,
+                "total_cost_usd": budget, "cumulative_usd": before + budget, "settled_leftover": True}  # fmt: skip
+        with ledger.open("a", encoding="utf-8", newline="") as fh:
+            fh.write(json.dumps(line, ensure_ascii=False) + "\n")
+        added = budget
+    path.unlink(missing_ok=True)
+    return added
+
+
 def _inline_schema() -> dict[str, Any]:
     """The run-result schema as passed to ``--json-schema``.
 
@@ -201,6 +255,8 @@ def launch_run(
         [*exe, "--version"], capture_output=True, text=True, encoding="utf-8",
         env=env, cwd=REPO_ROOT, check=False,
     ).stdout.strip()  # fmt: skip
+    running = running_path(data_dir, tenant)
+    _write_running(running, run_id, case_id, per_run)  # before claude starts: a killed process must not lose it
     result: dict[str, Any] = {}
     out_text, err_text = "", ""
     stamp = started = _utc_now()
@@ -239,6 +295,7 @@ def launch_run(
         }
         with ledger.open("a", encoding="utf-8", newline="") as fh:
             fh.write(json.dumps(line, ensure_ascii=False) + "\n")
+        running.unlink(missing_ok=True)
     structured = result.get("structured_output")
     if not isinstance(structured, dict) and result.get("is_error") is False:
         structured = _run_result_from_text(str(result.get("result") or ""))
