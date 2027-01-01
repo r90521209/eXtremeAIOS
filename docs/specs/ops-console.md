@@ -345,7 +345,8 @@ P01、P02、P12 在 `services/aios/console/scripts/p2p.py`，沿用上述執行�
 - **供應商、檢驗與銀行**：階段腳本用既有的 `aios.tools.p2p_demo` 指令給；到期日用 `demo advance` 推進模擬時鐘。派工程式在流程測試中喚醒代理做的事，由階段直接呼叫同一個輔助方法。
 - **處理者標記**：`p2p_demo requisition` 新增 `--handler`，開案時寫 `facts.handler`（P2P 事實綱要新增 `handler`，並列入 `case_facts_fixed_at_creation`）。
 - **案件累積與預算期間**：前面的案件推進模擬時鐘，依本節順序累積時會跨到次年，種子的預算期間（起始日那一年）就不存在，`budget.commit` 會因 `period_open` 不通過。每個 P2P 案件開案前執行既有的 `p2p_demo align-dates`（XAIOS-210，與 `p2p_flows` 移動時鐘後的做法相同）：預算期間改為模擬日期那一年、近期變更的銀行帳戶日期重新對齊，金額不變。限制：一個案件停在核准點時，別的案件把時鐘推過年底，停住的案件若還沒承諾預算，續跑時同樣會被 `period_open` 擋下。同理，一個案件停在預算核准時，另一個案件先承諾了同一成本中心的預算，前者核准後執行會因重算金額不同而失效，案件顯示失敗；操控台不同時開這兩種案件（XAIOS-317）。
-- **理由語言**：停住點送給人看的理由為繁體中文；共用輔助方法的其他決策摘要仍是英文（同 O2C）。
+- **理由語言**：停住點送給人看的理由為繁體中文（付款授權模擬前記錄的理由亦同，XAIOS-348）；共用輔助方法的其他決策摘要仍是英文（同 O2C）。
+- **退回（XAIOS-348）**：P2P 四個核准點都掛上第 5.12 節的退回處理。預算退回開 `budget_exceeded`、案件 `on_hold`（情境 P03）；付款授權退回開 `approval_rejected`、案件 `on_hold`；採購單與採購合約退回開 `approval_rejected`，案件狀態不變（這兩個核准點共用掛鉤，沒有各自的測試）。退回後沒有重送或復原。
 
 ### 5.10 實作說明：交易執行中心與 P-B01、P-B02 流程頁接真實案件（XAIOS-327）
 
@@ -378,7 +379,7 @@ P01、P02、P12 在 `services/aios/console/scripts/p2p.py`，沿用上述執行�
 - **退回原因**：有填原因的退回，以持有人身分在核准單加一則留言（原因全文），Agent 由 `get_case` 的 `recent_human_comments` 讀到。
 - **代按者**：成功後在 `<資料目錄>/<租戶>/demo/pressed.jsonl` 加一行（`item_id`、`decision`、`decided_by`、`pressed_by`、`at`）。它不是證據。決定已寫入後，留言或這一行寫失敗時仍回 200，欄位 `not_recorded` 列出沒寫成的部分。
 - **資料目錄**：示範模式的資料目錄在儲存庫 `var/` 之內時拒絕啟動。
-- **腳本的退回處理**：O2C 每個核准點遇退回時，以該步驟的角色代理呼叫 `execute_action`（閘道把動作記為 `denied`，不寫 ERP）、接回步驟、開 `approval_rejected` 例外、把步驟交回 `blocked`，步驟說明含原因全文；案件狀態為 `rejected`。原因只是資料，腳本不依內容分支。
+- **腳本的退回處理**（XAIOS-325；XAIOS-348 起 O2C 與 P2P 共用 `services/aios/console/scripts/rejection.py`）：每個核准點遇退回時，依序以該步驟的角色代理呼叫 `execute_action`（閘道把動作記為 `denied`，不寫 ERP）、接回步驟、開例外、寫一筆 `decision` 證據「核准人退回，原因：…」、把步驟交回 `blocked`（`outcome` 為 `rejected`，步驟說明含原因全文）；流程有規定時，最後以該流程的協調者身分改案件狀態。例外類型與案件狀態讀 `config/processes/<流程>/process.yaml` 該步驟的 `on_outcome.rejected`，沒有 `on_outcome` 時開 `approval_rejected`、案件狀態不變（例如 O2C 授信退回開 `credit_rejected`、案件 `on_hold`，同情境 S05）。證據摘要上限 500 字元，超過時截短並以「…（已截短，全文見核准單）」標明。執行器回報的腳本狀態為 `rejected`（不是工單系統的案件狀態）。原因只是資料，腳本不依內容分支。
 
 ## 6. 行為規則
 

@@ -559,8 +559,8 @@ class P2pMcpAgent(McpAgent):
     async def simulate_authorization(self, case_id: str, step: dict[str, Any]) -> dict[str, Any]:
         proposal_id = (await self.case_of(case_id))["facts"]["payment"]["proposal_id"]
         proposal = await self.document("payment_proposal", proposal_id)
-        rationale = (f"Authorize {proposal_id}: {proposal['amount_twd']} TWD to {proposal['supplier_id']}, account "
-                     f"{proposal['bank_account']}, AP item {proposal['ap_item_id']}, due {proposal['pay_date']}.")
+        rationale = (f"授權付款建議 {proposal_id}：付款 {proposal['amount_twd']} 元給 {proposal['supplier_id']}，帳號 "
+                     f"{proposal['bank_account']}，應付帳款 {proposal['ap_item_id']}，到期日 {proposal['pay_date']}。")
         await self.write("evidence", "append_decision", P2P_TREASURY, case_id=case_id,
                          step_id=step["step_id"], summary=rationale)
         return await self.write("gateway", "simulate_action", P2P_TREASURY, case_id=case_id, step_item_id=step["id"],

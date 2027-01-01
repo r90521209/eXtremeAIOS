@@ -140,7 +140,8 @@ def test_screen_reject_reason_is_readable_by_the_agent(
     case, step_notes = reader.run(read)
     assert (approval_id, HOLDER, REASON) in [(c["item_id"], c["author"], c["body"]) for c in case["recent_human_comments"]]
     assert REASON in step_notes[-1]["body"]
-    assert [e["exception_type"] for e in case["open_exceptions"]] == ["approval_rejected"]
+    assert [e["exception_type"] for e in case["open_exceptions"]] == ["credit_rejected"]
+    assert case["case"]["status"] == "on_hold"
 
 
 def test_screen_refusals_equal_the_cli_and_leave_data_unchanged(tmp_path: Path, data_root: Path) -> None:
