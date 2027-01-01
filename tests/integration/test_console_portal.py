@@ -214,6 +214,34 @@ def _api(service: ConsoleService, path: str) -> Any:
     return json.loads(body)
 
 
+def _mark(gates: list[dict[str, Any]] | None) -> tuple[str, str]:
+    """(icon and space, text) of a step's approval point, from the policy gates of /api/overview only."""
+    gates = gates or []
+    own = [g for g in gates if g["action"] not in ("message.send", "supplier_message.send")] or gates
+    if any(g["mode"] == "required" for g in gates):
+        return "👤 ", "每次都需人類核准"
+    if any(g["mode"] == "conditional" for g in own):
+        return "👤 ", "符合條件才需人類核准"
+    if gates and all(g["mode"] == "off" for g in gates):
+        return "🤖 ", "依政策不需人類核准"
+    return "", "核准設定未知"
+
+
+def _check_process_page(page: Page, process: dict[str, Any], key: str, names: list[str]) -> None:
+    page.evaluate(f"go('proc:{key}')")
+    page.wait_for_selector("#real-proc .st")
+    shown = page.eval_on_selector_all(
+        "#real-proc .st",
+        "els=>els.map(e=>[e.querySelector('b').textContent,e.querySelector('.gate').textContent,Number(e.dataset.cases)])",
+    )
+    assert len(shown) == len(names) == len(process["steps"]), (key, len(shown))
+    active = ("ready", "in_progress", "waiting_external", "awaiting_approval", "blocked")
+    for i, ((head, gate, count), name, step) in enumerate(zip(shown, names, process["steps"], strict=True)):
+        icon, text = _mark(step.get("gates"))
+        assert (head, gate) == (f"{i + 1}. {icon}{name}", text), (key, step)
+        assert count == sum(r["cells"][step["id"]]["state"] in active for r in process["cases"]), (key, step["id"])
+
+
 def _check_txflow(service: ConsoleService, page: Page, o2c: str, p2p: str) -> None:
     problems = _watch(page)
     page.goto(f"http://127.0.0.1:{service.port}/")
@@ -229,7 +257,7 @@ def _check_txflow(service: ConsoleService, page: Page, o2c: str, p2p: str) -> No
         shown = page.eval_on_selector_all("#real-tx .st", "els=>els.map(e=>[e.dataset.state,e.querySelector('b').textContent,e.innerText])")
         assert len(shown) == len(names) == len(process["steps"]), (case_id, len(shown))
         for (state, head, text), name, step in zip(shown, names, process["steps"], strict=True):
-            assert re.sub(r"^\d+\. \S+ ", "", head) == name, (case_id, head, name)  # Chinese names, not step codes
+            assert re.sub(r"^\d+\. (?:👤 |🤖 )?", "", head) == name, (case_id, head, name)  # Chinese names, not step codes
             assert state == row["cells"][step["id"]]["state"]
             if state in SYMBOLS:
                 assert SYMBOLS[state] in text, (name, state, text)
@@ -263,6 +291,10 @@ def _check_txflow(service: ConsoleService, page: Page, o2c: str, p2p: str) -> No
         assert records[0]["summary"] in text["evidence"]
         assert "L4 任務" not in page.locator("#drawer").inner_text()  # not the prototype's explanation
         page.evaluate("closeD()")
+    for process_id, key, names in (("o2c", "P-B01", O2C_NAMES), ("p2p", "P-B02", P2P_NAMES)):
+        _check_process_page(page, next(p for p in overview["processes"] if p["process_id"] == process_id), key, names)
+    page.evaluate("go('txflow')")
+    page.wait_for_selector("#real-tx")
     page.evaluate("toggleLang()")
     page.locator(f".tabs button[data-args*='{p2p}']").click()
     assert page.eval_on_selector_all("#real-tx .st b", "els=>els.map(e=>e.textContent)")[0].endswith("Requisition creation")
