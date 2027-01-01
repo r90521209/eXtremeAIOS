@@ -357,7 +357,7 @@ def _check_worklist(service: ConsoleService, page: Page, attack: str, failed: st
     assert "待核准，由業務主管核准" in page.locator("#real-ws [data-kind=approval]").inner_text()
     assert "資料不完整" in page.locator("#real-ws [data-kind=exception]").inner_text()
     assert "客戶詢價承接（待領取）" in page.locator("#real-ws [data-kind=stuck]").inner_text()
-    assert page.locator("#real-ws button, #real-ws [data-act]").count() == 0
+    assert page.locator("#real-ws button").count() == 0  # no decision button without a token (XAIOS-344)
     text = page.locator("#main").inner_text()
     last_real = text.index(stalled)
     for prototype_todo in ("供應商", "銀行帳戶", "庫存差異"):

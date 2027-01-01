@@ -514,7 +514,7 @@ class McpAgent:
         step = await self.open_step(case_id, "invoice")
         step = (await self.write("tracker", "claim_item", BILLING, item_id=step["id"], lease_minutes=20))["item"]
         await self.write("evidence", "append_decision", BILLING, case_id=case_id, step_id="invoice",
-                         summary="The shipment is released; invoicing it at the order price.")
+                         summary="貨品已出貨，依訂單單價開立發票。")
         simulated = await self.call("gateway", "simulate_action", {
             "actor": BILLING, "run_id": RUN_ID, "case_id": case_id, "step_item_id": step["id"],
             "action_type": "invoice.issue", "payload": payload})
@@ -660,7 +660,7 @@ class McpAgent:
             opened = await self.open_step(case_id, "revenue_recognition")
             step = (await self.write("tracker", "claim_item", ACCOUNTING, item_id=opened["id"], lease_minutes=20))["item"]
         await self.write("evidence", "append_decision", ACCOUNTING, case_id=case_id, step_id="revenue_recognition",
-                         summary="Shipped, invoiced and receipt confirmed; recognising the invoice revenue.")
+                         summary="已出貨、開票並確認收貨，認列這張發票的收入。")
         simulated = await self.write("gateway", "simulate_action", ACCOUNTING, case_id=case_id, step_item_id=step["id"],
                                      action_type="revenue.recognize", payload=payload)
         return {"step": {**step, "case_id": case_id, "step_id": "revenue_recognition"}, "simulated": simulated}
@@ -698,7 +698,7 @@ class McpAgent:
         opened = await self.open_step(case_id, "revenue_report")
         step = (await self.write("tracker", "claim_item", ACCOUNTING, item_id=opened["id"], lease_minutes=20))["item"]
         await self.write("evidence", "append_decision", ACCOUNTING, case_id=case_id, step_id="revenue_report",
-                         summary="Revenue is recognised; publishing the period revenue report.")
+                         summary="收入已認列，發布本期營收報告。")
         simulated = await self.write("gateway", "simulate_action", ACCOUNTING, case_id=case_id, step_item_id=step["id"],
                                      action_type="report.publish", payload=payload)
         return {"step": {**step, "case_id": case_id, "step_id": "revenue_report"}, "simulated": simulated}

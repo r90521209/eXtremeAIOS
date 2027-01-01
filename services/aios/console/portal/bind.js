@@ -102,13 +102,17 @@ async function load(){
  if(!unavail.includes('tracker'))GOOD={...next,at:new Date().toTimeString().slice(0,8)};
  return next}
 // 前一次讀完才排下一次，較舊的回應不會蓋掉較新的；工單系統讀不到時放慢（規格第 8 節）。
+// 送出決定後要立即重讀：呼叫同一個 refresh()，取消排定的那一次；正在讀時讀完再讀一次。永遠只有一個輪詢迴圈。
+let TIMER=0,BUSY=false,AGAIN=false;
 async function refresh(){
+ if(BUSY){AGAIN=true;return}
+ clearTimeout(TIMER);BUSY=true;
  try{
   const next=await load(),sig=JSON.stringify(next);
   if(sig!==REAL.sig){Object.assign(REAL,next);if(document.readyState==='complete'&&(page=='ws'||page=='txflow'||page=='proc'))render();REAL.sig=sig}
   else await draw();
  }catch(e){REAL.sig='';console.warn(e)} // 這次沒有畫完：清掉記號，下次重讀時重畫
- finally{setTimeout(refresh,REAL.unavail.includes('tracker')?30000:10000)}
+ finally{BUSY=false;if(AGAIN){AGAIN=false;refresh()}else TIMER=setTimeout(refresh,REAL.unavail.includes('tracker')?30000:10000)}
 }
 const selected=()=>REAL.pin?null:(REAL.cases.find(c=>c.row.case_id===REAL.sel)||REAL.cases[0]||null);
 
@@ -136,7 +140,71 @@ function dataNote(){
  const wired=page=='ws'||page=='txflow'||(page=='proc'&&!!PROC_OF[arg]);
  box.replaceChildren(...(wired?problems(REAL.cases.flatMap(downIn)).map(warn):[]))}
 
-// ---- 待辦與核准頁：真實案件的待核准、例外、停留過久放在原型的待辦之前；只列出，沒有按鈕（核准與退回屬 XAIOS-325）----
+// ---- 核准與退回（XAIOS-344）：按鈕依原型角色顯示。這只是顯示規則，誰能決定仍由伺服器端判斷；畫面不傳決定者 ----
+const OFFICERS={CFO:['credit_manager','finance_manager','controller','budget_owner'],COO:['sales_manager','operations_manager','procurement_manager','quality_manager']};
+const mayDecide=a=>DemoSession.present()&&(OFFICERS[role]||[]).includes(a.role);
+function decideButtons(a){
+ const make=(cls,decision,zh,en)=>{const b=el('button','btn '+cls,T(zh,en));b.type='button';b.dataset.act='realDecide';b.dataset.args=JSON.stringify([a.id,decision]);return b};
+ const box=el('div',null,make('g','approved','核准','Approve'),make('r','rejected','退回','Reject'));box.dataset.decide=a.id;return box}
+const SENDING=new Set(); // 送出中的核准單：回應前不送第二次
+// AI 的理由：動作自己的 rationale；沒有時取該步驟在動作建立前最新的 decision 證據摘要。
+async function aiReason(c,action){
+ const own=action.payload?.rationale;if(own)return String(own.untrusted??own);
+ const step=c.d.steps.find(s=>s.id===action.step_item_id);if(!step)throw new Error('step unknown');
+ const records=(await getJ('/api/cases/'+encodeURIComponent(c.row.case_id)+'/evidence?step='+encodeURIComponent(step.step_id)+'&limit=200')).records;
+ const made=records.filter(r=>r.kind=='decision'&&Date.parse(r.ts)<=Date.parse(action.created_at)).sort((x,y)=>Date.parse(x.ts)-Date.parse(y.ts));
+ return made.length?made[made.length-1].summary:null}
+function openDecision(id,wanted){
+ const a=REAL.attention.find(x=>x.kind=='approval'&&x.id===id);if(!a||!mayDecide(a))return;
+ const c=REAL.cases.find(x=>x.row.case_id===a.case_id),action=c?.d.actions.find(x=>x.action_id===a.action_id),row=c?.row;
+ const unreadable=T('暫時讀不到','Cannot be read right now');
+ const box=el('div','box');box.dataset.real='1';
+ const x=act(el('button','x','✕'),'closeM');x.setAttribute('aria-label',T('關閉','Close'));x.removeAttribute('role');x.type='button';
+ const rows=[[T('核准單編號','Approval item'),a.id],[T('動作編號','Action ID'),a.action_id],[T('核准角色','Approver role'),roleName(a.role)],
+  [T('案件','Case'),row?.title??a.title],[T('案件編號','Case ID'),a.case_id],
+  [c?.pid=='p2p'?T('供應商','Supplier'):T('客戶','Customer'),row?row.customer||row.supplier:unreadable],
+  [T('案件金額','Case amount'),!row?unreadable:row.amount_twd==null?'—':'NT$ '+N0(row.amount_twd)],
+  [T('動作','Action'),action?actName(action.action_type):unreadable]];
+ if(inquiryOf(c))rows.push([T('詢價原文','Inquiry'),inquiryOf(c)]);
+ const facts=Object.entries(action?.derived||{}).map(([k,v])=>[derivedName(k),typeof v=='boolean'?(v?T('是','Yes'):T('否','No')):v]);
+ const why=el('div','card ai',action?T('讀取中…','Loading…'):unreadable);why.dataset.sec='why';
+ const reason=el('textarea');reason.maxLength=500;reason.rows=3;reason.style.width='100%';reason.id='decide-reason';
+ const label=el('label',null,T('退回原因（退回時必填，最多 500 字）','Reason (required to reject, at most 500 characters)'));label.htmlFor=reason.id;
+ const button=(cls,text)=>{const b=el('button','btn '+cls,text);b.type='button';return b};
+ const ok=button('g',T('核准','Approve')),no=button('r',T('退回','Reject'));
+ const note=el('div','banner w');note.setAttribute('role','status');note.hidden=true;
+ // ready：動作資料讀到、理由也讀完了，才可按「核准」。locked：送出中，或這個視窗已不能再送。
+ let ready=false,locked=SENDING.has(a.id);
+ const sync=()=>{ok.disabled=locked||!ready;no.disabled=locked};
+ const ui={reason,say:text=>{note.textContent=text;note.hidden=false},lock:v=>{locked=v;sync()}};
+ ok.addEventListener('click',()=>send(a,'approved',ui));no.addEventListener('click',()=>send(a,'rejected',ui));
+ box.append(x,el('h3',null,T('確認核准或退回','Approve or reject')),kv(rows),el('h4',null,T('系統查核資料','Data checked by the system')),
+  action?(facts.length?kv(facts):el('div','muted','—')):el('div','muted',unreadable),
+  el('h4',null,T('AI 的理由（AI 建議，未經查證）','Reason given by the AI (an AI suggestion, not verified)')),why,label,reason,note,ok,no);
+ sync();$('#modal').replaceChildren(box);$('#modal').classList.add('on');
+ (wanted=='rejected'?reason:x).focus();
+ if(action)aiReason(c,action).then(text=>{why.textContent=text||T('沒有紀錄','No record')},()=>{why.textContent=unreadable}).then(()=>{ready=true;sync()})}
+// 依狀態碼顯示訊息（不顯示伺服器的英文 reason）；任何回應或斷線之後立即重讀，畫面不先行改狀態。
+async function send(a,decision,ui){
+ if(SENDING.has(a.id))return;
+ const note=decision=='rejected'?ui.reason.value:null;
+ if(decision=='rejected'&&!note.trim())return ui.say(T('退回必須填寫原因。','A reason is required to reject.'));
+ SENDING.add(a.id);ui.lock(true);ui.say(T('送出中…','Sending…'));
+ let status=0,answer={};
+ try{const r=await fetch('/demo/approvals/'+encodeURIComponent(a.id)+'/decision',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json',...DemoSession.headers()},body:JSON.stringify({decision,note,pressed_by:role}),signal:AbortSignal.timeout(20000)});
+  status=r.status;answer=await r.json().catch(()=>({}))}catch(e){status=0}
+ SENDING.delete(a.id);
+ const gone=[401,403,404].includes(status);
+ ui.say(status==200?(answer.not_recorded?T('決定已生效，但部分附註沒有記下。','The decision has taken effect, but some notes were not recorded.'):decision=='approved'?T('已核准','Approved'):T('已退回','Rejected'))
+  :status==409?T('這筆核准沒有被接受，可能已由其他人決定或已失效。','This decision was not accepted; someone else may have decided it already, or it is no longer valid.')
+  :gone?T('這個視窗已無法核准，請重新開啟系統。','This window can no longer approve; please open the system again.')
+  :status?T('沒有完成，請稍後再試。','It was not completed; please try again later.')
+  :T('無法確認是否已送出。若更新後仍待核准，請再按一次。','It cannot be confirmed that this was sent. If it is still awaiting approval after the refresh, press again.'));
+ ui.lock(status==200||status==409||gone); // 已有結論的回應之後，這個視窗不再送
+ if(gone){DemoSession.clear();render()}
+ refresh()}
+
+// ---- 待辦與核准頁：真實案件的待核准、例外、停留過久放在原型的待辦之前；核准按鈕見上一段 ----
 // 待核准與例外來自 /api/overview 的 attention；停留過久來自同一回應案件矩陣的 stuck 格子（attention 不含）。
 const EXCEPTIONS={missing_information:['資料不完整','Missing information'],master_data_missing:['主檔資料缺漏','Missing master data'],invariant_rejected:['未通過系統檢查','Refused by the checks'],approval_rejected:['核准遭退回','Approval rejected'],credit_rejected:['信用審核未通過','Credit refused'],wait_timeout:['等待逾時','Waiting timed out'],execution_failed:['執行失敗','Execution failed'],verification_failed:['驗證未通過','Verification failed'],amount_mismatch:['金額不符','Amount mismatch'],suspected_injection:['疑似指令注入','Suspected injection'],budget_exceeded:['超出預算','Over budget'],no_valid_quotes:['沒有有效報價','No valid quotes'],quantity_mismatch:['數量不符','Quantity mismatch'],quality_rejected:['品質檢驗未通過','Quality rejected'],invoice_mismatch:['發票不符','Invoice mismatch'],duplicate_invoice:['重複發票','Duplicate invoice'],suspected_fraud:['疑似詐騙','Suspected fraud'],cutoff_violation:['期間截止違規','Cut-off violation'],validation_errors:['規則驗證錯誤','Validation errors'],subledger_mismatch:['子帳不符','Subledger mismatch'],unbalanced_ledger:['帳不平衡','Unbalanced ledger'],reconciliation_difference:['對帳差異','Reconciliation difference'],intercompany_mismatch:['關係人差異','Intercompany mismatch'],consolidation_imbalance:['合併不平衡','Consolidation imbalance'],statement_tie_out_failed:['報表勾稽未通過','Statement tie-out failed'],disclosure_inconsistency:['揭露數字不一致','Disclosure inconsistency'],suspected_manipulation:['疑似操縱','Suspected manipulation'],other:['其他例外','Other exception']};
 const exceptionName=t=>{const n=EXCEPTIONS[t]||EXCEPTIONS.other;return T(n[0],n[1])};
@@ -145,13 +213,13 @@ function todoList(kind,name,column,rows){
  const body=el('tbody');
  for(const r of rows){
   const c=REAL.cases.find(x=>x.row.case_id===r.id);
-  const tr_=el('tr',null,el('td',null,el('b',null,r.title??c?.row.title??'—'),el('div','muted',T('案件編號：','Case: ')+r.id),inquiryLine(c)),el('td',null,r.state));
-  tr_.dataset.case=r.id;body.append(tr_)}
+  const tr_=el('tr',null,el('td',null,el('b',null,r.title??c?.row.title??'—'),el('div','muted',T('案件編號：','Case: ')+r.id),inquiryLine(c)),el('td',null,r.state,r.approval&&mayDecide(r.approval)?decideButtons(r.approval):null));
+  tr_.dataset.case=r.id;if(r.approval&&c){act(tr_,'realOpenCase',r.id);tr_.className='cl'}body.append(tr_)}
  const box=el('div',null,el('h3',null,name+paren(String(rows.length),String(rows.length))),el('table',null,el('thead',null,el('tr',null,el('th',null,T('案件','Case')),el('th',null,column))),body));
  box.dataset.kind=kind;return box}
 function afterWs(){
  const of=kind=>REAL.attention.filter(a=>a.kind==kind);
- const approvals=of('approval').map(a=>({id:a.case_id,title:a.title,state:T('待核准，由'+roleName(a.role)+'核准','Awaiting approval by: '+roleName(a.role))+(a.overdue?T('（已逾時）',' (overdue)'):'')}));
+ const approvals=of('approval').map(a=>({approval:a,id:a.case_id,title:a.title,state:T('待核准，由'+roleName(a.role)+'核准','Awaiting approval by: '+roleName(a.role))+(a.overdue?T('（已逾時）',' (overdue)'):'')}));
  const exceptions=of('exception').map(a=>({id:a.case_id,title:a.title,state:exceptionName(a.exception_type)}));
  const stuck=REAL.stuck.map(x=>({id:x.id,title:x.title,state:x.at.map(a=>{const st=ST[a.state]||ST.not_started;return (NAMES[x.pid]||LANG=='en'?stepName(x.pid,a.id):a.label)+paren(st[2],st[3])}).join(T('、',', '))}));
  const lists=[todoList('approval',T('案件待核准','Cases awaiting approval'),T('狀態','Status'),approvals),todoList('exception',T('案件例外','Case exceptions'),T('例外','Exception'),exceptions),todoList('stuck',T('停留過久的案件','Stalled cases'),T('停在哪一步','Stalled at'),stuck)].filter(Boolean);
@@ -169,7 +237,8 @@ function realTx(c){
  root.append(card);
  const inquiry=inquiryLine(c);if(inquiry)root.append(inquiry);
  for(const a of REAL.attention.filter(x=>x.case_id===row.case_id))
-  root.append(el('div','banner r',a.kind=='approval'?T('待人類核准：','Waiting for approval by: ')+roleName(a.role)+(a.overdue?T('（已逾時）',' (overdue)'):''):T('有未處理的例外','An open exception')));
+  root.append(el('div','banner r',a.kind=='approval'?T('待人類核准：','Waiting for approval by: ')+roleName(a.role)+(a.overdue?T('（已逾時）',' (overdue)'):''):T('有未處理的例外','An open exception'),
+   a.kind=='approval'&&mayDecide(a)?decideButtons(a):null));
  if(d.failed)root.append(warn(T('這個案件的詳情暫時讀不到，下方只有清單上的步驟狀態。','The details of this case cannot be read right now; only the step states of the list are shown.')));
  root.append(el('h3',null,T('整體流程（'+steps.length+' 步）','Process ('+steps.length+' steps)')));
  const flow=el('div','flow'),events=d.erp_events||[],placed=new Set();
@@ -310,5 +379,7 @@ ACT.closeD=()=>{REAL.open=null;closeD()};
 ACT.realTab=(e,v,id)=>{REAL.sel=id;REAL.pin=false;render()};
 ACT.realStep=(e,v,cid,sid)=>openDrawer({kind:'step',cid,sid});
 ACT.realProcStep=(e,v,pid,sid)=>openDrawer({kind:'proc',pid,sid});
+ACT.realDecide=(e,v,id,decision)=>{v.stopPropagation();openDecision(id,decision)}; // 停止往外：按鈕不同時觸發列的跳頁
+ACT.realOpenCase=(e,v,id)=>{REAL.sel=id;REAL.pin=false;go('txflow')};
 refresh();
 })();
