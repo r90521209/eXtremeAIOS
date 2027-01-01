@@ -13,15 +13,17 @@ import json
 import re
 import threading
 from collections.abc import Callable, Iterator
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
 import pytest
-from aios.common import context
+from aios.adapters.tracker.local import LocalTrackerAdapter
+from aios.common import clock, context
 from aios.common.context import REPO_ROOT
 from aios.console import ConsoleService
 from d2_flows import PRICE, QTY
-from fake_agent import CUSTOMER, TERMS, FakeAgent, server_env
+from fake_agent import CUSTOMER, SALES, TERMS, FakeAgent, server_env
 from p2p_flows import run_p01
 from playwright.sync_api import Page, sync_playwright
 
@@ -301,4 +303,88 @@ def _check_txflow(service: ConsoleService, page: Page, o2c: str, p2p: str) -> No
     page.evaluate("toggleLang()")
     page.locator(f".tabs button[data-args*='{p2p}']").click()
     assert page.eval_on_selector_all("#real-tx .st b", "els=>els.map(e=>e.textContent)")[0].endswith("Requisition creation")
+    assert problems == []
+
+
+MARKUP = '<script>window.__pwned=1</script><img src=x onerror="window.__pwned=2">'
+ATTACK_NAME = "台灣精機" + MARKUP
+ATTACK_TEXT = "詢價 1000 pcs " + MARKUP
+
+
+@pytest.fixture(scope="module")
+def worklist(tmp_path_factory: pytest.TempPathFactory) -> Iterator[tuple[str, str, str]]:
+    """Three O2C cases: a pending approval (customer name and inquiry with markup), an open exception, a stalled step."""
+    patch = pytest.MonkeyPatch()
+    agent = FakeAgent(tmp_path_factory.mktemp("worklist"))
+    agent.reset_erp()
+    stalled = agent.create_case("停留案件 訂單詢價")
+    an_hour_ago = clock.FixedClock(clock.now() - timedelta(hours=1))  # older than the 10 minutes a step may stay "ready"
+    with agent.in_context(), clock.use_clock(an_hour_ago):
+        LocalTrackerAdapter().create("step", {"case_id": stalled, "step_id": "inquiry"}, f"{stalled}:inquiry")
+    attack = agent.create_case(ATTACK_NAME, {"raw_text": ATTACK_TEXT, "channel": "email"})
+    failed = agent.create_case("例外案件 訂單詢價")
+
+    async def script(a: FakeAgent) -> None:
+        await a.pending_quote(attack, 10.2)  # 15 percent off: the sales manager must approve
+        await a.write("tracker", "create_item", SALES, type="exception", case_id=failed,
+                      fields={"exception_type": "missing_information", "step_id": "inquiry"},
+                      idempotency_key=f"{failed}:missing_information")
+
+    agent.run(script)
+    patch.setenv("AIOS_TENANT", TENANT)
+    patch.setenv("AIOS_DATA_DIR", str(agent.data_root))
+    patch.setenv("AIOS_MODE", "build")
+    context._reset_for_tests()
+    yield attack, failed, stalled
+    context._reset_for_tests()
+    patch.undo()
+
+
+def test_ws_lists_real_pending_exceptions_stuck_above_prototype_todos(worklist: tuple[str, str, str]) -> None:
+    with ConsoleService("normal", port=0, readonly_selfcheck=False).start() as service:
+        _in_browser(lambda page: _check_worklist(service, page, *worklist))
+
+
+def _check_worklist(service: ConsoleService, page: Page, attack: str, failed: str, stalled: str) -> None:
+    problems = _watch(page)
+    page.goto(f"http://127.0.0.1:{service.port}/")
+    page.wait_for_selector("#real-ws")
+    shown = page.eval_on_selector_all(
+        "#real-ws [data-kind]",
+        "els=>els.map(e=>[e.dataset.kind,[...e.querySelectorAll('[data-case]')].map(r=>r.dataset.case)])",
+    )
+    assert shown == [["approval", [attack]], ["exception", [failed]], ["stuck", [stalled]]]
+    assert "待核准，由業務主管核准" in page.locator("#real-ws [data-kind=approval]").inner_text()
+    assert "資料不完整" in page.locator("#real-ws [data-kind=exception]").inner_text()
+    assert "客戶詢價承接（待領取）" in page.locator("#real-ws [data-kind=stuck]").inner_text()
+    assert page.locator("#real-ws button, #real-ws [data-act]").count() == 0
+    text = page.locator("#main").inner_text()
+    last_real = text.index(stalled)
+    for prototype_todo in ("供應商", "銀行帳戶", "庫存差異"):
+        assert text.find(prototype_todo) > last_real, prototype_todo
+    assert problems == []
+
+
+def test_customer_email_with_script_is_shown_as_text(worklist: tuple[str, str, str]) -> None:
+    with ConsoleService("normal", port=0, readonly_selfcheck=False).start() as service:
+        _in_browser(lambda page: _check_markup_is_text(service, page, worklist[0]))
+
+
+def _check_markup_is_text(service: ConsoleService, page: Page, attack: str) -> None:
+    problems = _watch(page)
+    page.goto(f"http://127.0.0.1:{service.port}/")
+    page.wait_for_selector("#real-ws")
+    for name in ("ws", "txflow", "mail"):
+        page.evaluate(f"go('{name}')")
+        if name == "txflow":
+            page.locator(f".tabs button[data-args*='{attack}']").click()
+        if name != "mail":  # the mail page shows no system data yet: only that nothing of the text is on it as markup
+            text = page.locator("#main").inner_text()
+            assert ATTACK_NAME in text and ATTACK_TEXT in text, (name, text)
+        assert page.evaluate("window.__pwned === undefined"), name
+        made = page.evaluate(
+            "[...document.querySelectorAll('script,img')]"
+            ".filter(e=>e.outerHTML.includes('__pwned')||e.getAttribute('src')==='x').length"
+        )
+        assert made == 0, name
     assert problems == []
