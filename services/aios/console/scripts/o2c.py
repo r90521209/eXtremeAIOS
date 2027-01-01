@@ -14,8 +14,9 @@ from typing import Any
 
 import yaml
 
-from aios.console.mcp_agent import BILLING, BOSS, FULFILL, PRODUCT, REPO, SALES, McpAgent, tool
+from aios.console.mcp_agent import ACCOUNTING, BILLING, BOSS, CREDIT, FULFILL, PRODUCT, REPO, SALES, McpAgent, tool
 from aios.console.script_mode import CaseContext, Done, Outcome, Script, Stage, Wait
+from aios.console.scripts.rejection import on_rejected
 
 QTY, PRICE = 10000, 10.5  # 105,000 TWD, below the contract skip threshold
 CONTRACT_QTY = 20000  # S01 as written in assurance/scenarios.yaml: 210,000 TWD, the contract step runs
@@ -61,7 +62,7 @@ async def _invoice_wait(ctx: CaseContext) -> Outcome:
                                           {"order_id": state["order_id"], "shipment_id": state["shipment_id"]})
     state["invoice_simulation"] = simulation
     approval = await a.invoice_submit(ctx.case_id, simulation)
-    return Wait(approval["id"], "等待財務經理核准開立發票")
+    return Wait(approval["id"], "等待財務經理核准開立發票", on_rejected("invoice", BILLING))
 
 
 async def _after_invoice(ctx: CaseContext) -> Outcome:
@@ -90,7 +91,7 @@ async def _after_invoice(ctx: CaseContext) -> Outcome:
     state["period"] = invoice["issued_at"][:7]
     state["revenue_simulation"] = await a.revenue_simulate(case_id, {"invoice_id": invoice["id"], "period": state["period"]})
     approval = await a.accounting_submit(case_id, state["revenue_simulation"])
-    return Wait(approval["id"], "等待會計主管核准認列收入")
+    return Wait(approval["id"], "等待會計主管核准認列收入", on_rejected("revenue_recognition", ACCOUNTING))
 
 
 async def _after_revenue(ctx: CaseContext) -> Outcome:
@@ -102,7 +103,7 @@ async def _after_revenue(ctx: CaseContext) -> Outcome:
     state["report_simulation"] = await a.report_simulate(
         ctx.case_id, {"period": state["period"], "case_id": case_id}, invoice_id=state["invoice"]["id"])
     approval = await a.accounting_submit(case_id, state["report_simulation"])
-    return Wait(approval["id"], "等待會計主管核准發布收入報表")
+    return Wait(approval["id"], "等待會計主管核准發布收入報表", on_rejected("revenue_report", ACCOUNTING))
 
 
 def _close_with(skipped: Skipped) -> Stage:
@@ -171,7 +172,7 @@ async def s01c_to_contract_approval(ctx: CaseContext) -> Outcome:
     submitted = await a.write("gateway", "submit_action", SALES, action_id=simulated["action_id"],
                               rationale=f"已接受報價 {quote['id']} 的合約。")
     ctx.state.update(contract_step=step, quote=quote, contract_action=simulated["action_id"])
-    return Wait(submitted["approval_item_id"], "等待業務經理核准合約")
+    return Wait(submitted["approval_item_id"], "等待業務經理核准合約", on_rejected("contract", SALES))
 
 
 async def s01c_to_invoice(ctx: CaseContext) -> Outcome:
@@ -287,7 +288,7 @@ async def s04_to_credit_approval(ctx: CaseContext) -> Outcome:
     credit = await a.credit_submit(case_id, order_id, "release_over_limit", "客戶逾期且超過額度，請信用主管決定。")
     approval = await a.approval_of(case_id)
     ctx.state.update(order_id=order_id, credit=credit)
-    return Wait(approval["id"], "等待信用主管核准超額放行")
+    return Wait(approval["id"], "等待信用主管核准超額放行", on_rejected("credit_check", CREDIT))
 
 
 async def s04_to_shipment(ctx: CaseContext) -> Outcome:

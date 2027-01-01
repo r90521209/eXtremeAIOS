@@ -317,6 +317,23 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
   - 步驟中文名稱同時寫在 `bind.js`（第 5.4 節的名稱表）與 `config/runtime/console.yaml` 的 `step_labels`（較短的欄位標籤），改名要兩邊看。
   - 讀不到來源、開著說明時斷線、保留捲動位置只做過手動檢查，沒有自動測試（本票只一個測試，D45）。
 
+## D4-4c 畫面上的核准與退回（XAIOS-325）
+
+- 完成內容：`services/aios/console/demo_actions.py`（示範模式啟動時註冊 `POST /demo/approvals/{item_id}/decision`，經 `approve.record_decision`）；O2C 腳本的退回處理；主控台程序內跑腳本時不改環境與快取的執行脈絡；示範模式拒絕以儲存庫 `var/` 內的目錄啟動。細節見 `docs/specs/ops-console.md` 第 5.12 節。
+- 測試：`tests/integration/test_console_demo_approval.py` 四個測試，每個驗收條件一個。
+- 已知限制：
+  - 畫面按鈕屬 XAIOS-344，本票只有端點。
+  - `pressed.jsonl` 不是證據，也不在雜湊鏈中。
+  - 同一角色有多個持有人時取 `human_users` 中第一個。
+
+## D4-4d 退回核准後案件依流程停下（XAIOS-348）
+
+- 完成內容：O2C 與 P2P 腳本共用退回處理（`services/aios/console/scripts/rejection.py`），例外類型與案件狀態讀流程定義的 `on_outcome.rejected`；P2P 四個核准點掛上；步驟記 `outcome: rejected`；退回原因寫一筆 `decision` 證據；付款授權模擬前的理由改為繁體中文。更正 XAIOS-325：O2C 授信退回改開 `credit_rejected`、案件 `on_hold`（情境 S05）。細節見 `docs/specs/ops-console.md` 第 5.9、5.12 節。政策、角色、流程設定、種子與情境預期都沒有改。
+- 測試：`tests/integration/test_console_p2p_rejection.py` 兩個測試（共用一個暫存資料目錄）；`test_console_demo_approval.py` 的退回測試改斷言 `credit_rejected` 與 `on_hold`。
+- 已知限制：
+  - 採購單與合約兩個核准點共用同一掛鉤，沒有各自的測試。
+  - 退回後沒有重送或復原；畫面按鈕屬 XAIOS-344。
+
 ## D4-2c 待辦與核准頁接真實案件，外部文字只當文字（XAIOS-328）
 
 - 完成內容：待辦與核准頁在原型假待辦之前列出真實案件的待核准、例外、停留過久（沒有按鈕）；交易執行中心顯示客戶詢價原文；外部文字一律經 `bind.js` 的 `el()` 寫成文字節點。細節見 `docs/specs/ops-console.md` 第 5.11 節。

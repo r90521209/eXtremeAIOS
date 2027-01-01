@@ -129,12 +129,37 @@ class McpAgent:
         done = tool(self.env, "demo", "reset")
         assert done.returncode == 0, done.stderr
 
+    def _process_context_matches(self) -> bool:
+        """True when this process already runs on the tenant and data directory of the servers (the demo console)."""
+        from aios.common import context
+
+        # The environment is read first (the hook library takes the spool path from it); only then the cached context.
+        root = os.environ.get("AIOS_DATA_DIR")
+        if os.environ.get("AIOS_TENANT") != self.env["AIOS_TENANT"] or not root:
+            return False
+        if Path(root).resolve() != Path(self.env["AIOS_DATA_DIR"]).resolve():
+            return False
+        try:
+            current = context.get_context()
+        except context.ContextError:
+            return False
+        wanted = Path(self.env["AIOS_DATA_DIR"]) / self.env["AIOS_TENANT"]
+        return current.tenant == self.env["AIOS_TENANT"] and current.data_dir.resolve() == wanted.resolve()
+
     @contextmanager
     def in_context(self) -> Iterator[None]:
-        """This process acts on the data directory of the servers (test setup that has no MCP tool)."""
+        """This process acts on the data directory of the servers (test setup that has no MCP tool).
+
+        A process that already is on that tenant and data directory (the console running scripts in-process) keeps
+        its environment and cached context untouched, so its other threads never see them change. Writes made here
+        carry ``self.run_id`` where a run id is used; nothing here reads the context's run id.
+        """
         from aios.common import context
 
         with _CONTEXT_LOCK:  # the environment is process-wide: the runner's threads and a test thread take turns
+            if self._process_context_matches():
+                yield
+                return
             saved = {key: os.environ.get(key) for key in ("AIOS_TENANT", "AIOS_DATA_DIR", "AIOS_RUN_ID")}
             os.environ.update({key: self.env[key] for key in saved})
             context._reset_for_tests()

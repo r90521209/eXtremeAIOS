@@ -9,6 +9,8 @@ declarations:
 - :class:`Wait`: "the gateway sent an action to a person; this approval item decides whether I go on".
 - :class:`Done`: "the case reached its end".
 
+(A rejection hook may also end with :class:`Rejected`.)
+
 The runner owns the stopping and the resuming. After a stage returns :class:`Wait` the runner does nothing to the case:
 it reads the approval item through the tracker rules layer (``get_item``: a decision that does not come from a holder of
 the required role is shown as ``pending`` there, so it does not move the case) every ``poll_seconds`` and starts the next
@@ -37,8 +39,8 @@ import anyio
 
 from aios.console.mcp_agent import TENANT, McpAgent
 
-__all__ = ["HANDLER_SCRIPT", "POLL_SECONDS", "CaseContext", "CaseStatus", "Done", "Rejection", "Script", "ScriptRunner",
-           "Wait"]
+__all__ = ["HANDLER_SCRIPT", "POLL_SECONDS", "CaseContext", "CaseStatus", "Done", "Rejected", "Rejection", "Script",
+           "ScriptRunner", "Wait"]
 
 HANDLER_SCRIPT = "script"
 POLL_SECONDS = 0.5
@@ -83,7 +85,14 @@ class Done:
     note: str
 
 
-Outcome = Wait | Done
+@dataclass(frozen=True)
+class Rejected:
+    """A person rejected an approval and the script has handled it: the case ends as rejected, not as done."""
+
+    note: str
+
+
+Outcome = Wait | Done | Rejected
 Stage = Callable[["CaseContext"], Awaitable[Outcome]]
 
 
@@ -241,6 +250,9 @@ class ScriptRunner:
                 return
             if isinstance(outcome, Done):
                 self._update(ctx.case_id, state=DONE, note=outcome.note, approval_id=None)
+                return
+            if isinstance(outcome, Rejected):
+                self._update(ctx.case_id, state=REJECTED, note=outcome.note, approval_id=None)
                 return
         raise RuntimeError(f"script {ctx.script.key} ended without a Done")
 
