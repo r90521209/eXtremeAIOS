@@ -61,7 +61,8 @@ for 60 minutes. A chain that cannot be read is ``INTERNAL_ERROR``: nothing is ch
 Every refusal of rules 1 to 9 appends one ``guard_denial`` (``data``: ``tool``, ``rule``, ``code``,
 ``actor``, ``run_id``, ``action_id``) to the chain of the record's case, or to ``_platform`` when
 there is no such record; the refusal stands even if the record cannot be written.
-``TRACKER_UNAVAILABLE``, ``ERP_UNAVAILABLE`` and ``TIMEOUT`` are passed on unchanged; any other failure is ``INTERNAL_ERROR`` (a best
+``TRACKER_UNAVAILABLE``, and ``ERP_UNAVAILABLE`` and ``TIMEOUT`` of the read of ``produced_elsewhere``, are
+passed on unchanged; any other failure (a lock timeout of the evidence included) is ``INTERNAL_ERROR`` (a best
 effort ``exception`` record is written) and nothing is changed.
 """
 
@@ -211,12 +212,21 @@ def _expire_in_place(gateway: Gateway, record: Mapping[str, Any]) -> None:
         )
 
 
+class _ErpRead(ToolError):
+    """The ERP could not be read for the cross-case check of rule 8; passed on to the caller unchanged."""
+
+
 def _check_producers(gateway: Gateway, actor: str, record: Mapping[str, Any]) -> None:
     """Rule 8 across cases: refuse when the actor produced a document the action takes, or nobody is known to have."""
     produced = getattr(simulate._load_module(record["action_type"]), "produced_elsewhere", None)
     if produced is None:
         return
-    documents = produced(copy.deepcopy(record["payload"]), gateway.erp)
+    try:
+        documents = produced(copy.deepcopy(record["payload"]), gateway.erp)
+    except ToolError as exc:
+        if exc.code in ("ERP_UNAVAILABLE", "TIMEOUT"):
+            raise _ErpRead(exc.code, exc.message) from exc
+        raise
     if documents is None:
         _deny(
             "separation_of_duties",
@@ -388,7 +398,7 @@ def check_submission(gateway: Gateway, actor: Any, run_id: Any, action_id: Any, 
         _record_denial(gateway, denied, actor, run_id, action_id)
         raise
     except ToolError as exc:
-        if exc.code in ("TRACKER_UNAVAILABLE", "ERP_UNAVAILABLE", "TIMEOUT"):
+        if exc.code == "TRACKER_UNAVAILABLE" or isinstance(exc, _ErpRead):
             raise
         error: BaseException = exc
     except Exception as exc:  # noqa: BLE001
