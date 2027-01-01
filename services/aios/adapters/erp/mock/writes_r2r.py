@@ -695,7 +695,8 @@ class R2rErpWriter(P2pErpWriter):
         """Compensation of ``post_journal_batch``: mirrored ledger entries; the journals become reversed.
 
         A reversal of an adjusting journal returns to parked instead (XAIOS-256): only the accrual creates it, so it
-        cannot be parked again. It keeps ``batch_id``, so that compensating the same batch again changes nothing.
+        cannot be parked again. It keeps ``batch_id`` until it is posted again, so that compensating the same batch a
+        second time before that changes nothing.
         """
 
         def apply(connection: sqlite3.Connection) -> dict[str, Any]:

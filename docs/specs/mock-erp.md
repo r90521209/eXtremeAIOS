@@ -118,7 +118,7 @@ ERP 沒有遷移機制：後續切片新增資料表時，以 `demo reset` 重�
 - `reconciliation_certificates`（結帳執行、公司、科目、總帳餘額、佐證餘額、調節項目、項目合計、未解釋差額、最舊項目天數、狀態 active／revoked）。
 - `bank_statement_lines` 的類型欄位名稱是 `line_type`，`get_bank_statement_lines` 回傳它。期初餘額明細不算收付款：付款對帳只取 `transaction`，結帳檢查清單的「銀行對帳單至期末」也只看 `transaction`。
 - `journals` 新增 `adjustment_type`、`auto_reversal_date`、`reverses_journal_id`（迴轉分錄指向原分錄）。同一調整類型、基礎文件、公司、期間只能有一張 parked 或 posted（資料庫唯一索引），reversed 的不計。內容雜湊只在這三欄有值時涵蓋它們，既有分錄的雜湊不變。
-- 迴轉分錄的期間是下期，但 `close_run_id` 是建立它的結帳執行；批次（`journal_batch.validate`、`journal_batch.post`）取本結帳執行在本期的暫存分錄，加上本期、公司在範圍內的所有暫存迴轉分錄，不論由哪個結帳執行建立（XAIOS-256）；其他結帳執行遺留的範本分錄不納入。迴轉分錄沒有範本，所以該批次的驗證與過帳都要會計主管核准（政策未改）。批次過帳的補償把迴轉分錄改回 parked（它無法由 `journal.park` 重建），之後重新過帳時總帳分錄編號加序號（`-2` 起），不與先前重複。
+- 迴轉分錄的期間是下期，但 `close_run_id` 是建立它的結帳執行；批次（`journal_batch.validate`、`journal_batch.post`）取本結帳執行在本期的暫存分錄，加上本期、公司在範圍內的所有暫存迴轉分錄，不論由哪個結帳執行建立（XAIOS-256）；其他結帳執行遺留的範本分錄不納入。迴轉分錄沒有範本，所以該批次的驗證與過帳都要會計主管核准（政策未改）。批次過帳的補償把迴轉分錄改回 parked（它無法由 `journal.park` 重建），之後重新過帳時總帳分錄編號加序號（`-2` 起），不與先前重複；補償的沖銷分錄編號是 `REV-` 加上它沖銷的那次過帳的編號。閘道讀回時逐筆比對期間、科目、借貸金額與編號：除了最後一次過帳，只接受先前的過帳與編號對應的沖銷分錄，其他多餘分錄一律不通過。
 
 **XAIOS-228（RA-4a-2 財務報表）實作的部分**：
 
@@ -270,9 +270,9 @@ R2R 的連帶效果：
 | `start_close_run` | 範圍內各公司的期間狀態改為 closing |
 | `record_data_certificate` | 寫入資料證明：逐項狀態（obtained、missing、not_applicable）、完整度、缺漏項目；執行必須是 active。逐項狀態與完整度是閘道的衍生事實，由閘道傳入（XAIOS-203） |
 | `park_journal` | 由範本與計算基礎產生借貸兩行的暫存分錄；閘道傳入的金額必須等於基礎（XAIOS-204） |
-| `record_validation_report` | 記錄結帳執行全部暫存分錄的內容雜湊與警告（XAIOS-204） |
+| `record_validation_report` | 記錄本期批次全部暫存分錄（含上期產生的迴轉分錄，定義見第 1 節）的內容雜湊與警告（XAIOS-204、XAIOS-256） |
 | `close_subledger` | 子帳該公司該期間改為 closed，記錄閘道讀到的合計與統制科目餘額（XAIOS-204） |
-| `post_journal_batch` | 批次內所有分錄在單一交易中過帳；任何一張失敗則全部回滾。寫入時重查：報告涵蓋且僅涵蓋暫存分錄、內容未變、借貸平衡、科目啟用、期間結帳中（XAIOS-204） |
+| `post_journal_batch` | 批次內所有分錄在單一交易中過帳；任何一張失敗則全部回滾。寫入時重查：報告涵蓋且僅涵蓋本期批次的暫存分錄（定義見第 1 節）、內容未變、借貸平衡、科目啟用、期間結帳中（XAIOS-204） |
 | `delete_parked_journal`、`discard_validation_report`、`reopen_subledger`、`reverse_journal_batch` | 上面四個的補償：刪除暫存分錄、報告改為 discarded、子帳改回 open、寫入反向分錄並把分錄改為 reversed（XAIOS-204；迴轉分錄改回 parked，XAIOS-256） |
 | `record_reconciliation_certificate` | 寫入對帳憑證；餘額是閘道的衍生事實。寫入時重查：執行 active 且屬於案件、期間結帳中、科目啟用、項目屬於該科目該公司且不重複、差額加得起來（XAIOS-205） |
 | `post_adjusting_journal` | 過帳；應計類型另建立一張下期首日的迴轉分錄（狀態 parked，下期自動納入批次）。兩者在同一交易。借貸科目由閘道傳入；寫入時拒絕統制科目、停用科目、金額不等於計算基礎、重複（XAIOS-205；下期納入批次 XAIOS-256） |
