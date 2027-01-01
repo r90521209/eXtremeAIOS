@@ -186,7 +186,7 @@ O2C_NAMES = ["客戶詢價承接", "報價", "合約審查", "訂單建立", "�
              "應收帳款管理", "收款及核銷", "對帳", "收入認列", "營收報告"]  # spec section 5.4
 P2P_NAMES = ["請購建立", "預算及權限檢查", "供應商篩選", "詢價及比價", "採購訂單", "採購合約", "收貨", "品質檢驗", "發票登錄及驗證",
              "三方比對", "應付帳款", "付款提案", "付款人工核准", "付款執行及核銷", "銀行對帳"]
-SYMBOLS = {"ready": "○", "in_progress": "▶", "waiting_external": "⧖", "awaiting_approval": "✋", "blocked": "！", "done": "✓"}
+SYMBOLS = {"not_started": "尚未開始", "skipped": "略過", "ready": "○", "in_progress": "▶", "waiting_external": "⧖", "awaiting_approval": "✋", "blocked": "！", "done": "✓"}
 SECTIONS = ["sim", "submit", "approve", "exec", "verify", "evidence"]  # simulation, submission, approval, execution, verification, evidence
 
 
@@ -245,16 +245,20 @@ def _check_txflow(service: ConsoleService, page: Page, o2c: str, p2p: str) -> No
         page.wait_for_selector("#drawer [data-sec=evidence] [data-ev]")
         sid = process["steps"][done]["id"]
         assert [s for s in page.eval_on_selector_all("#drawer section", "els=>els.map(e=>e.dataset.sec)") if s != "events"] == SECTIONS
+        assert page.locator("#drawer [data-sec] h4").all_inner_texts()[-6:] == ["模擬", "送出", "核准", "執行", "驗證", "證據"]
+        records = _api(service, f"/api/cases/{case_id}/evidence?step={sid}&limit=200")["records"]
         item = next(s for s in case["steps"] if s["step_id"] == sid)
         actions = [a for a in case["actions"] if a["step_item_id"] == item["id"]]
         assert actions
         text = {s: page.locator(f"#drawer [data-sec={s}]").inner_text() for s in SECTIONS}
         for a in actions:  # the same content as the data interface
             assert a["action_id"] in text["sim"] and a["derived"] and all(json.dumps(v).strip('"') in text["sim"] for v in a["derived"].values())
+            reason = next(r["data"]["rationale"] for r in records if r["kind"] == "approval" and r["action_id"] == a["action_id"])
+            assert reason in text["submit"] and f"L{a['gate']['autonomy_level']}" in text["submit"]
+            assert "依政策自動通過" in text["approve"] and "未通過" not in text["verify"]
             assert a["approval"]["decided_by"] in text["approve"] and a["policy_version"] in text["approve"]
             assert a["execution"]["erp_refs"]["document_id"] in text["exec"] and a["execution"]["idempotency_key"] in text["exec"]
             assert a["verification"]["passed"] is True and "通過" in text["verify"]
-        records = _api(service, f"/api/cases/{case_id}/evidence?step={sid}&limit=200")["records"]
         assert page.eval_on_selector_all("#drawer [data-ev]", "els=>els.map(e=>e.dataset.ev)") == [r["record_id"] for r in records]
         assert records[0]["summary"] in text["evidence"]
         assert "L4 任務" not in page.locator("#drawer").inner_text()  # not the prototype's explanation
