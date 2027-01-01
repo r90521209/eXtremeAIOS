@@ -101,7 +101,12 @@ def check_invariants(
 
 
 def verify(payload: Mapping[str, Any], derived: Mapping[str, Any], erp_refs: Mapping[str, Any], erp: Any) -> VerificationResult:
-    """The invoice open amount is now (open before - amount_twd); open before = difference + receipt amount."""
+    """The invoice open amount is now (open before - amount_twd); open before = difference + receipt amount.
+
+    The ledger holds a balanced journal of this receipt debiting 1101 and crediting 1191 with amount_twd. The refs of the write name
+    the invoice only, so one receipt applied twice is covered by also requiring the net 1191 credit of all its
+    journals to equal what has been applied of the receipt.
+    """
     item, receipt = _item(payload, erp), _receipt(payload, erp)
     if item is None or receipt is None or derived.get("difference_twd") is None:
         return VerificationResult(False, "the AR item or the bank receipt cannot be read back from the ERP")
@@ -113,4 +118,24 @@ def verify(payload: Mapping[str, Any], derived: Mapping[str, Any], erp_refs: Map
         return VerificationResult(False, "the invoice open amount cannot be read back")
     if money(actual) != money(expected):
         return VerificationResult(False, f"the invoice open amount is {actual}, expected {expected}")
+    journals: dict[Any, list[Mapping[str, Any]]] = {}
+    for entry in read(erp.get_gl_entries(reference_id=payload["receipt_id"]), "entries") or []:
+        journals.setdefault(entry.get("entry_no"), []).append(entry)
+    try:
+        amount = money(number(payload["amount_twd"]))
+        posted, total = False, Decimal(0)
+        for lines in journals.values():
+            debit = sum((number(e["debit"]) for e in lines), Decimal(0))
+            credit = sum((number(e["credit"]) for e in lines), Decimal(0))
+            receivable = sum(
+                (number(e["credit"]) - number(e["debit"]) for e in lines if e["account_id"] == "1191"), Decimal(0)
+            )
+            bank = sum((number(e["debit"]) for e in lines if e["account_id"] == "1101"), Decimal(0))
+            posted = posted or (money(debit) == money(credit) and money(receivable) == amount and money(bank) == amount)
+            total += receivable
+        applied = number(receipt["amount_twd"]) - number(receipt["unapplied_twd"])
+    except (InvalidOperation, KeyError, TypeError, ValueError):
+        return VerificationResult(False, "the payment journal amounts cannot be compared")
+    if not posted or money(total) != money(applied):
+        return VerificationResult(False, "the payment journal cannot be read back from the ERP")
     return VerificationResult(True)
