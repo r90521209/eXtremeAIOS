@@ -25,8 +25,19 @@ read is passed on. Then the first rule that fails decides:
  7    ``autonomy``           AUTONOMY_LEVEL       ``agent_may_submit`` of the effective level is
                                                   false, or the downgrade state is unreadable
  8    ``separation_of_duties``  SEPARATION_OF_DUTIES  the actor already has a request of a listed
-                                                  action type in this case, in any state
+                                                  action type in this case, in any state; or
+                                                  (XAIOS-335, see below) produced a document
+                                                  this action takes, or its producer is unknown
 ====  =====================  ===================  ==============================================
+
+Rule 8 across cases (XAIOS-335): an action module may offer ``produced_elsewhere(payload, erp)``, the documents the
+action takes that another action produced, as ``(action type, document id)``, or ``None`` when they cannot be listed
+completely (only ``journal_batch.post``: the journals its parked reversals reverse). The producer is every record of
+the gateway's own store, of any case and in any state, of that action type whose ``execution.erp_refs.document_id``
+is the document; nothing of the ERP rows or from an agent counts. Refused when the actor is a producer
+(``guard_denial`` adds ``action_ids``), a document has no producer (adds ``journal_ids``) or the list is ``None``.
+A module without the function is checked within the case only. ``ERP_UNAVAILABLE`` and ``TIMEOUT`` of that read are
+passed on.
 
 Exception (XAIOS-116): a record of the same actor in state ``approved`` whose ``approval.decision``
 is ``auto_by_policy`` passes after rule 3 and the ``expired`` check, and rules 5 to 9 are skipped: it is
@@ -50,12 +61,13 @@ for 60 minutes. A chain that cannot be read is ``INTERNAL_ERROR``: nothing is ch
 Every refusal of rules 1 to 9 appends one ``guard_denial`` (``data``: ``tool``, ``rule``, ``code``,
 ``actor``, ``run_id``, ``action_id``) to the chain of the record's case, or to ``_platform`` when
 there is no such record; the refusal stands even if the record cannot be written.
-``TRACKER_UNAVAILABLE`` is passed on unchanged; any other failure is ``INTERNAL_ERROR`` (a best
+``TRACKER_UNAVAILABLE``, ``ERP_UNAVAILABLE`` and ``TIMEOUT`` are passed on unchanged; any other failure is ``INTERNAL_ERROR`` (a best
 effort ``exception`` record is written) and nothing is changed.
 """
 
 from __future__ import annotations
 
+import copy
 import sys
 from collections.abc import Mapping
 from datetime import datetime, timedelta
@@ -64,6 +76,7 @@ from typing import TYPE_CHECKING, Any, NoReturn
 from aios.common import clock
 from aios.common.errors import ToolError
 from aios.evidence import chain
+from aios.gateway import simulate
 from aios.gateway.policy import AutonomyStateError
 from aios.gateway.prechecks import (
     PLATFORM_CASE,
@@ -198,6 +211,39 @@ def _expire_in_place(gateway: Gateway, record: Mapping[str, Any]) -> None:
         )
 
 
+def _check_producers(gateway: Gateway, actor: str, record: Mapping[str, Any]) -> None:
+    """Rule 8 across cases: refuse when the actor produced a document the action takes, or nobody is known to have."""
+    produced = getattr(simulate._load_module(record["action_type"]), "produced_elsewhere", None)
+    if produced is None:
+        return
+    documents = produced(copy.deepcopy(record["payload"]), gateway.erp)
+    if documents is None:
+        _deny(
+            "separation_of_duties",
+            "SEPARATION_OF_DUTIES",
+            "the documents of this action cannot be listed completely, so who produced them cannot be checked; "
+            "hand this to a person.",
+        )
+    producers: dict[tuple[str, str], list[Mapping[str, Any]]] = {}
+    for other in gateway.store.list_all():
+        document = ((other.get("execution") or {}).get("erp_refs") or {}).get("document_id")
+        if document:
+            producers.setdefault((other["action_type"], document), []).append(other)
+    action_ids = [o["action_id"] for key in documents for o in producers.get(key, []) if o["actor"] == actor]
+    journal_ids = [key[1] for key in documents if key not in producers]
+    if not action_ids and not journal_ids:
+        return
+    extra = {name: ids for name, ids in (("action_ids", action_ids), ("journal_ids", journal_ids)) if ids}
+    _deny(
+        "separation_of_duties",
+        "SEPARATION_OF_DUTIES",
+        f"who produced {', '.join(journal_ids)} is unknown, so no agent may do this action; hand it to a person."
+        if journal_ids
+        else "you produced a document this action takes, in an earlier action; another actor must do this one.",
+        extra,
+    )
+
+
 def _check(gateway: Gateway, actor: Any, run_id: Any, action_id: Any, rationale: Any) -> dict[str, Any]:
     for name, value in (("actor", actor), ("run_id", run_id), ("action_id", action_id), ("rationale", rationale)):
         if not _is_text(value):
@@ -250,6 +296,7 @@ def _check(gateway: Gateway, actor: Any, run_id: Any, action_id: Any, rationale:
             f"autonomy level {level} does not allow submitting this action; it can only be simulated.",
             {"level": level},
         )
+    _check_producers(gateway, actor, record)  # first: its refusal names what conflicts
     exclusive = gateway.actions[record["action_type"]].get("separation_of_duties") or []
     if exclusive and any(
         other["actor"] == actor for other in gateway.store.list_for_case(record["case_id"], exclusive)
@@ -341,7 +388,7 @@ def check_submission(gateway: Gateway, actor: Any, run_id: Any, action_id: Any, 
         _record_denial(gateway, denied, actor, run_id, action_id)
         raise
     except ToolError as exc:
-        if exc.code == "TRACKER_UNAVAILABLE":
+        if exc.code in ("TRACKER_UNAVAILABLE", "ERP_UNAVAILABLE", "TIMEOUT"):
             raise
         error: BaseException = exc
     except Exception as exc:  # noqa: BLE001
