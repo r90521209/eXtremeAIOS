@@ -236,5 +236,8 @@ def test_script_rationales_are_in_traditional_chinese(tmp_path: Path) -> None:
             wrong = [(kind, text) for kind, texts in written.items() for text in texts
                      if not CHINESE.search(text) or ENGLISH_SENTENCE.search(text)]
             assert not wrong, (key, wrong)
+        with demo.agent.in_context():  # the employee's words name the day the requisition asks for
+            asked = LocalTrackerAdapter().get(case_id)["facts"]["requisition"]
+        assert f"{asked['needed_by'][5:7]}/{asked['needed_by'][8:]} 前到廠" in asked["raw_text"], asked
     finally:
         demo.runner.close()

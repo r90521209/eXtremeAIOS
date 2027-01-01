@@ -31,6 +31,7 @@ import anyio
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
+from aios.adapters.erp.mock import sim_clock
 from aios.common import clock
 
 REPO = Path(__file__).resolve().parents[3]
@@ -464,8 +465,10 @@ class McpAgent:
 
     async def skip_fulfillment(self, case_id: str, reserved_qty: float) -> None:
         """Close the availability step with no shortage; the orchestrator skips the fulfillment step."""
+        with self.in_context():  # 34 days after the ERP date: 2026-12-20 for the seed's start date
+            promised = (sim_clock.ErpClock().now().date() + timedelta(days=34)).isoformat()
         await self.patch_facts(case_id, {"availability": {"reserved_qty": reserved_qty, "shortage_qty": 0,
-                                                          "promised_date": "2026-12-20"}})
+                                                          "promised_date": promised}})
         availability = await self.step_of(case_id, "availability")
         await self.write("tracker", "transition_item", FULFILL, item_id=availability["id"], to_status="done",
                          expected_version=availability["version"], note="已全數保留，沒有缺口")
