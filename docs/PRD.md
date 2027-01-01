@@ -7568,7 +7568,7 @@ Scenario: AC3 無效的決定不啟動代理
 ### 不放寬的控制
 有效的決定一旦做出就不能改，不論誰來改；名冊中的代理仍不能決定；閘道執行前的全部檢查不變；無效決定的紀錄只增不減，既有的繞過測試不得修改。
 
-## XAIOS-322 O2C receivables subledger does not agree with account 1191 (tax not posted, payment has no journal) (approved, not yet merged)
+## XAIOS-322 O2C receivables subledger does not agree with account 1191 (tax not posted, payment has no journal) (implemented)
 
 ### 使用者故事
 身為會計主管，我要 O2C 的開票與收款完整反映在總帳上，這樣同一期間有 O2C 交易時，月底結帳的應收與銀行對帳才會相符。
@@ -7650,7 +7650,7 @@ Scenario: AC3 沒有對應閘道動作的簽核列不算已簽核
 - 既有案件的驗證紀錄沒有 reviewed，簽核前要重新驗證。
 - 簽核之後、發布之前政策才改變，本票不處理。
 
-## XAIOS-324 D4-4b P2P script mode: P01, P02, P12 stop at every approval (approved, not yet merged)
+## XAIOS-324 D4-4b P2P script mode: P01, P02, P12 stop at every approval (implemented)
 
 ### 使用者故事
 身為示範人員，我要 P2P 的腳本化假 Agent 也在需要人核准的步驟停下來，核准後再繼續。
@@ -7715,7 +7715,7 @@ Scenario: AC5 不是本機示範時，畫面核准沒有作用
 ```
 測試：tests/integration/test_console_demo_approval.py，四個測試（AC2 至 AC5，每條一個）。前置：XAIOS-316（AC2 用 S04 腳本案件）。
 
-## XAIOS-327 D4-2b Transaction execution center and P-B01/P-B02 process pages on real cases (approved, not yet merged)
+## XAIOS-327 D4-2b Transaction execution center and P-B01/P-B02 process pages on real cases (implemented)
 
 ### 使用者故事
 身為示範人員，我要交易執行中心與 P-B01、P-B02 流程頁顯示真實案件的每一步與狀態，點一步就看得到那一步實際經過的模擬、送出、核准、執行、驗證與證據。
@@ -7740,7 +7740,7 @@ Scenario: AC2 交易執行中心顯示真實案件的步驟、狀態、事件與
 ```
 測試：tests/integration/test_console_portal.py，一個測試。前置：XAIOS-314。
 
-## XAIOS-328 D4-2c Worklist with real approvals, exceptions, stuck cases; external text shown as text (approved, not yet merged)
+## XAIOS-328 D4-2c Worklist with real approvals, exceptions, stuck cases; external text shown as text (implemented)
 
 ### 使用者故事
 身為示範人員，我要待辦與核准頁最上面列出真實的待核准、例外與卡住案件；客戶寫進來的任何文字都只顯示為文字。
@@ -7834,6 +7834,32 @@ Scenario: AC2 處理決定後沒有進展時開例外
   Then 該案件有一張 service:dispatcher 開的例外單，且沒有第二次執行
 ```
 測試：加在 tests/integration/test_dispatcher_wake.py，兩個測試。前置：與 XAIOS-317 改同一檔案，建議本票先做（跑 R2R 真實代理之前必須完成）。
+
+## XAIOS-335 Separation of duties for journal_batch.post covers reversals from an earlier period (approved, not yet merged)
+
+### 使用者故事
+身為會計主管，我要閘道擋下「同一個代理既產生分錄、又把它過帳」，包括上一期暫估留下來的迴轉分錄。
+
+### 範圍
+- `journal_batch.post` 宣告與 `journal.park`、`adjusting_journal.post` 分離；設定驗證拒絕讓同一代理持有兩邊動作的名冊。
+- 送出時，閘道以自己的動作紀錄跨案件查每一張迴轉分錄的產生者。產生者是本次送出者、查不到產生者、或批次讀不完整，都拒絕（`SEPARATION_OF_DUTIES`）；`guard_denial` 記下衝突的動作編號或分錄編號。
+
+### 不在範圍
+迴轉分錄讀回驗證的兩點已知限制（XAIOS-256）；其他動作的行為不變。
+
+### 驗收條件（D45；tests/integration/test_r2r_period_reversal.py）
+```gherkin
+Scenario: AC1 產生上一期暫估的代理不能過帳它的迴轉分錄
+  Given 2026-11 的批次含代理 X 在 2026-10 產生的暫估的迴轉分錄
+  When 代理 X 送出 journal_batch.post
+  Then 閘道回 SEPARATION_OF_DUTIES，總帳沒有這些分錄，guard_denial 列出 2026-10 的動作編號
+
+Scenario: AC2 查不到產生者就不過帳
+  Given 迴轉分錄指向的原分錄不是任何 adjusting_journal.post 產生的
+  When 代理送出 journal_batch.post
+  Then 閘道回 SEPARATION_OF_DUTIES，ERP 不寫入，guard_denial 列出該分錄編號
+```
+測試：兩個，一條驗收一個。前置：XAIOS-256。
 
 ## XAIOS-336 step-protocol section 6: an approved but not yet executed action must not be read as still pending (approved, not yet merged)
 
@@ -8237,3 +8263,48 @@ Scenario: AC2 確信、自主管理、Agent 名冊顯示系統的設定
   And R2R、進階產業 Agent 與其他流程的列和原型相同
 ```
 測試：兩個，一條驗收一個。前置：XAIOS-327、328、XAIOS-315（同一支 bind.js，依序做以免衝突）。測試數 +2。
+
+## XAIOS-350 Conflict markers in a metrics event file; housekeeping.py refuses such files (approved, not yet merged)
+
+### 使用者故事
+身為 lead，我要指標檔裡只有合法的事件，讓統計與稽核的結果可信。
+
+### 範圍
+- 刪除 `_session-m2.jsonl` 中的三行衝突標記，其餘各行不動。
+- 推送前檢查：事件檔每一個非空白行都要是 JSON 物件，其他允許的檔案不得有衝突標記；不符合就以結束碼 2 結束，不推送，暫存保留。
+- 合併時不把舊標記帶回來。
+
+### 不在範圍
+不改事件格式與既有事件內容，不改 `merge_pr.py` 與 CI。
+
+### 驗收條件（D45；tests/sdlc_integration/）
+```gherkin
+Scenario: AC1 含衝突標記的指標檔不會被送出
+  Given 要送出的指標檔含一行 <<<<<<< HEAD
+  When 執行 housekeeping.py flush
+  Then 以結束碼 2 結束並指出檔名與行號，遠端分支沒有變動，暫存的事件保留
+```
+測試：一個。前置：XAIOS-342。
+
+## XAIOS-351 CI runs the integration tests in parallel shards (implemented)
+
+### 使用者故事
+身為 lead，我要 CI 快一點跑完，讓排隊的 PR 不必每張等 30 多分鐘才能合併。
+
+### 範圍
+- 整合測試拆成平行工作，Linux 與 Windows 各三份；其餘檢查在自己的工作平行跑（D84）。
+- `quality` 與 `quality-windows` 名稱不變，改為彙總：所屬工作全部成功才成功。
+- 分份由 `scripts/ci_shard.py` 決定，依記錄的執行時間平均分配；沒有記錄的新檔案也一定會分到。
+
+### 不在範圍
+不減少任何測試或檢查，不改 `merge_pr.py`，不放寬逾時。
+
+### 驗收條件（D45；tests/sdlc_integration/test_ci_shards.py）
+```gherkin
+Scenario: AC1 分份後不會漏跑任何整合測試
+  Given tests/integration 下所有測試檔，包含一個沒有時間記錄的新檔案
+  When 依 CI 設定的份數分配
+  Then 每個檔案恰好出現在一份中，沒有空的一份
+  And CI 設定中每個系統實際執行的份數與編號，和分配用的份數一致
+```
+測試：一個。
