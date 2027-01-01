@@ -109,6 +109,7 @@ def _check_numbers(service: ConsoleService, page: Page, agent: FakeAgent) -> Non
     assert page.locator("#data-note").inner_text() == ""
     _number(page, "aopHome", done, "129 件")
     _number(page, "dash", open_items, "7 項")
+    _number(page, "ws", "() => document.querySelectorAll('#main .kpi .v')[1].textContent", "129")  # same number
 
     (agent.data_root / TENANT / "gateway" / "actions.sqlite").rename(agent.data_root / "actions.away")
     problems_before = list(problems)

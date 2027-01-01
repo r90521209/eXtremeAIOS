@@ -231,6 +231,10 @@ function afterWs(){
  const approvals=of('approval').map(a=>({approval:a,id:a.case_id,title:a.title,state:T('待核准，由'+roleName(a.role)+'核准','Awaiting approval by: '+roleName(a.role))+(a.overdue?T('（已逾時）',' (overdue)'):'')}));
  const exceptions=of('exception').map(a=>({id:a.case_id,title:a.title,state:exceptionName(a.exception_type)}));
  const stuck=REAL.stuck.map(x=>({id:x.id,title:x.title,state:x.at.map(a=>{const st=ST[a.state]||ST.not_started;return (NAMES[x.pid]||LANG=='en'?stepName(x.pid,a.id):a.label)+paren(st[2],st[3])}).join(T('、',', '))}));
+ if(trackerKnown()){ // 和營運總覽同一個數字；「待我核准」只加這個角色能決定的
+  const [mine,done,late]=[...$('#main').querySelectorAll('.kpi .v')];
+  grow(mine,of('approval').filter(a=>(OFFICERS[role]||[]).includes(a.role)).length);grow(done,REAL.done);grow(late,REAL.stuck.length);
+  if(REAL.stuck.length)late.classList.add('red')}
  const lists=[todoList('approval',T('案件待核准','Cases awaiting approval'),T('狀態','Status'),approvals),todoList('exception',T('案件例外','Case exceptions'),T('例外','Exception'),exceptions),todoList('stuck',T('停留過久的案件','Stalled cases'),T('停在哪一步','Stalled at'),stuck)].filter(Boolean);
  const help=$('#main .help');if(!lists.length||!help)return;
  const box=el('div',null,...lists);box.id='real-ws';box.dataset.real='1';help.after(box)}
