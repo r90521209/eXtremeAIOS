@@ -1,1 +1,2 @@
 {"ts":"2027-01-01T18:34:37Z","event":"unblocked","ticket":"XAIOS-325","agent":"m2/orch-20270101-hauf","machine":"m2","session":"orch-20270101-hauf","data":{"reason":"XAIOS-316 merged"}}
+{"ts":"2027-01-01T19:41:52Z","event":"stage_transition","ticket":"XAIOS-325","agent":"m2/orch-20270101-hauf","machine":"m2","session":"orch-20270101-hauf","data":{"from":"In Review","to":"Awaiting Gate"}}
