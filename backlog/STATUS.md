@@ -309,6 +309,15 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
 - 案件累積：O2C 案件把模擬時鐘推到 2027 年後，種子的 2026 年預算期間讓 `budget.commit` 不通過（`period_open`）；每個 P2P 案件開案前執行既有的 `p2p_demo align-dates`。種子、政策、角色與情境預期都沒有改。
 - 已知限制：與 XAIOS-316 相同（階段筆記只在記憶體；共用輔助方法的決策摘要仍是英文）。另見 `docs/specs/ops-console.md` 第 5.9 節的 P2P 小節。
 
+## D4-4c 畫面上的核准與退回（XAIOS-325）
+
+- 完成內容：`services/aios/console/demo_actions.py`（示範模式啟動時註冊 `POST /demo/approvals/{item_id}/decision`，經 `approve.record_decision`）；O2C 腳本的退回處理；主控台程序內跑腳本時不改環境與快取的執行脈絡；示範模式拒絕以儲存庫 `var/` 內的目錄啟動。細節見 `docs/specs/ops-console.md` 第 5.10 節。
+- 測試：`tests/integration/test_console_demo_approval.py` 四個測試，每個驗收條件一個。
+- 已知限制：
+  - 畫面按鈕屬 XAIOS-314 的後續接線，本票只有端點。
+  - `pressed.jsonl` 不是證據，也不在雜湊鏈中。
+  - 同一角色有多個持有人時取 `human_users` 中第一個。
+
 ## O2C 腳本化 S01（含合約）與 S03（含生產）跑到結案（XAIOS-271）
 
 `tests/integration/test_fake_agent_s01_s03.py` 兩個測試（假代理，不花模型費用）：
