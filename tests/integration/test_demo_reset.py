@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
@@ -47,6 +48,15 @@ def _files(root: Path) -> dict[str, bytes]:
             if p.is_file() and "logs" not in p.parts}
 
 
+def _kept(round_dir: Path) -> dict[str, object]:
+    """What a round holds: every evidence chain byte for byte and the content of every database."""
+    content: dict[str, object] = dict(_files(round_dir / "evidence"))
+    for path in sorted(round_dir.glob("*.sqlite")):
+        with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True)) as db:
+            content[path.name] = list(db.iterdump())
+    return content
+
+
 def _state(service: ConsoleService) -> dict:
     status, state = _request(service, "GET", "/demo/state")
     assert status == 200, state
@@ -79,11 +89,13 @@ def test_reset_returns_to_a_clean_state_and_a_case_runs_again(data_dir: Path) ->
         ledger.parent.mkdir()
         ledger.write_text(json.dumps({"case_id": finished, "total_cost_usd": 1.25}) + "\n", encoding="utf-8")
         spent = ledger.read_bytes()
-        _in_browser(lambda page: _reset_on_screen(service, page, data_dir, (finished, waiting), runner, spent))
+        held = _kept(data_dir)
+        assert "erp.sqlite" in held and f"{waiting}.jsonl" in held, sorted(held)
+        _in_browser(lambda page: _reset_on_screen(service, page, data_dir, (finished, waiting), runner, spent, held))
 
 
 def _reset_on_screen(service: ConsoleService, operator: Page, data_dir: Path, old: tuple[str, str],  # noqa: F811
-                     old_runner, spent: bytes) -> None:
+                     old_runner, spent: bytes, held: dict[str, object]) -> None:
     base, token = f"http://127.0.0.1:{service.port}", service.demo_token
     product = operator.context.new_page()
     problems = _watch(operator)
@@ -130,6 +142,7 @@ def _reset_on_screen(service: ConsoleService, operator: Page, data_dir: Path, ol
     [kept] = (data_dir.parent / "previous").iterdir()
     assert (kept / TENANT / MARKER).is_file() and (kept / TENANT / "erp.sqlite").is_file()
     assert all((kept / TENANT / "evidence" / f"{case_id}.jsonl").is_file() for case_id in old)
+    assert _kept(kept / TENANT) == held  # complete: nothing of the old round was lost or rewritten
     assert (kept / TENANT / "runs" / "runs.jsonl").read_bytes() == spent
     assert (data_dir / "runs" / "runs.jsonl").read_bytes() == spent
     assert LocalTrackerAdapter().search(type="case") == [] and service.demo_token == token
