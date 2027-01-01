@@ -32,7 +32,10 @@ NAV_INVENTORY = PROTOTYPE / "docs" / "nav_inventory.json"
 # Pages that show system data (XAIOS-327, XAIOS-328); they have no prototype twin. A page id with ``:`` (a process
 # page) is listed whole; a name without it covers the page of that name. The transaction centre is not listed: without
 # real cases it is the prototype's page, and that is still compared.
-WIRED_PAGES: set[str] = {"proc:P-B01", "proc:P-B02"}
+# The assurance, autonomy and agent-roster pages (XAIOS-349) always show the configured O2C and P2P rows; everything
+# else on them is compared with the prototype in test_portal_evidence_and_governance.py. The trace page is not listed:
+# without cases it is the prototype's page.
+WIRED_PAGES: set[str] = {"proc:P-B01", "proc:P-B02", "assure", "auto", "agents"}
 REMOVED_DEMO_CONTROL = "▶ 模擬推進下一階段"  # the one control of the original that the portal does not have
 DEMO_WORDS = ("情境", "腳本", "即時資料", "示範")
 PRODUCT_PHRASES = ("風險情境評估", "安全情境")  # product wording of the prototype, not demo controls (lead decision 3)

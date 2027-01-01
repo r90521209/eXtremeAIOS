@@ -6,7 +6,8 @@
 - Gateway: ``actions.sqlite`` opened ``mode=ro`` (``ActionStore`` creates tables on construction, so it is not
   used).
 - Evidence: the case's JSONL file read without taking the chain lock (taking it writes the lock file); a last line
-  that is not terminated yet (a writer is in the middle of an append) is not shown.
+  that is not terminated yet (a writer is in the middle of an append) is not shown. The chain is checked by the
+  evidence library's own function (``chain.check_content``) on the bytes read here.
 - ERP: ``connect_readonly`` of the mock ERP (SQLite refuses every write).
 """
 
@@ -15,6 +16,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import closing, contextmanager
 from datetime import datetime
@@ -27,6 +29,7 @@ from aios.adapters.erp.mock import db as erp_db
 from aios.adapters.tracker.local import DB_FILENAME, LocalTrackerAdapter
 from aios.common.context import REPO_ROOT, get_context
 from aios.common.errors import ToolError
+from aios.evidence import chain
 from aios.gateway.store import DB_NAME as GATEWAY_DB
 from aios.tracker.rules import TrackerRules
 
@@ -46,6 +49,7 @@ __all__ = [
 CASE_ID_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")  # the evidence chain's case id format
 _BUSY_MS = 5000
 _DATA_LIMIT = 4000  # characters of one evidence ``data`` shown; longer data is cut (spec section 6)
+_REREAD_AFTER_S = 0.2  # technical wait before a last line that looks half written is read again
 
 
 class SourceUnavailable(Exception):
@@ -170,14 +174,18 @@ def _shorten(record: dict[str, Any]) -> dict[str, Any]:
     return {**record, "data": {"truncated": True, "length": len(text), "preview": preview}}
 
 
-def chain_lines(path: Path) -> list[dict[str, Any]]:
-    """Every complete record of one chain file, oldest first; no lock, no file is created."""
+def _chain_bytes(path: Path) -> bytes:
+    """The bytes of one chain file (empty while there is none); no lock, no file is created."""
     try:
-        content = path.read_bytes()
+        return path.read_bytes()
     except FileNotFoundError:
-        return []
+        return b""
     except OSError as exc:
         raise SourceUnavailable("evidence", str(exc)) from exc
+
+
+def _parse_lines(content: bytes, name: str, *, skip_bad: bool = False) -> list[dict[str, Any]]:
+    """Every complete record in ``content``, oldest first; a line that cannot be parsed is an error unless skipped."""
     complete = content[: content.rfind(b"\n") + 1] if content else b""
     records = []
     for raw in complete.split(b"\n"):
@@ -185,20 +193,48 @@ def chain_lines(path: Path) -> list[dict[str, Any]]:
             continue
         try:
             record = json.loads(raw.decode("utf-8"))
-        except ValueError as exc:
-            raise SourceUnavailable("evidence", f"{path.name} has a line that cannot be parsed") from exc
+        except (ValueError, RecursionError) as exc:
+            if skip_bad:
+                continue
+            raise SourceUnavailable("evidence", f"{name} has a line that cannot be parsed") from exc
         if isinstance(record, dict):
             records.append(record)
     return records
 
 
+def chain_lines(path: Path) -> list[dict[str, Any]]:
+    """Every complete record of one chain file, oldest first; no lock, no file is created."""
+    return _parse_lines(_chain_bytes(path), path.name)
+
+
+def _checked_chain(case_id: str, path: Path) -> tuple[bytes, chain.ChainResult]:
+    """The chain's bytes and the verdict on all of them; a half written last line is read once more."""
+    tenant = get_context().tenant
+    try:
+        content = _chain_bytes(path)
+        verdict = chain.check_content(content, case_id, tenant, chain.blob_problem)
+        if verdict.reason == "truncated":  # a writer may be in the middle of an append
+            time.sleep(_REREAD_AFTER_S)
+            content = _chain_bytes(path)
+            verdict = chain.check_content(content, case_id, tenant, chain.blob_problem)
+    except OSError as exc:  # a blob that exists and cannot be read
+        raise SourceUnavailable("evidence", str(exc)) from exc
+    return content, verdict
+
+
 def evidence_records(
     case_id: str, clean: Callable[[Any], Any], step: str | None = None, kinds: list[str] | None = None,
     limit: int | None = None,
-) -> list[dict[str, Any]]:
-    """The case's evidence, newest first, filtered, each record cleaned by ``clean`` and then cut (``data`` over the limit)."""
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """The case's evidence and the check of its whole chain.
+
+    The records are newest first, filtered, each cleaned by ``clean`` and then cut (``data`` over the limit); a
+    line that cannot be parsed is left out, and the check reports it. The filters and ``limit`` do not narrow
+    the check.
+    """
     path = get_context().data_dir / "evidence" / f"{case_id}.jsonl"
-    records = chain_lines(path)
+    content, verdict = _checked_chain(case_id, path)
+    records = _parse_lines(content, path.name, skip_bad=True)
     if step is not None:
         records = [r for r in records if r.get("step_id") == step]
     if kinds:
@@ -206,7 +242,8 @@ def evidence_records(
     records.reverse()
     if limit is not None:
         records = records[:limit]
-    return [_shorten(clean(r)) for r in records]
+    check = {"ok": verdict.ok, "records": verdict.records, "break_line": verdict.break_line, "reason": verdict.reason}
+    return [_shorten(clean(r)) for r in records], check
 
 
 def gateway_denials_since(since: datetime) -> int:
