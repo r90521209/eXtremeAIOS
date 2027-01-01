@@ -1,5 +1,8 @@
 # CI for eXtremeAIOS (framework v3 template, filled in).
-# Two jobs run the same checks: `quality` on Linux and `quality-windows` on Windows (XAIOS-22).
+# The same checks run on Linux and on Windows (XAIOS-22). Since XAIOS-351 each side is split into parallel jobs:
+# `checks` (everything except the integration tests) and three `integration` shards (scripts/ci_shard.py decides which
+# test file belongs to which shard). `quality` and `quality-windows` only collect the results: they succeed when every
+# job of their side succeeded, and fail when one failed, was cancelled or was skipped.
 # Every check step uses `python3` (XAIOS-17 decision 1A); the Windows job first makes sure a
 # real python3.exe sits next to setup-python's python.exe, as the README requires on Windows
 # development machines. Tests (D45): no coverage gate; scripts/check_test_cap.py fails the job
@@ -8,7 +11,7 @@
 # repository owner and are shared by every machine; Windows minutes count double.
 # See config/limits.yaml `ci_budget`.
 # Scope (D32): job `changes` lists the files of the PR / push and runs scripts/ci_scope.py. When
-# every file is a safe docs / metrics file, `quality` and `quality-windows` are skipped (a skipped
+# every file is a safe docs / metrics file, all other jobs are skipped (a skipped
 # job counts as passing for scripts/merge_pr.py). Windows runs only on pull requests: the merged
 # commit has the same tree as the PR head that Windows already tested. Any doubt means heavy.
 name: CI
@@ -67,7 +70,7 @@ jobs:
           echo "heavy=$heavy"
           echo "heavy=$heavy" >> "$GITHUB_OUTPUT"
 
-  quality:                         # <- this job's name is the required status check for main (no matrix: it would rename the check)
+  checks:
     needs: changes
     if: needs.changes.outputs.heavy == 'true'
     runs-on: ubuntu-latest
@@ -76,18 +79,7 @@ jobs:
         with:
           fetch-depth: 0           # full history: the ratchet needs the base branch and merge-base
 
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.11"
-
-      - name: Install dependencies
-        run: pip install -r requirements.txt
-
-      - name: Install Chromium for the console portal tests (XAIOS-314)
-        run: python -m playwright install --with-deps chromium
-
-      - name: Install Claude Code CLI (preflight tests, version pinned in T11)
-        run: npm install -g @anthropic-ai/claude-code@2.1.345
+      - uses: ./.github/actions/setup
 
       - name: Validate configuration
         run: python3 scripts/validate_config.py
@@ -106,9 +98,6 @@ jobs:
 
       - name: Contract tests (MCP servers as subprocesses)
         run: python3 -m pytest tests/contract -q -n auto --dist loadgroup --durations=5
-
-      - name: Integration tests (scripted agent against the MCP servers)
-        run: python3 -m pytest tests/integration -q -n auto --dist loadgroup --durations=5
 
       - name: Protected paths ratchet
         # XAIOS-27: fails when assurance expectations are relaxed, certification criteria lowered
@@ -126,58 +115,14 @@ jobs:
             python3 scripts/check_protected_paths.py --base "$BEFORE_SHA" --head "$HEAD_SHA"
           fi
 
-  quality-windows:                 # separate job, not a matrix, so `quality` keeps its check name
+  checks-windows:
     needs: changes
     if: needs.changes.outputs.heavy == 'true' && github.event_name == 'pull_request'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-python@v5
-        id: setup-python
-        with:
-          python-version: "3.11"
-
-      - name: Ensure python3
-        # Idempotent: copy python.exe to python3.exe only when setup-python's directory has none.
-        shell: pwsh
-        env:
-          SETUP_PYTHON: ${{ steps.setup-python.outputs.python-path }}
-        run: |
-          $dir = Split-Path -Parent $env:SETUP_PYTHON
-          $py3 = Join-Path $dir "python3.exe"
-          if (Test-Path -LiteralPath $py3) {
-            Write-Host "python3.exe already present: $py3"
-          } else {
-            Copy-Item -LiteralPath (Join-Path $dir "python.exe") -Destination $py3
-            Write-Host "created $py3"
-          }
-
-      - name: Check python3
-        # python3 must be >= 3.11 and live in the same directory as `python` (setup-python's
-        # interpreter), not a Microsoft Store alias or an unrelated python3 on the image.
-        shell: pwsh
-        run: |
-          python3 -c "import sys; print(sys.executable); print(sys.version)"
-          if ($LASTEXITCODE -ne 0) { throw "python3 did not run" }
-          python3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 'python3 is older than 3.11')"
-          if ($LASTEXITCODE -ne 0) { throw "python3 is older than 3.11" }
-          $py3exe = python3 -c "import sys; print(sys.executable)"
-          $pyexe = python -c "import sys; print(sys.executable)"
-          $d3 = Split-Path -Parent $py3exe
-          $d = Split-Path -Parent $pyexe
-          Write-Host "python3: $py3exe"
-          Write-Host "python:  $pyexe"
-          if ($d3 -ne $d) { throw "python3 ($d3) and python ($d) are in different directories" }
-
-      - name: Install dependencies
-        run: pip install -r requirements.txt
-
-      - name: Install Chromium for the console portal tests (XAIOS-314)
-        run: python -m playwright install chromium
-
-      - name: Install Claude Code CLI (preflight tests, version pinned in T11)
-        run: npm install -g @anthropic-ai/claude-code@2.1.345
+      - uses: ./.github/actions/setup
 
       - name: Validate configuration
         run: python3 scripts/validate_config.py
@@ -197,5 +142,72 @@ jobs:
       - name: Contract tests (MCP servers as subprocesses)
         run: python3 -m pytest tests/contract -q -n auto --dist loadgroup --durations=5
 
-      - name: Integration tests (scripted agent against the MCP servers)
-        run: python3 -m pytest tests/integration -q -n auto --dist loadgroup --durations=5
+  integration:
+    needs: changes
+    if: needs.changes.outputs.heavy == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup
+
+      - name: Integration tests of this shard (scripted agent against the MCP servers)
+        shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          files=$(python3 scripts/ci_shard.py "$SHARD" 3)
+          python3 -m pytest $files -q -n auto --dist loadgroup --durations=0
+
+  integration-windows:
+    needs: changes
+    if: needs.changes.outputs.heavy == 'true' && github.event_name == 'pull_request'
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: ./.github/actions/setup
+
+      - name: Integration tests of this shard (scripted agent against the MCP servers)
+        shell: bash
+        env:
+          SHARD: ${{ matrix.shard }}
+        run: |
+          files=$(python3 scripts/ci_shard.py "$SHARD" 3)
+          python3 -m pytest $files -q -n auto --dist loadgroup --durations=0
+
+  quality:                         # <- this job's name is the required status check for main (no matrix: it would rename the check)
+    needs: [changes, checks, integration]
+    if: always() && needs.changes.outputs.heavy != 'false'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every job of this side succeeded
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          CHECKS: ${{ needs.checks.result }}
+          INTEGRATION: ${{ needs.integration.result }}
+        run: |
+          echo "changes=$CHANGES checks=$CHECKS integration=$INTEGRATION"
+          [ "$CHANGES" = success ] && [ "$CHECKS" = success ] && [ "$INTEGRATION" = success ]
+
+  quality-windows:
+    needs: [changes, checks-windows, integration-windows]
+    if: always() && needs.changes.outputs.heavy != 'false' && github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Every job of this side succeeded
+        env:
+          CHANGES: ${{ needs.changes.result }}
+          CHECKS: ${{ needs.checks-windows.result }}
+          INTEGRATION: ${{ needs.integration-windows.result }}
+        run: |
+          echo "changes=$CHANGES checks=$CHECKS integration=$INTEGRATION"
+          [ "$CHANGES" = success ] && [ "$CHECKS" = success ] && [ "$INTEGRATION" = success ]
