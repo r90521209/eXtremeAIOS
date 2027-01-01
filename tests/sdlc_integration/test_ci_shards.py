@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import importlib.util
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -37,10 +39,12 @@ class CiShards(unittest.TestCase):
             ("quality", "checks", "integration"), ("quality-windows", "checks-windows", "integration-windows")
         ):
             job = jobs[name]
+            self.assertEqual(list(job["strategy"]["matrix"]), ["shard"])  # no include / exclude changing the jobs
             shards = job["strategy"]["matrix"]["shard"]
             total = len(shards)
             self.assertEqual(shards, list(range(1, total + 1)))
             (step,) = [s for s in job["steps"] if "ci_shard.py" in s.get("run", "")]
+            self.assertNotIn("if", step)
             self.assertEqual(step["env"]["SHARD"], "${{ matrix.shard }}")
             self.assertIn(f'files=$(python3 scripts/ci_shard.py "$SHARD" {total})\n', step["run"])
             self.assertIn("python3 -m pytest $files ", step["run"])
@@ -60,6 +64,14 @@ class CiShards(unittest.TestCase):
             assigned = ci_shard.assign(groups, total)
             self.assertTrue(all(assigned), assigned)
             self.assertEqual(sorted(f for shard in assigned for f in shard), sorted(on_disk | new))
+            # What the step really receives: the script's output for each shard number of the matrix.
+            printed = [
+                path for shard in shards for path in subprocess.run(
+                    [sys.executable, str(REPO / "scripts" / "ci_shard.py"), str(shard), str(total)],
+                    capture_output=True, text=True, check=True,
+                ).stdout.split()
+            ]
+            self.assertEqual(sorted(printed), sorted(f"tests/integration/{f}" for f in on_disk))
 
 
 if __name__ == "__main__":
