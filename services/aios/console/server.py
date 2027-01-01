@@ -23,6 +23,7 @@ import json
 import os
 import re
 import secrets
+import socket
 import sys
 import threading
 from collections.abc import Callable
@@ -157,7 +158,9 @@ class ConsoleService:
                 demo_session,
             )
 
-            self.rounds = demo_round.DemoRounds(self.context.data_dir, self.context.tenant, self.gate)
+            self.rounds = demo_round.DemoRounds(
+                self.context.data_dir, self.context.tenant, self.gate, self.round_started
+            )
             self.register_demo_handler("approval_decision", demo_actions.approval_decision_handler(self))
             self._demo_session = demo_session.DemoSession(self)
             self.register_demo_handler("create_case", self._demo_session.create_case)
@@ -172,8 +175,7 @@ class ConsoleService:
         )
         self.api = Api(self.config, tracker, rules, self.console_cfg, self.started_at, self.redactor)
         listen = (self.console_cfg.get("server") or {}).get("port", 8787) if port is None else port
-        self.httpd = ThreadingHTTPServer((host, listen), _make_handler(self))
-        self.httpd.daemon_threads = True
+        self.httpd = _ConsoleServer((host, listen), _make_handler(self))
         self._thread: threading.Thread | None = None
         # After the port is taken: a second start on the same port must not move a running demo's data.
         if self.rounds is not None:
@@ -263,26 +265,48 @@ class ConsoleService:
         """``/portal/today.js``: the base day of the portal's dates, the local date of this start."""
         return f"const BASE_DAY='{self.started_at.astimezone().date().isoformat()}';\n".encode()
 
-    def redactor(self) -> redact.Redactor:
-        try:
-            accounts = redact.known_accounts(erp_db.database_path(), erp_db.seed_path())
-        except Exception as exc:  # noqa: BLE001 - an unreadable ERP must not stop the other sources
-            print(f"console: accounts not loaded ({type(exc).__name__})", file=sys.stderr, flush=True)
-            accounts = set()
-        return redact.Redactor(accounts, redact.secret_values([self._token] if self._token else []))
+    def redactor(self, accounts: bool = True) -> redact.Redactor:
+        """``accounts=False`` opens no database: for the fixed texts answered outside the request gate."""
+        found: set[str] = set()
+        if accounts:
+            try:
+                found = redact.known_accounts(erp_db.database_path(), erp_db.seed_path())
+            except Exception as exc:  # noqa: BLE001 - an unreadable ERP must not stop the other sources
+                print(f"console: accounts not loaded ({type(exc).__name__})", file=sys.stderr, flush=True)
+        return redact.Redactor(found, redact.secret_values([self._token] if self._token else []))
+
+
+class _ConsoleServer(ThreadingHTTPServer):
+    """The port belongs to one process.
+
+    On Windows the address reuse of ``HTTPServer`` lets a second process bind a port that is in use (a double click on
+    the start shortcut would then move the data of the running demo), so the socket is made exclusive there. Elsewhere
+    the reuse stays: it only lets a restart take the port of the process that just ended.
+    """
+
+    daemon_threads = True
+
+    def server_bind(self) -> None:
+        exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)  # exists on Windows only
+        if exclusive is not None:
+            self.allow_reuse_address = False
+            self.socket.setsockopt(socket.SOL_SOCKET, exclusive, 1)
+        super().server_bind()
 
 
 def _make_handler(service: ConsoleService) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.0"
+        gated = False  # set while the request is let in by the gate (one request per instance: HTTP/1.0)
 
         # --- plumbing ---
         def log_message(self, format: str, *args: Any) -> None:  # nothing is logged (no tokens in URLs)
             return None
 
         def _send(self, status: int, payload: dict[str, Any], extra: dict[str, str] | None = None) -> None:
-            # The 503 of a reset is a fixed text; reading the ERP for the masking would open a database in the making.
-            redactor = redact.Redactor(set(), set()) if payload is _RESETTING else service.redactor()
+            # Data of the round is only answered inside the gate; the answers outside it are fixed texts, and reading
+            # the accounts for them would open an ERP database that a reset may be moving or building.
+            redactor = service.redactor() if self.gated else service.redactor(accounts=False)
             body = redactor.dump(payload)
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
@@ -348,6 +372,7 @@ def _make_handler(service: ConsoleService) -> type[BaseHTTPRequestHandler]:
                 if not entered:
                     self._send(503, _RESETTING)
                     return
+                self.gated = True
                 try:
                     payload = service.api.get(path, query)
                 except NotFound:
@@ -389,6 +414,7 @@ def _make_handler(service: ConsoleService) -> type[BaseHTTPRequestHandler]:
                     self._run_handler(handler, request)
                     return
                 with service.gate.request() as entered:
+                    self.gated = entered
                     if not entered:
                         self._send(503, _RESETTING)
                     elif route in _NEEDS_ROUND and service.rounds is not None and service.rounds.problem:

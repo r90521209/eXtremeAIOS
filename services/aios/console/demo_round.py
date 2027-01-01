@@ -17,7 +17,7 @@ import shutil
 import sys
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Protocol
@@ -50,7 +50,8 @@ class RoundComponent(Protocol):
 
     Order in a reset: ``halt``, then ``discard``, then the data is moved and made new, then ``restart``. When the reset
     is aborted after ``halt`` or ``discard`` with the old data still in place, ``resume`` is called instead.
-    ``halt`` and ``discard`` answer what is still running at ``deadline`` (``time.monotonic``): anything aborts.
+    ``halt`` and ``discard`` answer what is still running at ``deadline`` (``time.monotonic``): anything aborts, and
+    so does an exception. ``resume`` is called for every component whose ``halt`` was called, also one that raised.
     """
 
     name: str
@@ -134,10 +135,13 @@ def _seed(data_dir: Path, tenant: str) -> None:
 class DemoRounds:
     """The rounds of one demo console."""
 
-    def __init__(self, data_dir: Path, tenant: str, gate: RequestGate) -> None:
+    def __init__(self, data_dir: Path, tenant: str, gate: RequestGate, on_new_data: Callable[[], None]) -> None:
         self.data_dir = data_dir  # <data root>/<tenant>
         self.tenant = tenant
         self.gate = gate
+        self.on_new_data = on_new_data  # a reset replaced the old data: called while the gate is still shut
+        self._replaced = False  # the old data is no longer in place
+        self._stranded: Path | None = None  # where the old data is when it could be neither replaced nor put back
         self.components: list[RoundComponent] = []
         self.problem: str | None = None  # why the current round is incomplete; cases and approvals are refused then
         self.stop_timeout = 90.0  # seconds for requests and components to stop before the reset is given up
@@ -169,6 +173,7 @@ class DemoRounds:
             if (self.data_dir.exists() or self.data_dir.is_symlink()) and not self.owned():
                 raise RoundError(409, "資料目錄沒有示範標記檔（不是示範啟動時建立的目錄），拒絕重來；資料沒有改變。")
             deadline = time.monotonic() + self.stop_timeout
+            self._replaced = False
             try:
                 if not self.gate.shut(deadline):
                     raise RoundError(409, "有要求還沒處理完，已中止重來；資料沒有改變，請稍後再按一次。")
@@ -177,12 +182,14 @@ class DemoRounds:
                     self._replace(keep_ledger=True)
                 except RoundError:
                     if self.problem is None:  # the old data is still in place
-                        self._resume()
+                        self._resume(self.components)
                     else:
                         self._restart()
                     raise
                 self._restart()
             finally:
+                if self._replaced:  # also after a failure: the pages must drop what they show of the old round
+                    self.on_new_data()
                 self.gate.open()
         finally:
             self._lock.release()
@@ -195,16 +202,29 @@ class DemoRounds:
     # --- internals -----------------------------------------------------------------------------
 
     def _stop(self, deadline: float) -> None:
+        asked: list[RoundComponent] = []  # halt was called: these go on when the reset is given up
+        again = "請稍後再按一次；仍然不行，請關閉系統重新啟動。"
         for step, lost in (("halt", "資料沒有改變"), ("discard", "資料沒有搬動，但等待核准的腳本案件已停止")):
-            running = [name for component in self.components for name in getattr(component, step)(deadline)]
+            running: list[str] = []
+            try:
+                for component in self.components:
+                    if step == "halt":
+                        asked.append(component)
+                    running += getattr(component, step)(deadline)
+            except Exception as exc:
+                print(f"console: {type(exc).__name__} in {step} of a round component", file=sys.stderr, flush=True)
+                self._resume(asked)
+                raise RoundError(500, f"停止程序時發生錯誤（{type(exc).__name__}）。已中止重來，{lost}。{again}") from exc
             if running:
-                self._resume()
-                raise RoundError(409, f"停不下來：{'、'.join(running)}。已中止重來，{lost}。"
-                                      "請稍後再按一次；仍然不行，請關閉系統重新啟動。")
+                self._resume(asked)
+                raise RoundError(409, f"停不下來：{'、'.join(running)}。已中止重來，{lost}。{again}")
 
-    def _resume(self) -> None:
-        for component in self.components:
-            component.resume()
+    def _resume(self, components: list[RoundComponent]) -> None:
+        for component in components:
+            try:
+                component.resume()
+            except Exception as exc:  # noqa: BLE001 - one that fails must not keep the others stopped
+                print(f"console: {type(exc).__name__} resuming a round component", file=sys.stderr, flush=True)
 
     def _restart(self) -> None:
         for component in self.components:
@@ -220,28 +240,38 @@ class DemoRounds:
         stamp = f"{clock.now().astimezone():%Y%m%d-%H%M%S-%f}"
         staging = root / f"{self.tenant}.new-{stamp}"
         kept = root / PREVIOUS / stamp / self.tenant
-        moved = False
+        old = self._stranded or self.data_dir
+        stopped = "等待核准的腳本案件已停止" if keep_ledger else ""  # keep_ledger: a reset, which stopped them
+        moved = made = False
         try:
             staging.mkdir(parents=True)
+            made = True
             (staging / MARKER).write_text(_MARKER_TEXT, encoding="utf-8")
-            if keep_ledger and (self.data_dir / LEDGER).is_file():
+            if keep_ledger and (old / LEDGER).is_file():
                 (staging / LEDGER).parent.mkdir()
-                shutil.copy2(self.data_dir / LEDGER, staging / LEDGER)
+                shutil.copy2(old / LEDGER, staging / LEDGER)
             if self.data_dir.exists():
                 kept.parent.mkdir(parents=True)
                 self.data_dir.rename(kept)
-                moved = True
+                moved = self._replaced = True
             staging.rename(self.data_dir)
+            self._replaced, self._stranded = True, None
         except OSError as exc:
             print(f"console: {type(exc).__name__} moving the demo data", file=sys.stderr, flush=True)
+            # Only the directory this attempt made itself (a marker and a copy of the ledger).
+            if made and not staging.is_symlink() and (staging / MARKER).is_file():
+                shutil.rmtree(staging, ignore_errors=True)
             if moved:
                 try:
                     kept.rename(self.data_dir)
+                    self._replaced = False
                 except OSError:
-                    self.problem = (f"舊資料在 {PREVIOUS}/{stamp}，新資料目錄沒有建好。"
-                                    "目前不能開案或核准，請再按一次重來。")
+                    self._stranded = kept
+                    self.problem = (f"舊資料在 {PREVIOUS}/{stamp}，新資料目錄沒有建好"
+                                    f"{'；' + stopped if stopped else ''}。目前不能開案或核准，請再按一次重來。")
                     raise RoundError(500, self.problem) from exc
-            reason = f"無法搬動示範資料（{type(exc).__name__}），資料沒有改變。請再按一次重來。"
+            reason = (f"無法搬動示範資料（{type(exc).__name__}），資料沒有改變"
+                      f"{'，但' + stopped if stopped else ''}。請再按一次重來。")
             if self.problem is not None:  # the directory in place is the incomplete one of an earlier failure
                 reason = self.problem
             raise RoundError(500, reason) from exc

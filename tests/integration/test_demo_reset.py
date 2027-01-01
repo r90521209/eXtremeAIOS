@@ -22,7 +22,7 @@ from aios.adapters.erp.mock import db as erp_db
 from aios.adapters.erp.mock import sim_clock
 from aios.adapters.tracker.local import LocalTrackerAdapter
 from aios.common import context
-from aios.console import ConsoleService
+from aios.console import ConsoleService, demo_round
 from aios.console.demo_round import MARKER
 from aios.console.mcp_agent import TENANT
 from aios.console.script_mode import CaseContext, Done, Outcome
@@ -210,6 +210,42 @@ def test_reset_refuses_when_it_is_not_safe(tmp_path: Path, monkeypatch: pytest.M
         assert _request(service, "GET", "/api/overview")[0] == 200
         release.set()
         until(service._demo_session.runner, case_id, ("done",))
+
+        # A component that fails while stopping: given up, what was halted goes on, the gate opens.
+        broken = _Broken()
+        service.register_round_component(broken)
+        service.rounds.stop_timeout = 90
+        before = _files(data_dir.parent)
+        status, answer = _request(service, "POST", "/demo/reset", confirmed)
+        assert status == 500 and "RuntimeError" in answer["reason"] and "資料沒有改變" in answer["reason"], answer
+        assert broken.resumed and not service._demo_session.runner._paused.is_set()
+        assert _files(data_dir.parent) == before and _request(service, "GET", "/api/overview")[0] == 200
+        service.rounds.components.remove(broken)
+
+        # The old data is moved but the new data cannot be built: the pages are still told to drop the old round.
+        def no_seed(*args: object) -> None:
+            raise RuntimeError("no seed")
+
+        monkeypatch.setattr(demo_round, "_seed", no_seed)
+        started = service.started_at
+        status, answer = _request(service, "POST", "/demo/reset", confirmed)
+        assert status == 500 and "previous/" in answer["reason"], answer
+        assert service.started_at > started and service.api.started_at == service.started_at
+        assert _state(service)["cases"] == [] and _request(service, "GET", "/api/overview")[0] == 200
+
+
+class _Broken:
+    name = "壞掉的元件"
+    resumed = False
+
+    def running_agents(self) -> list[str]:
+        return []
+
+    def halt(self, deadline: float) -> list[str]:
+        raise RuntimeError("cannot halt")
+
+    def resume(self) -> None:
+        self.resumed = True
 
 
 # --- AC3 ----------------------------------------------------------------------------------------------

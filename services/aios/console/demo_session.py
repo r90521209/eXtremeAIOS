@@ -50,6 +50,7 @@ NOT_YET = "尚未提供"
 #: POST /demo/reset only with ``{"confirm": true}``; the console asks the person first.
 NOT_CONFIRMED = "需要確認（confirm: true）才能重來"
 RESET_HINT = "請按重來"
+DISCARD_MINIMUM_SECONDS = 15.0
 UNREADABLE = "暫時讀不到系統資料，無法開案"
 _BUDGET_STEP = "budget_check"
 _STEP_SETTLED = ("done", "cancelled")  # cancelled: the step was skipped
@@ -95,7 +96,8 @@ class DemoSession:
         return self._named(self.runner.pause(deadline))
 
     def discard(self, deadline: float) -> list[str]:
-        return self._named(self.runner.close(max(0.0, deadline - time.monotonic())))
+        # halt shares the deadline and may have used it up: the threads still get their time to end
+        return self._named(self.runner.close(max(DISCARD_MINIMUM_SECONDS, deadline - time.monotonic())))
 
     def resume(self) -> None:
         self.runner.resume()
@@ -145,7 +147,6 @@ class DemoSession:
             self._rounds.reset()
         except RoundError as exc:
             raise DemoError(exc.status, exc.reason) from exc
-        self._service.round_started()
         return {"reset": True}
 
     # --- GET /demo/state -------------------------------------------------------------------------
