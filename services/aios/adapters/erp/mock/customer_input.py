@@ -793,8 +793,10 @@ def _insert_event(con: sqlite3.Connection, req: _Request) -> None:
         )
     if req.type == "customer_payment":
         amount = Decimal(req.fields["amount_twd"])
+        clock_row = con.execute("SELECT sim_time FROM main.clock WHERE id = 1").fetchone()
+        received_at = clock_row[0] if clock_row is not None else req.entered_at["simulated"]
         con.execute(
-            "INSERT INTO main.bank_receipts (id, case_id, payer, amount_twd, reference, unapplied_twd, received_at) "
+            "INSERT INTO main.bank_receipts(id, case_id, payer, amount_twd, reference, unapplied_twd, received_at) "
             "VALUES (?, ?, ?, ?, ?, ?, ?)",
             (
                 quotation_id,
@@ -803,14 +805,14 @@ def _insert_event(con: sqlite3.Connection, req: _Request) -> None:
                 float(amount),
                 req.fields["reference"],
                 float(amount),
-                req.entered_at["simulated"],
+                received_at,
             ),
         )
         # The bank statement shows the money too (D81); the customer master has no account number.
         con.execute(
             "INSERT INTO main.bank_statement_lines (id, case_id, direction, amount_twd, counterparty_account, "
             "reference, date) VALUES (?, ?, 'credit', ?, '-', ?, ?)",
-            (quotation_id, req.case_id, float(amount), req.fields["reference"], req.entered_at["simulated"][:10]),
+            (quotation_id, req.case_id, float(amount), req.fields["reference"], received_at[:10]),
         )
     req.result = {
         "seq": seq,

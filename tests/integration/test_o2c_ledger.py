@@ -39,9 +39,10 @@ def test_xaios322_collected_case_ledger_agrees_with_details(tmp_path: Path) -> N
     seen = s01["agent"].run(read)
     balances, receivables = seen["balances"], seen["receivables"]
     assert balances["1191"] == receivables["total_twd"] == 0
-    assert [(r["direction"], r["line_type"], r["amount_twd"], r["reference"]) for r in seen["lines"]] == [
-        ("credit", "transaction", 110250, s01["invoice"]["invoice_no"])]
-    assert balances["1101"] == sum(r["amount_twd"] for r in seen["lines"]) == 110250
+    lines = [r for r in seen["lines"] if r["date"].startswith(WHERE["period"])]  # dated by the ERP clock
+    assert [(r["direction"], r["line_type"], r["amount_twd"], r["reference"]) for r in lines] == [
+        ("credit", "transaction", 110250, s01["invoice"]["invoice_no"])], seen["lines"]
+    assert balances["1101"] == sum(r["amount_twd"] for r in lines) == 110250
     assert (balances["2204"], balances["4101"]) == (5250, 105000)
     assert seen["trial"]["balanced"] is True
 

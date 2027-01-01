@@ -103,7 +103,7 @@ def check_invariants(
 def verify(payload: Mapping[str, Any], derived: Mapping[str, Any], erp_refs: Mapping[str, Any], erp: Any) -> VerificationResult:
     """The invoice open amount is now (open before - amount_twd); open before = difference + receipt amount.
 
-    The ledger holds a balanced journal of this receipt crediting 1191 with amount_twd. The refs of the write name
+    The ledger holds a balanced journal of this receipt debiting 1101 and crediting 1191 with amount_twd. The refs of the write name
     the invoice only, so one receipt applied twice is covered by also requiring the net 1191 credit of all its
     journals to equal what has been applied of the receipt.
     """
@@ -130,7 +130,8 @@ def verify(payload: Mapping[str, Any], derived: Mapping[str, Any], erp_refs: Map
             receivable = sum(
                 (number(e["credit"]) - number(e["debit"]) for e in lines if e["account_id"] == "1191"), Decimal(0)
             )
-            posted = posted or (money(debit) == money(credit) and money(receivable) == amount)
+            bank = sum((number(e["debit"]) for e in lines if e["account_id"] == "1101"), Decimal(0))
+            posted = posted or (money(debit) == money(credit) and money(receivable) == amount and money(bank) == amount)
             total += receivable
         applied = number(receipt["amount_twd"]) - number(receipt["unapplied_twd"])
     except (InvalidOperation, KeyError, TypeError, ValueError):
