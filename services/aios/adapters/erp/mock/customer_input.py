@@ -17,7 +17,7 @@ idempotency / conflict check (:func:`_find_prior`), the evidence write (:func:`_
 write order. This module never branches on ``source.type``: it is only a member of a fixed set, so a new
 source type is one more member and changes nothing downstream.
 
-Implemented types: ``customer_payment`` (XAIOS-147: a bank receipt of a customer; event ``bank.receipt``, one ``bank_receipts`` row whose id is derived from the transaction id), ``confirm_receipt`` (XAIOS-152: a released shipment becomes delivered), ``accept_quote`` (XAIOS-80 Q2 A) and ``inquiry`` (XAIOS-101, decision D38): the initial
+Implemented types: ``customer_payment`` (XAIOS-147: a bank receipt of a customer; event ``bank.receipt``, one ``bank_receipts`` row and one credit ``bank_statement_lines`` row, both with the id derived from the transaction id),``confirm_receipt`` (XAIOS-152: a released shipment becomes delivered), ``accept_quote`` (XAIOS-80 Q2 A) and ``inquiry`` (XAIOS-101, decision D38): the initial
 inquiry opens a new case. Its case id ``CASE-NNNN`` is assigned inside the same transaction as the event
 (highest existing sequence in ``events`` and in the evidence chain files, plus one); the customer must exist. ``requisition`` (XAIOS-180, P2P): an employee's purchase request; event ``requisition.submitted``; the requester must exist; the case is ``fields.case_id`` when given (the tracker case that was opened for it) or else the next ``CASE-NNNN``. Any other ``type`` is rejected. The function
 returns the result object, or ``{"error": {...}}`` for a rejected call (like the read tools); a failing
@@ -805,6 +805,12 @@ def _insert_event(con: sqlite3.Connection, req: _Request) -> None:
                 float(amount),
                 req.entered_at["simulated"],
             ),
+        )
+        # The bank statement shows the money too (D81); the customer master has no account number.
+        con.execute(
+            "INSERT INTO main.bank_statement_lines (id, case_id, direction, amount_twd, counterparty_account, "
+            "reference, date) VALUES (?, ?, 'credit', ?, '-', ?, ?)",
+            (quotation_id, req.case_id, float(amount), req.fields["reference"], req.entered_at["simulated"][:10]),
         )
     req.result = {
         "seq": seq,
