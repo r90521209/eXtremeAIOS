@@ -327,7 +327,7 @@ R2R 通常只有一個進行中的案件（一次期間結帳），矩陣只有�
 
 - **階段清單**：案件腳本是 `Stage` 的清單；每個階段是 async 函式，用真實的 tracker、erp、gateway、evidence 四個 MCP 伺服器（子程序）以對應的角色代理身分呼叫，結尾回傳 `Wait(approval_id, note, on_rejected)`（閘道送出需人核准的動作後）或 `Done(note)`。階段之間的筆記放在 `CaseContext.state`（只在記憶體）。
 - **停住與恢復**：執行器在階段回傳 `Wait` 後不動案件，每 `POLL_SECONDS`（0.5 秒）以 `get_item` 讀核准單，這是規則層的有效狀態：不是該核准單所需角色持有人的決定（含名冊中的代理）顯示為 `pending`，所以不會讓案件前進；`approved` 才進下一階段。`nudge()` 只讓下一次檢查提前，不決定任何事。執行器沒有決定核准的方法；決定由人（XAIOS-325 的畫面處理函式或測試）用 `aios.tools.approve` 的 `record_decision` 做。
-- **退回**：`rejected` 時讀原因（該核准單上非名冊人員的最新留言，即 `get_case` 的 `recent_human_comments`；沒有則取決定備註），交給該 `Wait` 的 `on_rejected` 掛鉤，掛鉤回傳新的 `Wait` 或 `Done` 讓腳本照退回處理；沒有掛鉤時案件停在 `rejected`。`expired` 停在 `expired`。
+- **退回**：`rejected` 時讀原因（該核准單上非名冊人員的最新留言，即 `get_case` 的 `recent_human_comments`；沒有則取決定備註），交給該 `Wait` 的 `on_rejected` 掛鉤，掛鉤回傳新的 `Wait`、`Done`，或 `Rejected`（退回已處理、案件以 `rejected` 結束，XAIOS-325）讓腳本照退回處理；沒有掛鉤時案件停在 `rejected`。`expired` 停在 `expired`。
 - **狀態**：`ScriptRunner.status(case_id)` 回 `CaseStatus`（`running`、`waiting`、`done`、`rejected`、`expired`、`failed`、`stopped`，目前階段、等待中的核准單、原因或錯誤）；階段拋出例外時為 `failed` 並帶錯誤，不會靜靜卡住。`close()` 讓等待中的案件結束並關掉其伺服器。
 - **外部回應與時鐘**：客戶接受報價、合約簽署、客戶確認收貨與付款、工廠完工用既有的 `aios.tools.demo customer-input` 指令，模擬時鐘用 `demo advance`，都在需要它的階段才給。
 - **案件累積**：`ScriptRunner.prepare()` 只在資料目錄還沒有 ERP 時才載入種子；案件開頭不重置 ERP。為了讓案件在同一個 ERP 中互不干擾，輔助程式依案件挑選自己的單據（收款依發票號碼、營收日記帳依發票編號、營收期間取自發票日期）。
