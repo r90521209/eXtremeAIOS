@@ -327,6 +327,13 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
   - `pressed.jsonl` 不是證據，也不在雜湊鏈中。
   - 同一角色有多個持有人時取 `human_users` 中第一個。
 
+## D4-4b P2P 腳本模式，在核准點停下（XAIOS-324）
+
+- 完成內容：`services/aios/console/scripts/p2p.py`（P01、P02、P12 三個階段清單）；P2P 輔助程式搬到 `services/aios/console/mcp_p2p_agent.py`（`P2pMcpAgent`，不含任何決定核准的方法），`tests/integration/p2p_agent.py` 重新匯出並保留 `human_decides` 與 `FakeAgent` 的核准。核准點：P01 1 次、P02 4 次、P12 0 次（閘道拒絕後開出 `suspected_fraud`，沒有付款）。`Script` 新增 `agent_class` 與 `open_case`；`p2p_demo requisition` 新增 `--handler`；P2P 事實綱要新增 `handler`（開案後固定）。
+- 測試：`tests/integration/test_demo_script_mode.py` 加一個測試，與 O2C 測試共用同一個暫存資料目錄（模組 fixture、同一個 xdist 群組；單獨執行 P2P 測試時會先跑四個 O2C 案件）。
+- 案件累積：O2C 案件把模擬時鐘推到 2027 年後，種子的 2026 年預算期間讓 `budget.commit` 不通過（`period_open`）；每個 P2P 案件開案前執行既有的 `p2p_demo align-dates`。種子、政策、角色與情境預期都沒有改。
+- 已知限制：與 XAIOS-316 相同（階段筆記只在記憶體；共用輔助方法的決策摘要仍是英文）。另見 `docs/specs/ops-console.md` 第 5.9 節的 P2P 小節。
+
 ## O2C 腳本化 S01（含合約）與 S03（含生產）跑到結案（XAIOS-271）
 
 `tests/integration/test_fake_agent_s01_s03.py` 兩個測試（假代理，不花模型費用）：
@@ -729,7 +736,8 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - 分錄軌跡不採信分錄列上的批次或迴轉編號：批次要由驗證報告以現在的內容雜湊列出該分錄，調整分錄要等於動作紀錄，迴轉分錄要是原分錄的下月鏡像。
 - 已知缺口：沒有任何產品路徑會過帳應計分錄的暫存迴轉分錄；迴轉分錄的軌跡規則只以暫存資料庫人工檢查過。
 - 已知缺口：簽核只檢查 ERP 有一筆 active 的簽核列，沒有和它的閘道動作比對。
-- 尚未做：tracker 步驟完成規則（XAIOS-252）。完成後本票 AC2 的 Given（步驟 2 沒有動作）要改為直接在暫存資料庫造出。
+- tracker 步驟完成規則（D63）已由 XAIOS-252 實作：R2R 步驟沒有已驗證的動作不能完成。本票 AC2 的 Given（步驟 2 沒有動作）因此改為直接在暫存資料目錄造出。
+- 已知限制（D63）：某期沒有工作可做的步驟（例如沒有到期的範本分錄、沒有應計項目）沒有動作可以驗證，不能完成，只能開例外由人處理。示範資料不會遇到。
 
 ### 發布與鎖帳（XAIOS-223，RA-5b）
 
