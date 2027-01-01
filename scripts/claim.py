@@ -5,7 +5,12 @@ A *claim* is a git branch  claim/<KEY>  on the shared remote. The branch tip is 
 commit whose message carries the owner (machine + session). Why git, not Jira:
   * `git push` of a new commit to an existing branch is rejected unless it is a
     fast-forward, so two sessions racing for the same key cannot both win (true CAS).
-  * heartbeat = another commit on top of the tip; release = delete the branch;
+  * heartbeat = another commit on top of the tip;
+  * release / reap / yield = a RELEASE commit on top of the tip (message carries `Claim-Released:`),
+    pushed as a fast-forward like a heartbeat. A branch whose tip is a release commit is a free key:
+    it is not listed, not counted as WIP, and the next acquire builds on that tip. Nothing deletes a
+    branch here, because the GitHub proxy of Claude Code cloud sessions refuses branch deletion (D80);
+    `cleanup` (run by the scheduled workflow claim-cleanup.yml) deletes released branches later;
   * staleness = age of the tip commit (committer time).
 Keys starting with "_" are system leases that use the same mechanism but are not counted
 as WIP:  _lead  (lead lease)   _session-<machine>  (one active session per machine).
@@ -76,7 +81,11 @@ def parse_msg(body):
     d = dict(re.findall(r"^Claim-([A-Za-z]+):\s*(.*)$", body, re.M))
     meta = dict(re.findall(r"^Claim-Meta-([A-Za-z0-9_]+):\s*(.*)$", body, re.M))
     return {"key": d.get("Key"), "machine": d.get("Machine"), "session": d.get("Session"),
-            "started": int(d["Started"]) if d.get("Started", "").isdigit() else None, "meta": meta}
+            "started": int(d["Started"]) if d.get("Started", "").isdigit() else None, "meta": meta,
+            "released": "Released" in d}
+
+
+RELEASED = {}                   # key -> record of a claim branch whose tip is a release commit (filled by read_claims)
 
 
 def fetch(a):
@@ -86,8 +95,9 @@ def fetch(a):
 
 
 def read_claims(a):
-    """Return {key: record} for every claim branch currently on the remote (after fetch)."""
+    """Return {key: record} for every HELD claim on the remote (after fetch). Released tips go to RELEASED."""
     fetch(a)
+    RELEASED.clear()
     r = git(a, "for-each-ref", "--format=%(refname)%00%(objectname)%00%(committerdate:unix)%00%(contents)%01", TRACK)
     res = {}
     for chunk in r.stdout.split("\x01"):
@@ -100,6 +110,9 @@ def read_claims(a):
         rec.update(key=key, sha=sha, tip_time=int(ct), age_s=now() - int(ct))
         if rec["started"] is None:
             rec["started"] = int(ct)
+        if rec["released"]:
+            RELEASED[key] = rec
+            continue
         res[key] = rec
     return res
 
@@ -133,15 +146,18 @@ def mine(rec, a):
     return rec["machine"] == a.machine and rec["session"] == a.session
 
 
-def make_commit(a, key, parent, started, meta=None):
-    """Empty commit (same tree as parent) carrying the claim record. Unique SHA via nonce."""
+def make_commit(a, key, parent, started, meta=None, released=False):
+    """Empty commit (same tree as parent) carrying the claim record (or, released=True, its release). Unique SHA via nonce."""
     tree = git(a, "rev-parse", parent + "^{tree}").stdout.strip()
-    msg = ("claim %s %s/%s\n\nClaim-Key: %s\nClaim-Machine: %s\nClaim-Session: %s\nClaim-Started: %d\nClaim-Nonce: %s\n"
-           % (key, a.machine, a.session, key, a.machine, a.session, started, uuid.uuid4().hex[:12]))
+    machine, session = getattr(a, "machine", None) or "reaper", getattr(a, "session", None) or "reaper"
+    msg = ("%s %s %s/%s\n\nClaim-Key: %s\nClaim-Machine: %s\nClaim-Session: %s\nClaim-Started: %d\nClaim-Nonce: %s\n"
+           % ("release" if released else "claim", key, machine, session, key, machine, session, started, uuid.uuid4().hex[:12]))
+    if released:
+        msg += "Claim-Released: %d\n" % now()
     for k, v in sorted((meta or {}).items()):
         msg += "Claim-Meta-%s: %s\n" % (k, v)
     ts ="%d +0000" % now()
-    env = {"GIT_AUTHOR_NAME": "sdlc-agent-" + a.machine, "GIT_COMMITTER_NAME": "sdlc-agent-" + a.machine,
+    env = {"GIT_AUTHOR_NAME": "sdlc-agent-" + machine, "GIT_COMMITTER_NAME": "sdlc-agent-" + machine,
            "GIT_AUTHOR_EMAIL": "claim@sdlc.invalid", "GIT_COMMITTER_EMAIL": "claim@sdlc.invalid",
            "GIT_AUTHOR_DATE": ts, "GIT_COMMITTER_DATE": ts}
     return git(a, "commit-tree", tree, "-p", parent, env=env, input=msg).stdout.strip()
@@ -197,7 +213,8 @@ def cmd_acquire(a):
         if glob and len(normal) >= glob:
             fail("wip-global-full", 3, limit=glob, holding=sorted(c["key"] for c in normal))
     started = now()
-    sha = make_commit(a, a.key, base_ref(a), started, meta_args(a))
+    parent = RELEASED[a.key]["sha"] if a.key in RELEASED else base_ref(a)   # a released branch is reused: fast-forward on its tip
+    sha = make_commit(a, a.key, parent, started, meta_args(a))
     if not push(a, sha, a.key):
         claims = read_claims(a)
         fail("held", 2, holder=view(claims[a.key], stale_s) if a.key in claims else None, race=True)
@@ -207,7 +224,7 @@ def cmd_acquire(a):
         # same moment. Settle briefly, then recount: the claim ranked after the cap yields.
         time.sleep(setting(a, cfg, "settle", "claim_settle_seconds", 3))
         if over_cap(a, glob, read_claims(a)):
-            delete_with_lease(a, a.key, sha)
+            release_on(a, a.key, sha)
             fail("wip-global-race-lost", 3, limit=glob, note="over the global cap after concurrent claims; yielded")
     out(dict(ok=True, action="acquired", key=a.key, sha=sha[:10], machine=a.machine, session=a.session))
 
@@ -253,7 +270,7 @@ def cmd_heartbeat(a):
         fail("lost", 4, holder=(view(cur, 1) if cur else None), hint="claim is gone or owned by someone else: stop work on it")
     glob = setting(a, load_topology(a), "wip_global", "wip_global", 0)
     if glob and not sys_key(a.key) and over_cap(a, glob, claims):  # residual race that acquire's settle window missed
-        delete_with_lease(a, a.key, cur["sha"])
+        release_on(a, a.key, cur["sha"])
         fail("wip-global-over", 3, limit=glob, hint="global cap exceeded by a concurrent claim; this claim was released: stop work on it")
     sha = make_commit(a, a.key, cur["sha"], cur["started"], meta_args(a, cur.get("meta")))
     if not push(a, sha, a.key):
@@ -261,9 +278,9 @@ def cmd_heartbeat(a):
     out(dict(ok=True, action="heartbeat", key=a.key, sha=sha[:10]))
 
 
-def delete_with_lease(a, key, sha):
-    r = git(a, "push", "-q", a.remote, "--force-with-lease=%s%s:%s" % (PREFIX, key, sha), "--delete", PREFIX + key, check=False)
-    return r.returncode == 0
+def release_on(a, key, sha):
+    """Release = a release commit on top of the observed tip, pushed as a fast-forward (fails if the tip moved meanwhile)."""
+    return push(a, make_commit(a, key, sha, now(), released=True), key)
 
 
 def cmd_release(a):
@@ -273,13 +290,13 @@ def cmd_release(a):
         out(dict(ok=True, action="already-released"))
     if not mine(cur, a):
         fail("lost", 4, holder=view(cur, 1), hint="not yours; use reap if it is stale")
-    if not delete_with_lease(a, a.key, cur["sha"]):
+    if not release_on(a, a.key, cur["sha"]):
         fail("lost", 4, race=True)
     out(dict(ok=True, action="released", key=a.key))
 
 
 def cmd_reap(a):
-    """Lead housekeeping: delete a stale claim of someone else (lease on the observed tip)."""
+    """Lead housekeeping: release a stale claim of someone else (fast-forward on the observed tip)."""
     cfg = load_topology(a)
     cur = read_claims(a).get(a.key)
     if not cur:
@@ -287,7 +304,7 @@ def cmd_reap(a):
     stale_s = stale_seconds(a, cfg, a.key)
     if cur["age_s"] <= stale_s:
         fail("not-stale", 5, holder=view(cur, stale_s))
-    if not delete_with_lease(a, a.key, cur["sha"]):
+    if not release_on(a, a.key, cur["sha"]):
         fail("lost", 4, race=True, hint="owner heartbeat or takeover happened meanwhile")
     out(dict(ok=True, action="reaped", key=a.key, was=dict(machine=cur["machine"], session=cur["session"])))
 
@@ -302,6 +319,20 @@ def cmd_list(a):
         per_m[r["machine"]] = per_m.get(r["machine"], 0) + 1
     out(dict(ok=True, claims=rows, wip_total=len(normal), wip_by_machine=per_m,
              lead=next((r for r in rows if r["key"] == "_lead"), None)))
+
+
+def cmd_cleanup(a):
+    """Delete claim branches whose tip is a release commit older than --min-age-minutes, each with a lease on that tip
+    (a branch re-acquired meanwhile is left alone). Run by .github/workflows/claim-cleanup.yml; needs delete rights."""
+    read_claims(a)
+    deleted, kept = [], []
+    for key, rec in sorted(RELEASED.items()):
+        if rec["age_s"] < 60 * a.min_age_minutes:
+            kept.append(key)
+            continue
+        r = git(a, "push", "-q", a.remote, "--force-with-lease=%s%s:%s" % (PREFIX, key, rec["sha"]), "--delete", PREFIX + key, check=False)
+        (deleted if r.returncode == 0 else kept).append(key)
+    out(dict(ok=True, action="cleanup", deleted=deleted, kept=kept))
 
 
 def main():
@@ -335,6 +366,8 @@ def main():
     sub("release", cmd_release)
     sub("reap", cmd_reap, ident=False)
     sub("list", cmd_list, key=False, ident=False)
+    sp = sub("cleanup", cmd_cleanup, key=False, ident=False)
+    sp.add_argument("--min-age-minutes", type=int, default=10, dest="min_age_minutes")
     a = p.parse_args()
     a.repo = os.path.abspath(a.repo)
     a.fn(a)
