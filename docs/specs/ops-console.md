@@ -100,7 +100,9 @@
   ],
   "processes": [{
     "process_id": "o2c",
-    "steps": [{"id": "inquiry", "seq": 1, "label": "詢問"}],
+    "steps": [{"id": "quote", "seq": 2, "label": "報價",
+               "gates": [{"action": "quote.issue", "mode": "conditional", "approver_role": "sales_manager"},
+                         {"action": "message.send", "mode": "conditional", "approver_role": "sales_manager"}]}],
     "cases": [{
       "case_id": "...", "title": "...", "customer": "...", "amount_twd": 210000,
       "status": "open", "opened_at": "...", "age_hours": 51, "cost_usd": 0.84, "url": "https://…",
@@ -308,6 +310,7 @@ R2R 通常只有一個進行中的案件（一次期間結帳），矩陣只有�
 - **一般模式的啟動自我檢查**：資料目錄或 `config/` 寫得進去就拒絕啟動（`ConsoleStartError`）。`readonly_selfcheck=False` 只給測試用（暫存目錄必然可寫）。
 - **遮罩**：欄位名為 `bank_account`、`*_bank_account`、`payee_account`、`account_number` 的值，以及任何字串中出現的 ERP 與種子資料的完整帳號，只留末 4 碼（其餘以 `*` 取代）；不用位數規則，避免誤遮單據編號。名稱含 `TOKEN`、`KEY`、`SECRET`、`PASSWORD`、`CREDENTIAL` 的環境變數值（6 字元以上）與本次通行碼不會出現在任何回應；鍵名為 `token`、`secret`、`password`、`api_key`、`authorization` 的欄位整個省略。回應都加 `Content-Security-Policy` 與 `Cache-Control: no-store`。
 - **`/api/overview`**：案件清單由此提供，不另有 `/api/cases`。指標磚另有 `gateway_today`：`{since, passed, blocked, sent_to_human}`，統計本次服務啟動（`since`）以來閘道的狀態變化：`passed` 是進入 `approved` 的筆數（政策自動通過或人核准）、`blocked` 是狀態變為 `rejected`（模擬時被政策或不變式擋下）的筆數，加上閘道自己的工具（`contracts/gateway.tools.yaml` 的工具）在 `since` 之後寫下的 `guard_denial` 證據筆數（身分不符、不在名冊、自主等級到期、案件非開啟、提交規則等只留證據、不改狀態的拒絕；Hook 的拒絕與 tracker 的 `invalid_decision` 紀錄不算）、`sent_to_human` 是進入 `pending_approval` 的筆數。矩陣只列開啟中的案件與 `show_closed_for_hours` 內結案的案件，每流程最多 `page_size` 列（`total_cases` 為總數）。
+- **步驟的核准設定（XAIOS-339）**：`processes[].steps[]` 的唯讀欄位 `gates` 依流程定義中該步驟 `actions` 的順序列出每個動作的 `{action, mode, approver_role}`，取自服務啟動時載入的租戶核准政策，與是否有案件無關。`mode` 是政策檔原值（`required`、`conditional`、`off`），不解讀條件、不加總；政策沒有該動作的設定時 `mode` 與 `approver_role` 為 `null`，不可當作 `off`。兩個值都是設定值，不是執行時的結果：自主等級被調降時，`off` 或 `conditional` 的動作仍可能需要人核准；`approver_role` 是預設的核准角色，政策的 `escalations` 可能改由其他角色核准。實際需不需要、由誰核准，以該動作的 `gate` 與核准單為準。
 - **`/api/cases/{case_id}`**：規則層 `get_case` 的結果，加上 `actions`（該案的動作請求）、`erp_events`（該案的 ERP 事件）、`cost_usd`。
 - **`/api/outbox`**：依 rowid 新到舊。寄件匣沒有時間欄，所以順序就是寫入順序；不改 ERP 結構。
 - **`/api/metrics`**：由本服務計算：近 `days` 日內各類工單的狀態筆數與閘道狀態變化筆數（`aios.tools.metrics` 尚未實作）。
