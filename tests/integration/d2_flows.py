@@ -101,7 +101,7 @@ def finish_case(agent: FakeAgent, case_id: str, order_id: str, shipment_id: str,
                 "shipment": (await a.shipments_of(order_id))[0], "invoice": (await a.invoices_of(order_id))[0]}
 
     out = agent.run(closing)
-    return {**out, "case_id": case_id, "agent": agent, "gl": agent.gl_rows(),"payment": agent.payment_rows(), "reports": agent.report_rows()}
+    return {**out, "case_id": case_id, "agent": agent, "gl": agent.gl_rows(), "payment": agent.payment_rows(), "reports": agent.report_rows()}
 
 
 def run_s01(work: Path) -> dict[str, Any]:
