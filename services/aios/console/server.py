@@ -181,6 +181,11 @@ class ConsoleService:
         """The token of this start (demo mode only); the launcher hands it to the two windows."""
         return self._token
 
+    @property
+    def demo_session(self) -> Any:
+        """The ``demo_session.DemoSession`` of a demo console (the launcher starts and stops its dispatcher)."""
+        return self._demo_session
+
     def register_demo_handler(self, route: str, handler: DemoHandler) -> None:
         """Connect the behaviour of a demo route: ``approval_decision``, ``create_case``, ``reset`` or ``state``."""
         if self.mode != "demo":

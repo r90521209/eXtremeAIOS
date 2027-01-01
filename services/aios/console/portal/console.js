@@ -121,5 +121,6 @@ async function readOnce(){
 }
 
 async function loop(){await read();if(!denied)setTimeout(loop,REFRESH_MS)}
+$('reopen').addEventListener('click',()=>window.DemoSession.openProduct());
 if(window.DemoSession.present())loop();else deny();
 })();

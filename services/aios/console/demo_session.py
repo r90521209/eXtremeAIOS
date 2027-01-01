@@ -117,7 +117,36 @@ class DemoSession:
             self.outside.close()
             self.runner.close()
 
-    # --- POST /demo/cases ------------------------------------------------------------------------
+    # --- for the launcher (XAIOS-347) ------------------------------------------------------------
+
+    def start_dispatcher(self) -> bool:
+        """Start the dispatcher before the first real-agent case, so that its preflight is over by then.
+
+        Nobody has confirmed a cost here, so it must find nothing to wake: earlier agent cases are parked as before a
+        start of a case, and with an open case that has no handler marker it is not started (False).
+        """
+        with self._lock:
+            self._check_open()
+            self._check_budget()
+            self.runner.prepare()  # the ERP is there before the dispatcher starts
+            self._park_unknown_agent_cases()
+            if (self.data_dir / DB_FILENAME).exists() and any(
+                    not (item.get("facts") or {}).get("handler")
+                    for item in ReadOnlyTracker().search(type="case", status=["open"])):  # fmt: skip
+                return False
+            self._check_open()
+            self.dispatcher.start()
+        return True
+
+    def begin_shutdown(self) -> None:
+        """The console is about to close: open no case any more and stop whatever can spend, at once.
+
+        It does not wait for the session's lock: closing a console window on Windows leaves only a few seconds.
+        """
+        self._closed = True
+        self.dispatcher.stop()
+
+    # --- POST /demo/cases------------------------------------------------------------------------
 
     def create_case(self, request: DemoRequest) -> dict[str, Any]:
         body = request.body

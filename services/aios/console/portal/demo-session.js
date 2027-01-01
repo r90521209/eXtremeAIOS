@@ -8,5 +8,7 @@ if(found){sessionStorage.setItem(KEY,found[1]);history.replaceState(null,'',loca
 window.DemoSession={
  present:()=>!!sessionStorage.getItem(KEY),
  headers:()=>({'X-Demo-Token':sessionStorage.getItem(KEY)||''}),
- clear:()=>sessionStorage.removeItem(KEY)};
+ clear:()=>sessionStorage.removeItem(KEY),
+ // XAIOS-347：產品畫面被關掉時，從操控台另開一個視窗；新視窗讀到 # 後立即移除（見上）。
+ openProduct:()=>{const t=sessionStorage.getItem(KEY);if(t)window.open('/#demo='+t,'_blank','popup,noopener,width=1280,height=800')}};
 })();
