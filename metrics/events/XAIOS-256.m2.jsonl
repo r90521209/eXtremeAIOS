@@ -14,3 +14,4 @@
 {"ts":"2027-01-01T16:34:22Z","event":"lead_miss","ticket":"XAIOS-256","agent":"m2/unknown","machine":"m2","session":"unknown","data":{"kind":"worker_request","minutes_late":825.0,"item":"XAIOS-256:12540:worker_request","comment_id":12540}}
 {"ts":"2027-01-01T16:34:22Z","event":"lead_miss","ticket":"XAIOS-256","agent":"m2/unknown","machine":"m2","session":"unknown","data":{"kind":"worker_request","minutes_late":799.2,"item":"XAIOS-256:12542:worker_request","comment_id":12542}}
 {"ts":"2027-01-01T16:34:22Z","event":"lead_miss","ticket":"XAIOS-256","agent":"m2/unknown","machine":"m2","session":"unknown","data":{"kind":"worker_request","minutes_late":776.9,"item":"XAIOS-256:12544:worker_request","comment_id":12544}}
+{"ts":"2027-01-01T18:35:33Z","event":"stage_transition","ticket":"XAIOS-256","agent":"m2/orch-20270101-hauf","machine":"m2","session":"orch-20270101-hauf","data":{"from":"In Review","to":"Awaiting Gate"}}
