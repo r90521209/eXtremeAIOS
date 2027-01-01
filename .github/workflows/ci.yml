@@ -161,7 +161,7 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: |
           files=$(python3 scripts/ci_shard.py "$SHARD" 3)
-          python3 -m pytest $files -q -n auto --dist loadgroup --durations=0
+          python3 -m pytest $files -q -n auto --dist loadgroup --durations=15
 
   integration-windows:
     needs: changes
@@ -182,7 +182,7 @@ jobs:
           SHARD: ${{ matrix.shard }}
         run: |
           files=$(python3 scripts/ci_shard.py "$SHARD" 3)
-          python3 -m pytest $files -q -n auto --dist loadgroup --durations=0
+          python3 -m pytest $files -q -n auto --dist loadgroup --durations=15
 
   quality:                         # <- this job's name is the required status check for main (no matrix: it would rename the check)
     needs: [changes, checks, integration]
