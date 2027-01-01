@@ -67,7 +67,7 @@ class DemoDispatcher:
     def command(self) -> list[str]:
         return [sys.executable, "-m", "aios.dispatcher.run", "--data-dir", str(self.data_root), "--tenant", self.tenant,
                 "--ledger", str(self.ledger), "--runs-dir", str(self.runs_dir), "--cap-usd", f"{self.cap_usd:g}",
-                "--poll-seconds", f"{self.poll_seconds:g}"]  # fmt: skip
+                "--poll-seconds", f"{self.poll_seconds:g}", "--stop-with-parent"]  # fmt: skip
 
     def start(self) -> None:
         """Start it when it is not running."""
@@ -85,7 +85,8 @@ class DemoDispatcher:
             group: dict[str, Any] = ({"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if os.name == "nt"
                                      else {"start_new_session": True})  # fmt: skip
             with (self.runs_dir / "dispatcher.out").open("a", encoding="utf-8") as out:
-                self._proc = subprocess.Popen(self.command, cwd=launch.REPO_ROOT, env=env, stdin=subprocess.DEVNULL,
+                # stdin stays open as long as this process lives: its end ends the dispatcher (--stop-with-parent).
+                self._proc = subprocess.Popen(self.command, cwd=launch.REPO_ROOT, env=env, stdin=subprocess.PIPE,
                                               stdout=out, stderr=subprocess.STDOUT, text=True, **group)
             self._ended = None
 
@@ -111,6 +112,8 @@ class DemoDispatcher:
         assert proc is not None
         code = proc.poll()
         preflight._kill_tree(proc)
+        if proc.stdin is not None:
+            proc.stdin.close()  # only after the kill: closing it is itself a request to stop
         for lock in (self.base / "locks").glob("*.lock"):
             try:
                 if json.loads(lock.read_text(encoding="utf-8"))["pid"] == proc.pid:

@@ -1,8 +1,11 @@
 """The dispatcher main loop (milestone D3, XAIOS-173): wake an orchestrator run when something changed.
 
 ``python -m aios.dispatcher.run --data-dir <dir> [--until-idle] [--ledger P] [--runs-dir D] [--claude EXE]
-[--max-iterations N] [--poll-seconds S] [--cap-usd X]``. Spec: docs/specs/dispatcher.md sections 1-3 and 8,
-decisions D50 and D77.
+[--max-iterations N] [--poll-seconds S] [--cap-usd X] [--stop-with-parent]``. Spec: docs/specs/dispatcher.md
+sections 1-3 and 8, decisions D50 and D77.
+
+``--stop-with-parent`` (off by default) ends the dispatcher, with the claude it started, when its stdin reaches end
+of file, which happens when the process that holds the other end of the pipe dies, however it dies.
 
 ``--cap-usd`` only lowers the milestone and stop thresholds of the ``budget`` section. A case whose facts say
 ``handler = "script"`` or that is listed in ``dispatcher/parked.json`` is never woken (an unreadable list wakes
@@ -31,7 +34,9 @@ import json
 import math
 import os
 import signal
+import subprocess
 import sys
+import threading
 import time
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
@@ -75,6 +80,7 @@ SERVICE_ACTOR = "service:dispatcher"
 BUDGET_SUBTYPES = ("error_max_budget_usd", "error_max_turns")
 NO_PROGRESS_RULES = ("new_case", "step_ready", "lease_expired")  # rules that can fire again on an unchanged case
 PREFLIGHT_TIMEOUT = 120.0
+PARENT_LOST_GRACE = 15.0  # seconds a clean exit may take after the parent is gone before the group is killed
 DECIDED = ("approved", "rejected")  # approval statuses that are a human's decision
 
 
@@ -524,6 +530,42 @@ def _exit_cleanly_on_sigterm() -> None:
         pass
 
 
+def _kill_own_group() -> None:
+    """POSIX: kill what this process started, when it leads its own process group (never a caller's group)."""
+    if os.name != "nt" and os.getpgrp() == os.getpid():
+        os.killpg(os.getpid(), signal.SIGKILL)
+
+
+def _watch_parent() -> threading.Event:
+    """Read stdin until end of file in a daemon thread, then end the dispatcher; the event says the parent is gone.
+
+    POSIX: SIGTERM to the main thread, the clean exit of a stop (claude killed, its cost written, lock released).
+    Windows: a blocked main thread runs no signal handler, so the own process tree is killed; the next start charges
+    the run from ``running.json``.
+    """
+    lost = threading.Event()
+    main_thread = threading.main_thread().ident
+    assert main_thread is not None
+
+    def watch() -> None:
+        try:
+            while os.read(sys.stdin.fileno(), 4096):  # not sys.stdin.read: its lock would be held at shutdown
+                pass
+        except (OSError, ValueError):
+            pass  # a stdin that cannot be read is a parent that cannot be watched: end too
+        lost.set()
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(os.getpid())], capture_output=True,
+                           stdin=subprocess.DEVNULL, check=False)  # fmt: skip
+            return
+        signal.pthread_kill(main_thread, signal.SIGTERM)
+        time.sleep(PARENT_LOST_GRACE)  # only reached when the clean exit hangs
+        _kill_own_group()
+
+    threading.Thread(target=watch, name="parent-watch", daemon=True).start()
+    return lost
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m aios.dispatcher.run")
     parser.add_argument("--data-dir", required=True, help="data root for all AIOS services")
@@ -535,13 +577,23 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--max-iterations", type=int)
     parser.add_argument("--poll-seconds", type=float, help="wait between iterations (default poll.tracker_interval_seconds)")
     parser.add_argument("--cap-usd", type=float, help="lower the milestone and stop thresholds to this (never raises)")
+    parser.add_argument("--stop-with-parent", action="store_true", help="end when stdin reaches end of file")
     args = parser.parse_args(argv)
     if args.cap_usd is not None and not (math.isfinite(args.cap_usd) and args.cap_usd > 0):
         parser.error("--cap-usd must be a finite number above 0")  # exit 2
 
+    _exit_cleanly_on_sigterm()
+    parent_lost = _watch_parent() if args.stop_with_parent else None
+    try:
+        return _serve(args)
+    finally:
+        if parent_lost is not None and parent_lost.is_set():
+            _kill_own_group()  # what claude left behind; the run is already charged and the lock released
+
+
+def _serve(args: argparse.Namespace) -> int:
     data_dir = Path(args.data_dir).resolve()
     claude = args.claude or os.environ.get(launch.CLAUDE_BIN_ENV)
-    _exit_cleanly_on_sigterm()
     # Before anything else: a run a killed dispatcher left behind is paid for, whether or not the preflight passes.
     config = yaml.safe_load(launch.DISPATCHER_YAML.read_text(encoding="utf-8"))["budget"]
     ledger = Path(args.ledger) if args.ledger else REPO_ROOT / config["ledger"]

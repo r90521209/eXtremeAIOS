@@ -253,7 +253,7 @@ def launch_run(
 
     version = subprocess.run(
         [*exe, "--version"], capture_output=True, text=True, encoding="utf-8",
-        env=env, cwd=REPO_ROOT, check=False,
+        env=env, cwd=REPO_ROOT, check=False, stdin=subprocess.DEVNULL,  # never the dispatcher's own stdin
     ).stdout.strip()  # fmt: skip
     running = running_path(data_dir, tenant)
     _write_running(running, run_id, case_id, per_run)  # before claude starts: a killed process must not lose it
@@ -265,7 +265,7 @@ def launch_run(
         try:
             proc = subprocess.run(
                 command, capture_output=True, text=True, encoding="utf-8", env=env, cwd=REPO_ROOT,
-                timeout=float(launch["wall_clock_timeout_minutes"]) * 60, check=False,
+                timeout=float(launch["wall_clock_timeout_minutes"]) * 60, check=False, stdin=subprocess.DEVNULL,
             )  # fmt: skip
             out_text, err_text = proc.stdout or "", proc.stderr or ""
             parsed = json.loads(proc.stdout)
@@ -307,7 +307,7 @@ def launch_run(
     try:
         ingest = subprocess.run(
             [sys.executable, "-c", _INGEST, run_id, case_id], capture_output=True, text=True,
-            encoding="utf-8", env=ingest_env, cwd=REPO_ROOT, check=False,
+            encoding="utf-8", env=ingest_env, cwd=REPO_ROOT, check=False, stdin=subprocess.DEVNULL,
         )  # fmt: skip
         if ingest.returncode == 0:
             denials = json.loads(ingest.stdout.strip().splitlines()[-1])["guard_denials"]

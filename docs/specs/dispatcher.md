@@ -57,7 +57,7 @@ ERP 事件的對應：事件帶有 `case_id` 或相關單據編號；以案件�
   - 同一理由，已列入的決定只在該步驟還有待決定（`pending`）的核准單時不再喚醒。待決定的核准單被撤回而步驟仍是 `awaiting_approval` 時，已列入的決定再喚醒一次；仍無進展就開上述例外單。
 - `timer_due`：多個步驟同時到期時，以 `wake_at` 最早的步驟喚醒。執行正常結束後，該步驟仍是 `waiting` 且 `wake_at` 仍不晚於 ERP 的時間時，以 `service:dispatcher` 開例外單（類型 `other`），不再喚醒；改等未來的時間不算（XAIOS-195）。
 - 花費（`dispatcher.yaml` 的 `budget`）：執行前，案件累計（帳本中該 `case_id` 的行）達每案件上限就不啟動並開例外單；否則 `--max-budget-usd` 為 `min(每次上限, 每案件上限 − 案件累計)`。以 `error_max_budget_usd` 或回合上限結束的執行不重試，開例外單。帳本總額達 `milestone_usd × stop_fraction` 時拒絕啟動（結束碼 3）。
-- 啟動：`python -m aios.dispatcher.run --data-dir <dir> [--until-idle] [--ledger P] [--runs-dir D] [--claude EXE] [--max-iterations N] [--poll-seconds S] [--cap-usd X]`。提示範本（`launch.prompt_template`）另有一行要求給人看的理由、摘要與說明用繁體中文（D77，只改語言）。每個喚醒決定（含未喚醒與原因）寫一行到 `<資料目錄>/<租戶>/dispatcher/dispatcher-log.jsonl`。鎖檔在 `<資料目錄>/<租戶>/locks/<case_id>.lock`。
+- 啟動：`python -m aios.dispatcher.run --data-dir <dir> [--until-idle] [--ledger P] [--runs-dir D] [--claude EXE] [--max-iterations N] [--poll-seconds S] [--cap-usd X] [--stop-with-parent]`。`--stop-with-parent`（XAIOS-345，預設關閉，不帶時不變）：一條背景執行緒讀標準輸入到結束，也就是握著管線另一端的父程序不論怎麼結束時，派工程式跟著結束。POSIX 走 SIGTERM 的正常結束流程（終止 `claude`、記帳、放掉鎖），最後砍掉自己的程序群組；Windows 用 `taskkill /F /T` 砍自己的程序樹，`running.json` 留下，下次啟動時照上述規則記帳。派工程式啟動的 `claude` 一律不繼承它的標準輸入。提示範本（`launch.prompt_template`）另有一行要求給人看的理由、摘要與說明用繁體中文（D77，只改語言）。每個喚醒決定（含未喚醒與原因）寫一行到 `<資料目錄>/<租戶>/dispatcher/dispatcher-log.jsonl`。鎖檔在 `<資料目錄>/<租戶>/locks/<case_id>.lock`。
 
 ## 3. 一次執行 `run_case`
 
