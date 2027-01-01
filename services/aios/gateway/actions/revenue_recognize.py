@@ -1,4 +1,5 @@
-"""Action ``revenue.recognize``: recognise the revenue of one invoice (journal: debit 1191, credit 4101, ex VAT).
+"""Action ``revenue.recognize``: recognise the revenue of one invoice (journal: debit 1191 with the total including
+VAT, credit 4101 with the amount excluding VAT, credit 2204 with the VAT; D81).
 
 The payload names only the invoice and the accounting period. The amount (``recognized_twd``, the invoice
 amount excluding VAT) and ``trigger_met`` are derived by the gateway from the ERP, never taken from the agent.
@@ -105,7 +106,8 @@ def check_invariants(
 def verify(payload: Mapping[str, Any], derived: Mapping[str, Any], erp_refs: Mapping[str, Any], erp: Any) -> VerificationResult:
     entries = read(erp.get_gl_entries(reference_id=payload["invoice_id"]), "entries")
     mine = [e for e in entries or [] if e.get("entry_no") == erp_refs.get("document_id")]
-    if not mine:
+    invoice = _invoice(payload, erp)
+    if not mine or invoice is None:
         return VerificationResult(False, "the journal cannot be read back from the ERP")
     try:
         debit = sum((number(e["debit"]) for e in mine), Decimal(0))
@@ -115,6 +117,12 @@ def verify(payload: Mapping[str, Any], derived: Mapping[str, Any], erp_refs: Map
             return VerificationResult(False, "the journal is not balanced")
         if money(revenue) != money(number(derived["recognized_twd"])):
             return VerificationResult(False, "the revenue credit differs from the recognised amount")
+        receivable = sum((number(e["debit"]) for e in mine if e["account_id"] == "1191"), Decimal(0))
+        if money(receivable) != money(number(invoice["total_twd"])):
+            return VerificationResult(False, "the receivable debit differs from the invoice total")
+        vat = sum((number(e["credit"]) for e in mine if e["account_id"] == "2204"), Decimal(0))
+        if money(vat) != money(number(invoice["tax_twd"])):
+            return VerificationResult(False, "the output VAT credit differs from the invoice tax")
     except (InvalidOperation, KeyError, TypeError, ValueError):
         return VerificationResult(False, "the journal amounts cannot be compared")
     return VerificationResult(True)

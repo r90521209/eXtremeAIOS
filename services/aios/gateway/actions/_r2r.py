@@ -45,11 +45,17 @@ def close_run(erp: Any, run_id: Any, case_id: str | None, entity: Any = None) ->
 
 
 def parked(erp: Any, run: Mapping[str, Any]) -> list[dict[str, Any]] | None:
-    """The parked journals of the run; ``None`` when there may be more than one read returns."""
+    """The batch of the run: its own parked journals of its period, and every parked reversal of that period of an
+    entity in its scope, whichever run created it (XAIOS-256; the ERP write selects the same set). ``None`` when there
+    may be more parked journals than one read returns."""
     found = read(erp.search_journals(run["period"], status="parked", limit=SEARCH_LIMIT), "journals")
     if len(found) >= SEARCH_LIMIT:
         return None
-    return [journal for journal in found if journal["close_run_id"] == run["id"]]
+    return [
+        journal for journal in found
+        if journal["close_run_id"] == run["id"]
+        or (journal["reverses_journal_id"] and journal["entity_id"] in run["entities"])
+    ]
 
 
 def line_total(lines: list[Mapping[str, Any]], side: str) -> Decimal:
