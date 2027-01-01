@@ -459,7 +459,7 @@ async function evidenceBody(cid){
  if(!records.length)return body;
  if(state=='ok'&&chain.records>records.length)body.append(el('div','muted',T('下方只列出最新的 '+records.length+' 筆。','Only the latest '+records.length+' records are listed below.')));
  const rows=records.map(r=>{const t=tableRow([fmt(r.ts),r.step_id?stepName(c.pid,r.step_id):'—',kindName(r.kind),actorName(r.actor),r.summary||'—']);t.dataset.ev=r.record_id;return t});
- body.append(el('h4',null,T('證據','Evidence')),headed([T('時間','Time'),T('步驟','Step'),T('類別','Kind'),T('誰','Who'),T('內容摘要','Summary')],rows));
+ body.append(el('h4',null,T('證據','Evidence')),headed([T('時間','Time'),T('步驟','Step'),T('類別','Kind'),T('誰','Who'),T('內容摘要（紀錄原文）','Summary (as recorded)')],rows));
  return body}
 
 // ---- 確信、自主管理、Agent 名冊：原型的 O2C、P2P 列換成系統的設定；讀不到就寫讀不到，不留原型的結果 ----
