@@ -2,3 +2,4 @@
 {"ts":"2027-01-01T17:50:25Z","event":"gate_review","ticket":"XAIOS-337","agent":"m2/orch-20270101-hauf","machine":"m2","session":"orch-20270101-hauf","data":{"gate":"G1","decision":"approved","mode":"auto"}}
 {"ts":"2027-01-01T17:50:25Z","event":"blocked","ticket":"XAIOS-337","agent":"m2/orch-20270101-hauf","machine":"m2","session":"orch-20270101-hauf","data":{"reason":"depends on XAIOS-252 256 322"}}
 {"ts":"2027-01-01T20:37:00Z","event":"unblocked","ticket":"XAIOS-337","agent":"m2/orch-20270101-hauf","machine":"m2","session":"orch-20270101-hauf","data":{"reason":"252, 256 and 322 merged"}}
+{"ts":"2027-01-01T22:06:33Z","event":"stage_transition","ticket":"XAIOS-337","agent":"m2/orch-20270101-hauf","machine":"m2","session":"orch-20270101-hauf","data":{"from":"In Review","to":"Awaiting Gate"}}
