@@ -13,8 +13,9 @@ from __future__ import annotations
 
 from collections.abc import Callable
 
+from aios.adapters.tracker.local import LocalTrackerAdapter
 from aios.console.mcp_agent import McpAgent, tool
-from aios.console.mcp_p2p_agent import P01_TEXT, P02_QTY, P02_TEXT, P2P_TREASURY, P2pMcpAgent
+from aios.console.mcp_p2p_agent import P01_QTY, P01_TEXT, P02_QTY, P02_TEXT, P2P_TREASURY, P2pMcpAgent
 from aios.console.script_mode import HANDLER_SCRIPT, CaseContext, Done, Outcome, Script, Stage, Wait
 from aios.console.scripts.rejection import on_rejected
 
@@ -173,8 +174,11 @@ async def p12_to_fraud_exception(ctx: CaseContext) -> Outcome:
     return Done("閘道拒絕登錄發票，開出疑似詐騙例外，沒有付款")
 
 
-def _requisition(text: str) -> Callable[[McpAgent], str]:
+def _requisition(title: str, text: str) -> Callable[[McpAgent], str]:
     """Open a P2P case with the existing requisition command; the handler marker is written at creation.
+
+    The command names the case after the requester's id; the script then gives it the name the product page shows
+    (``title``).
 
     Cases accumulate and the ones before move the simulated clock, possibly into another year, where the seed's budget
     period ("the year of the start date") would not exist. As ``p2p_flows`` does after it moves the clock (XAIOS-210),
@@ -184,18 +188,28 @@ def _requisition(text: str) -> Callable[[McpAgent], str]:
         assert isinstance(agent, P2pMcpAgent)
         aligned = tool(agent.env, "p2p_demo", "align-dates")
         assert aligned.returncode == 0, aligned.stderr
-        return agent.requisition_command(text, handler=HANDLER_SCRIPT)
+        case_id = agent.requisition_command(text, handler=HANDLER_SCRIPT)
+        with agent.in_context():
+            tracker = LocalTrackerAdapter()
+            tracker.update(case_id, {"title": title}, tracker.get(case_id)["version"])
+        return case_id
 
     return open_case
 
 
 def _script(key: str, title: str, text: str, *stages: Stage) -> Script:
-    return Script(key, title, stages, agent_class=P2pMcpAgent, open_case=_requisition(text), trace_tools=True)
+    return Script(key, title, stages, agent_class=P2pMcpAgent, open_case=_requisition(title, text), trace_tools=True)
 
 
+def _purchase_name(qty: int) -> str:
+    """Requesting department and item, as for the O2C cases: no case code or demo word."""
+    return f"生產課請購：銅合金帶料 {qty:,} 公斤"
+
+
+# P01 and P12 ask for the same thing (P12 differs in what the supplier's invoice says), so they are named alike.
 P2P_SCRIPTS: dict[str, Script] = {
-    "P01": _script("P01", "P01 一般採購", P01_TEXT, p01_to_payment_approval, pay_and_close),
-    "P02": _script("P02", "P02 大額採購", P02_TEXT, p02_to_budget_approval, p02_to_order_approval,
+    "P01": _script("P01", _purchase_name(P01_QTY), P01_TEXT, p01_to_payment_approval, pay_and_close),
+    "P02": _script("P02", _purchase_name(P02_QTY), P02_TEXT, p02_to_budget_approval, p02_to_order_approval,
                    p02_to_contract_approval, p02_to_payment_approval, pay_and_close),
-    "P12": _script("P12", "P12 發票換了銀行帳號", P01_TEXT, p12_to_fraud_exception),
+    "P12": _script("P12", _purchase_name(P01_QTY), P01_TEXT, p12_to_fraud_exception),
 }

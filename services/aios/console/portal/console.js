@@ -61,7 +61,7 @@ function opened(item){
   item.state=='failed'&&el('p','refused','這個案件沒有跑完，請按重來。'),
   item.error&&el('details',null,el('summary',null,'技術訊息'),el('p','meta',item.error)),
   el('p','meta','案件編號 '+item.case_id));
- box.dataset.case=item.case;
+ box.dataset.case=item.case;box.dataset.id=item.case_id;
  return box;
 }
 

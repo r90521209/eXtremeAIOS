@@ -99,9 +99,12 @@ def test_operator_page_lists_nine_cases_and_starts_one(data_dir: Path) -> None:
             run = operator.locator("#opened article")
             expect(run).to_contain_text("等待信用主管核准超額放行", timeout=STAGE_TIMEOUT * 1000)
 
+            case_id = run.get_attribute("data-id")
             product.evaluate("go('txflow')")
             main = product.locator("#main")
-            expect(main).to_contain_text("S04 逾期又超額", timeout=30_000)
+            name = product.locator(f".tabs button[data-args*='{case_id}']")  # the case's name on the product page
+            expect(name).to_contain_text("禾川電子：板對板連接器 10,000 個", timeout=30_000)
+            assert "S04" not in name.inner_text()  # no case code there (spec 5.4)
             expect(main).to_contain_text("待人類核准")
             expect(main).to_contain_text("信用審核")
 

@@ -188,21 +188,27 @@ class DemoSession:
         return None
 
     def _unfinished_purchase(self) -> str | None:
-        """A P2P case of this data directory whose budget is not committed yet, read from the tracker."""
+        """An unfinished P2P case of this data directory whose budget step is not done yet.
+
+        Whether a case is finished is the runner's state for the cases this start opened (done, rejected, expired,
+        failed, stopped); only for a case the runner does not know is it read from the tracker (not open, or it has an
+        unsettled exception).
+        """
         if not (self.data_dir / DB_FILENAME).exists():
             return None
         tracker = ReadOnlyTracker()
         keys = dict(self._cases)
-        for item in tracker.search(type="case", status=["open"]):
+        for item in tracker.search(type="case"):
             case_id = item["id"]
             if item["process_id"] != "p2p":
                 continue
-            if case_id in keys and self.runner.status(case_id).state in TERMINAL:
-                continue  # rejected, failed, expired or stopped (or done): nothing will commit for it
-            if any(step["step_id"] == _BUDGET_STEP and step["status"] in _STEP_SETTLED
-                   for step in tracker.search(type="step", case_id=case_id)):
-                continue
-            if any(e["status"] not in _EXCEPTION_SETTLED for e in tracker.search(type="exception", case_id=case_id)):
+            if case_id in keys:
+                finished = self.runner.status(case_id).state in TERMINAL
+            else:
+                finished = item["status"] != "open" or any(
+                    e["status"] not in _EXCEPTION_SETTLED for e in tracker.search(type="exception", case_id=case_id))
+            if finished or any(step["step_id"] == _BUDGET_STEP and step["status"] in _STEP_SETTLED
+                               for step in tracker.search(type="step", case_id=case_id)):
                 continue
             name = CATALOG[keys[case_id]].name if case_id in keys else item["title"]
             return f"「{name}」（案件 {case_id}）的預算步驟還沒完成；請先完成它的預算核准，或按重來"
