@@ -50,12 +50,6 @@ PREFLIGHT_TIMEOUT = 120.0
 DECIDED = ("approved", "rejected")  # approval statuses that are a human's decision
 
 
-def _approvals_of(items: list[dict[str, Any]], step: dict[str, Any]) -> list[dict[str, Any]]:
-    """The approval items of the actions linked to ``step``."""
-    linked = step.get("action_ids") or []
-    return [a for a in items if a["type"] == "approval" and a.get("action_id") in linked]
-
-
 class _ErpClockUnreadable(Exception):
     """The ERP time cannot be read, so whether a ``wake_at`` has passed is unknown."""
 
@@ -174,6 +168,15 @@ class Dispatcher:
 
     # --- wake evaluation (spec section 2) -----------------------------------------------------------
 
+    def _approvals_of(self, items: list[dict[str, Any]], step: dict[str, Any]) -> list[dict[str, Any]]:
+        """The approval items of the actions linked to ``step``; an invalid decision shows as pending."""
+        linked = step.get("action_ids") or []
+        return [
+            {**a, "status": "pending"} if self.rules.invalid_decision_reason(a) else a
+            for a in items
+            if a["type"] == "approval" and a.get("action_id") in linked
+        ]
+
     def _events_for(self, case_id: str) -> list[dict[str, Any]]:
         from aios.adapters.erp.mock import read_tools
 
@@ -217,7 +220,7 @@ class Dispatcher:
                 for step in steps:
                     if step["status"] != "awaiting_approval":
                         continue
-                    approvals = _approvals_of(items, step)
+                    approvals = self._approvals_of(items, step)
                     # A consumed decision stays quiet only while the step has another approval to wait for. With
                     # nothing pending (such as a withdrawn request) no rule would ever wake the case: one more run,
                     # and _consume_approvals opens an exception if that run does not move the step either.
@@ -417,7 +420,7 @@ class Dispatcher:
         step = next((i for i in items if i["id"] == step_item_id), None)
         if step is not None and step["status"] == "awaiting_approval" and not any(
             a["status"] == "pending" or (a["status"] in DECIDED and a["id"] not in handled)
-            for a in _approvals_of(items, step)
+            for a in self._approvals_of(items, step)
         ):
             self._open_exception(
                 case_id, f"dispatcher:{case_id}:{run_id}:approval-not-handled", "Approval decision not handled",

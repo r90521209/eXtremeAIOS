@@ -1,15 +1,22 @@
 """Human decision tool: ``python -m aios.tools.approve <item_id> --as human:<id> --decision approved|rejected``.
 
-Records a human decision on a pending approval through the work-tracker adapter (docs/specs/tracker-service.md
-section 5; the assurance runner calls :func:`record_decision` to inject decisions). It only records
-``decided_by``, ``decided_at`` and ``decision_note``. It does not check roles: whether the decider may decide is
-judged on every read by the tracker rules layer (``invalid_decision``). It is not an MCP tool.
+Records a human decision on an approval through the work-tracker adapter (docs/specs/tracker-service.md
+sections 3 and 5; the assurance runner calls :func:`record_decision` to inject decisions). It only records
+``decided_by``, ``decided_at`` and ``decision_note``. On a ``pending`` approval it does not check roles: whether
+the decider may decide is judged on every read by the tracker rules layer (``invalid_decision``). It is not an
+MCP tool.
 
-It refuses, writing nothing, when the item does not exist, is not an approval, is not ``pending``, or when the
-decider is a roster agent. The tenant and data directory come only from the run context; there is no
-``--tenant`` option.
+An ``approved`` or ``rejected`` approval whose stored decision is invalid (the same test the rules layer uses)
+can be decided again, by a decider who holds its ``approver_role``. The invalid decision is first made sure to
+be on the case's chain (``guard_denial``); if that cannot be done, or the roles cannot be read, nothing changes
+(exit 4). A valid decision is never changed.
 
-Exit codes: 0 recorded, 1 refused (nothing changed), 2 usage error, 4 invalid run context or storage.
+It refuses, writing nothing to the tracker, when the item does not exist or is not an approval, when it is
+neither ``pending`` nor holding an invalid decision, when a new decision over an invalid one comes from someone
+without the role, when the item changed meanwhile, or when the decider is a roster agent. The tenant and data
+directory come only from the run context; there is no ``--tenant`` option.
+
+Exit codes: 0 recorded, 1 refused (nothing changed), 2 usage error, 4 invalid run context, storage or evidence.
 Errors are one line on stderr.
 """
 
@@ -26,6 +33,7 @@ from aios.common import clock
 from aios.common.config import ConfigInvalid, load_for_service
 from aios.common.context import ContextError
 from aios.common.errors import ToolError
+from aios.tracker.rules import invalid_decision_reason, record_invalid_decision
 
 __all__ = ["Refused", "main", "record_decision"]
 
@@ -50,10 +58,11 @@ def record_decision(
     *,
     roster: Collection[str] = (),
 ) -> dict[str, Any]:
-    """Record a decision on a pending approval and return the stored item.
+    """Record a decision on a pending approval, or over an invalid one, and return the stored item.
 
     Raises :class:`Refused` when the decision is not valid input, the item is missing, is not an approval or
-    is not pending, or ``decider`` is in ``roster`` (agent ids). Roles are not checked here.
+    holds a decision that cannot be replaced by ``decider``, or ``decider`` is in ``roster`` (agent ids).
+    Raises :class:`ToolError` when an invalid decision cannot be judged or recorded.
     """
     if decision not in DECISIONS:
         raise Refused(f"decision must be one of: {', '.join(DECISIONS)}")
@@ -70,7 +79,7 @@ def record_decision(
     if item["type"] != "approval":
         raise Refused(f"item {item_id!r} is not an approval")
     if item["status"] != "pending":
-        raise Refused(f"approval {item_id!r} is {item['status']}, not pending")
+        _check_replaceable(adapter, item, decider, roster)
     fields = {
         "decided_by": decider,
         "decided_at": clock.now().isoformat(timespec="microseconds"),
@@ -84,9 +93,31 @@ def record_decision(
         raise Refused(f"approval {item_id!r} was not changed: {exc}") from exc
 
 
+def _check_replaceable(
+    adapter: TrackerAdapter, item: dict[str, Any], decider: str, roster: Collection[str]
+) -> None:
+    """Return only if ``decider`` may decide ``item`` again, with its invalid decision already on record."""
+    item_id = item["id"]
+    try:
+        reason = invalid_decision_reason(item, roster, adapter.resolve_human)
+        holds_role = reason is not None and item["approver_role"] in adapter.resolve_human(decider)
+    except Exception as exc:  # unknown is not invalid: nothing is overwritten
+        raise ToolError("INTERNAL_ERROR", f"the roles could not be read; approval {item_id!r} was not changed: {exc}") from exc
+    if reason is None:
+        raise Refused(f"approval {item_id!r} is {item['status']}, not pending")
+    if not holds_role:
+        raise Refused(f"approval {item_id!r} was not changed: {decider!r} does not hold its approver role")
+    try:
+        record_invalid_decision(item, "approve", reason)
+    except Exception as exc:
+        raise ToolError(
+            "INTERNAL_ERROR", f"the invalid decision could not be recorded; approval {item_id!r} was not changed: {exc}"
+        ) from exc
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        prog="python -m aios.tools.approve", description="Record a human decision on a pending approval."
+        prog="python -m aios.tools.approve", description="Record a human decision on an approval."
     )
     parser.add_argument("item_id")
     parser.add_argument("--as", dest="decider", required=True, metavar="human:<id>")

@@ -74,6 +74,46 @@ def test_ac2_decider_without_role_is_invalid_on_read(env):
     assert denials[0]["data"]["approval_id"] == env.approval_id
 
 
+def test_ac1_right_approver_decides_after_an_invalid_decision(env, monkeypatch):
+    """XAIOS-321 AC1: nothing reads the item between the invalid decision and the valid one."""
+    real = LocalTrackerAdapter.resolve_human
+
+    def two_finance_managers(self, user_ref):  # a second holder of the role, for the last part
+        return real(self, user_ref) | ({"finance_manager"} if user_ref == "human:controller" else set())
+
+    monkeypatch.setattr(LocalTrackerAdapter, "resolve_human", two_finance_managers)
+
+    def decide(who: str, decision: str) -> int:
+        return approve.main([env.approval_id, "--as", who, "--decision", decision])
+
+    assert decide("human:sales.mgr", "rejected") == 0
+    invalid = env.adapter.get(env.approval_id)
+    assert decide("human:credit.mgr", "approved") == 1  # no role either: nothing changes
+    assert env.adapter.get(env.approval_id) == invalid
+    assert decide("human:fin.mgr", "approved") == 0
+    item = env.rules.get_item(env.approval_id)["item"]
+    assert (item["status"], item["decided_by"]) == ("approved", "human:fin.mgr")
+    assert "invalid_decision" not in item
+    [denial] = [r for r in chain.read(env.case_id) if r["kind"] == "guard_denial"]
+    data = denial["data"]
+    assert (data["rule"], data["approval_id"]) == ("invalid_decision", env.approval_id)
+    assert (data["decided_by"], data["stored_status"]) == ("human:sales.mgr", "rejected")
+    assert denial["refs"][0]["version"] == invalid["version"]
+    decided = env.adapter.get(env.approval_id)
+    assert decide("human:controller", "rejected") == 1  # holds the role, but the decision is valid
+    assert env.adapter.get(env.approval_id) == decided
+
+
+def test_ac2_cancelling_expires_an_invalidly_decided_approval(env):
+    """XAIOS-321 AC2: what the gateway calls on cancel_action."""
+    assert approve.main([env.approval_id, "--as", "human:sales.mgr", "--decision", "approved"]) == 0
+    env.rules.expire_approval("act-1", "run-ctx")
+    assert env.rules.get_item(env.approval_id)["item"]["status"] == "expired"
+    assert env.rules.get_case(env.case_id)["open_approvals"] == []
+    denials = [r for r in chain.read(env.case_id) if r["kind"] == "guard_denial"]
+    assert [r["data"]["rule"] for r in denials] == ["invalid_decision"]
+
+
 def test_ac3_approve_is_not_an_mcp_tool():
     tools = yaml.safe_load((REPO / "contracts" / "tracker.tools.yaml").read_text(encoding="utf-8"))["tools"]
     assert not [name for name in tools if "approve" in name]

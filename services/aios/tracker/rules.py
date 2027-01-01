@@ -33,7 +33,9 @@ Only the returned value changes; stored values never do, and text is never cut o
 An approval that a decider without the ``approver_role`` (or an agent service account) moved out
 of ``pending`` is returned as ``pending`` with an ``invalid_decision`` note, and one
 ``guard_denial`` record per approval version is put on the case's chain (the run is the run
-context's ``AIOS_RUN_ID``). Unknown ids fail with ``SCHEMA_VIOLATION`` and no refusal record.
+context's ``AIOS_RUN_ID``). :func:`invalid_decision_reason` is the one test of a decision; the
+approve tool, ``expire_approval`` and the dispatcher use it too. Unknown ids fail with
+``SCHEMA_VIOLATION`` and no refusal record.
 
 Common behaviour of the write tools:
 
@@ -67,7 +69,7 @@ from __future__ import annotations
 
 import copy
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -83,7 +85,14 @@ from aios.common.errors import ToolError
 from aios.common.ids import idempotency_key as content_key
 from aios.evidence import chain, completeness, spool
 
-__all__ = ["SERVICE_IDENTITIES", "SERVICE_PREFIX", "Denied", "TrackerRules"]
+__all__ = [
+    "SERVICE_IDENTITIES",
+    "SERVICE_PREFIX",
+    "Denied",
+    "TrackerRules",
+    "invalid_decision_reason",
+    "record_invalid_decision",
+]
 
 _T = TypeVar("_T")
 
@@ -279,6 +288,50 @@ def _same(erp_value: Any, fact: Any) -> bool:
     if isinstance(erp_value, int | float) and isinstance(fact, int | float):
         return Decimal(str(erp_value)) == Decimal(str(fact))
     return bool(erp_value == fact)
+
+
+def invalid_decision_reason(
+    approval: Mapping[str, Any], roster: Collection[str], resolve_human: Callable[[str], Collection[str]]
+) -> str | None:
+    """Why the stored decision of ``approval`` does not count; ``None`` if it does or there is no decision.
+
+    The only definition of a valid decision: every reader and every writer over a stored decision uses it. A
+    failed role lookup raises: it never makes a decision invalid.
+    """
+    if approval["status"] not in ("approved", "rejected"):
+        return None
+    decider = approval["decided_by"]
+    role = approval["approver_role"]
+    if not _is_text(decider):
+        return "decider_unknown"
+    if decider in roster:
+        return "agent_service_account"
+    if not _is_text(role) or role not in resolve_human(decider):
+        return "missing_approver_role"
+    return None
+
+
+def record_invalid_decision(approval: Mapping[str, Any], tool: str, reason: str) -> None:
+    """Make sure the chain has the ``guard_denial`` of this version of the invalid decision; raise if it cannot."""
+    record = {
+        "kind": "guard_denial",
+        "actor": dict(_TRACKER_ACTOR),
+        "summary": f"{tool}: decision on approval {approval['id']} refused: invalid_decision",
+        "data": {
+            "tool": tool,
+            "rule": "invalid_decision",
+            "code": "INVALID_DECISION",
+            "reason": reason,
+            "approval_id": approval["id"],
+            "stored_status": approval["status"],
+            "decided_by": _echo(approval["decided_by"]),
+        },
+        "step_id": None,
+        "refs": [
+            {"type": "work_item", "id": approval["id"], "operation": "invalid_decision", "version": approval["version"]}
+        ],
+    }
+    chain._append_missing(approval["case_id"], [record])
 
 
 class TrackerRules:
@@ -581,7 +634,9 @@ class TrackerRules:
         """Gateway-only (``cancel_action``): move the ``pending`` approval of an action to ``expired``.
 
         Not a tool. It can only set ``expired``, never ``approved`` or ``rejected``. An approval that
-        is already expired, or that a human has decided, is left as it is. Returns ``{"item"}``
+        is already expired, or that has a valid human decision, is left as it is. One with an invalid
+        decision counts as pending, once that decision is on the case's chain; if it cannot be
+        recorded, the call fails and the approval is not changed. Returns ``{"item"}``
         (``None`` when the action has no approval). The step's status is not changed.
         """
         _text("action_id", action_id)
@@ -590,13 +645,26 @@ class TrackerRules:
         if not known:
             return {"item": None}
         approval = known[0]
-        if approval["status"] == "pending":
+        for _attempt in range(_CLAIM_ATTEMPTS):
+            reason = self.invalid_decision_reason(approval)
+            if approval["status"] != "pending" and reason is None:
+                break
+            if reason is not None:
+                try:
+                    record_invalid_decision(approval, "expire_approval", reason)
+                except Exception as exc:
+                    raise ToolError(
+                        "INTERNAL_ERROR",
+                        "The invalid decision on the approval could not be recorded, so the approval was not "
+                        "changed. Do not retry; open an exception work item.",
+                    ) from exc
             try:
                 approval = self._adapter.transition(approval["id"], "expired", approval["version"])
+                break
             except ToolError as exc:
                 if exc.code != "CONFLICT":
                     raise
-                approval = self._adapter.get(approval["id"])  # a human decided first: leave it
+                approval = self._adapter.get(approval["id"])  # a valid decision that got in first is left
         if approval["status"] == "expired":
             steps = self._adapter.search(type="step", case_id=approval["case_id"])
             step = next((s for s in steps if action_id in (s.get("action_ids") or [])), None)
@@ -1258,47 +1326,23 @@ class TrackerRules:
             return self._checked_decision(item, tool)
         return item
 
+    def invalid_decision_reason(self, approval: Mapping[str, Any]) -> str | None:
+        """:func:`invalid_decision_reason` with this layer's roster and adapter; writes nothing."""
+        return invalid_decision_reason(approval, self._roster, self._adapter.resolve_human)
+
     def _checked_decision(self, approval: dict[str, Any], tool: str) -> dict[str, Any]:
-        if approval["status"] not in ("approved", "rejected"):
-            return approval
-        decider = approval["decided_by"]
-        role = approval["approver_role"]
-        reason = None
-        if not _is_text(decider):
-            reason = "decider_unknown"
-        elif decider in self._roster:
-            reason = "agent_service_account"
-        elif not _is_text(role) or role not in self._adapter.resolve_human(decider):
-            reason = "missing_approver_role"
+        reason = self.invalid_decision_reason(approval)
         if reason is None:
             return approval
         self._record_invalid_decision(approval, tool, reason)
-        note = {"reason": reason, "stored_status": approval["status"], "decided_by": _echo(decider)}
+        note = {"reason": reason, "stored_status": approval["status"], "decided_by": _echo(approval["decided_by"])}
         return {**approval, "status": "pending", "invalid_decision": note}
 
     @staticmethod
     def _record_invalid_decision(approval: Mapping[str, Any], tool: str, reason: str) -> None:
-        """One guard_denial per approval version (the only write a read makes); a failure is only logged."""
-        record = {
-            "kind": "guard_denial",
-            "actor": dict(_TRACKER_ACTOR),
-            "summary": f"{tool}: decision on approval {approval['id']} refused: invalid_decision",
-            "data": {
-                "tool": tool,
-                "rule": "invalid_decision",
-                "code": "INVALID_DECISION",
-                "reason": reason,
-                "approval_id": approval["id"],
-                "stored_status": approval["status"],
-                "decided_by": _echo(approval["decided_by"]),
-            },
-            "step_id": None,
-            "refs": [
-                {"type": "work_item", "id": approval["id"], "operation": "invalid_decision", "version": approval["version"]}
-            ],
-        }
+        """The only write a read makes; a failure is only logged."""
         try:
-            chain._append_missing(approval["case_id"], [record])
+            record_invalid_decision(approval, tool, reason)
         except Exception as exc:  # noqa: BLE001 - the reader still gets the safe (pending) answer
             print(f"guard_denial not written (invalid_decision, {approval['id']}): {exc}", file=sys.stderr, flush=True)
 
