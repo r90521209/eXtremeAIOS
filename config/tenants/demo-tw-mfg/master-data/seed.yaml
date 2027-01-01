@@ -207,6 +207,7 @@ account_mapping:
 periods:                                   # one row per period and entity
   - {period: "2026-09", entity_id: E-TW01, status: locked}
   - {period: "2026-10", entity_id: E-TW01, status: open}
+  - {period: "2026-11", entity_id: E-TW01, status: open}   # closed after 2026-10 is locked (XAIOS-256)
   - {period: "2026-09", entity_id: E-TW02, status: locked}
   - {period: "2026-10", entity_id: E-TW02, status: open}
 
@@ -302,3 +303,64 @@ period_dataset:
       basis_type: goods_received_not_invoiced
       amount_twd: 41000
       lines: [{material_id: M-CU-01, qty: 100, unit_price_twd: 410, received_on: "2026-10-28"}]
+
+# Further periods of the same company, closed one after the other once the period before is locked (XAIOS-256):
+# `python -m aios.tools.demo seed-period --period 2026-11`. They carry no opening journal (the ledger goes on), and
+# no stock or fixed assets (loaded once with 2026-10), so 1210 stays 632,000: no goods move in the transactions.
+# The bank statement opens with the balance at the end of 2026-10 and its last line is dated on the period end.
+later_period_datasets:
+  - period: "2026-11"
+    entity_id: E-TW01
+    journals:
+      - entry_no: R2R-2611-SALE                # revenue 80,000, VAT 4,000, receivable 84,000
+        period: "2026-11"
+        reference_id: R2R-2611-SALE
+        lines:
+          - {account: "1191", debit: 84000}
+          - {account: "4101", credit: 80000}
+          - {account: "2204", credit: 4000}
+      - entry_no: R2R-2611-COLLECTION          # collected in the same period
+        period: "2026-11"
+        reference_id: R2R-2611-SALE
+        lines:
+          - {account: "1101", debit: 84000}
+          - {account: "1191", credit: 84000}
+      - entry_no: R2R-2611-INVOICE             # rent 20,000 with VAT 1,000: payable 21,000
+        period: "2026-11"
+        reference_id: R2R-2611-RENT
+        lines:
+          - {account: "6300", debit: 20000}
+          - {account: "1268", debit: 1000}
+          - {account: "2171", credit: 21000}
+      - entry_no: R2R-2611-PAYMENT             # paid in the same period
+        period: "2026-11"
+        reference_id: R2R-2611-RENT
+        lines:
+          - {account: "2171", debit: 21000}
+          - {account: "1101", credit: 21000}
+    bank_statement_lines:
+      - {id: BSL-R2R-2611-00, direction: credit, amount_twd: 1981100, counterparty_account: "-", reference: OPENING-2026-10-31, date: "2026-10-31", line_type: opening_balance}
+      - {id: BSL-R2R-2611-01, direction: credit, amount_twd: 84000, counterparty_account: "0000-2222-0001", reference: R2R-2611-SALE, date: "2026-11-20"}
+      - {id: BSL-R2R-2611-02, direction: debit, amount_twd: 21000, counterparty_account: "0000-1111-0001", reference: R2R-2611-RENT, date: "2026-11-30"}
+    open_items:                                # this period's GRNI; the items of 2026-10 stay listed
+      - {id: CB-2611-GRNI, account_id: "2179", amount_twd: -20500, date: "2026-11-28", source_document_id: CB-2611-GRNI}
+    contract_liability_schedule: []
+    stock: []
+    fixed_assets: []
+    calculation_bases:
+      - id: CB-2611-DEPRECIATION
+        basis_type: asset_register_depreciation
+        amount_twd: 18750
+        lines: [{asset_id: FA-0001, cost_twd: 1125000, life_months: 60, monthly_depreciation_twd: 18750}]
+      - id: CB-2611-AMORTIZATION
+        basis_type: amortization_schedule
+        amount_twd: 6250
+        lines: [{description: 保險費, total_twd: 75000, months: 12, monthly_amortization_twd: 6250}]
+      - id: CB-2611-PAYROLL
+        basis_type: payroll_accrual_base
+        amount_twd: 32480
+        lines: [{description: 11 月薪資應計, accrual_twd: 32480}]
+      - id: CB-2611-GRNI
+        basis_type: goods_received_not_invoiced
+        amount_twd: 20500
+        lines: [{material_id: M-CU-01, qty: 50, unit_price_twd: 410, received_on: "2026-11-28"}]

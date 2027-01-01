@@ -1,6 +1,7 @@
 """Action ``journal_batch.post``: the validated batch of the close run to the ledger, all or nothing (R2R step 6).
 
-The batch is every parked journal of the run. Separation of duties from ``journal.park`` is declared in the action
+The batch is every parked journal of the run and every parked reversal of its period and entities
+(:func:`aios.gateway.actions._r2r.parked`). Separation of duties from ``journal.park`` is declared in the action
 catalog and checked by the gateway at submit, not here.
 
 - ``validated_unchanged``: the report is active, of this run, and covers exactly the parked journals, each with its
@@ -124,6 +125,14 @@ def check_invariants(
     ]
 
 
+def _net(lines: list[Mapping[str, Any]]) -> dict[str, Decimal]:
+    """Debit less credit per account, accounts that net to zero left out."""
+    net: dict[str, Decimal] = {}
+    for line in lines:
+        net[line["account_id"]] = net.get(line["account_id"], Decimal(0)) + number(line["debit"]) - number(line["credit"])
+    return {account: value for account, value in net.items() if value}
+
+
 def verify(payload: Mapping[str, Any], derived: Mapping[str, Any], erp_refs: Mapping[str, Any], erp: Any) -> VerificationResult:
     run = read(erp.get_document("close_run", payload["close_run_id"]), "document")
     if run is None:
@@ -135,7 +144,13 @@ def verify(payload: Mapping[str, Any], derived: Mapping[str, Any], erp_refs: Map
     for journal in batch:
         entries = read(erp.get_gl_entries(reference_id=journal["id"]), "entries")
         amount = money(number(journal["amount_twd"]))
-        if money(line_total(entries, "debit")) != amount or money(line_total(entries, "credit")) != amount:
+        if journal["reverses_journal_id"]:
+            # A reversal the batch compensation returned to parked keeps its earlier entries, which offset each
+            # other: what the ledger holds of it, account by account, must be the journal once.
+            differs = _net(entries) != _net(journal["lines"])
+        else:
+            differs = money(line_total(entries, "debit")) != amount or money(line_total(entries, "credit")) != amount
+        if differs:
             return VerificationResult(False, f"the ledger entries of {journal['id']} differ from the journal")
     for entity in run["entities"]:
         if read(erp.get_trial_balance(run["period"], entity), "balanced") is not True:
