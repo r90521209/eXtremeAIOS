@@ -3,3 +3,7 @@
 {"ts":"2027-01-01T01:55:04Z","event":"stage_transition","ticket":"XAIOS-256","agent":"m1/orch-20261212-ce4z","machine":"m1","session":"orch-20261212-ce4z","data":{"from":"Ready","to":"In Progress"}}
 {"ts":"2027-01-01T02:26:31Z","event":"stage_transition","ticket":"XAIOS-256","agent":"m1/orch-20261212-ce4z","machine":"m1","session":"orch-20261212-ce4z","data":{"from":"In Progress","to":"Testing"}}
 {"ts":"2027-01-01T02:49:16Z","event":"stage_transition","ticket":"XAIOS-256","agent":"m1/orch-20261212-ce4z","machine":"m1","session":"orch-20261212-ce4z","data":{"from":"Testing","to":"In Review"}}
+{"ts":"2027-01-01T03:00:20Z","event":"reopen","ticket":"XAIOS-256","agent":"m1/orch-20261212-ce4z","machine":"m1","session":"orch-20261212-ce4z","data":{"stage":"In Review","reason_summary":"lead: read-back of reversals must stay exact, no net comparison"}}
+{"ts":"2027-01-01T03:15:03Z","event":"stage_transition","ticket":"XAIOS-256","agent":"m1/orch-20261212-ce4z","machine":"m1","session":"orch-20261212-ce4z","data":{"from":"In Progress","to":"Testing"}}
+{"ts":"2027-01-01T03:15:04Z","event":"stage_transition","ticket":"XAIOS-256","agent":"m1/orch-20261212-ce4z","machine":"m1","session":"orch-20261212-ce4z","data":{"from":"Testing","to":"In Review"}}
+{"ts":"2027-01-01T16:52:06Z","event":"claim_released","ticket":"XAIOS-256","agent":"m1/orch-20261212-ce4z","machine":"m1","session":"orch-20261212-ce4z","data":{}}
