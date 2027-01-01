@@ -208,7 +208,7 @@ XAIOS-253 的實作說明（`audit_package.assemble`）：
 - 要判定的步驟是流程定義中排在本動作所屬步驟之前的步驟，不寫死。`evidence_completeness_pct` 向下取兩位小數（規格未寫取位方式；向下取較嚴，只有全部完整才是 100）。不完整的步驟與原因寫在不變條件 `index_by_gateway` 的 `detail`（通過時也寫），核准單因此看得到。
 - `journals_without_trail`：閘道依自己的動作紀錄的 `erp_refs` 比對單據編號，每個動作都要是 `verified`、五種 R3 紀錄齊全、所在證據鏈驗證通過。範本與手工分錄要 `journal.park` 加上過帳批次的 `journal_batch.post`；調整分錄要 `adjusting_journal.post`；迴轉分錄（`reverses_journal_id` 有值）要原分錄的 `adjusting_journal.post`（可在前期案件）加上過帳批次的 `journal_batch.post`。分錄列上的 `batch_id`、`reverses_journal_id` 本身不是證據：
   - 批次內含：過帳動作 payload 的 `validation_report_id` 必須是證據齊全且 `verified` 的 `journal_batch.validate` 產出的驗證報告，報告屬於過帳動作的 `close_run_id`，該結帳執行的期間等於分錄期間，且報告以分錄現在的內容雜湊列出該分錄。
-  - 調整分錄：公司、類型、金額要等於動作紀錄的 `payload` 與 `derived`，借貸明細要是該類型科目與該金額。
+  - 調整分錄：公司、類型、金額、結帳執行與計算基礎要等於動作紀錄的 `payload` 與 `derived`，分錄期間的下月首日要等於動作記錄的迴轉日（XAIOS-256），借貸明細要是該類型科目與該金額。
   - 迴轉分錄另須是原分錄（由 ERP 讀回，且通過上一點）的鏡像：同公司、同金額、借貸逐行對調、期間為原分錄的下一個月。
   任一項讀不到或不知道，就視為沒有軌跡。暫存的迴轉分錄由下期結帳的批次過帳（XAIOS-256）。
 - 規則以外多一個衍生事實 `index_hash`：核准到執行之間步驟 1 至 13 的證據、分錄、試算表、對帳或簽核有改變，動作轉 EXPIRED。索引不含步驟 14 的紀錄與沒有 `step_id` 的 `tool_call`。
