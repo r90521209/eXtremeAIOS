@@ -1,4 +1,4 @@
-"""XAIOS-316: the O2C demo script mode stops at every approval point (D4-4a, docs/specs/ops-console.md 5.6, 5.8).
+"""XAIOS-316: the O2C demo script mode stops at every approval point (D4-4a, docs/specs/ops-console.md 5.6, 5.9).
 
 Four scripted cases run one after the other in ONE data directory (the ERP is never reset, so the cases accumulate).
 At every approval point the case must stand still while the approval item is pending (the runner's polling and
