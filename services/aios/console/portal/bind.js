@@ -146,7 +146,7 @@ const mayDecide=a=>DemoSession.present()&&(OFFICERS[role]||[]).includes(a.role);
 function decideButtons(a){
  const make=(cls,decision,zh,en)=>{const b=el('button','btn '+cls,T(zh,en));b.type='button';b.dataset.act='realDecide';b.dataset.args=JSON.stringify([a.id,decision]);return b};
  const box=el('div',null,make('g','approved','核准','Approve'),make('r','rejected','退回','Reject'));box.dataset.decide=a.id;return box}
-const SENDING=new Set(); // 送出中的核准單：回應前不送第二次
+const SENDING=new Map(); // 送出中的核准單 → 接收結果的視窗（關掉再開時換成新的）；回應前不送第二次
 // AI 的理由：動作自己的 rationale；沒有時取該步驟在動作建立前最新的 decision 證據摘要。
 async function aiReason(c,action){
  const own=action.payload?.rationale;if(own)return String(own.untrusted??own);
@@ -163,7 +163,7 @@ function openDecision(id,wanted){
  const x=act(el('button','x','✕'),'closeM');x.setAttribute('aria-label',T('關閉','Close'));x.removeAttribute('role');x.type='button';
  const rows=[[T('核准單編號','Approval item'),a.id],[T('動作編號','Action ID'),a.action_id],[T('核准角色','Approver role'),roleName(a.role)],
   [T('案件','Case'),row?.title??a.title],[T('案件編號','Case ID'),a.case_id],
-  [c?.pid=='p2p'?T('供應商','Supplier'):T('客戶','Customer'),row?row.customer||row.supplier:unreadable],
+  [c?.pid=='p2p'?T('供應商','Supplier'):T('客戶','Customer'),row?row.customer||row.supplier||c.d.case?.facts?.rfq?.awarded_supplier_id:unreadable],
   [T('案件金額','Case amount'),!row?unreadable:row.amount_twd==null?'—':'NT$ '+N0(row.amount_twd)],
   [T('動作','Action'),action?actName(action.action_type):unreadable]];
  if(inquiryOf(c))rows.push([T('詢價原文','Inquiry'),inquiryOf(c)]);
@@ -182,6 +182,7 @@ function openDecision(id,wanted){
  box.append(x,el('h3',null,T('確認核准或退回','Approve or reject')),kv(rows),el('h4',null,T('系統查核資料','Data checked by the system')),
   action?(facts.length?kv(facts):el('div','muted','—')):el('div','muted',unreadable),
   el('h4',null,T('AI 的理由（AI 建議，未經查證）','Reason given by the AI (an AI suggestion, not verified)')),why,label,reason,note,ok,no);
+ if(SENDING.has(a.id)){SENDING.set(a.id,ui);ui.say(T('送出中…','Sending…'))}
  sync();$('#modal').replaceChildren(box);$('#modal').classList.add('on');
  (wanted=='rejected'?reason:x).focus();
  if(action)aiReason(c,action).then(text=>{why.textContent=text||T('沒有紀錄','No record')},()=>{why.textContent=unreadable}).then(()=>{ready=true;sync()})}
@@ -190,11 +191,11 @@ async function send(a,decision,ui){
  if(SENDING.has(a.id))return;
  const note=decision=='rejected'?ui.reason.value:null;
  if(decision=='rejected'&&!note.trim())return ui.say(T('退回必須填寫原因。','A reason is required to reject.'));
- SENDING.add(a.id);ui.lock(true);ui.say(T('送出中…','Sending…'));
+ SENDING.set(a.id,ui);ui.lock(true);ui.say(T('送出中…','Sending…'));
  let status=0,answer={};
  try{const r=await fetch('/demo/approvals/'+encodeURIComponent(a.id)+'/decision',{method:'POST',cache:'no-store',headers:{'Content-Type':'application/json',...DemoSession.headers()},body:JSON.stringify({decision,note,pressed_by:role}),signal:AbortSignal.timeout(20000)});
   status=r.status;answer=await r.json().catch(()=>({}))}catch(e){status=0}
- SENDING.delete(a.id);
+ ui=SENDING.get(a.id);SENDING.delete(a.id);
  const gone=[401,403,404].includes(status);
  ui.say(status==200?(answer.not_recorded?T('決定已生效，但部分附註沒有記下。','The decision has taken effect, but some notes were not recorded.'):decision=='approved'?T('已核准','Approved'):T('已退回','Rejected'))
   :status==409?T('這筆核准沒有被接受，可能已由其他人決定或已失效。','This decision was not accepted; someone else may have decided it already, or it is no longer valid.')

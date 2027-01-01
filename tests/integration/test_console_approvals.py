@@ -257,7 +257,7 @@ def test_failed_decision_shows_chinese_message_and_sends_once(
         page.wait_for_timeout(1000)  # time for a second request, if the screen sent one
         assert len(sent) == 2
         assert page.locator("#modal button.g").is_disabled() and page.locator("#modal button.r").is_disabled()
-        assert page.locator(f"#real-ws [data-case='{invoiced}']").count() >= 1  # nothing removed before the answer
+        assert page.locator(f"#real-ws [data-decide='{approval_id}']").count() == 1  # nothing removed before the answer
         sent[1].continue_()
         _say(page, "這筆核准沒有被接受")
         page.wait_for_selector(f"#real-ws [data-decide='{approval_id}']", state="detached")
