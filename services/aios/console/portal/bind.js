@@ -41,6 +41,15 @@ const kindName=k=>KINDS[k]?T(KINDS[k][0],KINDS[k][1]):val(k);
 const MODES={required:['每次都需人類核准','Always needs human approval'],conditional:['符合條件才需人類核准','Needs human approval on conditions'],off:['不需人類核准','No human approval']};
 const DECISIONS={auto_by_policy:['依政策自動通過','Passed automatically by policy'],approved:['人類核准','Approved by a person'],rejected:['人類退回','Rejected by a person']};
 
+// ---- 衍生事實、ERP 操作與單據類型的中文名稱（actions.yaml 的 derived；ERP 代號保留在名稱旁）----
+const DERIVED={recipient_matches_customer_contact:['收件人符合客戶聯絡人','Recipient is the customer contact'],recipient_matches_supplier_contact:['收件人符合供應商聯絡人','Recipient is the supplier contact'],amount_twd:['金額（新台幣）','Amount (TWD)'],discount_pct:['折扣率（%）','Discount (%)'],margin_pct:['毛利率（%）','Margin (%)'],deviates_from_quote:['與報價不一致','Deviates from the quote'],exposure_twd:['授信曝險金額','Credit exposure (TWD)'],limit_twd:['信用額度','Credit limit (TWD)'],overdue_amount_twd:['逾期金額','Overdue amount (TWD)'],overdue_days_max:['最長逾期天數','Longest overdue (days)'],available_qty:['可用庫存量','Available quantity'],shortage_qty:['缺貨量','Shortage quantity'],estimated_cost_twd:['估計成本','Estimated cost (TWD)'],credit_status:['信用狀態','Credit status'],reserved_qty:['已保留數量','Reserved quantity'],subtotal_twd:['未稅金額','Subtotal (TWD)'],tax_twd:['稅額','Tax (TWD)'],due_date:['到期日','Due date'],match_confidence:['比對信心度','Match confidence'],difference_twd:['差額','Difference (TWD)'],open_difference_twd:['未結差額','Open difference (TWD)'],recognized_twd:['認列收入金額','Recognized revenue (TWD)'],trigger_met:['收入認列條件已滿足','Recognition trigger met'],report_total_twd:['報表合計','Report total (TWD)'],gl_total_twd:['總帳合計','General ledger total (TWD)'],
+ estimated_amount_twd:['估計金額','Estimated amount (TWD)'],budget_remaining_twd:['預算餘額','Remaining budget (TWD)'],over_budget:['超出預算','Over budget'],requester_limit_exceeded:['超過請購人權限','Requester limit exceeded'],candidate_count:['候選供應商數','Candidate suppliers'],min_candidates_required:['最少候選家數','Minimum candidates required'],single_source:['單一來源','Single source'],recipient_count:['詢價對象數','Recipients'],awarded_amount_twd:['決標金額','Awarded amount (TWD)'],is_lowest_total_cost:['總成本最低','Lowest total cost'],quotes_received:['收到報價數','Quotes received'],price_vs_last_purchase_pct:['與上次採購價差（%）','Price against last purchase (%)'],meets_needed_by:['符合需求日期','Meets the needed-by date'],commitment_covers_amount:['預算保留足以支應','Commitment covers the amount'],deviates_from_po:['與採購單不一致','Deviates from the purchase order'],received_qty:['收貨數量','Received quantity'],open_po_qty:['採購單未交數量','Open order quantity'],short_qty:['短交數量','Short quantity'],over_qty:['超交數量','Excess quantity'],accepted_qty:['合格數量','Accepted quantity'],rejected_qty:['不合格數量','Rejected quantity'],report_result:['檢驗結果','Inspection result'],
+ supplier_matches_po:['供應商與採購單相符','Supplier matches the order'],tax_id_matches_master:['統一編號與主檔相符','Tax ID matches the master'],bank_account_matches_master:['銀行帳號與主檔相符','Bank account matches the master'],duplicate_of:['重複的發票','Duplicate of'],vat_arithmetic_ok:['營業稅計算正確','VAT arithmetic correct'],qty_variance:['數量差異','Quantity variance'],price_variance_pct:['價格差異（%）','Price variance (%)'],amount_variance_twd:['金額差異','Amount variance (TWD)'],within_tolerance:['在容許範圍內','Within tolerance'],proposed_twd:['提案付款金額','Proposed amount (TWD)'],pay_date:['付款日','Payment date'],bank_account:['收款帳號','Bank account'],bank_account_changed_days_ago:['帳號變更距今天數','Days since the account changed'],supplier_payment_block:['供應商暫停付款','Supplier payment block'],early_payment:['提前付款','Early payment'],bank_account_changed_since_proposal:['提案後帳號已變更','Account changed since the proposal'],independent_review_passed:['獨立審查通過','Independent review passed'],bank_account_changed_since_authorization:['授權後帳號已變更','Account changed since authorization'],exceeds_dual_approval_threshold:['超過雙人核准門檻','Above the dual approval threshold'],bank_debit_twd:['銀行扣款金額','Bank debit (TWD)']};
+const derivedName=k=>DERIVED[k]?T(DERIVED[k][0],DERIVED[k][1]):T('其他欄位 ','Other field ')+k;
+const ERP_OPS={outbox_send:['寄出信件','Send mail'],create_quotation:['建立報價單','Create quotation'],create_contract:['建立銷售合約','Create sales contract'],create_sales_order:['建立銷貨訂單','Create sales order'],set_order_credit_status:['設定訂單信用狀態','Set order credit status'],reserve_stock:['保留庫存','Reserve stock'],create_production_order:['建立生產工單','Create production order'],release_shipment:['放行出貨','Release shipment'],issue_invoice:['開立發票','Issue invoice'],apply_payment:['收款沖銷','Apply payment'],close_reconciliation:['完成對帳','Close reconciliation'],post_revenue_journal:['收入分錄過帳','Post revenue journal'],publish_revenue_report:['發布營收報告','Publish revenue report'],create_purchase_requisition:['建立請購單','Create requisition'],create_budget_commitment:['建立預算保留','Create budget commitment'],create_sourcing_event:['建立尋源案','Create sourcing event'],issue_rfq:['發出詢價單','Issue RFQ'],award_quote:['決標','Award quote'],issue_purchase_order:['開立採購單','Issue purchase order'],create_purchase_contract:['建立採購合約','Create purchase contract'],post_goods_receipt:['收貨過帳','Post goods receipt'],record_inspection_result:['登錄檢驗結果','Record inspection result'],register_supplier_invoice:['登錄供應商發票','Register supplier invoice'],release_invoice_match:['放行發票比對','Release invoice match'],post_supplier_invoice:['供應商發票過帳','Post supplier invoice'],create_payment_proposal:['建立付款提案','Create payment proposal'],authorize_payment_proposal:['授權付款提案','Authorize payment proposal'],send_bank_payment:['送出銀行付款','Send bank payment'],close_payment_reconciliation:['完成付款對帳','Close payment reconciliation']};
+const DOCS={quotation:['報價單','Quotation'],contract:['銷售合約','Sales contract'],sales_order:['銷貨訂單','Sales order'],production_order:['生產工單','Production order'],shipment:['出貨單','Shipment'],invoice:['發票','Invoice'],reconciliation:['對帳紀錄','Reconciliation'],journal:['會計分錄','Journal entry'],revenue_report:['營收報告','Revenue report'],outbox_message:['寄件匣信件','Outbox message'],purchase_requisition:['請購單','Requisition'],budget_commitment:['預算保留','Budget commitment'],sourcing_event:['尋源案','Sourcing event'],rfq:['詢價單','RFQ'],purchase_order:['採購單','Purchase order'],purchase_contract:['採購合約','Purchase contract'],goods_receipt:['收貨單','Goods receipt'],inspection_report:['檢驗報告','Inspection report'],supplier_invoice:['供應商發票','Supplier invoice'],ap_item:['應付帳款項目','Payable item'],payment_proposal:['付款提案','Payment proposal'],bank_payment:['銀行付款','Bank payment'],payment_reconciliation:['付款對帳','Payment reconciliation']};
+const withCode=(map,k)=>k==null?'—':T((map[k]||['其他'])[0]+'（'+k+'）',(map[k]||[0,'Other'])[1]+' ('+k+')');
+
 // ---- 資料 ----
 const REAL={ok:true,sig:'',cases:[],proc:{},attention:[],human:{},sel:null,pin:false,open:null};
 async function getJ(path){const r=await fetch(path,{cache:'no-store'});if(!r.ok)throw new Error(path+' '+r.status);return r.json()}
@@ -68,12 +77,12 @@ const selected=()=>REAL.pin?null:(REAL.cases.find(c=>c.row.case_id===REAL.sel)||
 
 // ---- 共用的小零件 ----
 function kv(rows){const t=el('table'),b=el('tbody');for(const [k,v] of rows){const r=el('tr'),th=el('th',null,k),td=el('td');td.append(v&&v.nodeType?v:document.createTextNode(val(v)));r.append(th,td);b.append(r)}t.append(b);return t}
-function note(){return el('div','banner w',T('資料介面暫時讀不到，先顯示原型畫面。','The data interface cannot be read right now; the prototype screen is shown.'))}
+function note(){return el('div','banner w',T('資料介面暫時讀不到，下方是系統內建的範例內容，不是目前的交易。','The data interface cannot be read right now; what is shown below is built-in sample content, not the current transactions.'))}
 
 // ---- 交易執行中心 ----
 function procTag(pid){return pid=='o2c'?T('訂單至收款','Order-to-Cash'):T('採購至付款','Procure-to-Pay')}
 function realTx(c){
- const {pid,row,d}=c,steps=REAL.proc[pid].steps,root=el('div');root.id='real-tx';
+ const {pid,row,d}=c,steps=REAL.proc[pid].steps,root=el('div');root.id='real-tx';root.dataset.real='1';
  const card=el('div','card flex');
  card.append(el('b',null,row.title),el('span','chip',procTag(pid)),el('span','chip '+(row.status=='open'?'b':'g'),row.status=='open'?T('進行中','Open'):T('已結案','Closed')),
   el('span',null,T('案件編號：','Case: ')+row.case_id),el('span',null,(pid=='o2c'?T('客戶：','Customer: '):T('供應商：','Supplier: '))+val(row.customer||row.supplier)),
@@ -99,7 +108,7 @@ function afterTx(){
  if(!REAL.ok){main.insertBefore(note(),tabs);return}
  if(!REAL.cases.length)return;
  const sel=selected();
- const real=REAL.cases.map(c=>{const b=act(el('button',c===sel?'on':''),'realTab',c.row.case_id);b.type='button';b.removeAttribute('role');b.append(procTag(c.pid)+' · '+c.row.title);return b});
+ const real=REAL.cases.map(c=>{const b=act(el('button',c===sel?'on':''),'realTab',c.row.case_id);b.type='button';b.removeAttribute('role');b.dataset.real='1';b.append(procTag(c.pid)+' · '+c.row.title);return b});
  tabs.prepend(...real);
  if(!sel)return;
  tabs.querySelectorAll('button:not([data-act=realTab])').forEach(b=>b.classList.remove('on'));
@@ -135,7 +144,7 @@ async function openStep(cid,sid){
   const rec=records.find(r=>r.action_id===a.action_id&&r.kind=='approval');
   const inv=a.invariant_results||[];
   S.sim.append(head(),kv([[T('動作','Action'),actName(a.action_type)],[T('動作編號','Action ID'),a.action_id],[T('模擬時間','Simulated at'),fmt(a.created_at)],
-   ...Object.entries(a.derived||{}).map(([k,v])=>[k,v]),[T('不變式檢查','Invariant checks'),inv.length?inv.filter(i=>i.passed).length+' / '+inv.length+T(' 通過',' passed'):'—']]));
+   ...Object.entries(a.derived||{}).map(([k,v])=>[derivedName(k),v]),[T('不變式檢查','Invariant checks'),inv.length?inv.filter(i=>i.passed).length+' / '+inv.length+T(' 通過',' passed'):'—']]));
   const g=a.gate||{};
   S.submit.append(head(),kv([[T('是否需人類核准','Human approval needed'),g.approval_required==null?'—':g.approval_required?T('是','Yes'):T('否','No')],[T('核准角色','Approver role'),roleName(g.approver_role)],
    [T('核准模式','Gate mode'),MODES[g.mode]?T(MODES[g.mode][0],MODES[g.mode][1]):val(g.mode)],[T('自主等級','Autonomy level'),g.autonomy_level==null?'—':'L'+g.autonomy_level],
@@ -144,7 +153,7 @@ async function openStep(cid,sid){
   S.approve.append(head(),ap?kv([[T('結果','Result'),DECISIONS[ap.decision]?T(DECISIONS[ap.decision][0],DECISIONS[ap.decision][1]):val(ap.decision)],[T('核准人','Decided by'),ap.decided_by],[T('核准時間','Decided at'),fmt(ap.decided_at)],[T('政策版本','Policy version'),a.policy_version]])
    :open.length?kv([[T('結果','Result'),T('待人類核准','Awaiting human approval')],[T('核准角色','Approver role'),roleName(open[0].approver_role)]]):pending());
   const ex=a.execution;
-  S.exec.append(head(),ex?kv([[T('ERP 操作','ERP operation'),ex.erp_op],[T('ERP 單據','ERP document'),ex.erp_refs?val(ex.erp_refs.document_type)+' '+val(ex.erp_refs.document_id):'—'],[T('嘗試次數','Attempts'),ex.attempts],[T('冪等鍵','Idempotency key'),ex.idempotency_key],[T('動作狀態','Action state'),stateName(a.state)]]):pending());
+  S.exec.append(head(),ex?kv([[T('ERP 操作','ERP operation'),withCode(ERP_OPS,ex.erp_op)],[T('ERP 單據','ERP document'),ex.erp_refs?withCode(DOCS,ex.erp_refs.document_type)+' '+val(ex.erp_refs.document_id):'—'],[T('嘗試次數','Attempts'),ex.attempts],[T('冪等鍵','Idempotency key'),ex.idempotency_key],[T('動作狀態','Action state'),stateName(a.state)]]):pending());
   const vf=a.verification;
   S.verify.append(head(),vf?kv([[T('結果','Result'),vf.passed?T('通過','Passed'):T('未通過','Failed')],[T('時間','At'),fmt(vf.at)],[T('說明','Detail'),vf.detail||'—']]):pending())}
  if(!actions.length)for(const s of Object.values(S))s.append(el('div','muted',T('這一步沒有經過閘道的動作。','This step has no action through the gateway.')));
@@ -179,7 +188,7 @@ PAGES.proc=k=>{
  const pid=PROC_OF[k];
  if(!pid||!REAL.proc[pid])return protoProc(k);
  const [n,ab,en]=PR[k];
- return `<h2>${k} ${ab} ${n}</h2><div class="sub">${en}　<span class="chip b">${ENABLED[k]}</span> <span class="chip">${PCN[pClass(k)]}</span></div><div id="real-proc" data-k="${k}"></div>`};
+ return `<h2>${k} ${ab} ${n}</h2><div class="sub">${en}　<span class="chip b">${ENABLED[k]}</span> <span class="chip">${PCN[pClass(k)]}</span></div><div id="real-proc" data-k="${k}" data-real="1"></div>`};
 const paint0=paint;
 paint=function(){
  paint0();
@@ -191,6 +200,8 @@ ACT.go=(e,v,id)=>{if(id=='txflow')REAL.pin=false;return act0.go(e,v,id)};
 ACT.setTx=(e,v,i)=>{REAL.pin=true;return act0.setTx(e,v,i)};
 ACT.txgo=(e,v,i)=>{REAL.pin=true;return act0.txgo(e,v,i)};
 ACT.txgoLink=(e,v,i)=>{REAL.pin=true;return act0.txgoLink(e,v,i)};
+// 從單據啟動的後續作業直接呼叫 go('txflow')：要停在那一筆新交易，不是真實案件。
+ACT.ordStart=(e,v,id)=>{REAL.pin=true;return act0.ordStart(e,v,id)};
 ACT.closeD=()=>{REAL.open=null;closeD()};
 ACT.realTab=(e,v,id)=>{REAL.sel=id;REAL.pin=false;render()};
 ACT.realStep=(e,v,cid,sid)=>openStep(cid,sid);
