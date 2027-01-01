@@ -3,8 +3,8 @@
 
 Usage: ``python3 scripts/ci_shard.py <shard, from 1> <number of shards>``. Prints the files on one line.
 
-Every ``tests/integration/test_*.py`` lands in exactly one shard: the files are read from the directory, never from
-the table below. The table only balances the shards; a file without an entry counts as DEFAULT_SECONDS. Files that
+Every test file below ``tests/integration`` lands in exactly one shard: the files are found as pytest finds them
+(``test_*.py`` and ``*_test.py``, subfolders included), never taken from the table below. The table only balances the shards; a file without an entry counts as DEFAULT_SECONDS. Files that
 share an ``xdist_group`` stay together, because they share fixture data.
 """
 
@@ -60,9 +60,11 @@ SECONDS: dict[str, int] = {
 
 
 def groups_of(directory: Path) -> dict[str, set[str]]:
-    """File name -> the xdist groups it names."""
+    """Test file, relative to ``directory`` -> the xdist groups it names."""
+    found = {path for pattern in ("test_*.py", "*_test.py") for path in directory.rglob(pattern)}
     return {
-        path.name: set(GROUP.findall(path.read_text(encoding="utf-8"))) for path in sorted(directory.glob("test_*.py"))
+        path.relative_to(directory).as_posix(): set(GROUP.findall(path.read_text(encoding="utf-8")))
+        for path in sorted(found)
     }
 
 

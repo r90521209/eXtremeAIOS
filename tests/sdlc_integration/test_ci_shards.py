@@ -20,11 +20,18 @@ class CiShards(unittest.TestCase):
     def test_every_integration_file_runs_in_exactly_one_shard_of_the_workflow(self) -> None:
         jobs = yaml.safe_load((REPO / ".github" / "workflows" / "ci.yml").read_text(encoding="utf-8"))["jobs"]
         groups = ci_shard.groups_of(REPO / "tests" / "integration")
-        with tempfile.TemporaryDirectory() as folder:  # a new file the table of run times does not know
-            (Path(folder) / "test_brand_new.py").write_text("", encoding="utf-8")
+        new = {"test_brand_new.py", "brand_new_test.py", "sub/test_brand_new.py"}  # unknown to the table of run times
+        with tempfile.TemporaryDirectory() as folder:
+            for name in new:
+                (Path(folder) / name).parent.mkdir(exist_ok=True)
+                (Path(folder) / name).write_text("", encoding="utf-8")
             groups |= ci_shard.groups_of(Path(folder))
-        on_disk = {path.name for path in (REPO / "tests" / "integration").rglob("test_*.py")}
-        self.assertNotIn("test_brand_new.py", ci_shard.SECONDS)
+        tests = REPO / "tests" / "integration"
+        on_disk = {
+            path.relative_to(tests).as_posix() for path in tests.rglob("*.py")
+            if path.name.startswith("test_") or path.name.endswith("_test.py")
+        }
+        self.assertFalse(new & set(ci_shard.SECONDS))
 
         for collector, checks, name in (
             ("quality", "checks", "integration"), ("quality-windows", "checks-windows", "integration-windows")
@@ -40,10 +47,19 @@ class CiShards(unittest.TestCase):
             # The required check waits for every part and accepts nothing but success.
             self.assertEqual(jobs[collector]["needs"], ["changes", checks, name])
             self.assertTrue(jobs[collector]["if"].startswith("always() && "))
+            (verdict,) = jobs[collector]["steps"]
+            self.assertEqual(verdict["env"], {
+                "CHANGES": "${{ needs.changes.result }}", "CHECKS": "${{ needs.%s.result }}" % checks,
+                "INTEGRATION": "${{ needs.%s.result }}" % name,
+            })
+            self.assertEqual(
+                verdict["run"].strip().splitlines()[-1],
+                '[ "$CHANGES" = success ] && [ "$CHECKS" = success ] && [ "$INTEGRATION" = success ]',
+            )
 
             assigned = ci_shard.assign(groups, total)
             self.assertTrue(all(assigned), assigned)
-            self.assertEqual(sorted(f for shard in assigned for f in shard), sorted(on_disk | {"test_brand_new.py"}))
+            self.assertEqual(sorted(f for shard in assigned for f in shard), sorted(on_disk | new))
 
 
 if __name__ == "__main__":
