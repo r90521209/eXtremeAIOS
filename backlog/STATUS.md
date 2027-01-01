@@ -643,6 +643,15 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
   - 某期沒有未到票收貨時步驟 8 沒有動作的處理：XAIOS-252、D58。
 - 驗收測試：`tests/integration/test_r2r_period_reversal.py`，兩個測試對應兩條驗收條件。
 
+### XAIOS-335（迴轉分錄的職責分離）
+
+- `journal_batch.post` 與 `journal.park`、`adjusting_journal.post` 職責分離。上期暫估的迴轉分錄紀錄在上一期的案件，所以閘道在送出時另依自己的動作紀錄（不分案件、不分狀態）找產生者：`adjusting_journal.post` 紀錄的 `execution.erp_refs.document_id` 等於迴轉分錄的 `reverses_journal_id`。產生者是送出者、找不到產生者或批次讀不完整時回 `SEPARATION_OF_DUTIES`。
+- `guard_denial` 多記 `action_ids`（衝突的動作）或 `journal_ids`（查不到產生者的原分錄編號，即迴轉分錄的 `reverses_journal_id`）。
+- 已知限制：
+  - 迴轉分錄的讀回驗證，補償只依總帳分錄編號辨認（XAIOS-256）。讀回驗證已逐行比對編號、期間、科目與金額，要騙過它必須直接寫 ERP，代理沒有這個途徑。
+  - 迴轉分錄的讀回驗證沒有比對公司：總帳查詢不回傳公司欄位。總帳列的公司由 ERP 從分錄帶入，各公司試算表平衡另有檢查，目前租戶只有一家公司；啟用多公司結帳時再處理。
+- 驗收測試：`tests/integration/test_r2r_period_reversal.py` 的 `test_producer_of_the_earlier_accrual_cannot_post_its_reversal`、`test_reversal_without_a_known_producer_is_not_posted`。
+
 ### 緊急停止所有寫入（XAIOS-294）
 
 - `python3 -m aios.tools.gate suspend --as human:<id> --reason "…"`：先寫暫停旗標（理由代號 `suspended_by_human`），再於 `_platform` 寫 `config_change`。執行中的閘道不需重啟。證據寫不進去時維持暫停，結束碼 4。不檢查證據鏈與動作紀錄。身分規則與 `resume` 相同，恢復也用 `resume`。
