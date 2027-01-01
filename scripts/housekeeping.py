@@ -13,6 +13,7 @@ branch that happens to be on (this removes the v2 failure class "metrics commit 
   5. push (plain push, never force), open a PR if none is open for the branch (skip with --no-pr);
   6. empty the buffer only once a PR is known to exist (or the content is already in main, or --no-pr after the push).
      If the PR cannot be looked up or opened, the branch stays pushed and the buffer is kept: rerun the same command.
+     A buffer file that changed since its lines were copied is left for the next flush, which skips the lines already present.
 Merging such a PR is the lead's job and is allowed without a human gate only under CLAUDE.md rule 4c.
 
 GitHub is reached through the REST API only (`gh api`): Claude Code cloud sessions refuse GraphQL, which `gh pr` uses.
@@ -36,6 +37,16 @@ def git(cwd, *args, check=True):
     if check and r.returncode != 0:
         die("git %s failed: %s" % (" ".join(args[:2]), (r.stderr or r.stdout).strip()))
     return r
+
+
+def clear_buffers(buf, copied):
+    """Remove each buffer file whose content is still the text that was copied ({file name: text})."""
+    for name, text in copied.items():
+        path = os.path.join(buf, name)
+        with open(path, encoding="utf-8") as f:
+            unchanged = f.read() == text
+        if unchanged:
+            os.remove(path)
 
 
 def gh_api(repo, *args):
@@ -108,12 +119,14 @@ def main():
     if not fresh:
         git(wt, "merge", "-q", "--no-edit", base, check=False)       # keep an open branch current with main
 
-    added = []
+    added, copied = [], {}
     for name in bufs:
         dst = os.path.join(wt, "metrics", "events", name)
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         have = set(open(dst, encoding="utf-8").read().splitlines()) if os.path.exists(dst) else set()
-        new = [ln for ln in open(os.path.join(buf, name), encoding="utf-8").read().splitlines() if ln.strip() and ln not in have]
+        with open(os.path.join(buf, name), encoding="utf-8") as f:
+            copied[name] = f.read()
+        new = [ln for ln in copied[name].splitlines() if ln.strip() and ln not in have]
         if new:
             with open(dst, "a", encoding="utf-8", newline="\n") as f:
                 if os.path.exists(dst) and os.path.getsize(dst) > 0 and not open(dst, encoding="utf-8").read().endswith("\n"):
@@ -139,8 +152,7 @@ def main():
         git(wt, "-c", "user.name=" + env_name, "-c", "user.email=" + (git(repo, "config", "user.email", check=False).stdout.strip() or "agent@sdlc.invalid"),
             "commit", "-q", "-m", a.message or "chore(metrics): events from %s/%s" % (a.machine, a.session))
     if git(wt, "diff", "--quiet", base, "HEAD", check=False).returncode == 0:    # e.g. our PR was already merged
-        for name in bufs:
-            open(os.path.join(buf, name), "w").close()
+        clear_buffers(buf, copied)
         print(json.dumps({"ok": True, "action": "already-in-main"}))
         return
     pr = git(wt, "push", "-q", a.remote, "HEAD:refs/heads/" + branch, check=False)
@@ -153,8 +165,7 @@ def main():
         except RuntimeError as e:
             die("branch %s is pushed but there is no PR: %s. The buffer is kept; rerun the same command to open the PR." % (branch, e),
                 4, action="pushed-no-pr", branch=branch)
-    for name in bufs:
-        os.remove(os.path.join(buf, name))
+    clear_buffers(buf, copied)
     print(json.dumps({"ok": True, "action": "flushed", "branch": branch, "files": added, "pr": url}))
 
 
