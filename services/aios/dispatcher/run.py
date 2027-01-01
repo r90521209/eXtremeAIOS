@@ -33,6 +33,7 @@ from typing import Any
 
 import yaml
 
+from aios.common.errors import ToolError
 from aios.dispatcher import launch, preflight
 
 __all__ = ["Dispatcher", "main"]
@@ -52,6 +53,10 @@ DECIDED = ("approved", "rejected")  # approval statuses that are a human's decis
 
 class _ErpClockUnreadable(Exception):
     """The ERP time cannot be read, so whether a ``wake_at`` has passed is unknown."""
+
+
+class _RolesUnreadable(Exception):
+    """The human roles cannot be read, so whether an approval decision is valid is unknown."""
 
 
 def _now() -> datetime:
@@ -171,11 +176,14 @@ class Dispatcher:
     def _approvals_of(self, items: list[dict[str, Any]], step: dict[str, Any]) -> list[dict[str, Any]]:
         """The approval items of the actions linked to ``step``; an invalid decision shows as pending."""
         linked = step.get("action_ids") or []
-        return [
-            {**a, "status": "pending"} if self.rules.invalid_decision_reason(a) else a
-            for a in items
-            if a["type"] == "approval" and a.get("action_id") in linked
-        ]
+        try:
+            return [
+                {**a, "status": "pending"} if self.rules.invalid_decision_reason(a) else a
+                for a in items
+                if a["type"] == "approval" and a.get("action_id") in linked
+            ]
+        except ToolError as exc:
+            raise _RolesUnreadable(str(exc)) from exc
 
     def _events_for(self, case_id: str) -> list[dict[str, Any]]:
         from aios.adapters.erp.mock import read_tools
@@ -418,9 +426,13 @@ class Dispatcher:
         handled = {*self.state["consumed_approvals"], *approval_ids}
         items = self.adapter.search(case_id=case_id)
         step = next((i for i in items if i["id"] == step_item_id), None)
+        try:
+            approvals = [] if step is None else self._approvals_of(items, step)
+        except _RolesUnreadable as exc:
+            self._log(case_id, False, "approval_decided", f"roles cannot be read, decisions not consumed: {exc}")
+            return  # the next evaluation reports it
         if step is not None and step["status"] == "awaiting_approval" and not any(
-            a["status"] == "pending" or (a["status"] in DECIDED and a["id"] not in handled)
-            for a in self._approvals_of(items, step)
+            a["status"] == "pending" or (a["status"] in DECIDED and a["id"] not in handled) for a in approvals
         ):
             self._open_exception(
                 case_id, f"dispatcher:{case_id}:{run_id}:approval-not-handled", "Approval decision not handled",
@@ -451,6 +463,15 @@ class Dispatcher:
                     f"started; a human must look at the ERP.",
                 )  # fmt: skip
                 self._log(case_id, False, "timer_due", f"ERP clock cannot be read: {exc}")
+                actions += 1
+                continue
+            except _RolesUnreadable as exc:
+                self._open_exception(
+                    case_id, f"dispatcher:{case_id}:roles:{_now().isoformat()}", "Approver roles cannot be read",
+                    f"A step of this case has a decided approval and the human roles cannot be read ({exc}). No "
+                    f"run was started; a human must look at the tracker identities.",
+                )  # fmt: skip
+                self._log(case_id, False, "approval_decided", f"roles cannot be read: {exc}")
                 actions += 1
                 continue
             if reason is None:

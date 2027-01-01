@@ -8,12 +8,13 @@ MCP tool.
 
 An ``approved`` or ``rejected`` approval whose stored decision is invalid (the same test the rules layer uses)
 can be decided again, by a decider who holds its ``approver_role``. The invalid decision is first made sure to
-be on the case's chain (``guard_denial``); if that cannot be done, or the roles cannot be read, nothing changes
-(exit 4). A valid decision is never changed.
+be on the case's chain (``guard_denial``); if that cannot be done, or the roles or the chain cannot be read or
+the chain does not verify, nothing changes (exit 4). A valid decision is never changed, and neither is one the
+gateway has accepted (its ``approval`` record names the item), whatever roles its decider has now.
 
 It refuses, writing nothing to the tracker, when the item does not exist or is not an approval, when it is
 neither ``pending`` nor holding an invalid decision, when a new decision over an invalid one comes from someone
-without the role, when the item changed meanwhile, or when the decider is a roster agent. The tenant and data
+without the role, when the gateway has acted on the stored decision, when the item changed meanwhile, or when the decider is a roster agent. The tenant and data
 directory come only from the run context; there is no ``--tenant`` option.
 
 Exit codes: 0 recorded, 1 refused (nothing changed), 2 usage error, 4 invalid run context, storage or evidence.
@@ -33,7 +34,11 @@ from aios.common import clock
 from aios.common.config import ConfigInvalid, load_for_service
 from aios.common.context import ContextError
 from aios.common.errors import ToolError
-from aios.tracker.rules import invalid_decision_reason, record_invalid_decision
+from aios.tracker.rules import (
+    gateway_accepted,
+    invalid_decision_reason,
+    record_invalid_decision,
+)
 
 __all__ = ["Refused", "main", "record_decision"]
 
@@ -107,6 +112,12 @@ def _check_replaceable(
         raise Refused(f"approval {item_id!r} is {item['status']}, not pending")
     if not holds_role:
         raise Refused(f"approval {item_id!r} was not changed: {decider!r} does not hold its approver role")
+    try:
+        accepted = gateway_accepted(item)
+    except Exception as exc:
+        raise ToolError("INTERNAL_ERROR", f"the evidence cannot be checked; approval {item_id!r} was not changed: {exc}") from exc
+    if accepted:
+        raise Refused(f"approval {item_id!r} was not changed: the gateway has already acted on its decision")
     try:
         record_invalid_decision(item, "approve", reason)
     except Exception as exc:

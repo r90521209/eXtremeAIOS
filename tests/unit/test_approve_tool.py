@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -101,6 +102,23 @@ def test_ac1_right_approver_decides_after_an_invalid_decision(env, monkeypatch):
     assert denial["refs"][0]["version"] == invalid["version"]
     decided = env.adapter.get(env.approval_id)
     assert decide("human:controller", "rejected") == 1  # holds the role, but the decision is valid
+    assert env.adapter.get(env.approval_id) == decided
+
+    # The gateway accepts the decision, then its decider loses the role: it still cannot be replaced.
+    gateway = {"type": "service", "id": "gateway"}
+    chain.append(env.case_id, "approval", gateway, "approved", data={"item_id": env.approval_id})
+    monkeypatch.setattr(
+        LocalTrackerAdapter, "resolve_human",
+        lambda self, ref: frozenset({"finance_manager"} if ref == "human:controller" else ()),
+    )  # fmt: skip
+    records = chain.read(env.case_id)
+    assert decide("human:controller", "rejected") == 1
+    env.rules.expire_approval("act-1", "run-ctx")
+    assert env.adapter.get(env.approval_id) == decided
+    assert chain.read(env.case_id) == records
+    with next(Path(os.environ["AIOS_DATA_DIR"]).rglob(f"{env.case_id}.jsonl")).open("ab") as handle:
+        handle.write(b"damaged")  # a chain that cannot be checked changes nothing either
+    assert decide("human:controller", "rejected") == 4
     assert env.adapter.get(env.approval_id) == decided
 
 

@@ -90,6 +90,7 @@ __all__ = [
     "SERVICE_PREFIX",
     "Denied",
     "TrackerRules",
+    "gateway_accepted",
     "invalid_decision_reason",
     "record_invalid_decision",
 ]
@@ -332,6 +333,22 @@ def record_invalid_decision(approval: Mapping[str, Any], tool: str, reason: str)
         ],
     }
     chain._append_missing(approval["case_id"], [record])
+
+
+def gateway_accepted(approval: Mapping[str, Any]) -> bool:
+    """Has the gateway approved or denied an action on this approval item? Raise if the chain cannot tell.
+
+    The gateway's ``approval`` record is the proof. A decision it has accepted is never replaced or expired,
+    even when its decider no longer holds the role.
+    """
+    case_id = approval["case_id"]
+    checked = chain.verify(case_id)
+    if not checked.ok:
+        raise chain.ChainBroken(f"the evidence chain of case {case_id} does not verify ({checked.reason})")
+    return any(
+        record["actor"] == _GATEWAY_ACTOR and chain.full_data(record).get("item_id") == approval["id"]
+        for record in chain.read(case_id, kinds=["approval"])
+    )
 
 
 class TrackerRules:
@@ -634,9 +651,11 @@ class TrackerRules:
         """Gateway-only (``cancel_action``): move the ``pending`` approval of an action to ``expired``.
 
         Not a tool. It can only set ``expired``, never ``approved`` or ``rejected``. An approval that
-        is already expired, or that has a valid human decision, is left as it is. One with an invalid
-        decision counts as pending, once that decision is on the case's chain; if it cannot be
-        recorded, the call fails and the approval is not changed. Returns ``{"item"}``
+        is already expired, that has a valid human decision, or whose decision the gateway has already
+        accepted (:func:`gateway_accepted`), is left as it is. Another one with an invalid decision
+        counts as pending, once that decision is on the case's chain. If the roles or the chain cannot
+        be read, or the record cannot be written, the call fails and the approval is not changed; if
+        every attempt meets another write, the ``CONFLICT`` is raised. Returns ``{"item"}``
         (``None`` when the action has no approval). The step's status is not changed.
         """
         _text("action_id", action_id)
@@ -645,9 +664,17 @@ class TrackerRules:
         if not known:
             return {"item": None}
         approval = known[0]
-        for _attempt in range(_CLAIM_ATTEMPTS):
-            reason = self.invalid_decision_reason(approval)
-            if approval["status"] != "pending" and reason is None:
+        for attempt in range(_CLAIM_ATTEMPTS):
+            try:
+                reason = self.invalid_decision_reason(approval)
+                accepted = reason is not None and gateway_accepted(approval)
+            except Exception as exc:
+                raise ToolError(
+                    "INTERNAL_ERROR",
+                    "The decision on the approval could not be checked, so the approval was not changed. Do not "
+                    "retry; open an exception work item.",
+                ) from exc
+            if accepted or (approval["status"] != "pending" and reason is None):
                 break
             if reason is not None:
                 try:
@@ -662,7 +689,7 @@ class TrackerRules:
                 approval = self._adapter.transition(approval["id"], "expired", approval["version"])
                 break
             except ToolError as exc:
-                if exc.code != "CONFLICT":
+                if exc.code != "CONFLICT" or attempt == _CLAIM_ATTEMPTS - 1:
                     raise
                 approval = self._adapter.get(approval["id"])  # a valid decision that got in first is left
         if approval["status"] == "expired":
