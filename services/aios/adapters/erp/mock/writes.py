@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from datetime import date
 from decimal import Decimal
 from typing import Any
@@ -112,6 +112,28 @@ def _document(connection: sqlite3.Connection, table: str, document_id: str) -> d
         if record.get(column) is None:
             record.pop(column, None)
     return record
+
+
+def _post_journal(
+    connection: sqlite3.Connection, entry_no: str, *, case_id: str, period: str, reference_id: str,
+    lines: Iterable[tuple[str, Decimal, Decimal]],
+) -> list[dict[str, Any]]:
+    """Insert the (account, debit, credit) lines of one journal and return its ``changes`` rows."""
+    for account_id, debit, credit in lines:
+        connection.execute(
+            "INSERT INTO gl_entries (entry_no, case_id, period, account_id, debit, credit, reference_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (entry_no, case_id, period, account_id, float(debit), float(credit), reference_id),
+        )
+    cursor = connection.execute(
+        "SELECT entry_no, case_id, period, account_id, debit, credit, reference_id FROM gl_entries "
+        "WHERE entry_no = ? AND reference_id = ? ORDER BY rowid", (entry_no, reference_id)
+    )
+    columns = [column[0] for column in cursor.description]
+    return [
+        {"table": "gl_entries", "action": "insert", "row": dict(zip(columns, row, strict=True))}
+        for row in cursor.fetchall()
+    ]
 
 
 def _result(quotation_id: str, changes: list[dict[str, Any]]) -> dict[str, Any]:
@@ -547,7 +569,9 @@ class MockErpWriter:
         preview: bool = False,
     ) -> dict[str, Any]:
         """Apply a bank receipt to an invoice: one transaction lowers the AR open amount and the receipt's
-        unapplied amount and inserts one payment application. No GL entry; ``customers.ar_open_twd`` is untouched."""
+        unapplied amount, inserts one payment application and posts one balanced journal (debit 1101, credit 1191,
+        the applied amount, period of the application). The journal references the receipt, not the invoice: an
+        invoice reference means "revenue is posted". ``customers.ar_open_twd`` is untouched."""
         request = {"case_id": case_id, "receipt_id": receipt_id, "invoice_id": invoice_id, "amount_twd": str(amount_twd)}
 
         def apply(connection: sqlite3.Connection) -> dict[str, Any]:
@@ -584,18 +608,20 @@ class MockErpWriter:
                 "VALUES (?, ?, ?, ?, ?, ?)",
                 (application_id, case_id, receipt_id, invoice_id, float(amount), applied_at),
             )
-            return {
-                "document_type": "invoice",
-                "document_id": invoice_id,
-                "changes": [
-                    {"table": t, "action": a, "row": _document(connection, t, k)}
-                    for t, a, k in (
-                        ("ar_items", "update", item[0]),
-                        ("bank_receipts", "update", receipt_id),
-                        ("payment_applications", "insert", application_id),
-                    )
-                ],
-            }
+            entry_no = PREVIEW_ID if preview else f"JE-{new_ulid()}"
+            journal = _post_journal(
+                connection, entry_no, case_id=case_id, period=applied_at[:7], reference_id=receipt_id,
+                lines=(("1101", amount, Decimal(0)), ("1191", Decimal(0), amount)),
+            )
+            changes = [
+                {"table": t, "action": a, "row": _document(connection, t, k)}
+                for t, a, k in (
+                    ("ar_items", "update", item[0]),
+                    ("bank_receipts", "update", receipt_id),
+                    ("payment_applications", "insert", application_id),
+                )
+            ]
+            return {"document_type": "invoice", "document_id": invoice_id, "changes": changes + journal}
 
         return execute("apply_payment", idempotency_key, request, apply, preview=preview, faults=self._faults)
 
@@ -651,8 +677,9 @@ class MockErpWriter:
         preview: bool = False,
     ) -> dict[str, Any]:
         """Post the revenue of an invoice: one transaction inserts one balanced journal (one ``entry_no``): debit 1191
-        accounts receivable and credit 4101 sales revenue, both the invoice amount excluding VAT (VAT is not posted).
-        One journal per invoice; a second one is rejected."""
+        accounts receivable with the total including VAT, credit 4101 sales revenue with the amount excluding VAT and
+        credit 2204 output VAT with the tax (no 2204 line when the tax is 0). The three amounts are read from the
+        invoice; ``amount_twd`` must equal the amount excluding VAT. One journal per invoice; a second is rejected."""
         request = {"case_id": case_id, "invoice_id": invoice_id, "period": period, "amount_twd": str(amount_twd)}
 
         def apply(connection: sqlite3.Connection) -> dict[str, Any]:
@@ -660,30 +687,26 @@ class MockErpWriter:
             _text("invoice_id", invoice_id)
             _text("period", period)
             amount = Decimal(str(amount_twd))
-            invoice = connection.execute("SELECT subtotal_twd FROM invoices WHERE id = ?", (invoice_id,)).fetchone()
+            invoice = connection.execute(
+                "SELECT subtotal_twd, tax_twd, total_twd FROM invoices WHERE id = ?", (invoice_id,)
+            ).fetchone()
             if invoice is None:
                 raise IntegrityRejected("reference", f"invoice {invoice_id!r} does not exist")
             _check_case(connection, "invoices", invoice_id, case_id)
-            if amount <= 0 or amount != Decimal(str(invoice[0])).quantize(Decimal("0.01")):
+            net, tax, gross = (Decimal(str(value)).quantize(Decimal("0.01")) for value in invoice)
+            if amount <= 0 or amount != net:
                 raise IntegrityRejected("input", "amount_twd must equal the invoice amount excluding VAT")
+            if gross != net + tax:
+                raise IntegrityRejected("state", f"invoice {invoice_id!r}: total is not the net amount plus tax")
             if connection.execute("SELECT 1 FROM gl_entries WHERE reference_id = ?", (invoice_id,)).fetchone() is not None:
                 raise IntegrityRejected("state", f"invoice {invoice_id!r} is recognised already")
             entry_no = PREVIEW_ID if preview else f"JE-{new_ulid()}"
-            for account_id, debit, credit in (("1191", float(amount), 0.0), ("4101", 0.0, float(amount))):
-                connection.execute(
-                    "INSERT INTO gl_entries (entry_no, case_id, period, account_id, debit, credit, reference_id) "
-                    "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    (entry_no, case_id, period, account_id, debit, credit, invoice_id),
-                )
-            cursor = connection.execute(
-                "SELECT entry_no, case_id, period, account_id, debit, credit, reference_id FROM gl_entries "
-                "WHERE entry_no = ? ORDER BY rowid", (entry_no,)
+            lines = [("1191", gross, Decimal(0)), ("4101", Decimal(0), net)]
+            if tax:
+                lines.append(("2204", Decimal(0), tax))
+            changes = _post_journal(
+                connection, entry_no, case_id=case_id, period=period, reference_id=invoice_id, lines=lines
             )
-            columns = [column[0] for column in cursor.description]
-            changes = [
-                {"table": "gl_entries", "action": "insert", "row": dict(zip(columns, row, strict=True))}
-                for row in cursor.fetchall()
-            ]
             return {"document_type": "journal", "document_id": entry_no, "changes": changes}
 
         return execute("post_revenue_journal", idempotency_key, request, apply, preview=preview, faults=self._faults)
