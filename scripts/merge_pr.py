@@ -11,12 +11,14 @@ Why a script: in the first two-machine run the lead merged a housekeeping PR whi
   * mergeStateStatus is CLEAN (BEHIND/DIRTY/BLOCKED/UNSTABLE are refused);
   * kind=housekeeping: every changed file matches the housekeeping allowlist (scripts/housekeeping.py);
   * kind=story: the G2 decision of --ticket is approved (scripts/gate_decision.py on the live Jira comments).
-Then merges with `--squash --match-head-commit <the sha that was checked>` and a body whose last paragraph is `Agent-Id: <machine>/<session>`
+Then merges (squash, only if the head is still the sha that was checked) with a body whose last paragraph is `Agent-Id: <machine>/<session>`
 (GitHub's squash otherwise drops the trailer), and verifies the trailer landed on the base branch.
 
 Exit: 0 merged | 1 error | 2 file not allowed | 6 CI pending or no CI evidence | 7 CI failed | 8 branch not CLEAN
       9 gate not approved | 10 PR state (closed/draft/wrong base)
 Overrides for tests: $SDLC_GH_CMD, $SDLC_JIRA_CMD.
+GitHub is read and merged through the REST API only (`gh api`): Claude Code cloud sessions refuse GraphQL, which `gh pr view`
+and `gh pr merge` use (D80). The REST fields are mapped onto the names the checks below use.
 """
 import argparse, json, os, re, shlex, subprocess, sys, time
 
@@ -44,11 +46,35 @@ def gh_cmd():
     return os.environ.get("SDLC_GH_CMD") or "gh"
 
 
-def view(pr, repo):
-    r = run(gh_cmd(), "pr", "view", str(pr), "--json", "state,isDraft,baseRefName,headRefOid,mergeStateStatus,title,files,statusCheckRollup", cwd=repo)
+API = "repos/{owner}/{repo}"    # gh api fills owner/repo from the git remote of cwd
+
+
+def gh_json(repo, *args):
+    r = run(gh_cmd(), "api", *args, cwd=repo)
     if r.returncode != 0:
-        refuse("cannot read the PR: " + (r.stderr or r.stdout).strip(), 1)
-    return json.loads(r.stdout)
+        refuse("cannot read the PR: " + (r.stderr or r.stdout).strip()[:300], 1)
+    return json.loads(r.stdout or "null")
+
+
+def view(pr, repo):
+    """The PR in the shape the checks use: state, isDraft, baseRefName, headRefOid, mergeStateStatus, title, files, statusCheckRollup."""
+    for attempt in range(4):
+        p = gh_json(repo, "%s/pulls/%d" % (API, pr))
+        if p.get("mergeable_state") != "unknown" or attempt == 3:
+            break
+        time.sleep(3)                                        # GitHub computes mergeability lazily after a push
+    sha = p["head"]["sha"]
+    files = gh_json(repo, "--paginate", "%s/pulls/%d/files?per_page=100" % (API, pr), "--jq", "[.[] | {path: .filename}]")
+    runs = gh_json(repo, "--paginate", "%s/commits/%s/check-runs?per_page=100" % (API, sha), "--jq",
+                   "[.check_runs[] | {name, status, conclusion}]")
+    statuses = gh_json(repo, "%s/commits/%s/status" % (API, sha), "--jq", "[.statuses[] | {context, state}]")
+    rollup = [{"name": c["name"], "status": (c.get("status") or "").upper(), "conclusion": (c.get("conclusion") or "").upper()}
+              for c in (runs or [])]
+    rollup += [{"context": s["context"], "state": (s.get("state") or "").upper()} for s in (statuses or [])]
+    return {"state": "OPEN" if p.get("state") == "open" else (p.get("state") or "").upper(), "isDraft": bool(p.get("draft")),
+            "baseRefName": (p.get("base") or {}).get("ref"), "headRefOid": sha,
+            "mergeStateStatus": (p.get("mergeable_state") or "").upper(), "title": p.get("title") or "",
+            "files": files or [], "statusCheckRollup": rollup}
 
 
 def ci_state(rollup):
@@ -141,10 +167,10 @@ def main():
     os.makedirs(os.path.dirname(body_path), exist_ok=True)
     with open(body_path, "w", encoding="utf-8", newline="\n") as f:
         f.write("Merged by merge_pr.py after: CI success on %s%s.\n\nAgent-Id: %s\n" % (sha[:7], ", gate G2 approved" if a.kind == "story" else ", housekeeping allowlist ok", agent))
-    r = run(gh_cmd(), "pr", "merge", str(a.pr), "--squash", "--subject", "%s (#%d)" % (v["title"], a.pr), "--body-file", body_path,
-            "--match-head-commit", sha, cwd=repo)
+    r = run(gh_cmd(), "api", "-X", "PUT", "%s/pulls/%d/merge" % (API, a.pr), "-f", "merge_method=squash", "-f", "sha=" + sha,
+            "-f", "commit_title=%s (#%d)" % (v["title"], a.pr), "-F", "commit_message=@" + body_path, cwd=repo)
     if r.returncode != 0:
-        refuse("gh pr merge failed: %s" % (r.stderr or r.stdout).strip()[:300], 1)
+        refuse("merge failed: %s" % (r.stderr or r.stdout).strip()[:300], 1)
 
     res = dict(ok=True, merged=True, pr=a.pr, kind=a.kind, head=sha[:7], agent=agent)
     if not a.skip_trailer_check:

@@ -18,7 +18,7 @@ from contextlib import closing, contextmanager
 from pathlib import Path
 from typing import Any
 
-from fake_agent import FakeAgent, tool
+from fake_agent import SALES, FakeAgent, quote_payload, tool
 
 REPO = Path(__file__).resolve().parents[2]
 TENANT = "demo-tw-mfg"
@@ -52,7 +52,7 @@ if os.environ.get("FAKE_MODE") == "budget":
     sys.exit(0)
 
 sys.path.insert(0, os.environ["FAKE_TESTS"])
-from fake_agent import FULFILL, FakeAgent, server_env
+from fake_agent import FULFILL, SALES, FakeAgent, server_env
 
 agent = FakeAgent.__new__(FakeAgent)
 agent.tmp_path = Path(os.environ["FAKE_TMP"])
@@ -66,11 +66,16 @@ agent.customer, agent.qty, agent.terms = "C-1001", 1000, "eom30"
 async def act(a):
     if reason == "new_case":
         await a.inquiry(case)
-    elif reason == "approval_decided":
+    elif reason == "approval_decided" and os.environ.get("FAKE_MODE") != "idle":  # idle: ends without a move
         step = await a.step_of(case, "quote")
-        executed = await a.resume_and_execute(step, step["action_ids"][0])
+        actions = step["action_ids"]
+        other_pending = (await a.ok("tracker", "get_case", {"case_id": case}))["open_approvals"]
+        executed = await a.resume_and_execute(step, actions[0] if other_pending else actions[-1])
         assert executed.get("state") == "verified", executed
-        await a.finish(step, "waiting", "waiting for the customer's answer", wake_on=["customer.accepted_quote"])
+        if other_pending:  # repeating the pending submission puts the step back to awaiting_approval
+            await a.write("gateway", "submit_action", SALES, action_id=actions[1], rationale="still to be approved")
+        else:
+            await a.finish(step, "waiting", "waiting for the customer's answer", wake_on=["customer.accepted_quote"])
     elif reason == "event_arrived":
         waiting = [s for s in (await a.ok("tracker", "get_case", {"case_id": case}))["steps"] if s["status"] == "waiting"]
         step = await a.step_of(case, waiting[0]["step_id"])
@@ -275,3 +280,61 @@ def test_budget_caps_open_exceptions_instead_of_retrying(tmp_path: Path) -> None
         assert found["item"]["exception_type"] == "other"
         assert wording in json.dumps(found["item"], ensure_ascii=False)
         assert found["records"][0]["actor"] == {"type": "service", "id": "dispatcher"}
+
+
+def _decide(agent: FakeAgent, approval_id: str) -> None:
+    decided = tool(agent.env, "approve", approval_id, "--as", "human:sales.mgr", "--decision", "approved", "--note", "ok")
+    assert decided.returncode == 0, decided.stderr
+
+
+def _wait_iterations(tmp_path: Path, count: int) -> None:
+    """Wait until the running dispatcher has made ``count`` more passes over the cases."""
+    target = _log(tmp_path)[-1]["iteration"] + count
+    _wait(f"iteration {target}", lambda: _log(tmp_path)[-1]["iteration"] >= target)
+
+
+def test_each_approval_decision_wakes_once(tmp_path: Path) -> None:
+    """XAIOS-331 AC1: with one approval of a step handled and one pending, nothing runs until the second decision."""
+    agent, script = _setup(tmp_path)
+    case_id = agent.create_case("two approvals")
+
+    async def two_pending(a: FakeAgent) -> list[str]:
+        first = (await a.pending_quote(case_id, 10.2))["approval"]["id"]
+        step = await a.step_of(case_id, "quote")
+        await a.finish(step, "in_progress", "adding a second action")
+        await a.claim(step)
+        simulated = await a.write("gateway", "simulate_action", SALES, case_id=case_id, step_item_id=step["id"],
+                                  action_type="quote.issue", payload=quote_payload(10.1))
+        await a.write("gateway", "submit_action", SALES, action_id=simulated["action_id"], rationale="second quote")
+        both = (await a.ok("tracker", "get_case", {"case_id": case_id}))["open_approvals"]
+        [second] = [x["id"] for x in both if x["id"] != first]
+        return [first, second]
+
+    first, second = agent.run(two_pending)
+    with _running(tmp_path, script):
+        _wait("first iteration", lambda: bool(_log(tmp_path)))
+        _decide(agent, first)
+        _wait_runs(tmp_path, 1)
+        _wait_iterations(tmp_path, 5)
+        assert len(_records(tmp_path)) == 1  # the handled decision wakes nothing while the second one is pending
+        _decide(agent, second)
+        _wait_runs(tmp_path, 2)
+        _wait_iterations(tmp_path, 5)
+    assert [(r["wake_reason"], r["is_error"]) for r in _records(tmp_path)] == [("approval_decided", False)] * 2
+    assert not _exceptions(agent, case_id)
+
+
+def test_decision_without_progress_opens_an_exception(tmp_path: Path) -> None:
+    """XAIOS-331 AC2: a run woken for a decision that leaves the step as it was is not repeated."""
+    agent, script = _setup(tmp_path)
+    case_id = agent.create_case("no progress")
+    pending = agent.run(lambda a: a.pending_quote(case_id, 10.2))
+    _decide(agent, pending["approval"]["id"])
+    for _ in range(2):  # the second start finds the exception open and wakes nothing
+        done = _run_until_idle(tmp_path, script, FAKE_MODE="idle")
+        assert done.returncode == 0, done.stderr
+    [record] = _records(tmp_path)
+    assert (record["wake_reason"], record["is_error"]) == ("approval_decided", False)
+    [found] = _exceptions(agent, case_id)
+    assert found["item"]["title"] == "Approval decision not handled"
+    assert found["records"][0]["actor"] == {"type": "service", "id": "dispatcher"}
