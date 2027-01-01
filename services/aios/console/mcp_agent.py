@@ -101,6 +101,8 @@ class McpAgent:
     # complete evidence (S01, P01) switch it on.
     trace_tools = False
     traced_case = "_platform"
+    # The run id of every write and spooled hook line; a run the dispatcher starts takes the one it is handed.
+    run_id = RUN_ID
     # The product of the scripted quote; a class attribute, so agents built without ``__init__`` have it too.
     product = PRODUCT
 
@@ -215,7 +217,7 @@ class McpAgent:
         if isinstance(arguments.get("case_id"), str):
             self.traced_case = arguments["case_id"]
         with self.in_context():
-            lib.MODE, lib.TENANT, lib.RUN_ID, lib.CASE_ID = "runtime", TENANT, RUN_ID, self.traced_case
+            lib.MODE, lib.TENANT, lib.RUN_ID, lib.CASE_ID = "runtime", TENANT, self.run_id, self.traced_case
             if response is None:
                 guard = _load_hook("fake_agent_pretool_guard", "pretool_guard.py")
                 guard.lib = lib
@@ -230,7 +232,7 @@ class McpAgent:
         return result
 
     async def write(self, server: str, name: str, actor: str, **arguments: Any) -> dict[str, Any]:
-        return await self.ok(server, name, {"actor": actor, "run_id": RUN_ID, **arguments})
+        return await self.ok(server, name, {"actor": actor, "run_id": self.run_id, **arguments})
 
     # --- orchestrator -------------------------------------------------------------------------
 

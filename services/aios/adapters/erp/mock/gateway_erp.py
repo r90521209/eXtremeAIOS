@@ -35,6 +35,7 @@ from aios.adapters.erp.mock.writes import MockErpWriter
 from aios.adapters.erp.mock.writes_r2r import R2rErpWriter
 from aios.common.config import load_for_service
 from aios.common.errors import ToolError
+from aios.gateway.actions._r2r import tenant_list
 from aios.gateway.actions.adjusting_journal_post import ADJUSTMENT_ACCOUNTS
 from aios.gateway.actions.financial_statements_generate import variance_thresholds
 from aios.gateway.simulate import PreviewRejected
@@ -496,6 +497,7 @@ class MockGatewayErp:
                 audit_package_id=payload.get("audit_package_id"),
                 audience=payload.get("audience"),
                 content_hash=derived["content_hash"],
+                audiences=tenant_list(load_for_service().tenant["business_rules"], "report_audiences"),
                 authorized_by=derived.get("authorized_by"),
                 authorized_role=derived.get("authorized_role"),
                 **extra,

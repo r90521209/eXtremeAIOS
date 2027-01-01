@@ -1,6 +1,6 @@
 """Demo script mode: a scripted fake agent that stops at every approval point (XAIOS-316, D77).
 
-Spec: docs/specs/ops-console.md section 5.6 ("會停在核准點的腳本模式") and 5.8.
+Spec: docs/specs/ops-console.md section 5.6 ("會停在核准點的腳本模式") and 5.9.
 
 A case script is a list of *stages* (``aios.console.scripts``). A stage is an async function that acts through the real
 MCP servers (tracker, erp, gateway, evidence) as the same role agents the real run uses, and ends with one of two

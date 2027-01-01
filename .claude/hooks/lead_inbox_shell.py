@@ -1,12 +1,7 @@
 """Shell and path analysis for the lead inbox hook (XAIOS-132). Standard library only.
 
-Two different questions are answered here, on purpose with different tools:
+The lead freeze and its allow list were removed (D79). What is left:
 
-  * `allowed_inbox`: an ALLOW list. True only when every part of the command is fully understood and is one of: an inbox script
-    (identified by its RESOLVED absolute path, never by basename) with an allowed subcommand, or a short list of read-only
-    commands whose options were checked. Anything with a quote that splits a word, an expansion ($, backtick, glob, brace),
-    a backslash, a redirect (except /dev/null and 2>&1), a here-doc, a comment, inline interpreter code or an unknown program is
-    refused. Used while the lead is frozen.
   * `new_work_denial` / `protect_denial`: parsed deny logic used while an item is overdue and in every mode for the protected
     paths. They look at the cleaned command (quotes and escapes removed, lower case, `..`/`.`/`//` collapsed, working directory
     tracked through `cd`) and refuse what they cannot analyse (expansions, inline code with file or process access).
@@ -16,16 +11,11 @@ from __future__ import annotations
 import os
 import posixpath
 import re
-import tempfile
 
 PY_HEADS = re.compile(r"^(?:python[\d.]*|py|pythonw)$")
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh", "fish", "pwsh", "powershell", "cmd"}
 OTHER_INTERPRETERS = {"node", "perl", "ruby", "php", "deno", "bun"}
 SAFE_READ = {"cat", "ls", "grep", "rg", "head", "tail", "wc", "pwd", "echo", "true", "false", "date", "basename", "dirname", "tr"}
-SAFE_GIT = {"status", "log", "show", "diff", "fetch", "rev-parse", "merge-base", "ls-files", "ls-remote"}
-OK_REDIRECTS = {">/dev/null", "2>/dev/null", "2>&1", "&>/dev/null", ">&2", "1>&2", "1>/dev/null"}
-BAD_BARE = set("$`\\*?[]{}<>()!#;|&'\"")
-BAD_OPTS = re.compile(r"^(?:--output|--exec|--pre\b|--upload-pack|--receive-pack|--git-dir|--work-tree|-exec|-execdir|-delete|-ok|-fprint|-fls)", re.I)
 DANGEROUS_INLINE = re.compile(
     r"shutil|\bos\b|subprocess|\bopen\s*\(|\bwrite|rmtree|unlink|pathlib|runpy|\bexec|\beval|__import__|importlib|\bsystem\b|popen|"
     r"\bfs\b|child_process|\bqx|`", re.I)
@@ -35,13 +25,13 @@ WRITEISH = re.compile(
     r"|remove-item|set-content|add-content|out-file|clear-content|move-item|copy-item|new-item|rename-item"
     r"|\bopen\s*\(|write_text|write_bytes|os\.(?:remove|unlink|rename|replace|truncate|makedirs|mkdir)|shutil\.|\brmtree|\bunlink"
     r"|\bpython[\d.]*(?:\.exe)?\s+-c\b|\bnode\s+-e\b|\bperl\s+-e\b|-delete\b|-exec\b|--output|\bsort\s+(?:-\w+\s+)*-o\b|\bsed\b.*\sw\s", re.I)
-WORDS_OF_INTEREST = re.compile(r"metrics|events|lead_inbox|freeze|\.claude|lead_unf", re.I)   # not bare .tmp: .tmp/events and .tmp/lead_inbox still match (XAIOS-138)
+WORDS_OF_INTEREST = re.compile(r"metrics|events|lead_inbox|freeze|\.claude", re.I)   # not bare .tmp: .tmp/events and .tmp/lead_inbox still match (XAIOS-138)
 ENV_NAME = r"(?:lead_inbox_\w*|sdlc_\w*|aios_\w*|claude_project_dir)"
 ENV_SET_RE = re.compile(r"\b" + ENV_NAME + r"\b\s*=|\$env:" + ENV_NAME + r"|setenvironmentvariable")   # loose: inline interpreter code only
 ENV_WORD_RE = re.compile(r"^" + ENV_NAME + r"(?:=.*)?$", re.I)
 ENV_VERBS = {"export", "declare", "typeset", "setenv", "unset", "env", "set"}
 REDIRECT_RE = re.compile(r"(?:^|\s)(?:\d?>>?|&>>?)\s*(\S+)")
-FREEZE_RE = re.compile(r"aios-lead-freeze|lead_unfreeze|lead-unfreeze|lead_unfr")   # inline interpreter code and opaque writers only
+FREEZE_RE = re.compile(r"aios-lead-freeze")   # the out-of-repo ledger area; inline interpreter code and opaque writers only
 
 
 def head_name(tok: str) -> str:
@@ -97,29 +87,6 @@ def parts_of(seg: str):
     return toks
 
 
-def strict_tokens(seg: str):
-    """The words of a segment when EVERY word is fully understood, else None."""
-    ps = parts_of(seg)
-    if ps is None:
-        return None
-    out = []
-    for parts in ps:
-        if len(parts) != 1:
-            return None                                   # a quote splitting or gluing words
-        kind, text = parts[0]
-        if kind == "b":
-            if text in OK_REDIRECTS:
-                out.append(text)
-                continue
-            body = text[2:] if text.startswith("~/") else text
-            if any(c in BAD_BARE for c in body) or "~" in body:
-                return None
-        elif kind == "d" and any(c in text for c in "$`\\"):
-            return None
-        out.append(text)
-    return out
-
-
 def has_expansion(seg: str) -> bool:
     """$, backtick (also inside double quotes), glob and brace characters or a (sub)shell outside quotes."""
     q = None
@@ -163,78 +130,6 @@ def resolve(tok: str, cwd: str) -> str:
 def under(path: str, base: str) -> bool:
     base = base.rstrip("/\\")
     return path == base or path.startswith(base + os.sep) or path.startswith(base + "/")
-
-
-JIRA_SUBS = {"get", "search", "comment", "transition", "whoami"}
-
-
-def test_jira_override() -> str | None:
-    """Test-only: an explicit fixture jira script, honoured ONLY when a second variable marks a test run AND the file lies under the
-    system temp directory. A real lead session never sets these (its environment is fixed at launch); the repository is never allowed."""
-    ov = os.environ.get("LEAD_INBOX_TEST_JIRA")
-    if not ov or os.environ.get("LEAD_INBOX_TEST_RUN") != "1":
-        return None
-    real = os.path.normcase(os.path.realpath(ov))
-    return real if under(real, os.path.normcase(os.path.realpath(tempfile.gettempdir()))) else None
-
-
-def allowed_scripts(project: str, home: str) -> dict:
-    """The ONLY files that may run while frozen, each resolved: four tracked repo scripts and the jira-skill script (nothing in the repo
-    for jira: scripts/jira.py does not exist on main and a lead could create it)."""
-    sd = os.path.join(project, "scripts")
-    m = {}
-    for name, subs in (("claim.py", {"reap", "release", "heartbeat", "list"}), ("emit_event.py", None), ("gate_decision.py", None), ("lead_inbox.py", None)):
-        m[os.path.normcase(os.path.realpath(os.path.join(sd, name)))] = subs
-    m[os.path.normcase(os.path.realpath(os.path.join(home, ".ai-skills", "jira", "scripts", "jira.py")))] = JIRA_SUBS
-    ov = test_jira_override()
-    if ov:
-        m[ov] = JIRA_SUBS
-    return m
-
-
-def allowed_inbox(cmd: str, cwd: str, project: str, home: str) -> bool:
-    """True only when every segment is a fully understood inbox-handling or read-only command."""
-    scripts = allowed_scripts(project, home)
-    segs = split_segments(cmd)
-    if not segs:
-        return False
-    for seg in segs:
-        toks = strict_tokens(seg)
-        if not toks:
-            return False
-        head, args = head_name(toks[0]), toks[1:]
-        if re.fullmatch(r"[A-Za-z_]\w*=.*", toks[0]):
-            return False                                  # env assignments (PYTHONPATH tricks) are not inbox handling
-        if head == "cd":
-            if len(args) != 1 or args[0].startswith("-"):
-                return False
-            cwd = resolve(args[0], cwd)
-            continue
-        args = [a for a in args if a not in OK_REDIRECTS]
-        if toks[0].lower() in SAFE_READ:
-            if any(BAD_OPTS.match(a) for a in args):
-                return False
-            continue
-        if toks[0].lower() in ("git", "git.exe"):
-            if not args or args[0] not in SAFE_GIT:
-                return False
-            if any(BAD_OPTS.match(a) or a == "-o" or a.startswith(("-c", "-C")) for a in args[1:]):
-                return False
-            continue
-        if PY_HEADS.match(toks[0].lower()) or toks[0].lower() in ("py", "python.exe", "python3.exe", "py.exe"):
-            if not args or args[0].startswith("-"):
-                return False
-            key = resolve(args[0], cwd)
-            if key not in scripts:
-                return False
-            subs = scripts[key]
-            if subs is not None and (len(args) < 2 or args[1] not in subs):
-                return False
-            if any(BAD_OPTS.match(a) for a in args[1:]):
-                return False
-            continue
-        return False
-    return True
 
 
 def segment_info(seg: str):
@@ -325,11 +220,9 @@ def env_assignment(seg: str) -> bool:
 
 
 def marker_touch(seg: str, vs: list[str], head: str, words: list[str], opaque: bool, writeish: bool, cwd: str, project: str, freeze_dir: str) -> bool:
-    """The release marker rule: a path word that resolves into the freeze or ledger directory, running lead_unfreeze.py, or code that
-    cannot be audited (inline interpreter, opaque writer) that names them. Free text (a commit message, a Jira comment, a Write content)
+    """The out-of-repo ledger rule: a path word that resolves into the ledger area (aios-lead-freeze*), or code that
+    cannot be audited (inline interpreter, opaque writer) that names it. Free text (a commit message, a Jira comment, a Write content)
     and READING the script do not match."""
-    if executes_any(vs, "lead_unfreeze"):
-        return True
     fz = os.path.normcase(os.path.realpath(freeze_dir))
     for w in words[1:]:
         for cand in {w, w.split("=", 1)[-1], w.lstrip("<>&0123456789")}:
@@ -346,7 +239,7 @@ def marker_touch(seg: str, vs: list[str], head: str, words: list[str], opaque: b
     if inline and any(FREEZE_RE.search(v) for v in vs):
         return True
     if opaque and writer:                                  # an expansion can build any name: a path-like word that points at the marker area
-        return any(re.search(r"freeze|lead_unf|\.claude", w) and ("/" in w or "\\" in w) for v in vs for w in v.split())
+        return any(re.search(r"freeze|\.claude", w) and ("/" in w or "\\" in w) for v in vs for w in v.split())
     return False
 
 
@@ -423,12 +316,12 @@ def protected_dirs(project: str, freeze_dir: str) -> list[str]:
     return [os.path.normcase(os.path.realpath(d)) for d in ds]
 
 
-CODE_SCRIPTS = ("lead_inbox.py", "lead_unfreeze.py", "claim.py", "emit_event.py", "gate_decision.py", "jira.py")
+CODE_SCRIPTS = ("lead_inbox.py", "claim.py", "emit_event.py", "gate_decision.py", "jira.py")
 CODE_HOOKS = ("lead_inbox_hook.py", "lead_inbox_shell.py")
 
 
 def code_files(project: str) -> list[str]:
-    """The mechanism of the main checkout (scripts the frozen lead may run, the hook itself). jira.py is listed so it cannot be created."""
+    """The mechanism of the main checkout (the inbox scripts, the hook itself). jira.py is listed so it cannot be created."""
     fs = [os.path.join(project, "scripts", n) for n in CODE_SCRIPTS] + [os.path.join(project, ".claude", "hooks", n) for n in CODE_HOOKS]
     return [os.path.normcase(os.path.realpath(f)) for f in fs]
 
@@ -437,7 +330,7 @@ NORM_PROTECTED = ("metrics/events", ".tmp/events", ".tmp/lead_inbox", ".claude/a
 
 
 def path_protected(path: str, cwd: str, project: str, freeze_dir: str, main_session: bool) -> str | None:
-    """Reason when `path` (any spelling: .., ./, //, backslashes, case, symlink) is a protected record, marker or mechanism file."""
+    """Reason when `path` (any spelling: .., ./, //, backslashes, case, symlink) is a protected record, ledger or mechanism file."""
     lit = "/" + posixpath.normpath(path.replace("\\", "/").lower()) + "/"
     real = resolve(path, cwd)
     if any("/" + d + "/" in lit for d in NORM_PROTECTED) or any(under(real, d) for d in protected_dirs(project, freeze_dir)):

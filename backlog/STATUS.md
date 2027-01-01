@@ -282,6 +282,15 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
   - 一般模式的啟動自我檢查沒有專屬測試（D45）；測試用 `readonly_selfcheck=False` 略過它，因為暫存目錄必然可寫。由 D4 驗收總掃以預設參數啟動說明。
   - 證據鏈讀取不取鎖；寫入中的最後一行（尚未換行）不顯示，下一次讀取才出現。
 
+## D4-2a 原型外殼由主控台提供（XAIOS-314）
+
+- 完成內容：主控台以 `GET /` 與 `/portal/<檔>` 提供 MINDNEX 原型（`services/aios/console/portal/`，白名單檔名）；`script-src 'self'` 不放寬，66 個行內事件改為事件委派（`data-act` 加一個監聽器）；只有 `/portal/*` 的 `style-src` 允許行內樣式；移除「▶ 模擬推進下一階段」。細節見 `docs/specs/ops-console.md` 第 5.8 節。
+- 測試：`tests/integration/test_console_portal.py` 兩個測試（無頭 Chromium，`pytest-playwright`；CI 兩個平台安裝瀏覽器，缺瀏覽器即失敗）。刻意破壞：放回按鈕（兩測試都失敗）、留一個行內 `onclick`、刪除 `nav_inventory.json` 的一個頁面、`script-src` 加 `'unsafe-inline'`，都使 AC1 失敗。
+- 已知限制：
+  - 其餘頁面內容仍是原型的虛構資料，由 XAIOS-327、328、315 逐頁接系統資料。
+  - AC1 約 45 秒（19 個角色共 604 次點選，另在同一瀏覽器開原型原檔比對）。
+  - 原型的「安全情境」「風險情境評估」是產品用語，AC5 不禁止（lead 決定 3）。
+
 ## D4-4a O2C 腳本模式，在核准點停下（XAIOS-316）
 
 - 完成內容：`services/aios/console/script_mode.py`（`ScriptRunner`：階段清單、`Wait`／`Done`、每 0.5 秒以規則層有效狀態輪詢、`nudge()`、退回時讀原因並交給 `Wait.on_rejected` 掛鉤）與 `services/aios/console/scripts/o2c.py`（S01、S01 含合約、S03、S04 四個階段清單）。`FakeAgent` 的 MCP 輔助程式搬到 `services/aios/console/mcp_agent.py`（`McpAgent`，不含任何決定核准的方法）；`tests/integration/fake_agent.py` 重新匯出並保留只有測試能做的部分（`approve`、`inject_decision`、快照、自行核准的整案流程）。開案寫 `facts.handler = "script"`：O2C 事實綱要新增 `handler`，並列入 `case_facts_fixed_at_creation`（代理不能改；`services/aios/common/config.py` 的檢查允許單層事實路徑）。
@@ -693,6 +702,22 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - 未做：撤回或更正發布、解鎖期間、退回審查；XBRL、對外公告、多公司情境、案件結案（XAIOS-208）。
 - 已知限制：分錄若剛好在執行前重查與 ERP 寫入之間進來，寫入會被擋下，但動作結果是 `failed`，例外是 `execution_failed`。
 - 已知限制（D60(2)）：發布後、鎖帳前有新分錄，鎖帳會一直被拒，案件停住由人處理。
+
+### 發布把關收緊（XAIOS-330）
+
+- `invariant_exceptions` 加選用欄位 `derived_fact`；發布的宣告只在 `late_postings_since_signoff` 大於 0 時帶 `verification_failed`。
+- ERP 發布寫入重查租戶的 `report_audiences` 與證據包完整度 100；`discard_audit_package` 拒絕作廢已發布報告引用的證據包。
+- 驗收測試：`tests/integration/test_r2r_publish_and_lock.py`（另加三項）。
+- 未做：總帳位置定義（D60）、簽核綁定獨立驗證（XAIOS-323）、鎖帳後拒絕寫入。
+
+### 腳本化情境 R02、R15（XAIOS-208，RA-6）
+
+- 交付：真實派工程式與四個 MCP server，只把 `claude` 換成腳本（`tests/integration/r2r_flows.py`，`run_r02`、`run_r15`；XAIOS-209 匯入使用）。`r2r_agent.py` 的 `R2rScriptedRun` 照主代理的主迴圈走，需要核准的動作由一次執行送出、被喚醒的執行完成；步驟 6、8、11 的獨立驗證改為重新推導，不符回 `fail`。R02 由開帳到結案，人只做開案與五次核准（會計主管四次、財務長一次）；R15 停在步驟 15（`verification_failed`）。
+- 人工指令：`python -m aios.tools.r2r_demo late-posting`（見 `docs/specs/mock-erp.md` 第 7 節）。
+- 共用程式修改：派工、閘道、tracker、證據的程式零修改。產品程式只新增上述示範指令（`services/aios/tools/r2r_demo.py`、`adapters/erp/mock/seed.py`）。
+- 驗收測試：`tests/integration/test_r2r_scripted_run.py`（三項，R02 只跑一次）。
+- 未做：兩家公司、真實代理、需求方指令與報表列印（XAIOS-209）。腳本不處理 `waiting` 步驟的喚醒（兩個情境不會出現）。
+- 已知限制（派工程式，本票未改）：步驟 15 有發布與鎖帳兩張核准單。發布已核准、鎖帳待決時，`approval_decided` 仍因舊的已核准單成立，派工程式每一輪都會再啟動一次執行（本機以腳本連跑三輪確認）；真實代理下會消耗每案件花費上限。
 
 ## 垂直切片的順序
 
