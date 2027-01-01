@@ -220,15 +220,30 @@ def _invariants(
     return results
 
 
+def _positive_number(value: Any) -> bool:
+    return isinstance(value, (int, float, Decimal)) and not isinstance(value, bool) and value > 0
+
+
 def _exception_type(
-    gateway: Gateway, step: Mapping[str, Any], action_type: str, invariant_results: list[dict[str, Any]]
+    gateway: Gateway,
+    step: Mapping[str, Any],
+    action_type: str,
+    invariant_results: list[dict[str, Any]],
+    derived: Mapping[str, Any],
 ) -> str | None:
-    """The exception the process definition declares for a failed invariant of this action, else ``None``."""
+    """The exception the process definition declares for a failed invariant of this action, else ``None``.
+
+    A declaration with ``derived_fact`` applies only when that fact is a number above 0: an unknown (``None``) or
+    zero value means the invariant failed for another reason, such as a wrong id (XAIOS-330).
+    """
     failed = {entry["id"] for entry in invariant_results if not entry["passed"]}
     definition = gateway.config.processes[step["process_id"]]["steps"][step["step_id"]]
     for declared in definition.get("invariant_exceptions") or []:
-        if declared["action"] == action_type and declared["invariant"] in failed:
-            return str(declared["exception_type"])
+        if declared["action"] != action_type or declared["invariant"] not in failed:
+            continue
+        if "derived_fact" in declared and not _positive_number(derived.get(declared["derived_fact"])):
+            continue
+        return str(declared["exception_type"])
     return None
 
 
@@ -502,7 +517,7 @@ def _simulate(
         "effect_preview": effect_preview,
     }
     if stored["state"] == "rejected":
-        exception_type = _exception_type(gateway, step, action_type, stored["invariant_results"])
+        exception_type = _exception_type(gateway, step, action_type, stored["invariant_results"], derived_facts)
         if exception_type is not None:
             response["exception_type"] = exception_type
     return response

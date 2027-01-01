@@ -1,0 +1,26 @@
+# Deletes claim/* branches whose tip is a release commit (D80). Claude Code cloud sessions cannot delete
+# branches, so claim.py releases by pushing a release commit; this workflow removes those branches later.
+# Each delete carries a lease on the released tip, so a branch re-acquired meanwhile is left alone.
+name: claim-cleanup
+
+on:
+  schedule:
+    - cron: "17 3 * * *"           # once a day; a released branch is harmless until then
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: claim-cleanup
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Delete released claim branches
+        run: python3 scripts/claim.py cleanup --min-age-minutes 10

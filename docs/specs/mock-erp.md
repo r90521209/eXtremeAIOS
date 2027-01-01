@@ -149,13 +149,13 @@ ERP 沒有遷移機制：後續切片新增資料表時，以 `demo reset` 重�
 
 - `audit_packages`（案件、結帳執行、期間、公司、簽核編號、`evidence_index`（JSON）、`index_hash`、狀態 active／discarded、組包時間；每個結帳執行最多一筆 active，資料庫唯一索引）。
 - `create_audit_package`：索引由閘道組成，只在預覽與執行時交給寫入函式，不在 payload。同一交易核對：索引的 SHA-256 等於 `index_hash`；索引屬於本案與本結帳執行；索引的簽核是本案本結帳執行的 active 簽核；索引的分錄（含內容雜湊）恰等於帳上該期間、範圍內公司狀態 posted 的分錄；沒有另一筆 active 證據包。回傳的異動列只有摘要（完整度、不完整的步驟、分錄、對帳、核准的筆數），不含索引，因為預覽會給代理與核准人看。
-- 補償 `discard_audit_package`：紀錄保留，狀態改 discarded，重複呼叫不改任何東西。`revoke_statements_signoff` 在同一交易把引用該簽核的 active 證據包改為 discarded（規格未寫，依 XAIOS-221 Q6）。
+- 補償 `discard_audit_package`：紀錄保留，狀態改 discarded，重複呼叫不改任何東西。有已發布報告引用的證據包拒絕作廢，不改任何資料（XAIOS-330）。`revoke_statements_signoff` 在同一交易把引用該簽核的 active 證據包改為 discarded（規格未寫，依 XAIOS-221 Q6）。
 - `get_document` 的 `audit_package` 回傳狀態、索引與索引雜湊。閘道另用只給自己用的 `get_posted_journals`（期間、公司清單；不分案件、不限筆數）。
 
 **XAIOS-223（RA-5b 發布與鎖帳）實作的部分**：
 
 - `financial_reports`（案件、結帳執行、期間、公司範圍、簽核、報表版本、揭露資料、證據包、內容雜湊、對象、狀態 published、授權者與角色、發布時間），子表 `financial_report_entities` 以（期間、公司）為主鍵，由資料庫保證同一期間的同一家公司最多出現在一份已發布的報告。發布只寫這兩張表，不寄信、不呼叫外部系統。
-- `publish_financial_report`：同一交易重查簽核是本案本結帳執行的 active 簽核、由儲存內容重算的雜湊等於簽核雜湊、總帳位置（該期間與所有更早期間）與簽核時相同、證據包 active 且引用同一簽核、索引雜湊相符；授權者由閘道取自自己的核准紀錄，不是 `human:` 開頭就拒絕（預覽不記）。
+- `publish_financial_report`：同一交易重查簽核是本案本結帳執行的 active 簽核、由儲存內容重算的雜湊等於簽核雜湊、總帳位置（該期間與所有更早期間）與簽核時相同、證據包 active 且引用同一簽核、索引雜湊相符、索引中的 `evidence_completeness_pct` 是 100（缺少或不是數字就拒絕）；對象必須在租戶的 `report_audiences` 中，清單由 ERP 介面自租戶設定讀入、不來自 payload，讀不到就拒絕（XAIOS-330）；授權者由閘道取自自己的核准紀錄，不是 `human:` 開頭就拒絕（預覽不記）。
 - `lock_period`：同一交易重查本結帳執行的 active 簽核有已發布的報告、總帳位置未變、各公司期間仍由本執行結帳中；通過後各公司期間改為 `locked`（保留 `close_run_id`、記 `locked_at`），結帳執行改為 `completed`。
 - `revoke_statements_signoff`：有引用該簽核的已發布報告就拒絕；簽核與證據包都維持 active。
 - 兩個寫入都沒有補償。`get_document`、`search_documents` 支援 `financial_report`。

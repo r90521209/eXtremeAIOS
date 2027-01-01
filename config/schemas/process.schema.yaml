@@ -106,6 +106,7 @@ properties:
               action: {type: string}
               invariant: {type: string}
               exception_type: {type: string}
+              derived_fact: {type: string}
         verification: {enum: [gateway, independent]}
         produces_facts: {type: array, items: {type: string}}
         exit_criteria: {type: array, minItems: 1, items: {type: string}}

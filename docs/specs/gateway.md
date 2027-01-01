@@ -221,7 +221,7 @@ XAIOS-223 的實作說明（`financial_report.publish`、`period.lock`）：
 - `signed_version`：簽核 active、屬於本案、其結帳執行 active；由儲存內容重算的 `signed_content_hash` 等於簽核雜湊。`audit_package_complete`：證據包 active、屬於本案與同一簽核、索引雜湊重算相符、完整度等於 100。`not_already_published`：同期間、範圍內任一公司沒有已發布的報告；讀不到簽核時不通過。
 - `late_postings_since_signoff`（兩個動作共用 `actions/_r2r.py` 的一份）：逐公司比較該期間與所有更早期間的總帳位置，相同為 0，任一不同至少為 1；簽核不存在、已撤銷、屬於別的案件、公司範圍不一致或位置缺漏時為空值，不變條件不通過。
 - `period.lock` 的 `entities_locked` 是將被鎖定的公司清單；`report_published` 要求本結帳執行的 active 簽核有已發布的報告。
-- 例外類型宣告：流程定義的步驟可加 `invariant_exceptions`（`action`、`invariant`、`exception_type`）。設定檢查要求動作屬於該步驟、不變條件在動作目錄中、例外類型已宣告。`simulate_action` 的請求為 `rejected` 且宣告的不變條件沒通過時，回應帶 `exception_type`，其他情況沒有這個欄位。閘道不開例外單。目前只宣告發布的 `nothing_posted_since_signoff` → `verification_failed`；衍生事實為空值（例如沒有簽核）時該不變條件也沒通過，回應同樣帶此類型。
+- 例外類型宣告：流程定義的步驟可加 `invariant_exceptions`（`action`、`invariant`、`exception_type`，選用 `derived_fact`）。設定檢查要求動作屬於該步驟、不變條件在動作目錄中、例外類型已宣告，`derived_fact` 須是該動作 `derived` 清單中的名稱。`simulate_action` 的請求為 `rejected` 且宣告的不變條件沒通過時，回應帶 `exception_type`，其他情況沒有這個欄位；宣告有 `derived_fact` 時，還要該衍生事實是大於 0 的數字才帶（空值或 0 不帶，XAIOS-330）。閘道不開例外單。目前只宣告發布的 `nothing_posted_since_signoff` → `verification_failed`（`derived_fact: late_postings_since_signoff`）：簽核編號填錯或簽核已撤銷時照樣拒絕、該不變條件照樣不通過，但不帶類型，依 step-protocol 既有規則處理（先更正自己的編號，不是編號問題就開 `invariant_rejected`）。
 
 XAIOS-248 的實作說明：
 
