@@ -1,6 +1,6 @@
 """Demo actions behind the guarded ``/demo/...`` routes: approve or reject on the screen (XAIOS-325).
 
-Spec: docs/specs/ops-console.md sections 5.6 and 5.10. The effect is that of ``python -m aios.tools.approve``: the
+Spec: docs/specs/ops-console.md sections 5.6 and 5.12. The effect is that of ``python -m aios.tools.approve``: the
 decision goes through :func:`aios.tools.approve.record_decision`, with the same roster, and every refusal of that code
 applies. The decider is never taken from the request: it is the holder of the approval item's ``approver_role`` in
 the ``human_users`` configuration of the local tracker adapter. Who pressed the button (``pressed_by``) is written

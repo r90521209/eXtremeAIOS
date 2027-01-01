@@ -1,6 +1,7 @@
 """Action ``journal_batch.post``: the validated batch of the close run to the ledger, all or nothing (R2R step 6).
 
-The batch is every parked journal of the run. Separation of duties from ``journal.park`` is declared in the action
+The batch is every parked journal of the run and every parked reversal of its period and entities
+(:func:`aios.gateway.actions._r2r.parked`). Separation of duties from ``journal.park`` is declared in the action
 catalog and checked by the gateway at submit, not here.
 
 - ``validated_unchanged``: the report is active, of this run, and covers exactly the parked journals, each with its
@@ -16,6 +17,7 @@ catalog and checked by the gateway at submit, not here.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Mapping
 from decimal import Decimal
 from typing import Any
@@ -124,6 +126,26 @@ def check_invariants(
     ]
 
 
+def _reversal_in_ledger(journal: Mapping[str, Any], entries: list[Mapping[str, Any]]) -> bool:
+    """Whether the ledger holds a posted reversal exactly, line by line.
+
+    The batch compensation returns a reversal to parked, so it can be posted more than once: posting ``n`` is the
+    entry ``<id>`` (``<id>-n`` from the second on) and its compensation is ``REV-<id>`` (``REV-<id>-n``). Every posting
+    but the last must have exactly its compensation, the last has none, and no other line may carry the reference.
+    """
+    compensated = len({entry["entry_no"] for entry in entries if entry["entry_no"].startswith("REV-")})
+    expected: Counter[tuple[Any, ...]] = Counter()
+    for posting in range(1, compensated + 2):
+        entry_no = journal["id"] if posting == 1 else f"{journal['id']}-{posting}"
+        for line in journal["lines"]:
+            debit, credit = number(line["debit"]), number(line["credit"])
+            expected[entry_no, journal["period"], line["account_id"], debit, credit] += 1
+            if posting <= compensated:
+                expected[f"REV-{entry_no}", journal["period"], line["account_id"], credit, debit] += 1
+    return expected == Counter(
+        (e["entry_no"], e["period"], e["account_id"], number(e["debit"]), number(e["credit"])) for e in entries)
+
+
 def verify(payload: Mapping[str, Any], derived: Mapping[str, Any], erp_refs: Mapping[str, Any], erp: Any) -> VerificationResult:
     run = read(erp.get_document("close_run", payload["close_run_id"]), "document")
     if run is None:
@@ -135,7 +157,11 @@ def verify(payload: Mapping[str, Any], derived: Mapping[str, Any], erp_refs: Map
     for journal in batch:
         entries = read(erp.get_gl_entries(reference_id=journal["id"]), "entries")
         amount = money(number(journal["amount_twd"]))
-        if money(line_total(entries, "debit")) != amount or money(line_total(entries, "credit")) != amount:
+        if journal["reverses_journal_id"]:
+            differs = not _reversal_in_ledger(journal, entries)
+        else:
+            differs = money(line_total(entries, "debit")) != amount or money(line_total(entries, "credit")) != amount
+        if differs:
             return VerificationResult(False, f"the ledger entries of {journal['id']} differ from the journal")
     for entity in run["entities"]:
         if read(erp.get_trial_balance(run["period"], entity), "balanced") is not True:

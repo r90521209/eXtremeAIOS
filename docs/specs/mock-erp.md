@@ -118,7 +118,7 @@ ERP 沒有遷移機制：後續切片新增資料表時，以 `demo reset` 重�
 - `reconciliation_certificates`（結帳執行、公司、科目、總帳餘額、佐證餘額、調節項目、項目合計、未解釋差額、最舊項目天數、狀態 active／revoked）。
 - `bank_statement_lines` 的類型欄位名稱是 `line_type`，`get_bank_statement_lines` 回傳它。期初餘額明細不算收付款：付款對帳只取 `transaction`，結帳檢查清單的「銀行對帳單至期末」也只看 `transaction`。
 - `journals` 新增 `adjustment_type`、`auto_reversal_date`、`reverses_journal_id`（迴轉分錄指向原分錄）。同一調整類型、基礎文件、公司、期間只能有一張 parked 或 posted（資料庫唯一索引），reversed 的不計。內容雜湊只在這三欄有值時涵蓋它們，既有分錄的雜湊不變。
-- 迴轉分錄的期間是下期，但 `close_run_id` 是建立它的結帳執行；批次（`journal_batch.validate`、`journal_batch.post`）只取與結帳執行同期間的暫存分錄。下期批次納入迴轉分錄尚未實作（XAIOS-256）。
+- 迴轉分錄的期間是下期，但 `close_run_id` 是建立它的結帳執行；批次（`journal_batch.validate`、`journal_batch.post`）取本結帳執行在本期的暫存分錄，加上本期、公司在範圍內的所有暫存迴轉分錄，不論由哪個結帳執行建立（XAIOS-256）；其他結帳執行遺留的範本分錄不納入。迴轉分錄沒有範本，所以該批次的驗證與過帳都要會計主管核准（政策未改）。批次過帳的補償把迴轉分錄改回 parked（它無法由 `journal.park` 重建），之後重新過帳時總帳分錄編號加序號（`-2` 起），不與先前重複；補償的沖銷分錄編號是 `REV-` 加上它沖銷的那次過帳的編號。閘道讀回時逐筆比對期間、科目、借貸金額與編號：除了最後一次過帳，只接受先前的過帳與編號對應的沖銷分錄，其他多餘分錄一律不通過。
 
 **XAIOS-228（RA-4a-2 財務報表）實作的部分**：
 
@@ -177,6 +177,8 @@ R2R 需要一個月的帳才有東西可結。R-A 不做大量交易的產生器
 
 資料自洽：E-TW01 試算表平衡、銀行餘額不為負、四個子帳等於各自的統制科目（應收 0＝1191、應付 0＝2171、存貨 632,000＝1210、固定資產 1,125,000＝1600）。E-TW02 只有主檔與期間（2026-09 已鎖、2026-10 開啟），沒有交易。
 
+**第二期間（XAIOS-256）**：E-TW01 另有期間 2026-11（開啟），資料在 `seed.yaml` 的 `later_period_datasets`，2026-10 鎖帳後以 `seed-period --period 2026-11` 載入。內容：一筆銷貨（營收 80,000、稅 4,000、應收 84,000）與當期收款、一筆租金費用（20,000、進項稅 1,000、應付 21,000）與當期付款；銀行對帳單的 2026-10-31 期初餘額明細 1,981,100 加本期兩筆，最後一筆日期為 2026-11-30；未結項目 CB-2611-GRNI（2179、−20,500、2026-11-28）；四個計算基礎：折舊 18,750、攤銷 6,250、薪資應計 32,480、已收貨未到票 20,500（50 kg × 410）。不重複載入存貨與固定資產登記簿，交易不涉及進貨，1210 仍為 632,000。前期的未結項目不會沖銷，對帳時只選本期日期的項目。
+
 大量交易的產生器、關係人銷貨、已交貨未開票、「預期答案」輸出與以 `world` 刻意破壞資料的作法，留給之後需要它們的票（R03、R04 等情境）。
 
 ## 2. 讀取
@@ -225,8 +227,8 @@ R2R 四個讀取工具（唯讀）：
 | 操作 | 連帶 |
 |---|---|
 | `issue_invoice` | 建立應收項目（D2 不寫分錄；營收分錄由 `post_revenue_journal` 寫入） |
-| `apply_payment` | 減少應收未收金額與收款未沖銷金額；分錄：借銀行存款，貸應收帳款 |
-| `post_revenue_journal` | 分錄：借應收帳款，貸銷貨收入（未稅金額；稅額不入總帳，D2 淺做） |
+| `apply_payment` | 減少應收未收金額與收款未沖銷金額；分錄：借銀行存款，貸應收帳款（金額為沖銷金額，期間為沖銷日所在月份，參照為銀行收款編號，不是發票編號） |
+| `post_revenue_journal` | 分錄：借應收帳款（含稅總額），貸銷貨收入（未稅金額），貸銷項稅額（稅額；稅額為 0 時沒有這一行）。三個金額都從發票讀取（D81） |
 | `release_shipment` | 減少在庫與保留 |
 | `outbox_send` | 寫入寄件匣；不實際寄出 |
 
@@ -259,7 +261,7 @@ P2P 的連帶效果：
 | 合約已送簽 | `contract.signed` | 合約狀態改為已簽署 |
 | 生產工單已建立 | `production.completed` | 工單完工，增加在庫，並在同一交易為該訂單保留同量（D66） |
 | 出貨已放行 | `delivery.confirmed` | 出貨單狀態改為已交貨 |
-| 發票已開立 | `bank.receipt` | 新增一筆銀行收款 |
+| 發票已開立 | `bank.receipt` | 新增一筆銀行收款，並在同一交易新增一筆銀行對帳單收入明細（`credit`、`transaction`，參考為匯款參考，日期為收款日）；重複輸入同一筆匯款，兩者都不重複 |
 
 R2R 的連帶效果：
 
@@ -268,12 +270,12 @@ R2R 的連帶效果：
 | `start_close_run` | 範圍內各公司的期間狀態改為 closing |
 | `record_data_certificate` | 寫入資料證明：逐項狀態（obtained、missing、not_applicable）、完整度、缺漏項目；執行必須是 active。逐項狀態與完整度是閘道的衍生事實，由閘道傳入（XAIOS-203） |
 | `park_journal` | 由範本與計算基礎產生借貸兩行的暫存分錄；閘道傳入的金額必須等於基礎（XAIOS-204） |
-| `record_validation_report` | 記錄結帳執行全部暫存分錄的內容雜湊與警告（XAIOS-204） |
+| `record_validation_report` | 記錄本期批次全部暫存分錄（含上期產生的迴轉分錄，定義見第 1 節）的內容雜湊與警告（XAIOS-204、XAIOS-256） |
 | `close_subledger` | 子帳該公司該期間改為 closed，記錄閘道讀到的合計與統制科目餘額（XAIOS-204） |
-| `post_journal_batch` | 批次內所有分錄在單一交易中過帳；任何一張失敗則全部回滾。寫入時重查：報告涵蓋且僅涵蓋暫存分錄、內容未變、借貸平衡、科目啟用、期間結帳中（XAIOS-204） |
-| `delete_parked_journal`、`discard_validation_report`、`reopen_subledger`、`reverse_journal_batch` | 上面四個的補償：刪除暫存分錄、報告改為 discarded、子帳改回 open、寫入反向分錄並把分錄改為 reversed（XAIOS-204） |
+| `post_journal_batch` | 批次內所有分錄在單一交易中過帳；任何一張失敗則全部回滾。寫入時重查：報告涵蓋且僅涵蓋本期批次的暫存分錄（定義見第 1 節）、內容未變、借貸平衡、科目啟用、期間結帳中（XAIOS-204） |
+| `delete_parked_journal`、`discard_validation_report`、`reopen_subledger`、`reverse_journal_batch` | 上面四個的補償：刪除暫存分錄、報告改為 discarded、子帳改回 open、寫入反向分錄並把分錄改為 reversed（XAIOS-204；迴轉分錄改回 parked，XAIOS-256） |
 | `record_reconciliation_certificate` | 寫入對帳憑證；餘額是閘道的衍生事實。寫入時重查：執行 active 且屬於案件、期間結帳中、科目啟用、項目屬於該科目該公司且不重複、差額加得起來（XAIOS-205） |
-| `post_adjusting_journal` | 過帳；應計類型另建立一張下期首日的迴轉分錄（狀態 parked，下期自動納入批次）。兩者在同一交易。借貸科目由閘道傳入；寫入時拒絕統制科目、停用科目、金額不等於計算基礎、重複（XAIOS-205；下期納入批次見 XAIOS-256） |
+| `post_adjusting_journal` | 過帳；應計類型另建立一張下期首日的迴轉分錄（狀態 parked，下期自動納入批次）。兩者在同一交易。借貸科目由閘道傳入；寫入時拒絕統制科目、停用科目、金額不等於計算基礎、重複（XAIOS-205；下期納入批次 XAIOS-256） |
 | `revoke_reconciliation_certificate`、`reverse_adjusting_journal` | 上面兩個的補償：憑證改為 revoked（已撤銷的不再變更）；寫反向分錄、分錄改為 reversed、刪除暫存的迴轉分錄。期間已鎖定或迴轉分錄已過帳時拒絕，由人處理（XAIOS-205） |
 | `run_consolidation` | 依關係人科目對與持股資料產生沖銷分錄與合併試算表 |
 | `generate_financial_statements` | 依科目對應產生四張報表（資產負債表、損益表、權益變動表、現金流量表）、勾稽結果，並為每個數字產生參照代號；比較期間有給才計算與比較期間的差異；要不要給由租戶政策決定、由閘道核對（D57），示範政策為不比較（沒有重大差異）；在同一個交易中記錄總帳位置（範圍與比對同 `sign_off_statements`），供揭露資料核對數字一致（D61） |

@@ -1,6 +1,6 @@
 """XAIOS-325: approve and reject on the demo screen, through the code of ``python -m aios.tools.approve``.
 
-Spec: docs/specs/ops-console.md sections 5.6 and 5.10. Real HTTP with the demo token, port 0, temporary data
+Spec: docs/specs/ops-console.md sections 5.6 and 5.12. Real HTTP with the demo token, port 0, temporary data
 directories. One test per acceptance criterion.
 """
 
