@@ -30,15 +30,19 @@ def test_approved_item_with_pending_action_is_executed(tmp_path: Path) -> None:
 
     async def script(a: FakeAgent) -> dict[str, Any]:
         quote = await a.pending_quote(case_id, 10.2)
+        waiting = await a.step_of(case_id, "quote")
         a.approve(quote["approval"]["id"])
         state, item = await _read_decision(a, quote["action_id"])
-        await a.finish(quote["step"], "in_progress", "approval granted, resuming")
-        await a.claim(quote["step"])
-        return {"state": state, "item": item, "executed": await a.execute(quote["action_id"])}
+        resumed = await a.finish(quote["step"], "in_progress", "approval granted, resuming")
+        claimed = await a.claim(quote["step"])
+        return {"approval_id": quote["approval"]["id"], "waiting": waiting, "state": state, "item": item,
+                "resumed": resumed, "claimed": claimed, "executed": await a.execute(quote["action_id"])}
 
     out = agent.run(script)
     assert out["state"] == "pending_approval"
-    assert out["item"]["status"] == "approved"
+    assert out["waiting"]["status"] == "awaiting_approval"
+    assert out["item"]["id"] == out["approval_id"] and out["item"]["status"] == "approved"
+    assert out["resumed"]["status"] == "in_progress" and out["claimed"]["lease"]["holder"] == SALES
     assert out["executed"]["state"] == "verified"
 
 
@@ -48,26 +52,32 @@ def test_rejected_item_is_recorded_by_one_execute_and_raised_as_exception(tmp_pa
 
     async def script(a: FakeAgent) -> dict[str, Any]:
         quote = await a.pending_quote(case_id, 10.2)
+        waiting = await a.step_of(case_id, "quote")
         done = tool(a.env, "approve", quote["approval"]["id"], "--as", "human:sales.mgr",
                     "--decision", "rejected", "--note", note)
         assert done.returncode == 0, done.stderr
         state, item = await _read_decision(a, quote["action_id"])
         erp_before = {table: rows for table, rows in a.snapshot().items() if table.startswith("erp.")}
-        await a.finish(quote["step"], "in_progress", "approval rejected, resuming")
-        await a.claim(quote["step"])
+        resumed = await a.finish(quote["step"], "in_progress", "approval rejected, resuming")
+        claimed = await a.claim(quote["step"])
         executed = await a.execute(quote["action_id"])
         erp_after = {table: rows for table, rows in a.snapshot().items() if table.startswith("erp.")}
+        decided = (await a.ok("tracker", "get_item", {"item_id": item["id"]}))["item"]
         exception = await a.write("tracker", "create_item", SALES, type="exception", case_id=case_id,
                                   fields={"exception_type": "approval_rejected", "step_id": "quote",
-                                          "summary_md": item["decision_note"]},
+                                          "summary_md": decided["decision_note"]},
                                   idempotency_key=f"{case_id}:quote:approval_rejected")
         blocked = await a.finish(quote["step"], "blocked", "the approver rejected the quote")
-        return {"state": state, "item": item, "executed": executed, "erp_before": erp_before,
+        return {"approval_id": quote["approval"]["id"], "waiting": waiting, "state": state, "item": item,
+                "resumed": resumed, "claimed": claimed, "executed": executed, "erp_before": erp_before,
                 "erp_after": erp_after, "exception": exception["item"], "blocked": blocked}
 
     out = agent.run(script)
     assert out["state"] == "pending_approval"
+    assert out["waiting"]["status"] == "awaiting_approval"
+    assert out["item"]["id"] == out["approval_id"]
     assert out["item"]["status"] == "rejected" and out["item"]["decision_note"] == note
+    assert out["resumed"]["status"] == "in_progress" and out["claimed"]["lease"]["holder"] == SALES
     assert out["executed"]["state"] == "denied" and out["executed"]["erp_refs"] == {}
     assert out["erp_before"] and out["erp_after"] == out["erp_before"]
     assert out["exception"]["exception_type"] == "approval_rejected" and out["exception"]["status"] == "open"
