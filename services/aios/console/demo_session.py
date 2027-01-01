@@ -39,7 +39,8 @@ from aios.console.demo_catalog import (
     Stock,
 )
 from aios.console.dispatcher_process import RUNNING as DISPATCHER_RUNNING
-from aios.console.dispatcher_process import DemoDispatcher
+from aios.console.dispatcher_process import STOPPED as DISPATCHER_STOPPED
+from aios.console.dispatcher_process import DemoDispatcher, DispatcherStatus
 from aios.console.mcp_agent import TENANT, McpAgent, server_env, tool
 from aios.console.mcp_p2p_agent import P2pMcpAgent
 from aios.console.outside import Outside, OutsideCase, sim_now
@@ -248,6 +249,7 @@ class DemoSession:
     def state(self, request: DemoRequest) -> dict[str, Any]:
         """The catalog, whether each case can be started and why not, the dispatcher and the cases of this start."""
         seeded = erp_db.database_path().exists()
+        dispatcher = self.dispatcher.status()  # before the money: it settles a run the dispatcher was killed in
         spent = self._spent()
         catalog = []
         for case in CATALOG.values():
@@ -265,16 +267,17 @@ class DemoSession:
                     modes[mode]["estimate_usd"] = self.estimates[case.key]
             catalog.append({"case": case.key, "name": case.name, "process": case.process, "end": case.end,
                             "approvals": case.approvals, "modes": modes})
-        agent = self._agent_block(spent)
         opened = []
         for case_id, key, mode in list(self._cases):
             view = self._script_view(case_id, key) if mode == MODE_SCRIPT else self._agent_view(case_id)
+            if mode == MODE_AGENT and dispatcher.state == DISPATCHER_STOPPED and view["state"] in (RUNNING, WAITING):
+                # Only what the screen says: for the checks before a start the case is still unfinished.
+                view = {**view, "state": STOPPED, "approval_id": None, "note": "派工程式已停止，這個案件目前不會再前進"}
             opened.append({"case_id": case_id, "case": key, "name": CATALOG[key].name, "mode": mode, **view})
-        return {"catalog": catalog, "agent": agent, "cases": opened}
+        return {"catalog": catalog, "agent": self._agent_block(spent, dispatcher), "cases": opened}
 
-    def _agent_block(self, spent: float) -> dict[str, Any]:
+    def _agent_block(self, spent: float, dispatcher: DispatcherStatus) -> dict[str, Any]:
         """The money and the dispatcher of the real agent, with the preflight's result for the four servers."""
-        dispatcher = self.dispatcher.status()
         return {"spent_usd": round(spent, 2), "cap_usd": CAP_USD, "dispatcher": dispatcher.state,
                 "reason": USED_UP if self._used_up(spent) else dispatcher.reason, "servers": dispatcher.servers}
 

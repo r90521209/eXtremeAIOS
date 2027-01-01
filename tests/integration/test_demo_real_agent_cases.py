@@ -259,7 +259,8 @@ def test_demo_cost_cap_stops_agent_runs_and_cannot_be_raised(
         _ledger_line(session.ledger, 17.5)
         leftover = data_dir / "dispatcher" / "running.json"
         leftover.parent.mkdir(parents=True, exist_ok=True)
-        leftover.write_text(json.dumps({"run_id": "killed", "case_id": case_id, "max_budget_usd": 3}), encoding="utf-8")
+        # Its own limit, lower than the configured 3 USD per run: exactly this amount is charged.
+        leftover.write_text(json.dumps({"run_id": "killed", "case_id": case_id, "max_budget_usd": 2.5}), encoding="utf-8")
 
         def dispatch(ledger: Path, cap: str) -> subprocess.CompletedProcess[str]:
             # _command is the dispatcher test's; the later --data-dir and --ledger win
@@ -271,16 +272,16 @@ def test_demo_cost_cap_stops_agent_runs_and_cannot_be_raised(
         done = dispatch(session.ledger, "20")
         assert done.returncode == 3 and "stop level 20.00 USD (20 USD milestone)" in done.stderr, done.stderr
         lines = [json.loads(x) for x in session.ledger.read_text(encoding="utf-8").splitlines()]
-        assert [(x["run_id"], x["total_cost_usd"]) for x in lines[1:]] == [("killed", 3)] and not leftover.exists()
+        assert [(x["run_id"], x["total_cost_usd"]) for x in lines[1:]] == [("killed", 2.5)] and not leftover.exists()
         configured = tmp_path / "configured-ledger.jsonl"
         _ledger_line(configured, 32.0)  # at the stop level of dispatcher.yaml: 500 must not lift it
         done = dispatch(configured, "500")
         assert done.returncode == 3 and "stop level 32.00 USD (40 USD milestone)" in done.stderr, done.stderr
 
         state = _state(service)
-        assert (state["agent"]["reason"], state["agent"]["spent_usd"]) == (USED_UP, 20.5)
+        assert (state["agent"]["reason"], state["agent"]["spent_usd"]) == (USED_UP, 20.0)
         assert state["catalog"][0]["modes"]["agent"] == {"startable": False, "reason": USED_UP, "estimate_usd": 4.0}
-        status, answer = _start(service, "S08", "agent", {"estimate_usd": 0.2, "spent_usd": 20.5})
+        status, answer = _start(service, "S08", "agent", {"estimate_usd": 0.2, "spent_usd": 20.0})
         assert (status, answer["reason"]) == (409, USED_UP), answer
         assert state["cases"] == [] and _invoked(tmp_path) == []
 
