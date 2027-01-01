@@ -91,9 +91,7 @@ def test_operator_page_lists_nine_cases_and_starts_one(data_dir: Path) -> None:
                 "buttons => buttons.map(b => b.dataset.case)") for mode in ("script", "agent")}
             assert offered["script"] == ["S01", "S01C", "S03", "S04", "P01", "P02", "P12"]
             assert offered["agent"] == ["S01", "S04", "S08", "P01", "P12", "P14"]
-            for button in operator.locator("button[data-mode=agent]").all():
-                expect(button).to_be_disabled()
-                expect(button).to_contain_text("尚未提供")
+            expect(operator.locator("#agent")).to_contain_text("本次啟動已花 0 美元，上限 20 美元")
 
             operator.click("button[data-case=S04][data-mode=script]")
             run = operator.locator("#opened article")

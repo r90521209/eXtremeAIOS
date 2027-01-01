@@ -17,6 +17,7 @@ button:disabled{background:#e4e8ee;border-color:#c3ccd8;color:#6b7889;cursor:not
 button:focus-visible{outline:3px solid #e29a00;outline-offset:2px}
 .refused{color:#a32d20;font-weight:700;font-size:14px;overflow-wrap:anywhere}
 .note{font-weight:700}
+.ask{margin-top:8px;padding:8px 10px;border:2px solid #a26b00;border-radius:8px;background:#fff1d6;display:flex;flex-direction:column;gap:4px}
 .run{margin-bottom:10px;border-left:6px solid #2f6fb3}
 .run.waiting{border-left-color:#6a4fb0;background:#f6f2fd}
 .run.done{border-left-color:#2e7d4f}
