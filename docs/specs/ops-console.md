@@ -318,7 +318,7 @@ R2R 通常只有一個進行中的案件（一次期間結帳），矩陣只有�
 
 ### 5.8 實作說明：原型外殼的靜態服務與內容安全政策（XAIOS-314）
 
-- **靜態路由**：`GET /` 回 `index.html`；`GET /portal/<檔>` 只服務白名單內的六個檔名（`index.html`、`app.js`、`bind.js`、`demo-session.js`、`styles.css`、`i18n/en.js`，見 `server.py` 的 `PORTAL_FILES`），含 `..`、`%`、反斜線或不在名單的路徑一律 404。檔案在 `services/aios/console/portal/`，由 `docs/specs/mindnex-portal/src/` 複製而來（`docs/` 下的原型保持原狀，當驗收基準）。守衛與資料介面相同：本機、`Host` 檢查，只收 GET、HEAD（其他 405），`Cache-Control: no-store`。
+- **靜態路由**：`GET /` 回 `index.html`；`GET /portal/<檔>` 只服務白名單內的七個檔名（`index.html`、`app.js`、`bind.js`、`demo-session.js`、`styles.css`、`i18n/en.js`，以及由伺服器產生的 `today.js`（第 5.14 節），見 `server.py` 的 `PORTAL_FILES`），含 `..`、`%`、反斜線或不在名單的路徑一律 404。檔案在 `services/aios/console/portal/`，由 `docs/specs/mindnex-portal/src/` 複製而來（`docs/` 下的原型保持原狀，當驗收基準）。守衛與資料介面相同：本機、`Host` 檢查，只收 GET、HEAD（其他 405），`Cache-Control: no-store`。
 - **內容安全政策**：`/` 與 `/portal/*` 的回應為 `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'`。只有 `style-src` 允許行內樣式（原型的 `style=` 屬性；樣式不能執行程式）；`script-src` 不放寬，也沒有 `script-src-attr`。`/api/*` 與 `/demo/*` 維持不含 `style-src` 的原政策。
 - **事件委派**：原型的 66 個行內事件（`onclick`、`onchange`）改為標籤上的 `data-act`（click）或 `data-act-change`、`data-act-dragover`、`data-act-dragleave`、`data-act-drop`，參數放 `data-args`（JSON 陣列）；`app.js` 末尾的 `ACT` 表登記動作，一組監聽器沿事件路徑由內往外執行（`stopPropagation` 與 `return false` 的行為保留）。新頁面用 `A('動作名',參數…)` 產生屬性，不寫 `on…=`。接真實資料的頁面（XAIOS-327、328）沿用此機制。
 - **移除的示範控制**：交易執行中心的「▶ 模擬推進下一階段」按鈕與 `adv()` 函式。其餘原型內容不變。
@@ -367,7 +367,7 @@ P01、P02、P12 在 `services/aios/console/scripts/p2p.py`，沿用上述執行�
 - **資料來源**：待核准與例外取自 `/api/overview` 的 `attention`；`attention` 不含停留過久，停留過久取自同一回應的案件矩陣（任一格子 `stuck` 為真；所有流程都列，已結案的不列，R2R 的步驟名稱用 `step_labels`）。矩陣每個流程最多 50 個案件，超過的部分不會列為停留過久。詢價原文取自 `/api/cases/{case_id}` 的 `case.facts.inquiry.raw_text`。案件不在矩陣內（超過每頁 50 列，或 R2R 案件）時，該列沒有詢價原文。
 - **交易執行中心**：案件標頭下多一行客戶詢價原文。
 - **外部文字**：`bind.js` 的畫面一律由 `el()` 建立，字串只會成為文字節點，不使用 `innerHTML`；詢問原文、案件名稱（客戶名稱寫在這裡）、案件編號都經過它。系統沒有另外把客戶主檔名稱送到畫面。
-- **信件中心**：尚未接系統資料（屬 XAIOS-315），目前只有原型的假信件；接上寄件匣時同樣要用 `el()` 寫入。
+- **信件中心**：寄件匣的信由 XAIOS-315 接上（第 5.14 節），同樣只用 `el()` 寫入。
 - **重讀與讀不到**：待辦與核准頁和其他接系統的頁面一樣每 10 秒重讀，讀不到的來源在頁首標明（第 5.10 節）。
 
 ### 5.12 實作說明：畫面上的核准與退回（XAIOS-325）
@@ -392,6 +392,34 @@ P01、P02、P12 在 `services/aios/console/scripts/p2p.py`，沿用上述執行�
 - **送出**：`{decision, note, pressed_by}`，`pressed_by` 為目前角色代碼；核准的 `note` 為 `null`，退回必填、最多 500 字。送出中兩顆按鈕停用，不自動重送；任何回應或斷線之後立即重讀（仍只有一個輪詢迴圈），畫面不先行改狀態。200、409、401、403、404 之後該視窗的按鈕維持停用；其他狀態碼與斷線可再按。
 - **訊息**：依狀態碼顯示中文（英文介面有對應譯文），不顯示伺服器的英文 `reason`；401、403、404 同時清掉通行碼並收起按鈕。
 - **AI 理由的語言**：開票、收入認列、發布營收報告三個核准點的 `decision` 摘要改為繁體中文。
+
+### 5.14 實作說明：數字、信件中心與日期（XAIOS-315）
+
+**資料介面只加欄位。** `/api/overview` 的 `tiles.gateway_today` 加 `blocked_by_policy`（模擬時被政策或不變條件拒絕，即狀態為 `rejected` 的筆數）與 `blocked_by_permission`（閘道自己寫的 `guard_denial`），兩者相加等於 `blocked`；`tiles` 加 `completed_since_start`（狀態為 `closed` 且最後變更在本次啟動之後的案件數）。`/api/outbox` 的 `messages` 不變，另加 `subjects`（信件編號對主旨）：寄件匣只存範本名稱與變數，主旨由租戶 `messages/templates.yaml` 的主旨代入變數得出，範本讀不到或不認得時為 `null`。
+
+**數字＝原型的起點＋本次啟動後的增量**（起點就是原型畫面上的數字，`bind.js` 只加增量）：
+
+| 頁面 | 欄位 | 增量 | 依賴的來源 |
+|---|---|---|---|
+| 控制塔 | 通過、擋下（政策）、送人類核准 | `passed`、`blocked_by_policy`、`sent_to_human` | 閘道 |
+| 控制塔 | 擋下（權限） | `blocked_by_permission` | 證據紀錄 |
+| 營運總覽 | 今日 AI 自主完成作業 | `completed_since_start` | 工單系統 |
+| 營運總覽 | 卡住警示 | 停留過久的案件數（所有流程，第 5.11 節） | 工單系統 |
+| 職務儀表板 | 待決事項 | 目前有待核准單的案件數 | 工單系統 |
+
+- 來源讀不到時該欄顯示起點數字，頁首（`#main` 之外）標明來源。工單系統讀不到但讀過資料時沿用上次的資料。閘道資料庫在第一次動作之前不存在，此時也算讀不到。
+- 待辦與核准頁的「AI 已自主完成（今日）」與各頁的延遲警示不在本節範圍，維持原型的值。
+
+**信件中心。** 寄件匣的信插在原型「信件」表的最前面，新的在上。欄位：寄件帳號（寄件匣沒有寄件人欄：寄給供應商的用 `p2p.agent@ai.tpm.com.tw`，寄給客戶的用 `o2c.agent@ai.tpm.com.tw`）、收件人、副本（`—`）、主旨、狀態加「本次寄出」（寄件匣沒有時間欄，不編造時間）。點一列開視窗看內文：自由文字信顯示 `body` 原文，其他範本逐欄列出變數。主旨、收件人與內文一律以 `el()` 寫入；帳號由資料介面遮罩。附件不顯示。不產生來信。
+
+**日期。** 基準日是主控台本次啟動的當地日期，`/portal/today.js` 只有一行 `const BASE_DAY='YYYY-MM-DD';`，內容安全政策不放寬。`app.js` 的原型日期都由它推算：
+
+- 一般日期與月日（`PD`、`MD`）：和原型的「今天」2026-12-27 相差幾天，就和基準日相差幾天。
+- 帳務期間與月底（`PM`、`ME`）依曆月：本期為基準日所在月份（1 日起、截至基準日），上期月費的截止日與開票日為上月最後一天，到期日再加 30 日。基準日在月初時，本期服務項目的日期（基準日前 9 天、5 天）會落在上個月。
+- 單據編號裡的年月（例如 `TXN-O2C-26-0091`、`TRX-26122701`、`INV-2026-1186`）是編號，不改。
+- 真實案件的時間（`bind.js` 的 `fmt`）換成本機時間顯示，和基準日一致。ERP 的模擬時鐘對齊當天屬 XAIOS-346。
+
+**測試。** `tests/integration/test_portal_numbers_mail_dates.py` 三個測試。`test_console_portal.py` 的逐頁比對改在原型的「今天」啟動主控台，含日期的頁面仍與原型逐字比對。
 
 ## 6. 行為規則
 
