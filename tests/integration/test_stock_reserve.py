@@ -10,7 +10,7 @@ from typing import Any
 
 from fake_agent import BOSS, FakeAgent
 
-PRODUCT, QTY = "P-CN-0401", 20000  # seed: on hand 30,000, reserved 5,000
+PRODUCT, QTY = "P-CN-0401", 20000  # seed: on hand 50,000, reserved 5,000
 
 
 def _released_order(a: FakeAgent, case_id: str) -> Any:
@@ -37,10 +37,10 @@ def test_stock_reserve_reduces_available(tmp_path: Path) -> None:
         return {"order_id": order_id, "before": before, "reserved": reserved}
 
     out = agent.run(script)
-    assert (out["before"]["reserved"], out["before"]["available"]) == (5000, 25000)
+    assert (out["before"]["reserved"], out["before"]["available"]) == (5000, 45000)
     assert out["reserved"]["executed"]["state"] == "verified"
     stock = agent.stock_of(PRODUCT)
-    assert (stock["on_hand"], stock["reserved"], stock["available"]) == (30000, 25000, 5000)
+    assert (stock["on_hand"], stock["reserved"], stock["available"]) == (50000, 25000, 25000)
     assert [(r["order_id"], r["qty"]) for r in stock["reservations"]] == [(out["order_id"], QTY)]
 
 

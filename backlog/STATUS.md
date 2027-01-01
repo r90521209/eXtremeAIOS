@@ -292,6 +292,16 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
   - AC1 約 45 秒（19 個角色共 604 次點選，另在同一瀏覽器開原型原檔比對）。
   - 原型的「安全情境」「風險情境評估」是產品用語，AC5 不禁止（lead 決定 3）。
 
+## D4-4a O2C 腳本模式，在核准點停下（XAIOS-316）
+
+- 完成內容：`services/aios/console/script_mode.py`（`ScriptRunner`：階段清單、`Wait`／`Done`、每 0.5 秒以規則層有效狀態輪詢、`nudge()`、退回時讀原因並交給 `Wait.on_rejected` 掛鉤）與 `services/aios/console/scripts/o2c.py`（S01、S01 含合約、S03、S04 四個階段清單）。`FakeAgent` 的 MCP 輔助程式搬到 `services/aios/console/mcp_agent.py`（`McpAgent`，不含任何決定核准的方法）；`tests/integration/fake_agent.py` 重新匯出並保留只有測試能做的部分（`approve`、`inject_decision`、快照、自行核准的整案流程）。開案寫 `facts.handler = "script"`：O2C 事實綱要新增 `handler`，並列入 `case_facts_fixed_at_creation`（代理不能改；`services/aios/common/config.py` 的檢查允許單層事實路徑）。
+- 測試：`tests/integration/test_demo_script_mode.py` 一個測試；四個刻意破壞（拿掉等核准、讀原始儲存狀態而非有效狀態、每案開頭重置 ERP、不寫處理者標記）都在副本上確認測試失敗。
+- 庫存：依規格表順序累積案件時，P-CN-0401 原本可用 25000 不夠（S01 10000、S01 含合約 20000、S04 10000）。XAIOS-326 選項 A：種子 `on_hand` 30000 改 50000（`reserved` 5000 不變）。已同步更新 `tests/contract/test_erp_server.py`（ATP 查詢數量 30000→50000、可用 25000→45000，缺口仍 5000）、`test_stock_reserve.py`（可用 25000→45000；在手 30000→50000，可用 5000→25000）、`test_shipment_release.py`（在手 30000→50000）；其餘斷言與 `assurance/scenarios.yaml`、`docs/specs/mock-erp.md` 不變。時鐘與信用額度沒有互相干擾。
+- 已知限制：
+  - 階段之間的筆記（訂單編號等）只在記憶體；執行器程序結束，案件不能續跑。
+  - 給 AI 的理由與說明：階段腳本與 `submit_action` 的理由已是繁體中文；`McpAgent` 共用輔助程式內的決策摘要仍是英文（改了會動到既有測試的字串），待 XAIOS-317 前一併處理。
+  - 派工程式依標記不喚醒腳本案件屬 XAIOS-317；P2P 腳本屬 XAIOS-324；畫面核准與退回屬 XAIOS-325。
+
 ## O2C 腳本化 S01（含合約）與 S03（含生產）跑到結案（XAIOS-271）
 
 `tests/integration/test_fake_agent_s01_s03.py` 兩個測試（假代理，不花模型費用）：
@@ -720,7 +730,15 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - 共用程式修改：派工、閘道、tracker、證據的程式零修改。產品程式只新增上述示範指令（`services/aios/tools/r2r_demo.py`、`adapters/erp/mock/seed.py`）。
 - 驗收測試：`tests/integration/test_r2r_scripted_run.py`（三項，R02 只跑一次）。
 - 未做：兩家公司、真實代理、需求方指令與報表列印（XAIOS-209）。腳本不處理 `waiting` 步驟的喚醒（兩個情境不會出現）。
-- 已知限制（派工程式，本票未改）：步驟 15 有發布與鎖帳兩張核准單。發布已核准、鎖帳待決時，`approval_decided` 仍因舊的已核准單成立，派工程式每一輪都會再啟動一次執行（本機以腳本連跑三輪確認）；真實代理下會消耗每案件花費上限。
+- 已知限制（派工程式，本票未改）：步驟 15 有發布與鎖帳兩張核准單。發布已核准、鎖帳待決時，`approval_decided` 仍因舊的已核准單成立，派工程式每一輪都會再啟動一次執行（本機以腳本連跑三輪確認）；真實代理下會消耗每案件花費上限。已由 XAIOS-331 修正。
+
+### 每個核准決定最多喚醒一次（XAIOS-331）
+
+- 交付：`state.json` 新增 `consumed_approvals`；`approval_decided` 只看未列入的已決定核准單，執行正常結束後才列入啟動當下的那幾張；步驟仍是 `awaiting_approval` 且沒有待決或新決定的核准單時開例外單「Approval decision not handled」。`evaluate()` 多回傳一個欄位。規則見 `docs/specs/dispatcher.md` 第 2 節。
+- 開出上述例外單時不列入：人解決例外單後同一決定再喚醒一次，否則案件沒有任何規則可再喚醒。步驟已沒有待決的核准單（例如待決的那張被撤回）時，已列入的決定同樣可再喚醒一次。
+- 驗收測試：`tests/integration/test_dispatcher_wake.py`（新增兩項）。
+- 升級影響：舊的 `state.json` 沒有新欄位，升級前已處理、步驟仍在 `awaiting_approval` 的決定會再喚醒一次。
+- 未做：處理者標記（D77，XAIOS-317）；步驟停在 `awaiting_approval` 而核准單全部撤回（`expired`）、沒有任何決定、且不是由核准決定喚醒的執行造成時，仍沒有規則會喚醒（原有行為）。一次執行正常結束卻沒有處理某個決定、同一步驟另有待決的核准單時，要等那一張決定後才再喚醒。
 
 ## R-A 驗收示範（XAIOS-209）
 

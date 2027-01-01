@@ -105,7 +105,7 @@ def test_get_atp_and_get_credit_status_through_the_server(tmp_path: Path) -> Non
                 await session.initialize()
                 return (
                     await call(session, "get_atp", {"product_id": "P-CN-0401", "qty": 100}),
-                    await call(session, "get_atp", {"product_id": "P-CN-0401", "qty": 30000}),
+                    await call(session, "get_atp", {"product_id": "P-CN-0401", "qty": 50000}),
                     await call(session, "get_credit_status", {"customer_id": "C-1001"}),
                     await call(session, "get_atp", {"product_id": "P-NONE", "qty": 1}),
                     await call(session, "get_credit_status", {"customer_id": "C-NONE"}),
@@ -113,7 +113,7 @@ def test_get_atp_and_get_credit_status_through_the_server(tmp_path: Path) -> Non
 
     enough, short, credit, no_product, no_customer = anyio.run(go)
     assert enough["shortage"] == 0 and enough["available_now"] == 100
-    assert short["available_now"] == 25000 and short["shortage"] == 5000  # on_hand 30000, reserved 5000
+    assert short["available_now"] == 45000 and short["shortage"] == 5000  # on_hand 50000, reserved 5000
     assert short["earliest_date"] > enough["earliest_date"]  # today + lead_time_days (5)
     assert set(credit) == {"limit_twd", "open_twd", "overdue_twd", "overdue_days_max"}
     assert credit["overdue_days_max"] >= 0
