@@ -27,7 +27,8 @@ Every method takes an idempotency key and ``preview`` and runs through
 
 The compensations of the catalog are ``cancel_close_run`` (the run is cancelled, its periods return to open),
 ``revoke_data_certificate`` (marked revoked), ``delete_parked_journal``, ``discard_validation_report`` (marked
-discarded), ``reopen_subledger``, ``reverse_journal_batch`` (mirrored ledger entries, journals marked reversed),
+discarded), ``reopen_subledger``, ``reverse_journal_batch`` (mirrored ledger entries, journals marked reversed, the
+reversal of an adjusting journal parked again),
 ``revoke_reconciliation_certificate`` (marked revoked) and ``reverse_adjusting_journal`` (mirrored ledger entries,
 journal marked reversed, parked reversal removed).
 
@@ -119,14 +120,18 @@ def _closing(connection: sqlite3.Connection, period: str, entity: str, close_run
 
 
 def _parked(connection: sqlite3.Connection, close_run_id: str) -> list[dict[str, Any]]:
-    """The parked journals of the run's period, lines parsed, ordered by id.
+    """The batch of the run: its own parked journals of its period, and every parked reversal of that period of an
+    entity in its scope, whichever run created it (XAIOS-256). Lines parsed, ordered by id.
 
-    A parked reversal of an adjusting journal carries the run that created it but belongs to the next period, so it
-    is not part of this run's batch (XAIOS-205).
+    A parked reversal of an adjusting journal carries the run that created it but belongs to the next period, so the
+    run that created it does not post it; the close of the next period does. Any other journal another run left
+    parked stays out. The gateway selects the same set (``aios.gateway.actions._r2r.parked``).
     """
     ids = connection.execute(
-        "SELECT j.id FROM journals j JOIN close_runs r ON r.id = j.close_run_id "
-        "WHERE j.close_run_id = ? AND j.status = 'parked' AND j.period = r.period ORDER BY j.id",
+        "SELECT j.id FROM journals j JOIN close_runs r ON r.id = ? "
+        "WHERE j.status = 'parked' AND j.period = r.period AND (j.close_run_id = r.id "
+        "OR (j.reverses_journal_id IS NOT NULL AND j.entity_id IN (SELECT value FROM json_each(r.entities)))) "
+        "ORDER BY j.id",
         (close_run_id,),
     ).fetchall()
     return [_row(connection, "journals", r[0]) for r in ids]
@@ -194,6 +199,16 @@ def _check_journal(connection: sqlite3.Connection, journal: Mapping[str, Any]) -
         account = connection.execute("SELECT is_active FROM gl_accounts WHERE id = ?", (line["account_id"],)).fetchone()
         if account is None or account[0] != 1:
             raise IntegrityRejected("reference", f"account {line['account_id']!r} of {journal['id']} is not active")
+
+
+def _entry_no(connection: sqlite3.Connection, base: str) -> str:
+    """``base``, or ``base-2``, ``base-3``, ... when the ledger holds it already: a reversal that the batch
+    compensation returned to parked is posted again under its own entry number (XAIOS-256)."""
+    entry_no, number = base, 1
+    while connection.execute("SELECT 1 FROM gl_entries WHERE entry_no = ?", (entry_no,)).fetchone() is not None:
+        number += 1
+        entry_no = f"{base}-{number}"
+    return entry_no
 
 
 def _ledger(
@@ -569,7 +584,8 @@ class R2rErpWriter(P2pErpWriter):
         validation_report_id: str,
         preview: bool = False,
     ) -> dict[str, Any]:
-        """Post every parked journal of the run in one transaction: all of them, unchanged since the report, or none."""
+        """Post the whole batch of the run (:func:`_parked`) in one transaction: all of it, unchanged since the
+        report, or none."""
         request = {"case_id": case_id, "close_run_id": close_run_id, "validation_report_id": validation_report_id}
 
         def apply(connection: sqlite3.Connection) -> dict[str, Any]:
@@ -590,7 +606,7 @@ class R2rErpWriter(P2pErpWriter):
                     raise IntegrityRejected("state", f"journal {journal['id']} is not of the close period {period}")
                 _closing(connection, period, journal["entity_id"], close_run_id)
                 _check_journal(connection, journal)
-                changes += _ledger(connection, journal["id"], case_id, journal)
+                changes += _ledger(connection, _entry_no(connection, journal["id"]), case_id, journal)
                 connection.execute(
                     "UPDATE journals SET status = 'posted', batch_id = ? WHERE id = ?", (batch_id, journal["id"])
                 )
@@ -676,7 +692,12 @@ class R2rErpWriter(P2pErpWriter):
         )
 
     def reverse_journal_batch(self, idempotency_key: str, *, batch_id: str, preview: bool = False) -> dict[str, Any]:
-        """Compensation of ``post_journal_batch``: mirrored ledger entries; the journals become reversed."""
+        """Compensation of ``post_journal_batch``: mirrored ledger entries; the journals become reversed.
+
+        A reversal of an adjusting journal returns to parked instead (XAIOS-256): only the accrual creates it, so it
+        cannot be parked again. It keeps ``batch_id`` until it is posted again, so that compensating the same batch a
+        second time before that changes nothing.
+        """
 
         def apply(connection: sqlite3.Connection) -> dict[str, Any]:
             _text("batch_id", batch_id)
@@ -687,7 +708,7 @@ class R2rErpWriter(P2pErpWriter):
                 raise IntegrityRejected("reference", f"journal batch {batch_id!r} does not exist")
             changes: list[dict[str, Any]] = []
             for journal_id, status in rows:
-                if status == "reversed":
+                if status != "posted":  # compensated already: reversed, or a reversal that is parked again
                     continue
                 journal = _row(connection, "journals", journal_id)
                 if connection.execute(
@@ -695,8 +716,10 @@ class R2rErpWriter(P2pErpWriter):
                     (journal["period"], journal["entity_id"]),
                 ).fetchone():
                     raise IntegrityRejected("state", f"period {journal['period']} of the batch is locked")
-                changes += _ledger(connection, f"REV-{journal_id}", journal["case_id"], journal, reverse=True)
-                connection.execute("UPDATE journals SET status = 'reversed' WHERE id = ?", (journal_id,))
+                entry_no = _entry_no(connection, f"REV-{journal_id}")
+                changes += _ledger(connection, entry_no, journal["case_id"], journal, reverse=True)
+                after = "parked" if journal["reverses_journal_id"] else "reversed"
+                connection.execute("UPDATE journals SET status = ? WHERE id = ?", (after, journal_id))
                 changes.append({"table": "journals", "action": "update", "row": _row(connection, "journals", journal_id)})
             return {"document_type": "journal_batch", "document_id": batch_id, "changes": changes}
 

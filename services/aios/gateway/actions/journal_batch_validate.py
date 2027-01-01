@@ -1,6 +1,7 @@
 """Action ``journal_batch.validate``: the tenant accounting rule set applied to every parked journal (R2R step 4).
 
-The batch is every parked journal of the close run; the rules are ``close.rule_set`` of the business rules, applied
+The batch is every parked journal of the close run and every parked reversal of its period and entities
+(:func:`aios.gateway.actions._r2r.parked`); the rules are ``close.rule_set`` of the business rules, applied
 by the gateway against ERP data. A rule id this module does not know fails closed (``rules_from_tenant``), it is
 never skipped. Errors reject the simulation; warnings send the action to a person (approval policy).
 
