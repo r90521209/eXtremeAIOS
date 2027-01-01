@@ -141,8 +141,17 @@ class Api:
         columns = ((self.console.get("matrix") or {}).get("case_columns") or {}).get(pid) or {}
         shown_hours = (self.console.get("matrix") or {}).get("show_closed_for_hours", 24)
         page = (self.console.get("matrix") or {}).get("page_size", 50)
+        approvals = (self.config.tenant.get("approvals") or {}).get("gates") or {}
         steps = [
-            {"id": sid, "seq": s["seq"], "label": labels.get(sid, sid)}
+            {
+                "id": sid, "seq": s["seq"], "label": labels.get(sid, sid),
+                # The policy's values as written; a missing gate is null (unknown), never "off".
+                "gates": [
+                    {"action": action, "mode": (approvals.get(action) or {}).get("mode"),
+                     "approver_role": (approvals.get(action) or {}).get("approver_role")}
+                    for action in s.get("actions") or []
+                ],
+            }
             for sid, s in sorted(definition.items(), key=lambda kv: kv[1]["seq"])
         ]
         rows = []
