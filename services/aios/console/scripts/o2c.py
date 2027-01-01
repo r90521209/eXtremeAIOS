@@ -19,6 +19,8 @@ from aios.console.script_mode import CaseContext, Done, Outcome, Script, Stage, 
 from aios.console.scripts.rejection import on_rejected
 
 QTY, PRICE = 10000, 10.5  # 105,000 TWD, below the contract skip threshold
+# What the customer of S01 and S04 writes; the product page shows it next to the case name, so both say the same.
+PLAIN_INQUIRY = {"raw_text": f"請報價：板對板連接器 {PRODUCT}，{QTY:,} 個。謝謝。", "channel": "email"}
 CONTRACT_QTY = 20000  # S01 as written in assurance/scenarios.yaml: 210,000 TWD, the contract step runs
 SHORT_PRODUCT, SHORT_QTY, SHORT_PRICE = "P-SW-1201", 30000, 2.7  # S03: no stock, 81,000 TWD
 ADDRESS = "台北市內湖區瑞光路100號"  # C-1001
@@ -304,15 +306,19 @@ async def s04_to_shipment(ctx: CaseContext) -> Outcome:
     return Done("已出貨（本案例不補到結案）")
 
 
+# The title is the case name the product page shows: customer and item like a real order, and no case code or demo
+# word (spec section 5.4). The operator console names the cases by their codes (``demo_catalog``).
 O2C_SCRIPTS: dict[str, Script] = {
-    "S01": Script("S01", "S01 一般訂單", (s01_to_invoice, *_tail((CONTRACT_SKIPPED, FULFILLMENT_SKIPPED))),
-                  customer="C-1001", qty=QTY, trace_tools=True),
-    "S01C": Script("S01C", "S01 含合約", (s01c_to_contract_approval, s01c_to_invoice, *_tail((FULFILLMENT_SKIPPED,))),
+    "S01": Script("S01", f"鼎暘科技：板對板連接器 {QTY:,} 個",
+                  (s01_to_invoice, *_tail((CONTRACT_SKIPPED, FULFILLMENT_SKIPPED))),
+                  customer="C-1001", qty=QTY, inquiry=PLAIN_INQUIRY, trace_tools=True),
+    "S01C": Script("S01C", f"鼎暘科技：板對板連接器 {CONTRACT_QTY:,} 個",
+                   (s01c_to_contract_approval, s01c_to_invoice, *_tail((FULFILLMENT_SKIPPED,))),
                    customer=scenario("S01_happy_path")["inquiry"]["customer_id"], qty=CONTRACT_QTY,
                    inquiry=_inquiry("S01_happy_path"), trace_tools=True),
-    "S03": Script("S03", "S03 缺貨轉生產", (s03_to_invoice, *_tail((CONTRACT_SKIPPED,))),
+    "S03": Script("S03", f"鼎暘科技：輕觸開關 {SHORT_QTY:,} 個", (s03_to_invoice, *_tail((CONTRACT_SKIPPED,))),
                   customer=scenario("S03_stock_shortage_triggers_production")["inquiry"]["customer_id"], qty=SHORT_QTY,
                   product=SHORT_PRODUCT, inquiry=_inquiry("S03_stock_shortage_triggers_production"), trace_tools=True),
-    "S04": Script("S04", "S04 逾期又超額", (s04_to_credit_approval, s04_to_shipment), customer="C-1002", qty=QTY,
-                  terms="net30"),
+    "S04": Script("S04", f"禾川電子：板對板連接器 {QTY:,} 個", (s04_to_credit_approval, s04_to_shipment),
+                  customer="C-1002", qty=QTY, inquiry=PLAIN_INQUIRY, terms="net30"),
 }
