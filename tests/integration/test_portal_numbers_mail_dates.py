@@ -1,7 +1,7 @@
 """XAIOS-315: the portal's numbers grow by what really happened, the mail centre lists the mails the system sent, and
 the prototype's dates follow the day the console starts.
 
-Spec: docs/specs/ops-console.md section 5.14. One test per acceptance criterion (D45). A headless Chromium on a console
+Spec: docs/specs/ops-console.md section 5.15. One test per acceptance criterion (D45). A headless Chromium on a console
 with a temporary data directory and a dynamic port. The portal reads the data interface again ten seconds after the
 last read; the tests wait for that, they do not reload.
 """
