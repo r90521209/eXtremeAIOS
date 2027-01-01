@@ -302,6 +302,14 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
   - 給 AI 的理由與說明：階段腳本與 `submit_action` 的理由已是繁體中文；`McpAgent` 共用輔助程式內的決策摘要仍是英文（改了會動到既有測試的字串），待 XAIOS-317 前一併處理。
   - 派工程式依標記不喚醒腳本案件屬 XAIOS-317；P2P 腳本屬 XAIOS-324；畫面核准與退回屬 XAIOS-325。
 
+## D4-2 交易執行中心與流程頁接真實案件（XAIOS-327）
+
+- 完成內容：交易執行中心與 P-B01、P-B02 流程頁顯示系統的真實案件、步驟狀態、客戶供應商銀行的回應與步驟詳情；人類核准點依 `/api/overview` 的政策 `gates` 標示（由 XAIOS-339 提供，沒有時寫「核准設定未知」）；讀不到的來源逐一標示。細節見 `docs/specs/ops-console.md` 第 5.10 節。
+- 測試：`tests/integration/test_console_portal.py` 增一個測試（腳本化 Agent 實際跑出一個 O2C 與一個 P2P 案件）。
+- 已知限制：
+  - 步驟中文名稱同時寫在 `bind.js`（第 5.4 節的名稱表）與 `config/runtime/console.yaml` 的 `step_labels`（較短的欄位標籤），改名要兩邊看。
+  - 讀不到來源、開著說明時斷線、保留捲動位置只做過手動檢查，沒有自動測試（本票只一個測試，D45）。
+
 ## O2C 腳本化 S01（含合約）與 S03（含生產）跑到結案（XAIOS-271）
 
 `tests/integration/test_fake_agent_s01_s03.py` 兩個測試（假代理，不花模型費用）：
