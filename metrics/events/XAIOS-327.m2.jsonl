@@ -3,3 +3,4 @@
 {"ts":"2027-01-01T17:05:15Z","event":"stage_transition","ticket":"XAIOS-327","agent":"m2/orch-20270101-hauf","machine":"m2","session":"orch-20270101-hauf","data":{"from":"Testing","to":"In Review"}}
 {"ts":"2027-01-01T17:08:06Z","event":"reopen","ticket":"XAIOS-327","agent":"m2/orch-20270101-hauf","machine":"m2","session":"orch-20270101-hauf","data":{"from":"In Review","to":"In Progress","reason":"review_request_changes","blocking":6}}
 {"ts":"2027-01-01T17:47:31Z","event":"stage_transition","ticket":"XAIOS-327","agent":"m2/orch-20270101-hauf","machine":"m2","session":"orch-20270101-hauf","data":{"from":"In Progress","to":"In Review"}}
+{"ts":"2027-01-01T17:58:44Z","event":"blocked","ticket":"XAIOS-327","agent":"m2/orch-20270101-hauf","machine":"m2","session":"orch-20270101-hauf","data":{"reason":"waits for XAIOS-339 merge"}}
