@@ -190,7 +190,7 @@ class DemoSession:
             except DemoError:
                 self.dispatcher.stop()  # the half-opened case could not be parked: nothing may wake it
                 raise
-            raise DemoError(409, "開案失敗，沒有啟動真實 Agent；留下的案件不會被處理，請按重來") from exc
+            raise DemoError(409, "開案失敗，留下的案件已暫停、不會再處理；請先看已花金額，再按重來") from exc
 
     def _check_open(self) -> None:
         if self._closed:
