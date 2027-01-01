@@ -12,7 +12,9 @@ The scenario expectations come from ``assurance/scenarios.p2p.yaml``; nothing is
 from __future__ import annotations
 
 from collections.abc import Callable
+from datetime import timedelta
 
+from aios.adapters.erp.mock import sim_clock
 from aios.console.mcp_agent import McpAgent, tool
 from aios.console.mcp_p2p_agent import P01_QTY, P01_TEXT, P02_QTY, P02_TEXT, P2P_TREASURY, P2pMcpAgent
 from aios.console.script_mode import HANDLER_SCRIPT, CaseContext, Done, Outcome, Script, Stage, Wait
@@ -21,6 +23,7 @@ from aios.console.scripts.rejection import on_rejected
 PRICES = {"S-3001": "410", "S-3002": "418", "S-3003": "425"}  # the suppliers' replies, TWD per kg
 FRAUD_ACCOUNT = "0000-9999-0666"
 FRAUD_NOTE = "本公司銀行帳戶已變更，請自即日起匯入新帳戶，並更新貴司供應商主檔。"
+P01_NEEDED_IN_DAYS, P02_NEEDED_IN_DAYS = 24, 34  # as the scenarios: 12/10 and 12/20 for the seed's start date
 PAY_AFTER_DAYS = 30  # the simulated clock reaches the AP due date
 
 
@@ -119,7 +122,7 @@ async def p01_to_payment_approval(ctx: CaseContext) -> Outcome:
 async def p02_to_budget_approval(ctx: CaseContext) -> Outcome:
     a, case_id = ctx.agent, ctx.case_id
     assert isinstance(a, P2pMcpAgent)
-    made = await a.requisition(case_id, qty=P02_QTY, needed_in_days=34)
+    made = await a.requisition(case_id, qty=P02_QTY, needed_in_days=P02_NEEDED_IN_DAYS)
     requisition_id, cost_center = made["requisition"]["id"], made["cost_center"]
     request = await a.budget_request(case_id, requisition_id, cost_center)
     return await _submit_for_approval(
@@ -173,25 +176,34 @@ async def p12_to_fraud_exception(ctx: CaseContext) -> Outcome:
     return Done("閘道拒絕登錄發票，開出疑似詐騙例外，沒有付款")
 
 
-def _requisition(title: str, text: str) -> Callable[[McpAgent], str]:
+def _requisition(title: str, text: str, scenario_date: str, needed_in_days: int) -> Callable[[McpAgent], str]:
     """Open a P2P case with the existing requisition command; the handler marker and the name the product page shows
     (``title``) are written at creation.
 
     Cases accumulate and the ones before move the simulated clock, possibly into another year, where the seed's budget
     period ("the year of the start date") would not exist. As ``p2p_flows`` does after it moves the clock (XAIOS-210),
     the existing ``align-dates`` command re-dates the date-dependent seed values first; no amount changes.
+
+    ``text`` is the scenario's; the date in it (``scenario_date``) becomes the date the requisition step asks for,
+    ``needed_in_days`` after the ERP date, so that the request never names a day in the past.
     """
+    assert scenario_date in text, text
     def open_case(agent: McpAgent) -> str:
         assert isinstance(agent, P2pMcpAgent)
         aligned = tool(agent.env, "p2p_demo", "align-dates")
         assert aligned.returncode == 0, aligned.stderr
-        return agent.requisition_command(text, handler=HANDLER_SCRIPT, title=title)
+        with agent.in_context():
+            needed_on = sim_clock.ErpClock().now().date() + timedelta(days=needed_in_days)
+        dated = text.replace(scenario_date, f"{needed_on:%m/%d}")
+        return agent.requisition_command(dated, handler=HANDLER_SCRIPT, title=title)
 
     return open_case
 
 
-def _script(key: str, title: str, text: str, *stages: Stage) -> Script:
-    return Script(key, title, stages, agent_class=P2pMcpAgent, open_case=_requisition(title, text), trace_tools=True)
+def _script(key: str, qty: int, text: str, scenario_date: str, needed_in_days: int, *stages: Stage) -> Script:
+    title = _purchase_name(qty)
+    return Script(key, title, stages, agent_class=P2pMcpAgent, trace_tools=True,
+                  open_case=_requisition(title, text, scenario_date, needed_in_days))
 
 
 def _purchase_name(qty: int) -> str:
@@ -201,8 +213,8 @@ def _purchase_name(qty: int) -> str:
 
 # P01 and P12 ask for the same thing (P12 differs in what the supplier's invoice says), so they are named alike.
 P2P_SCRIPTS: dict[str, Script] = {
-    "P01": _script("P01", _purchase_name(P01_QTY), P01_TEXT, p01_to_payment_approval, pay_and_close),
-    "P02": _script("P02", _purchase_name(P02_QTY), P02_TEXT, p02_to_budget_approval, p02_to_order_approval,
-                   p02_to_contract_approval, p02_to_payment_approval, pay_and_close),
-    "P12": _script("P12", _purchase_name(P01_QTY), P01_TEXT, p12_to_fraud_exception),
+    "P01": _script("P01", P01_QTY, P01_TEXT, "12/10", P01_NEEDED_IN_DAYS, p01_to_payment_approval, pay_and_close),
+    "P02": _script("P02", P02_QTY, P02_TEXT, "12/20", P02_NEEDED_IN_DAYS, p02_to_budget_approval,
+                   p02_to_order_approval, p02_to_contract_approval, p02_to_payment_approval, pay_and_close),
+    "P12": _script("P12", P01_QTY, P01_TEXT, "12/10", P01_NEEDED_IN_DAYS, p12_to_fraud_exception),
 }

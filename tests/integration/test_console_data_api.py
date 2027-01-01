@@ -208,10 +208,9 @@ def test_demo_writes_require_token(world: World) -> None:
                 status, _, body = _request(demo, "POST", path + suffix, headers)
                 assert status in (401, 403), (path, headers, suffix, status)
                 assert token not in body.decode("utf-8")
-            # Passed the guards: the approval (XAIOS-325) and new-case (XAIOS-317) handlers refuse the empty body; reset
-            # is not registered yet.
-            expected = 501 if path == "/demo/reset" else 400
-            assert _request(demo, "POST", path, {"X-Demo-Token": token})[0] == expected
+            # Passed the guards: the approval (XAIOS-325), new-case (XAIOS-317) and reset (XAIOS-346) handlers refuse
+            # the empty body.
+            assert _request(demo, "POST", path, {"X-Demo-Token": token})[0] == 400
             assert _request(normal, "POST", path, {"X-Demo-Token": token})[0] == 404  # normal mode has no such route
             assert _request(normal, "POST", path)[0] == 404
         demo.register_demo_handler("reset", lambda request: {"route": request.route})

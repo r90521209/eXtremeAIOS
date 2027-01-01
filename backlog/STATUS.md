@@ -356,12 +356,26 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
 - 測試：`tests/integration/test_demo_operator_console.py` 三個測試，每個驗收條件一個；`test_demo_writes_require_token` 的 `create_case` 預期由 501 改為 400。
 - 已知限制：真實 Agent 屬 XAIOS-345；重來與時鐘屬 XAIOS-346；啟動捷徑屬 XAIOS-347。
 
+## D4-3a 產品畫面的數字、信件中心與日期（XAIOS-315）
+
+- 完成內容：控制塔、營運總覽、職務儀表板的數字為原型起點加本次啟動後的真實增量；信件中心最上面列寄件匣的信；原型的固定日期改由啟動當天推算（`/portal/today.js`）。細節見 `docs/specs/ops-console.md` 第 5.15 節。
+- 測試：`tests/integration/test_portal_numbers_mail_dates.py` 三個測試，每個驗收條件一個；`test_console_portal.py` 的逐頁比對改在原型的「今天」啟動主控台。規格列的刻意破壞都讓測試失敗，已還原。
+- 已知限制：
+  - 寄件匣沒有時間欄，資料目錄沿用舊資料時，先前寄的信也標「本次寄出」。
+  - 客戶接受報價等部分 ERP 事件取系統時間、其他取模擬時鐘；兩者對齊屬 XAIOS-346。
+
 ## D4-5b 操控台的真實 Agent 案件（XAIOS-345）
 
 - 完成內容：先確認預估與已花金額才開真實 Agent 案件；示範模式 20 美元上限（`--cap-usd`，只能調低）；派工程式被結束時以 `running.json` 補記花費；腳本案件與暫停清單不喚醒；外部回應自動給（`outside.py`，不決定核准）；提示範本要求繁體中文。細節見 `docs/specs/ops-console.md` 第 5.18 節與 `docs/specs/dispatcher.md` 第 2 節。
 - 測試：`tests/integration/test_demo_real_agent_cases.py` 三個測試，每個驗收條件一個，以假的 `claude` 執行；`test_demo_operator_console.py` 的「真實 Agent 尚未提供」預期隨功能改掉。
 - 未做：沒有以真實 Agent 執行過；改了提示範本，S08、P14 需由人重跑（XAIOS-318）。
-- 已知限制：時鐘對齊與重來屬 XAIOS-346；啟動捷徑屬 XAIOS-347。
+- 已知限制：啟動捷徑屬 XAIOS-347。
+
+## D4-5c 重來：開始乾淨的新一輪（XAIOS-346）
+
+- 完成內容：示範啟動與操控台「重來」共用同一段程式：舊資料改名到 `previous/`（只動帶標記檔的示範目錄，不刪除）、以既有指令建新資料、時鐘與預算期間對齊今天；產品畫面自動回到起點；共用腳本輔助方法寫入的摘要、理由、審查意見與步驟說明改為繁體中文。細節與中途失敗的狀態見 `docs/specs/ops-console.md` 第 5.17 節。
+- 測試：`tests/integration/test_demo_reset.py` 三個測試；`test_demo_writes_require_token` 的 `reset` 預期由 501 改為 400；`test_operator_console_exists_only_in_demo_mode` 原本斷言示範啟動後資料目錄不存在，改為啟動建立的資料在未授權要求後不變。
+- 已知限制：派工程式接上掛鉤屬 XAIOS-345；同一資料根目錄用不同連接埠的兩個示範主控台沒有互鎖。
 
 ## O2C 腳本化 S01（含合約）與 S03（含生產）跑到結案（XAIOS-271）
 

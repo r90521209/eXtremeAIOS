@@ -14,7 +14,7 @@ let shown='',state=null,busy=null,message=null,asking=null,denied=false;
 
 function notice(text){$('notice').textContent=text||'';$('notice').hidden=!text}
 function deny(){
- denied=true;$('controls').hidden=true;$('catalog').replaceChildren();$('opened').replaceChildren();$('agent').replaceChildren();
+ denied=true;$('controls').hidden=true;$('reset').hidden=true;$('confirm').hidden=true;$('outcome').hidden=true;$('catalog').replaceChildren();$('opened').replaceChildren();$('agent').replaceChildren();
  notice('這個視窗沒有有效的示範通行碼。請從啟動捷徑重新開啟操控台。');
 }
 async function call(path,options){
@@ -25,8 +25,41 @@ async function call(path,options){
 
 const amounts=(key,from)=>({key,estimate_usd:from.estimate_usd,spent_usd:from.spent_usd,cap_usd:from.cap_usd});
 
+// ---- 重來（XAIOS-346）：先在本頁問一次，列出執行中的真實 Agent；確認後才送出 {confirm: true} ----
+let resetting=false;
+function outcome(text){$('outcome').textContent=text||'';$('outcome').hidden=!text}
+function lockReset(value){resetting=value;$('reset').disabled=value;draw()}
+function ask(){
+ outcome('');
+ const agents=state&&state.agents||[];
+ const yes=el('button',null,'確定重來'),no=el('button','agent','取消');
+ yes.type=no.type='button';yes.id='confirm-yes';no.id='confirm-no';
+ yes.addEventListener('click',reset);no.addEventListener('click',()=>{$('confirm').hidden=true});
+ $('confirm').textContent='';
+ $('confirm').append(
+  el('p',null,el('b',null,'要重來嗎？')),
+  el('p',null,'本次示範的案件會從畫面清掉，回到起點；舊資料保留在 previous 資料夾，不刪除。通行碼、連接埠與花費帳本不變。'),
+  el('p',null,agents.length?'正在執行的真實 Agent（會一併停止）：':'目前沒有正在執行的真實 Agent。'),
+  el('ul',null,...agents.map(name=>el('li',null,name))),
+  el('div','buttons',yes,no));
+ $('confirm').hidden=false;no.focus();
+}
+async function reset(){
+ if(resetting||busy)return;
+ $('confirm').hidden=true;lockReset(true);outcome('重來中，請稍候…');
+ try{
+  const answer=await call('/demo/reset',{method:'POST',body:JSON.stringify({confirm:true})});
+  if(!answer)return;
+  if(answer.ok){message=null;asking=null;outcome('已重來，回到起點。')}
+  else outcome(answer.data.reason||'重來失敗（系統錯誤），請看下方狀態。');
+ }catch(error){outcome('沒有收到系統的回應，請看下方狀態確認是否已重來。')}
+ finally{shown='';lockReset(false)}
+ await read();
+}
+$('reset').addEventListener('click',ask);
+
 async function start(item,mode,confirm){
- if(busy)return;
+ if(busy||resetting)return;
  busy={key:item.case,mode};message=null;asking=null;draw();
  try{
   const answer=await call('/demo/cases',{method:'POST',body:JSON.stringify({case:item.case,mode,confirm})});
@@ -43,7 +76,7 @@ function card(item){
  for(const [mode,status] of Object.entries(item.modes)){
   const button=el('button',mode,MODES[mode][0]);
   button.type='button';button.dataset.case=item.case;button.dataset.mode=mode;
-  button.disabled=!!busy||!status.startable;
+  button.disabled=!!busy||resetting||!status.startable;
   button.setAttribute('aria-label',MODES[mode][1]+' '+item.name);
   button.addEventListener('click',()=>{
    if(mode!='agent')return start(item,mode);
@@ -58,7 +91,7 @@ function card(item){
  if(asking&&asking.key==item.case){
   const shownNow=asking;
   const yes=el('button','confirm','確認花費並啟動');
-  yes.type='button';yes.disabled=!!busy||!item.modes.agent.startable;
+  yes.type='button';yes.disabled=!!busy||resetting||!item.modes.agent.startable;
   yes.addEventListener('click',()=>start(item,'agent',{estimate_usd:shownNow.estimate_usd,spent_usd:shownNow.spent_usd}));
   box.append(el('div','ask',
    el('p','note','預估花費約 '+shownNow.estimate_usd+' 美元'),
@@ -98,7 +131,7 @@ function draw(){
  const groups=PROCESSES.map(([pid,name])=>el('div','group',el('h3',null,name),el('div','cards',...state.catalog.filter(c=>c.process==pid).map(card))));
  $('catalog').replaceChildren(...groups);
  $('opened').replaceChildren(...(state.cases.length?[...state.cases].reverse().map(opened):[el('p','meta','還沒有開任何案件。')]));
- $('controls').hidden=false;
+ $('controls').hidden=false;$('reset').hidden=false;
 }
 
 let reading=null;
@@ -113,8 +146,9 @@ async function readOnce(){
  try{
   const answer=await call('/demo/state');
   if(!answer)return;
+  if(answer.data.error=='resetting'){notice('重來中，請稍候…');return}
   if(!answer.ok)throw new Error('state');
-  notice('');
+  notice(answer.data.problem);   // 上一次重來沒有完成時的說明
   const text=JSON.stringify(answer.data);
   if(text!=shown){shown=text;state=answer.data;draw()}   // 沒有變化就不重畫，按鈕不會在點擊時被換掉
  }catch(error){notice('暫時讀不到系統狀態，下面的內容可能不是最新的。')}

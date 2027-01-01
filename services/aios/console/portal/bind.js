@@ -1,5 +1,6 @@
 // ===== XAIOS-327、328：把系統的真實案件接到待辦與核准頁、交易執行中心與 P-B01／P-B02 流程頁 =====
-// 資料只來自唯讀資料介面（/api/overview、/api/cases/{id}、/api/cases/{id}/evidence），前一次讀完 10 秒後重讀。
+// ===== XAIOS-315：控制塔、營運總覽、職務儀表板的數字，信件中心的寄件匣 =====
+// 資料只來自唯讀資料介面（/api/overview、/api/outbox、/api/cases/{id}、/api/cases/{id}/evidence），前一次讀完 10 秒後重讀。
 // 規則（docs/specs/ops-console.md 第 6 節）：來自系統或外部的文字一律用 textContent 或建立節點寫入，不拼進 innerHTML；
 // 本檔所有畫面都用 el() 建立節點（el() 是外部文字唯一的寫入函式：字串一律成為文字節點）；沒有行內事件，動作用 data-act 加 app.js 的事件委派。
 // 資料介面讀不到時 REAL 是空的，接系統的頁面就退回原型的假資料並在頁首標明，不會白頁；個別來源讀不到時標出來源、其餘照常。
@@ -9,7 +10,8 @@ const T=(zh,en)=>LANG=='en'?en:zh;
 const el=(tag,cls,...kids)=>{const e=document.createElement(tag);if(cls)e.className=cls;for(const k of kids){if(k==null||k===false)continue;e.append(k.nodeType?k:document.createTextNode(String(k)))}return e};
 const act=(e,name,...args)=>{e.dataset.act=name;if(args.length)e.dataset.args=JSON.stringify(args);e.setAttribute('role','button');e.tabIndex=0;return e};
 const title=s=>String(s).split(/[._]/).filter(Boolean).map(w=>w[0].toUpperCase()+w.slice(1)).join(' ');
-const fmt=t=>t?String(t).replace('T',' ').slice(0,16):'—';
+// 帶時區的時間換成本機時間，和畫面的「今天」（啟動當天的當地日期）一致；其他字串照原樣。
+const fmt=t=>{if(!t)return '—';const d=new Date(t);return /T.*(Z|[+-]\d\d:?\d\d)$/.test(t)&&!isNaN(d)?fd(d)+' '+d.toTimeString().slice(0,5):String(t).replace('T',' ').slice(0,16)};
 const val=v=>v==null?'—':typeof v=='object'?JSON.stringify(v):String(v);
 
 // ---- 步驟的中文名稱（規格第 5.4 節）；英文取原型 en.js 的流程譯名，沒有的以步驟代號轉標題 ----
@@ -83,36 +85,55 @@ const withCode=(map,k)=>k==null?'—':T((map[k]||['其他'])[0]+'（'+k+'）',(m
 
 // ---- 資料 ----
 // down：資料介面整個讀不到；unavail：總覽回報讀不到的來源；asOf：工單系統讀不到時，畫面沿用這個時間讀到的資料。
-const REAL={down:false,sig:'',cases:[],proc:{},attention:[],stuck:[],unavail:[],asOf:'',sel:null,pin:false,open:null};
+// done：本次啟動後結案的案件數；gate：本次啟動後的閘道計數；mails：寄件匣（新的在前）。
+const REAL={down:false,sig:'',cases:[],proc:{},attention:[],stuck:[],unavail:[],asOf:'',done:0,gate:{},mails:[],mailDown:false,sel:null,pin:false,open:null};
 let GOOD=null; // 最後一次讀得到工單系統的資料
-async function getJ(path){const r=await fetch(path,{cache:'no-store',signal:AbortSignal.timeout(20000)});if(!r.ok){const e=new Error(path+' '+r.status);e.source=(await r.json().catch(()=>({}))).source;throw e}return r.json()}
+// 主控台正在換一輪資料（XAIOS-346，回 503 resetting）：畫面維持原樣、稍後再讀，不顯示任何字樣。
+async function getJ(path){const r=await fetch(path,{cache:'no-store',signal:AbortSignal.timeout(20000)});if(!r.ok){const e=new Error(path+' '+r.status),body=await r.json().catch(()=>({}));e.source=body.source;e.resetting=body.error=='resetting';throw e}return r.json()}
+const held=e=>{if(e.resetting)throw e}; // 換輪中的回應不當成「讀不到」
+// 起算時間改變＝新的一輪：關掉舊案件的視窗、丟掉舊資料；基準日也變了（跨日）就由畫面自己重新載入，日期才會跟著換。
+let ROUND='';
+async function newRound(){
+ GOOD=null;DRAW++;REAL.open=null;REAL.sel=null;REAL.pin=false;SENDING.clear();
+ if($('#drawer [data-real]'))closeD();
+ if($('#modal [data-real]'))closeM();
+ const today=await (await fetch('/portal/today.js',{cache:'no-store'})).text();
+ if(!today.includes("'"+BASE_DAY+"'"))location.reload()}
 async function load(){
  let ov;
- try{ov=await getJ('/api/overview')}catch(e){return {down:true,cases:[],proc:{},attention:[],stuck:[],unavail:[],asOf:''}}
+ try{ov=await getJ('/api/overview')}catch(e){held(e);return {down:true,cases:[],proc:{},attention:[],stuck:[],unavail:[],asOf:'',done:0,gate:{},mails:[],mailDown:false}}
+ const round=ov.tiles.gateway_today.since;
+ if(ROUND&&round!==ROUND)await newRound();
+ ROUND=round;
  const unavail=ov.unavailable||[];
- if(unavail.includes('tracker')&&GOOD)return {...GOOD,unavail,asOf:GOOD.at};
+ let mail;
+ try{const o=await getJ('/api/outbox');mail={mails:o.messages.map(m=>({...m,subject:o.subjects[m.id]})),mailDown:o.unavailable.length>0}}catch(e){held(e);mail={mails:[],mailDown:true}}
+ const {since,...gate}=ov.tiles.gateway_today;
+ if(unavail.includes('tracker')&&GOOD)return {...GOOD,...mail,gate,unavail,asOf:GOOD.at};
  const proc={},list=[];
  // 停留過久的案件：所有流程都算，也包括還沒有專屬畫面的流程；已結案的不算。
  const stuck=ov.processes.flatMap(p=>p.cases.filter(row=>['open','on_hold'].includes(row.status)).map(row=>({id:row.case_id,title:row.title,pid:p.process_id,at:p.steps.filter(s=>row.cells[s.id]?.stuck).map(s=>({id:s.id,label:s.label,state:row.cells[s.id].state}))})).filter(x=>x.at.length));
  for(const p of ov.processes)if(Object.values(PROC_OF).includes(p.process_id)){proc[p.process_id]=p;for(const row of p.cases)list.push({pid:p.process_id,row})}
  await Promise.all(list.map(async c=>{try{c.d=await getJ('/api/cases/'+encodeURIComponent(c.row.case_id))}
-  catch(e){c.d={failed:e.source||'case',steps:[],actions:[],erp_events:[],open_approvals:[]}}}));
+  catch(e){held(e);c.d={failed:e.source||'case',steps:[],actions:[],erp_events:[],open_approvals:[]}}}));
  // waiting_minutes 每分鐘都變、畫面沒有顯示，不算資料改變。
- const next={down:false,cases:list,proc,stuck,attention:(ov.attention||[]).map(({waiting_minutes,...a})=>a),unavail,asOf:''};
+ const next={down:false,cases:list,proc,stuck,attention:(ov.attention||[]).map(({waiting_minutes,...a})=>a),unavail,asOf:'',done:ov.tiles.completed_since_start,gate,...mail};
  if(!unavail.includes('tracker'))GOOD={...next,at:new Date().toTimeString().slice(0,8)};
  return next}
+const WIRED=['ws','txflow','proc','tower','mail','aopHome','dash']; // 接系統資料的頁面（proc 只有 P-B01、P-B02）
 // 前一次讀完才排下一次，較舊的回應不會蓋掉較新的；工單系統讀不到時放慢（規格第 8 節）。
 // 送出決定後要立即重讀：呼叫同一個 refresh()，取消排定的那一次；正在讀時讀完再讀一次。永遠只有一個輪詢迴圈。
 let TIMER=0,BUSY=false,AGAIN=false;
 async function refresh(){
  if(BUSY){AGAIN=true;return}
  clearTimeout(TIMER);BUSY=true;
+ let soon=false;
  try{
   const next=await load(),sig=JSON.stringify(next);
-  if(sig!==REAL.sig){Object.assign(REAL,next);if(document.readyState==='complete'&&(page=='ws'||page=='txflow'||page=='proc'))render();REAL.sig=sig}
+  if(sig!==REAL.sig){Object.assign(REAL,next);if(document.readyState==='complete'&&WIRED.includes(page))render();REAL.sig=sig}
   else await draw();
- }catch(e){REAL.sig='';console.warn(e)} // 這次沒有畫完：清掉記號，下次重讀時重畫
- finally{BUSY=false;if(AGAIN){AGAIN=false;refresh()}else TIMER=setTimeout(refresh,REAL.unavail.includes('tracker')?30000:10000)}
+ }catch(e){if(e.resetting)soon=true;else{REAL.sig='';console.warn(e)}} // 這次沒有畫完：清掉記號，下次重讀時重畫
+ finally{BUSY=false;if(AGAIN){AGAIN=false;refresh()}else TIMER=setTimeout(refresh,soon?2000:REAL.unavail.includes('tracker')?30000:10000)}
 }
 const selected=()=>REAL.pin?null:(REAL.cases.find(c=>c.row.case_id===REAL.sel)||REAL.cases[0]||null);
 
@@ -137,8 +158,8 @@ const warn=text=>el('div','banner w',text);
 function dataNote(){
  let box=$('#data-note');
  if(!box){box=el('div');box.id='data-note';box.dataset.real='1';box.style.padding='0 16px';$('.wrap').before(box)}
- const wired=page=='ws'||page=='txflow'||(page=='proc'&&!!PROC_OF[arg]);
- box.replaceChildren(...(wired?problems(REAL.cases.flatMap(downIn)).map(warn):[]))}
+ const wired=WIRED.includes(page)&&(page!='proc'||!!PROC_OF[arg]);
+ box.replaceChildren(...(wired?problems([...REAL.cases.flatMap(downIn),...(page=='mail'&&REAL.mailDown?['erp']:[])]).map(warn):[]))}
 
 // ---- 核准與退回（XAIOS-344）：按鈕依原型角色顯示。這只是顯示規則，誰能決定仍由伺服器端判斷；畫面不傳決定者 ----
 const OFFICERS={CFO:['credit_manager','finance_manager','controller','budget_owner'],COO:['sales_manager','operations_manager','procurement_manager','quality_manager']};
@@ -224,6 +245,10 @@ function afterWs(){
  const approvals=of('approval').map(a=>({approval:a,id:a.case_id,title:a.title,state:T('待核准，由'+roleName(a.role)+'核准','Awaiting approval by: '+roleName(a.role))+(a.overdue?T('（已逾時）',' (overdue)'):'')}));
  const exceptions=of('exception').map(a=>({id:a.case_id,title:a.title,state:exceptionName(a.exception_type)}));
  const stuck=REAL.stuck.map(x=>({id:x.id,title:x.title,state:x.at.map(a=>{const st=ST[a.state]||ST.not_started;return (NAMES[x.pid]||LANG=='en'?stepName(x.pid,a.id):a.label)+paren(st[2],st[3])}).join(T('、',', '))}));
+ if(trackerKnown()){ // 和營運總覽同一個數字；「待我核准」只加這個角色能決定的
+  const [mine,done,late]=[...$('#main').querySelectorAll('.kpi .v')];
+  grow(mine,of('approval').filter(a=>(OFFICERS[role]||[]).includes(a.role)).length);grow(done,REAL.done);grow(late,REAL.stuck.length);
+  if(REAL.stuck.length)late.classList.add('red')}
  const lists=[todoList('approval',T('案件待核准','Cases awaiting approval'),T('狀態','Status'),approvals),todoList('exception',T('案件例外','Case exceptions'),T('例外','Exception'),exceptions),todoList('stuck',T('停留過久的案件','Stalled cases'),T('停在哪一步','Stalled at'),stuck)].filter(Boolean);
  const help=$('#main .help');if(!lists.length||!help)return;
  const box=el('div',null,...lists);box.id='real-ws';box.dataset.real='1';help.after(box)}
@@ -356,6 +381,54 @@ function procBody(pid,sid){
  const ul=el('ul');for(const r of who[sid]||[]){const li=el('li',null,r.title+' · '+r.case_id+' · '+T(ST[r.cells[sid].state][2],ST[r.cells[sid].state][3]));ul.append(li)}
  body.append(ul);return body}
 
+// ---- 數字：原型的起點＋本次啟動後的真實增量（規格第 5.4、5.15 節）----
+// 起點就是原型畫面上的數字；來源讀不到時不加（顯示起點，頁首由 dataNote 標明），不把讀不到當成 0 而不說。
+const plus=(text,more)=>more>0?text.replace(/\d[\d,]*/,n=>N0(Number(n.replace(/,/g,''))+more)):text;
+const grow=(node,more)=>{if(node)node.textContent=plus(node.textContent,more)};
+const readable=source=>!REAL.down&&!REAL.unavail.includes(source);
+const trackerKnown=()=>!REAL.down&&!countsUnknown(); // 工單系統讀不到但有上次的資料時，沿用它
+function afterTower(){
+ const cells=[...$('#main').querySelectorAll('tbody tr')].map(r=>r.children[1]),g=REAL.gate;
+ [['gateway',g.passed],['gateway',g.blocked_by_policy],['evidence',g.blocked_by_permission],['gateway',g.sent_to_human]]
+  .forEach(([source,n],i)=>grow(cells[i],readable(source)?n:0))}
+function afterAopHome(){
+ if(!trackerKnown())return;
+ const [,done,stuck]=[...$('#main').querySelectorAll('tbody tr')].map(r=>r.children[1]);
+ grow(done,REAL.done);
+ const more=REAL.stuck.length,red=stuck.querySelector('.red');
+ if(red)grow(red,more);else if(more)stuck.replaceChildren(el('span','red',tr('⚠ '+more+' 項')))}
+function afterDash(){
+ if(!trackerKnown())return;
+ const kpi=$('#main').querySelectorAll('.kpi')[2],more=new Set(REAL.attention.filter(a=>a.kind=='approval').map(a=>a.case_id)).size;
+ grow(kpi.querySelector('.v'),more);
+ const args=JSON.parse(kpi.dataset.args);args[1]=plus(args[1],more);kpi.dataset.args=JSON.stringify(args)} // 右側說明的「目前值」
+
+// ---- 信件中心：寄件匣的信放在原型的假信件之前；主旨、收件人、內文都是外部文字，只經 el() 寫入 ----
+// 寄件匣沒有寄件人欄：依收件對象用該流程的 AI 信箱。沒有時間欄：只標「本次寄出」。
+const mailFrom=m=>m.supplier_id?'p2p.agent@ai.tpm.com.tw':'o2c.agent@ai.tpm.com.tw';
+const mailState=m=>m.status=='sent'?T('已寄出','Sent'):val(m.status);
+const VARS={contact_name:['聯絡人','Contact'],missing_items:['待補資料','Missing items'],quote_id:['報價單編號','Quotation'],valid_until:['有效期限','Valid until'],order_id:['訂單編號','Order'],promised_date:['預定交期','Promised date'],shipment_id:['出貨單編號','Shipment'],invoice_number:['發票號碼','Invoice number'],amount_twd:['金額（新台幣）','Amount (TWD)'],due_date:['到期日','Due date'],days_overdue:['逾期天數','Days overdue'],subject:['主旨','Subject'],body:['內文','Body'],rfq_id:['詢價單編號','RFQ'],quote_deadline:['回覆期限','Quote deadline'],po_id:['採購單編號','Purchase order'],supplier_invoice_no:['供應商發票號碼','Supplier invoice number'],paid_twd:['付款金額（新台幣）','Paid (TWD)'],paid_date:['付款日','Paid on']};
+const varName=k=>VARS[k]?T(VARS[k][0],VARS[k][1]):T('其他欄位 ','Other field ')+k;
+function afterMail(){
+ const bodies=$('#main').querySelectorAll('tbody'),list=bodies[bodies.length-1]; // 原型的「信件」表是本頁最後一張
+ list.prepend(...REAL.mails.map(m=>{
+  const row=el('tr','cl',el('td',null,mailFrom(m)),el('td',null,val(m.recipient)),el('td',null,'—'),el('td',null,val(m.subject)),el('td',null,mailState(m),el('div','muted',T('本次寄出','Sent in this session'))));
+  row.dataset.real='1';row.dataset.mail=m.id;return act(row,'realMail',m.id)}))}
+// 信件內容是範本的變數：自由文字信顯示內文，其他範本逐欄列出。
+function mailBody(m){
+ let v;try{v=JSON.parse(m.content)}catch(e){v=null}
+ if(!v||typeof v!='object')return el('div',null,val(m.content));
+ if(m.template=='free_text'){const text=el('div','card',val(v.body));text.style.whiteSpace='pre-wrap';return text}
+ return kv(Object.entries(v).map(([k,x])=>[varName(k),Array.isArray(x)?x.join(T('、',', ')):val(x)]))}
+function openMail(id){
+ const m=REAL.mails.find(x=>x.id===id);if(!m)return;
+ const box=el('div','box');box.dataset.real='1';
+ const x=act(el('button','x','✕'),'closeM');x.setAttribute('aria-label',T('關閉','Close'));x.removeAttribute('role');x.type='button';
+ box.append(x,el('h3',null,val(m.subject)),
+  kv([[T('寄件帳號','From'),mailFrom(m)],[T('收件人','To'),val(m.recipient)],[T('主旨','Subject'),val(m.subject)],[T('狀態','Status'),mailState(m)+paren('本次寄出','sent in this session')],[T('案件編號','Case ID'),val(m.case_id)],[T('相關單據','Related document'),val(m.related_document_id)]]),
+  el('h4',null,T('內文','Body')),mailBody(m));
+ $('#modal').replaceChildren(box);$('#modal').classList.add('on');x.focus()}
+
 // ---- 接上原型 ----
 const protoProc=PAGES.proc;
 PAGES.proc=k=>{
@@ -367,7 +440,8 @@ const paint0=paint;
 paint=function(){
  paint0();
  dataNote();
- if(page=='ws')afterWs();else if(page=='txflow')afterTx();else if(page=='proc')afterProc();
+ const after={ws:afterWs,txflow:afterTx,proc:afterProc,tower:afterTower,aopHome:afterAopHome,dash:afterDash,mail:afterMail}[page];
+ if(after)after();
  draw();
 };
 const act0=Object.assign({},ACT);
@@ -381,6 +455,7 @@ ACT.closeD=()=>{REAL.open=null;closeD()};
 ACT.realTab=(e,v,id)=>{REAL.sel=id;REAL.pin=false;render()};
 ACT.realStep=(e,v,cid,sid)=>openDrawer({kind:'step',cid,sid});
 ACT.realProcStep=(e,v,pid,sid)=>openDrawer({kind:'proc',pid,sid});
+ACT.realMail=(e,v,id)=>openMail(id);
 ACT.realDecide=(e,v,id,decision)=>{v.stopPropagation();openDecision(id,decision)}; // 停止往外：按鈕不同時觸發列的跳頁
 ACT.realOpenCase=(e,v,id)=>{REAL.sel=id;REAL.pin=false;go('txflow')};
 refresh();

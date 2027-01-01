@@ -220,7 +220,7 @@ def test_agent_case_starts_only_after_the_shown_cost_is_confirmed(
             assert (answer["estimate_usd"], answer["spent_usd"], answer["cap_usd"]) == (0.2, 1.25, 20.0)
         state = _state(service)
         assert state["cases"] == [] and state["agent"]["dispatcher"] == "not_started" and _invoked(tmp_path) == []
-        assert not (data_dir / "tracker.sqlite").exists()
+        assert LocalTrackerAdapter().search(type="case") == []  # the start made empty stores (XAIOS-346)
 
         # An open agent case of an earlier start is in the data directory, with a run that was killed.
         earlier = McpAgent(tmp_path, data_root=data_dir.parent).create_case("earlier start", handler="agent")

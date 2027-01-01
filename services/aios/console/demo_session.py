@@ -1,10 +1,12 @@
-"""The demo session of the operator console: start the demo cases (XAIOS-317 scripted, XAIOS-345 real agent).
+"""The demo session of the operator console: start the demo cases (XAIOS-317 scripted, XAIOS-345 real agent) and
+reset (XAIOS-346).
 
-Spec: docs/specs/ops-console.md sections 5.6, 5.14 and 5.18. Created by :class:`aios.console.server.ConsoleService` in
-demo mode only. The scripts run in this process on the console's own data directory; real-agent cases are woken by the
-dispatcher, a child process (``dispatcher_process``), and their outside parties answer through ``outside``. The
-environment of the process is never changed. Creating the session writes nothing: the ERP is seeded at the first start
-of a case.
+Spec: docs/specs/ops-console.md sections 5.6, 5.14, 5.17 and 5.18. Created by
+:class:`aios.console.server.ConsoleService` in demo mode only. The scripts run in this process on the console's own data
+directory; real-agent cases are woken by the dispatcher, a child process (``dispatcher_process``), and their outside
+parties answer through ``outside``. The environment of the process is never changed. The session is the
+:class:`aios.console.demo_round.RoundComponent` of all three. Creating it writes nothing: a round of the demo's own is
+made by ``demo_round``; a directory the demo did not create gets its ERP seeded at the first start of a case.
 
 A case is started only when it can reach its end: the checks below read the ERP and the tracker and refuse to open a
 case. A real-agent case is also refused until the caller confirms the estimate and the amount already spent, and when
@@ -18,6 +20,7 @@ import math
 import secrets
 import sys
 import threading
+import time
 import uuid
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
@@ -38,6 +41,7 @@ from aios.console.demo_catalog import (
     Purchase,
     Stock,
 )
+from aios.console.demo_round import RoundError
 from aios.console.dispatcher_process import RUNNING as DISPATCHER_RUNNING
 from aios.console.dispatcher_process import STOPPED as DISPATCHER_STOPPED
 from aios.console.dispatcher_process import DemoDispatcher, DispatcherStatus
@@ -65,8 +69,11 @@ __all__ = ["CAP_USD", "DemoSession"]
 CAP_USD = 20.0  # owner decision D77: real-agent spending of one start of the console; code, not configuration
 READY_TIMEOUT = 170.0  # the console page waits 180 s for the answer to a start
 USED_UP = "本次啟動的真實 Agent 額度已用完"
-NOT_CONFIRMED = "要先確認目前顯示的預估花費和已花金額，請看最新的數字再確認一次"
+AMOUNTS_NOT_CONFIRMED = "要先確認目前顯示的預估花費和已花金額，請看最新的數字再確認一次"
+#: POST /demo/reset only with ``{"confirm": true}``; the console asks the person first.
+RESET_NOT_CONFIRMED = "需要確認（confirm: true）才能重來"
 RESET_HINT = "請按重來"
+DISCARD_MINIMUM_SECONDS = 15.0
 UNREADABLE = "暫時讀不到系統資料，無法開案"
 _BUDGET_STEP = "budget_check"
 _STEP_SETTLED = ("done", "cancelled")  # cancelled: the step was skipped
@@ -92,12 +99,16 @@ def _same_cents(given: Any, current: float) -> bool:
 class DemoSession:
     """The cases this start of the console opened, the script runner, the dispatcher and the outside answers."""
 
+    name = "示範腳本"
+
     def __init__(self, service: ConsoleService) -> None:
+        self._service = service
+        self._rounds = service.rounds
         context = service.context
         self.tenant = context.tenant
         self.data_dir = context.data_dir  # <data root>/<tenant>
         root = context.data_dir.parent
-        self.runner = ScriptRunner(root, context.data_dir / "demo" / "logs", SCRIPTS)
+        self.runner = self._new_runner()
         # One ledger and one runs directory per start, outside the tenant directory: a reset does not zero the spending.
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ") + "-" + secrets.token_hex(2)
         self.ledger = root / f"demo-ledger-{stamp}.jsonl"
@@ -110,12 +121,39 @@ class DemoSession:
         self._cases: list[tuple[str, str, str]] = []  # (case id, catalog key, mode), in the order they were started
         self._closed = False
 
+    def _new_runner(self) -> ScriptRunner:
+        return ScriptRunner(self.data_dir.parent, self.data_dir / "demo" / "logs", SCRIPTS)
+
     def close(self) -> None:
         with self._lock:  # a case that is being started is there when the runner stops
             self._closed = True
             self.dispatcher.stop()  # first: nothing spends after this
             self.outside.close()
             self.runner.close()
+
+    # --- the round hook (demo_round.RoundComponent): the requests are drained before any of these -------
+
+    def running_agents(self) -> list[str]:
+        return []  # a script is not a real agent; XAIOS-345's dispatcher lists its runs
+
+    def halt(self, deadline: float) -> list[str]:
+        return self._named(self.runner.pause(deadline))
+
+    def discard(self, deadline: float) -> list[str]:
+        # halt shares the deadline and may have used it up: the threads still get their time to end
+        return self._named(self.runner.close(max(DISCARD_MINIMUM_SECONDS, deadline - time.monotonic())))
+
+    def resume(self) -> None:
+        self.runner.resume()
+
+    def restart(self) -> None:
+        with self._lock:
+            self.runner = self._new_runner()
+            self._cases = []
+
+    def _named(self, case_ids: list[str]) -> list[str]:
+        keys = {case_id: key for case_id, key, _ in self._cases}
+        return [f"{CATALOG[keys[c]].name if c in keys else '示範腳本'}（案件 {c}）" for c in case_ids]
 
     # --- POST /demo/cases ------------------------------------------------------------------------
 
@@ -216,7 +254,7 @@ class DemoSession:
         amounts = self._amounts(key)
         if not (isinstance(confirm, dict) and _same_cents(confirm.get("estimate_usd"), amounts["estimate_usd"])
                 and _same_cents(confirm.get("spent_usd"), amounts["spent_usd"])):
-            raise DemoError(409, NOT_CONFIRMED, amounts)
+            raise DemoError(409, AMOUNTS_NOT_CONFIRMED, amounts)
 
     def _check_budget(self) -> None:
         if self._used_up(self._spent()):
@@ -244,18 +282,34 @@ class DemoSession:
         self._cases.append((case_id, case.key, MODE_AGENT))  # after outside.add: the state reads it from there
         return case_id
 
+    # --- POST /demo/reset ------------------------------------------------------------------------
+
+    def reset(self, request: DemoRequest) -> dict[str, Any]:
+        if not (isinstance(request.body, dict) and request.body.get("confirm") is True):
+            raise DemoError(400, RESET_NOT_CONFIRMED)
+        assert self._rounds is not None
+        try:
+            self._rounds.reset()
+        except RoundError as exc:
+            raise DemoError(exc.status, exc.reason) from exc
+        return {"reset": True}
+
     # --- GET /demo/state -------------------------------------------------------------------------
 
     def state(self, request: DemoRequest) -> dict[str, Any]:
         """The catalog, whether each case can be started and why not, the dispatcher and the cases of this start."""
-        seeded = erp_db.database_path().exists()
+        assert self._rounds is not None
+        problem = self._rounds.problem  # an incomplete round is not read: nothing can be started on it
+        seeded = problem is None and erp_db.database_path().exists()
         dispatcher = self.dispatcher.status()  # before the money: it settles a run the dispatcher was killed in
         spent = self._spent()
         catalog = []
         for case in CATALOG.values():
             modes: dict[str, dict[str, Any]] = {}
             for mode in case.modes:
-                reason = USED_UP if mode == MODE_AGENT and self._used_up(spent) else None
+                reason = problem
+                if reason is None and mode == MODE_AGENT and self._used_up(spent):
+                    reason = USED_UP
                 if reason is None and seeded:  # before the first start there is nothing to check against
                     try:
                         reason = self._refusal(case)
@@ -274,7 +328,8 @@ class DemoSession:
                 # Only what the screen says: for the checks before a start the case is still unfinished.
                 view = {**view, "state": STOPPED, "approval_id": None, "note": "派工程式已停止，這個案件目前不會再前進"}
             opened.append({"case_id": case_id, "case": key, "name": CATALOG[key].name, "mode": mode, **view})
-        return {"catalog": catalog, "agent": self._agent_block(spent, dispatcher), "cases": opened}
+        return {"catalog": catalog, "agent": self._agent_block(spent, dispatcher), "cases": opened,
+                **self._rounds.describe()}
 
     def _agent_block(self, spent: float, dispatcher: DispatcherStatus) -> dict[str, Any]:
         """The money and the dispatcher of the real agent, with the preflight's result for the four servers."""
