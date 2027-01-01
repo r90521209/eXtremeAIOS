@@ -155,7 +155,7 @@ def _failures(simulated: dict[str, Any]) -> dict[str, str]:
 def test_signoff_requires_a_review_that_lists_the_signed_statements_version(tmp_path: Path) -> None:
     agent, case_id, ready = _ready_to_sign(tmp_path)
 
-    async def body(a: R2rAgent) -> list[dict[str, Any]]:
+    async def body(a: R2rAgent) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
         right = await a.statements_reviewed(case_id)
         assert right["document_id"] == ready["version_id"]
         listed: list[dict[str, Any]] = [
@@ -169,14 +169,15 @@ def test_signoff_requires_a_review_that_lists_the_signed_statements_version(tmp_
             await a.write("evidence", "append_review", VERIFIER, case_id=case_id, step_id="financial_statements",
                           verdict="pass", findings=[], **extra)
             simulated.append(await _simulate_signoff(a, case_id, ready))
-        return simulated
+        return simulated, await _signoffs(a)
 
-    unlisted, other_version, other_hash, listed = agent.run(body)
+    (unlisted, other_version, other_hash, listed), signoffs = agent.run(body)
 
     for refused in (unlisted, other_version, other_hash):
         assert refused["state"] == "rejected" and list(_failures(refused)) == ["independent_review_passed"], refused
         assert refused["derived"]["independent_review_passed"] is False
     assert listed["state"] == "simulated" and listed["derived"]["independent_review_passed"] is True, listed
+    assert signoffs == []
 
 
 def test_signoff_refuses_a_version_that_no_longer_follows_the_comparison_policy(tmp_path: Path) -> None:
@@ -190,8 +191,18 @@ def test_signoff_refuses_a_version_that_no_longer_follows_the_comparison_policy(
     other.gateway_command = _prior_period_policy(tmp_path / "policy")
 
     unchanged = agent.run(lambda a: _simulate_signoff(a, case_id, ready))
-    changed = other.run(lambda a: _simulate_signoff(a, case_id, ready))
 
+    async def refuse(a: R2rAgent) -> dict[str, Any]:
+        query = {"version_id": ready["version_id"]}
+        version = (await a.ok("erp", "get_financial_statements", query))["statements"]
+        return {"version": version, "answer": await _simulate_signoff(a, case_id, ready),
+                "signoffs": await _signoffs(a)}
+
+    seen = other.run(refuse)
+    changed = seen["answer"]
+
+    assert seen["version"]["comparison_period"] is None  # generated under close.comparison: none
+    assert seen["signoffs"] == []
     assert unchanged["state"] == "simulated" and _failures(unchanged) == {}, unchanged
     assert changed["state"] == "rejected" and list(_failures(changed)) == ["versions_current"], changed
     assert "close.comparison is prior_period" in _failures(changed)["versions_current"]
