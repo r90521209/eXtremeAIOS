@@ -165,7 +165,7 @@ ERP 沒有遷移機制：後續切片新增資料表時，以 `demo reset` 重�
 - `locked`：以 `IntegrityRejected("state", …)` 拒絕，訊息寫明期間與公司。
 - `open`、`closing`：允許（結帳中的過帳由簽核時的總帳位置比對處理，情境 R15）。
 - 期間表沒有該期間：允許；但同一家公司有更晚的期間已鎖定時視為已鎖定，拒絕，訊息寫明是哪一個期間。
-- 期間字串不是 `YYYY-MM`、或母公司（`entities` 中 `role` 為 parent）不是恰好一家：拒絕。
+- 期間字串不是 `YYYY-MM`、或母公司（`entities` 中 `role` 為 parent）不是恰好一家 E-TW01（分錄記入的公司）：拒絕。
 - O2C、P2P 單據不帶公司，分錄記在母公司（`gl_entries.entity_id` 預設值 E-TW01），所以查母公司的期間。
 
 適用的寫入：`post_revenue_journal`（期間參數）、`post_supplier_invoice`（供應商發票日期的月份）、`post_goods_receipt`、`apply_payment`（ERP 模擬時鐘當月），以及外部輸入 `bank_confirmation`（確認時間的月份；拒絕時回 `INVALID_STATUS`，不寫證據與任何資料）。R2R 的過帳要求期間由本結帳執行結帳中，反向分錄在寫入時查是否鎖定（與上列共用同一查詢）。`publish_revenue_report` 不擋：只讀總帳、另存報告，不新增分錄（D82）。不經此檢查：示範資料載入 `seed-period`（把期初餘額寫進已鎖定的 2026-09，是載入工具、不是業務寫入）；`late-posting` 沿用自己的檢查。

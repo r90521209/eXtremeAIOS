@@ -20,7 +20,7 @@ from typing import Any
 
 from aios.adapters.erp.mock import db, sim_clock
 from aios.adapters.erp.mock import read_common as common
-from aios.adapters.erp.mock.period_rule import parent_entity, posting_refusal
+from aios.adapters.erp.mock.period_rule import LEDGER_ENTITY, ledger_posting_refusal
 from aios.adapters.erp.mock.shipped import shipped_by_product
 from aios.common.errors import ToolError
 from aios.common.ids import canonical_json
@@ -1756,13 +1756,8 @@ def get_posting_status(period: Any = None, without_clock: Any = None) -> dict[st
                 "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now')"
             ).fetchone()[0]
             text = str(now)[:7]
-        entity = parent_entity(connection)
-        reason = (
-            "there is not exactly one parent company, so the period cannot be checked"
-            if entity is None
-            else posting_refusal(connection, text, entity)
-        )
-    return {"posting": {"period": text, "entity_id": entity, "open": reason is None, "reason": reason}}
+        reason = ledger_posting_refusal(connection, text)
+    return {"posting": {"period": text, "entity_id": LEDGER_ENTITY, "open": reason is None, "reason": reason}}
 
 
 @common.tool

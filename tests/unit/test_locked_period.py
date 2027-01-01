@@ -31,6 +31,7 @@ REPO = Path(__file__).resolve().parents[2]
 TENANT = "demo-tw-mfg"
 NOW = datetime(2026, 1, 1, tzinfo=UTC)
 MONTH, LATER = "2026-12", "2027-01"
+NOW_MONTH = NOW.strftime("%Y-%m")  # the month of the process clock, which dates a confirmation without a clock row
 LINES = [{"product_id": "P-CN-0401", "qty": 10, "unit_price": 12.0}]
 PO_LINES = [{"material_id": "M-CU-01", "qty": 10, "unit_price": 5.0}]
 # action type: (process, step, actor, role)
@@ -170,12 +171,12 @@ class _World:
         case_id, arguments = self.writes[operation]
         return getattr(self.writer, operation)(key, case_id=case_id, **arguments)
 
-    def confirm_payment(self) -> dict[str, Any]:
+    def confirm_payment(self, transaction_id: str = "bank-1") -> dict[str, Any]:
         """The bank's confirmation, an outside input that posts a journal of its own."""
         return customer_input.record_customer_input(
             "bank_confirmation",
             {"case_id": self.cases["p2p"], "payment_id": "BP-2", "amount_twd": "52.5"},
-            {"type": "demo_operator", "entered_by": "tester", "transaction_id": "bank-1"},
+            {"type": "demo_operator", "entered_by": "tester", "transaction_id": transaction_id},
         )
 
 
@@ -232,6 +233,20 @@ def test_ac2_the_erp_refuses_every_posting_into_a_locked_period(world: _World) -
         assert refused["code"] == "INVALID_STATUS" and reason in refused["message"], refused
         assert _dump() == before
 
+    # Without a clock row: the confirmation is dated by the process clock (NOW), the receipt by its delivery, the
+    # payment by the system time, which the far later locked period covers whatever today is.
+    _sql("DELETE FROM clock")
+    _periods(("9999-12", "locked"))
+    _sql("INSERT INTO periods (period, entity_id, status) VALUES (?, 'E-TW01', 'locked')", NOW_MONTH)
+    before = _dump()
+    for number, operation in enumerate(world.writes):
+        with pytest.raises(writes.IntegrityRejected, match="locked"):
+            world.post(f"no-clock-{number}", operation)
+    refused = world.confirm_payment()["error"]
+    assert refused["code"] == "INVALID_STATUS", refused
+    assert f"period {NOW_MONTH} of entity 'E-TW01' is locked" in refused["message"], refused
+    assert _dump() == before
+
 
 def test_ac3_open_closing_and_unregistered_periods_take_the_postings(world: _World) -> None:
     earlier = ("2026-11", "locked")  # an earlier locked period blocks nothing
@@ -248,3 +263,12 @@ def test_ac3_open_closing_and_unregistered_periods_take_the_postings(world: _Wor
     assert "error" not in world.confirm_payment()
     ((after,),) = _sql(count, MONTH)
     assert after - before == 3 + 2 + 3 + 2 + 2  # revenue, receipt, supplier invoice, receipt of money, bank
+
+    # Without a clock row the confirmation still posts, into the open month of the process clock (NOW).
+    _sql("DELETE FROM clock")
+    _sql("INSERT INTO periods (period, entity_id, status) VALUES (?, 'E-TW01', 'open')", NOW_MONTH)
+    _sql("UPDATE bank_payments SET status = 'sent', confirmed_at = NULL WHERE id = 'BP-2'")  # a second confirmation
+    _sql("UPDATE ap_items SET open_twd = 52.5 WHERE id = 'AP-2'")
+    confirmed = world.confirm_payment("bank-2")
+    assert "error" not in confirmed, confirmed
+    assert _sql(count, NOW_MONTH) == [(2,)]

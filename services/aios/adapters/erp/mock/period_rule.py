@@ -1,8 +1,13 @@
 """Whether an accounting period takes postings (XAIOS-337, D82). CONTROL CHAIN.
 
-The one copy of the rule: every ledger write of the mock ERP asks it inside its own transaction before its first
-write, and the gateway reads the same answer (``get_posting_status``) for its ``period_open`` invariant. Only reads;
-it runs on the caller's connection.
+The one copy of the rule for O2C and P2P postings: each of their ledger writes (the bank confirmation included) asks
+it inside its own transaction before its first write, and the gateway reads the same answer (``get_posting_status``)
+for its ``period_open`` invariant. The R2R postings and ``late-posting`` use their own, stricter checks; R2R reversals
+share :func:`period_status`. Only reads; it runs on the caller's connection.
+
+These documents carry no company: their ledger rows take the default of ``gl_entries.entity_id``. A tenant whose
+parent company is another one is refused every such posting, because its parent's periods would not be the ones the
+rows land in.
 
 ``locked`` takes none; ``open`` and ``closing`` do (a posting during the close is caught by the sign-off's ledger
 position, scenario R15). A period the table does not hold takes postings unless the same company has a LATER locked
@@ -14,15 +19,19 @@ from __future__ import annotations
 import re
 import sqlite3
 
-__all__ = ["parent_entity", "period_status", "posting_refusal"]
+__all__ = ["LEDGER_ENTITY", "ledger_posting_refusal", "period_status", "posting_refusal"]
 
+LEDGER_ENTITY = "E-TW01"  # the default of gl_entries.entity_id (schema.sql)
 _PERIOD = re.compile(r"[0-9]{4}-(0[1-9]|1[0-2])")
 
 
-def parent_entity(connection: sqlite3.Connection) -> str | None:
-    """The parent company (role ``parent``, as close.initiate finds it); ``None`` unless there is exactly one."""
-    rows = connection.execute("SELECT id FROM main.entities WHERE role = 'parent'").fetchall()
-    return str(rows[0][0]) if len(rows) == 1 else None
+def ledger_posting_refusal(connection: sqlite3.Connection, period: str) -> str | None:
+    """Why ``period`` takes no O2C or P2P posting; ``None`` when it does."""
+    # The parent company (role ``parent``, as close.initiate finds it) must be the one and the one the rows take.
+    parents = [row[0] for row in connection.execute("SELECT id FROM main.entities WHERE role = 'parent'")]
+    if parents != [LEDGER_ENTITY]:
+        return f"the parent company is not exactly {LEDGER_ENTITY!r}, so the period cannot be checked"
+    return posting_refusal(connection, period, LEDGER_ENTITY)
 
 
 def period_status(connection: sqlite3.Connection, period: str, entity: str) -> str | None:

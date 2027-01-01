@@ -79,7 +79,7 @@ from pathlib import Path
 from typing import Any
 
 from aios.adapters.erp.mock import db
-from aios.adapters.erp.mock.period_rule import parent_entity, posting_refusal
+from aios.adapters.erp.mock.period_rule import ledger_posting_refusal
 from aios.adapters.erp.mock.shipped import order_bound, quantities, reserved_for_order
 from aios.common import clock
 from aios.common.context import get_context
@@ -548,23 +548,18 @@ def _load_sent_payment(con: sqlite3.Connection, req: _Request) -> None:
         raise ToolError("INVALID_STATUS", f"bank payment {payment_id!r} was sent for {amount}, not {req.fields['amount_twd']}")
     if Decimal(str(row[5])) != amount:
         raise ToolError("INVALID_STATUS", f"AP item {row[4]!r} is not open for the amount of the payment")
+    req.case_id = case_id  # known from here on: the evidence lookup below reads this case's chain first
     # The confirmation posts a journal (XAIOS-337): refused here, before the evidence and before any write. The month is
-    # the one _insert_event dates it with; the rows take the ledger's default company, which is the parent.
+    # the one _insert_event dates it with.
     clock_row = con.execute("SELECT sim_time FROM main.clock WHERE id = 1").fetchone()
     if clock_row is not None:
         confirmed_at = clock_row[0]
     else:
         existing = _evidence_on_chain(req)  # a retry keeps the time of its first attempt
         confirmed_at = existing["data"]["entered_at"]["simulated"] if existing else _stamp(clock.now())
-    entity = parent_entity(con)
-    refusal = (
-        "there is not exactly one parent company, so the period cannot be checked"
-        if entity is None
-        else posting_refusal(con, confirmed_at[:7], entity)
-    )
+    refusal = ledger_posting_refusal(con, confirmed_at[:7])
     if refusal is not None:
         raise ToolError("INVALID_STATUS", f"bank payment {payment_id!r} cannot be posted: {refusal}")
-    req.case_id = case_id
     req.payment = {"id": payment_id, "amount": row[2], "account": row[3], "ap_item_id": row[4]}
 
 

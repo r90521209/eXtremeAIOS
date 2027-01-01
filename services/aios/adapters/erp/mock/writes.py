@@ -26,7 +26,7 @@ from decimal import Decimal
 from typing import Any
 
 from aios.adapters.erp.mock import db
-from aios.adapters.erp.mock.period_rule import parent_entity, posting_refusal
+from aios.adapters.erp.mock.period_rule import ledger_posting_refusal
 from aios.adapters.erp.mock.shipped import (
     order_bound,
     quantities,
@@ -117,12 +117,7 @@ def _document(connection: sqlite3.Connection, table: str, document_id: str) -> d
 
 def _require_open_period(connection: sqlite3.Connection, period: str) -> None:
     """Refuse an O2C or P2P posting into a period that takes none; call it before the transaction's first write."""
-    # These documents carry no company: their ledger rows take the default of ``gl_entries.entity_id``, E-TW01, which
-    # is the parent company of the master data, so the parent's period is the one those rows land in.
-    entity = parent_entity(connection)
-    if entity is None:
-        raise IntegrityRejected("state", "there is not exactly one parent company, so the period cannot be checked")
-    reason = posting_refusal(connection, period, entity)
+    reason = ledger_posting_refusal(connection, period)
     if reason is not None:
         raise IntegrityRejected("state", reason)
 
