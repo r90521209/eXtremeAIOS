@@ -309,7 +309,7 @@ R2R 通常只有一個進行中的案件（一次期間結帳），矩陣只有�
 - **只讀**：tracker 以唯讀連線經規則層的 `get_case` 讀取（規則層對無效決定寫一筆 `guard_denial` 的唯一寫入在此關閉）；閘道的 `actions.sqlite`、ERP 都以 `mode=ro` 開啟；證據鏈直接讀檔而不取鎖（取鎖會寫鎖檔），尚未寫完的最後一行不顯示；讀取不寫任何檔案。證據的 `data` 超過 4000 字元時截斷；先遮罩再截斷，預覽在分隔字元處結束。總覽的核准單與 `get_case` 用同一個決定檢查（無效的決定顯示為待決）。
 - **一般模式的啟動自我檢查**：資料目錄或 `config/` 寫得進去就拒絕啟動（`ConsoleStartError`）。`readonly_selfcheck=False` 只給測試用（暫存目錄必然可寫）。
 - **遮罩**：欄位名為 `bank_account`、`*_bank_account`、`payee_account`、`account_number` 的值，以及任何字串中出現的 ERP 與種子資料的完整帳號，只留末 4 碼（其餘以 `*` 取代）；不用位數規則，避免誤遮單據編號。名稱含 `TOKEN`、`KEY`、`SECRET`、`PASSWORD`、`CREDENTIAL` 的環境變數值（6 字元以上）與本次通行碼不會出現在任何回應；鍵名為 `token`、`secret`、`password`、`api_key`、`authorization` 的欄位整個省略。回應都加 `Content-Security-Policy` 與 `Cache-Control: no-store`。
-- **`/api/overview`**：案件清單由此提供，不另有 `/api/cases`。指標磚另有 `gateway_today`：`{since, passed, blocked, sent_to_human}`（第 5.14 節另加 `blocked_by_policy`、`blocked_by_permission`），統計本次服務啟動（`since`）以來閘道的狀態變化：`passed` 是進入 `approved` 的筆數（政策自動通過或人核准）、`blocked` 是狀態變為 `rejected`（模擬時被政策或不變式擋下）的筆數，加上閘道自己的工具（`contracts/gateway.tools.yaml` 的工具）在 `since` 之後寫下的 `guard_denial` 證據筆數（身分不符、不在名冊、自主等級到期、案件非開啟、提交規則等只留證據、不改狀態的拒絕；Hook 的拒絕與 tracker 的 `invalid_decision` 紀錄不算）、`sent_to_human` 是進入 `pending_approval` 的筆數。矩陣只列開啟中的案件與 `show_closed_for_hours` 內結案的案件，每流程最多 `page_size` 列（`total_cases` 為總數）。
+- **`/api/overview`**：案件清單由此提供，不另有 `/api/cases`。指標磚另有 `gateway_today`：`{since, passed, blocked, sent_to_human}`（第 5.15 節另加 `blocked_by_policy`、`blocked_by_permission`），統計本次服務啟動（`since`）以來閘道的狀態變化：`passed` 是進入 `approved` 的筆數（政策自動通過或人核准）、`blocked` 是狀態變為 `rejected`（模擬時被政策或不變式擋下）的筆數，加上閘道自己的工具（`contracts/gateway.tools.yaml` 的工具）在 `since` 之後寫下的 `guard_denial` 證據筆數（身分不符、不在名冊、自主等級到期、案件非開啟、提交規則等只留證據、不改狀態的拒絕；Hook 的拒絕與 tracker 的 `invalid_decision` 紀錄不算）、`sent_to_human` 是進入 `pending_approval` 的筆數。矩陣只列開啟中的案件與 `show_closed_for_hours` 內結案的案件，每流程最多 `page_size` 列（`total_cases` 為總數）。
 - **步驟的核准設定（XAIOS-339）**：`processes[].steps[]` 的唯讀欄位 `gates` 依流程定義中該步驟 `actions` 的順序列出每個動作的 `{action, mode, approver_role}`，取自服務啟動時載入的租戶核准政策，與是否有案件無關。`mode` 是政策檔原值（`required`、`conditional`、`off`），不解讀條件、不加總；政策沒有該動作的設定時 `mode` 與 `approver_role` 為 `null`，不可當作 `off`。兩個值都是設定值，不是執行時的結果：自主等級被調降時，`off` 或 `conditional` 的動作仍可能需要人核准；`approver_role` 是預設的核准角色，政策的 `escalations` 可能改由其他角色核准。實際需不需要、由誰核准，以該動作的 `gate` 與核准單為準。
 - **`/api/cases/{case_id}`**：規則層 `get_case` 的結果，加上 `actions`（該案的動作請求）、`erp_events`（該案的 ERP 事件）、`cost_usd`。
 - **`/api/outbox`**：依 rowid 新到舊。寄件匣沒有時間欄，所以順序就是寫入順序；不改 ERP 結構。
@@ -318,7 +318,7 @@ R2R 通常只有一個進行中的案件（一次期間結帳），矩陣只有�
 
 ### 5.8 實作說明：原型外殼的靜態服務與內容安全政策（XAIOS-314）
 
-- **靜態路由**：`GET /` 回 `index.html`；`GET /portal/<檔>` 只服務白名單內的七個檔名（`index.html`、`app.js`、`bind.js`、`demo-session.js`、`styles.css`、`i18n/en.js`，以及由伺服器產生的 `today.js`（第 5.14 節），見 `server.py` 的 `PORTAL_FILES`），含 `..`、`%`、反斜線或不在名單的路徑一律 404。檔案在 `services/aios/console/portal/`，由 `docs/specs/mindnex-portal/src/` 複製而來（`docs/` 下的原型保持原狀，當驗收基準）。守衛與資料介面相同：本機、`Host` 檢查，只收 GET、HEAD（其他 405），`Cache-Control: no-store`。
+- **靜態路由**：`GET /` 回 `index.html`；`GET /portal/<檔>` 只服務白名單內的七個檔名（`index.html`、`app.js`、`bind.js`、`demo-session.js`、`styles.css`、`i18n/en.js`，以及由伺服器產生的 `today.js`（第 5.15 節），見 `server.py` 的 `PORTAL_FILES`），含 `..`、`%`、反斜線或不在名單的路徑一律 404。檔案在 `services/aios/console/portal/`，由 `docs/specs/mindnex-portal/src/` 複製而來（`docs/` 下的原型保持原狀，當驗收基準）。守衛與資料介面相同：本機、`Host` 檢查，只收 GET、HEAD（其他 405），`Cache-Control: no-store`。
 - **內容安全政策**：`/` 與 `/portal/*` 的回應為 `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'`。只有 `style-src` 允許行內樣式（原型的 `style=` 屬性；樣式不能執行程式）；`script-src` 不放寬，也沒有 `script-src-attr`。`/api/*` 與 `/demo/*` 維持不含 `style-src` 的原政策。
 - **事件委派**：原型的 66 個行內事件（`onclick`、`onchange`）改為標籤上的 `data-act`（click）或 `data-act-change`、`data-act-dragover`、`data-act-dragleave`、`data-act-drop`，參數放 `data-args`（JSON 陣列）；`app.js` 末尾的 `ACT` 表登記動作，一組監聽器沿事件路徑由內往外執行（`stopPropagation` 與 `return false` 的行為保留）。新頁面用 `A('動作名',參數…)` 產生屬性，不寫 `on…=`。接真實資料的頁面（XAIOS-327、328）沿用此機制。
 - **移除的示範控制**：交易執行中心的「▶ 模擬推進下一階段」按鈕與 `adv()` 函式。其餘原型內容不變。
@@ -367,7 +367,7 @@ P01、P02、P12 在 `services/aios/console/scripts/p2p.py`，沿用上述執行�
 - **資料來源**：待核准與例外取自 `/api/overview` 的 `attention`；`attention` 不含停留過久，停留過久取自同一回應的案件矩陣（任一格子 `stuck` 為真；所有流程都列，已結案的不列，R2R 的步驟名稱用 `step_labels`）。矩陣每個流程最多 50 個案件，超過的部分不會列為停留過久。詢價原文取自 `/api/cases/{case_id}` 的 `case.facts.inquiry.raw_text`。案件不在矩陣內（超過每頁 50 列，或 R2R 案件）時，該列沒有詢價原文。
 - **交易執行中心**：案件標頭下多一行客戶詢價原文。
 - **外部文字**：`bind.js` 的畫面一律由 `el()` 建立，字串只會成為文字節點，不使用 `innerHTML`；詢問原文、案件名稱（客戶名稱寫在這裡）、案件編號都經過它。系統沒有另外把客戶主檔名稱送到畫面。
-- **信件中心**：寄件匣的信由 XAIOS-315 接上（第 5.14 節），同樣只用 `el()` 寫入。
+- **信件中心**：寄件匣的信由 XAIOS-315 接上（第 5.15 節），同樣只用 `el()` 寫入。
 - **重讀與讀不到**：待辦與核准頁和其他接系統的頁面一樣每 10 秒重讀，讀不到的來源在頁首標明（第 5.10 節）。
 
 ### 5.12 實作說明：畫面上的核准與退回（XAIOS-325）
@@ -393,7 +393,7 @@ P01、P02、P12 在 `services/aios/console/scripts/p2p.py`，沿用上述執行�
 - **訊息**：依狀態碼顯示中文（英文介面有對應譯文），不顯示伺服器的英文 `reason`；401、403、404 同時清掉通行碼並收起按鈕。
 - **AI 理由的語言**：開票、收入認列、發布營收報告三個核准點的 `decision` 摘要改為繁體中文。
 
-### 5.14 實作說明：數字、信件中心與日期（XAIOS-315）
+### 5.15 實作說明：數字、信件中心與日期（XAIOS-315）
 
 **資料介面只加欄位。** `/api/overview` 的 `tiles.gateway_today` 加 `blocked_by_policy`（模擬時被政策或不變條件拒絕，即狀態為 `rejected` 的筆數）與 `blocked_by_permission`（閘道自己寫的 `guard_denial`），兩者相加等於 `blocked`；`tiles` 加 `completed_since_start`（狀態為 `closed` 且最後變更在本次啟動之後的案件數）。`/api/outbox` 的 `messages` 不變，另加 `subjects`（信件編號對主旨）：寄件匣只存範本名稱與變數，主旨由租戶 `messages/templates.yaml` 的主旨代入變數得出，範本讀不到或不認得時為 `null`。
 

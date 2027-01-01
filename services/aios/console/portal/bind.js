@@ -367,7 +367,7 @@ function procBody(pid,sid){
  const ul=el('ul');for(const r of who[sid]||[]){const li=el('li',null,r.title+' · '+r.case_id+' · '+T(ST[r.cells[sid].state][2],ST[r.cells[sid].state][3]));ul.append(li)}
  body.append(ul);return body}
 
-// ---- 數字：原型的起點＋本次啟動後的真實增量（規格第 5.4、5.14 節）----
+// ---- 數字：原型的起點＋本次啟動後的真實增量（規格第 5.4、5.15 節）----
 // 起點就是原型畫面上的數字；來源讀不到時不加（顯示起點，頁首由 dataNote 標明），不把讀不到當成 0 而不說。
 const plus=(text,more)=>more>0?text.replace(/\d[\d,]*/,n=>N0(Number(n.replace(/,/g,''))+more)):text;
 const grow=(node,more)=>{if(node)node.textContent=plus(node.textContent,more)};
