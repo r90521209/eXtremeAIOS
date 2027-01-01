@@ -14,6 +14,7 @@ schema_version: 1
 process_id: r2r
 name: Record to Report
 version: 0.1.0
+steps_require_verified_action: true  # D63: no step is done without a verified action
 
 case:
   key_prefix: R2R
