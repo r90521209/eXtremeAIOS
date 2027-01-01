@@ -1,0 +1,2 @@
+{"ts":"2026-12-31T20:20:04Z","event":"lead_miss","ticket":"XAIOS-209","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"kind":"ready_for_gate","minutes_late":101.8,"item":"XAIOS-209:12480:ready_for_gate","comment_id":12480}}
+{"ts":"2026-12-31T21:16:26Z","event":"lead_miss","ticket":"XAIOS-209","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"kind":"ready_for_gate","minutes_late":20.8,"item":"XAIOS-209:12501:ready_for_gate","comment_id":12501}}
