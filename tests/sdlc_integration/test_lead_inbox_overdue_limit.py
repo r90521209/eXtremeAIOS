@@ -1,4 +1,4 @@
-"""Lead inbox overdue limit of 20 minutes (XAIOS-245): one test per acceptance criterion AC2-AC4.
+"""Lead inbox overdue limit of 20 minutes (XAIOS-245): one test per acceptance criterion AC2-AC3; AC4 (freeze at 3) replaced by D79.
 
 The tests run lead_inbox.main() (the CLI: scan, then record) with the production default limit; the repository, the events
 and the out-of-repo ledger all live in a temporary directory.
@@ -94,18 +94,13 @@ class LeadInboxOverdueLimit(unittest.TestCase):
         self.assertEqual(second["overdue"], [key])
         self.assertEqual([e["data"]["item"] for e in self.lead_misses()], [key])
 
-    def test_ac4_two_misses_do_not_freeze_and_the_third_does(self) -> None:
-        tickets = {"XAIOS-1": ticket(request("1")), "XAIOS-2": ticket(request("2"))}
+    def test_d79_misses_are_recorded_and_never_freeze(self) -> None:
+        tickets = {"XAIOS-%d" % n: ticket(request(str(n))) for n in (1, 2, 3, 4)}
         self.scan_and_record(21, tickets)
 
-        two = inbox.freeze_status(str(self.repo), "s2")
-
-        self.assertEqual((two["count"], two["frozen"]), (2, False))
-
-        self.scan_and_record(21, dict(tickets, **{"XAIOS-3": ticket(request("3"))}))
-        three = inbox.freeze_status(str(self.repo), "s2")
-
-        self.assertEqual((three["count"], three["frozen"]), (3, True))
+        self.assertEqual(len(inbox.session_misses(str(self.repo), "s2")), 4)
+        self.assertFalse(hasattr(inbox, "freeze_status"))
+        self.assertFalse(hasattr(inbox, "FREEZE_THRESHOLD"))
 
 
 if __name__ == "__main__":
