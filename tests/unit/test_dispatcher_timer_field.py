@@ -49,7 +49,7 @@ def test_timer_still_waiting_after_wake_opens_exception_and_blocks(tmp_path: Pat
     dispatcher.state_path = tmp_path / "state.json"
     case = {"id": "CASE-1", "status": "open"}
 
-    reason, _detail, seqs, timer = dispatcher.evaluate(case)
+    reason, _detail, seqs, timer, _approvals = dispatcher.evaluate(case)
     assert (reason, seqs, timer) == ("timer_due", [], ("payment", PAST))
     dispatcher._after_run(case, {"run_id": "r1", "is_error": False, "subtype": "success"}, seqs, timer)
 

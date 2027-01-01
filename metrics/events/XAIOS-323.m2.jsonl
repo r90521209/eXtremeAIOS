@@ -1,0 +1,2 @@
+{"ts":"2027-01-01T17:26:03Z","event":"claim_acquired","ticket":"XAIOS-323","agent":"m2/orch-20270101-hauf","machine":"m2","session":"orch-20270101-hauf","data":{"stage":"Ready"}}
+{"ts":"2027-01-01T17:26:04Z","event":"stage_transition","ticket":"XAIOS-323","agent":"m2/orch-20270101-hauf","machine":"m2","session":"orch-20270101-hauf","data":{"from":"Ready","to":"In Progress"}}
