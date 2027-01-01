@@ -45,7 +45,6 @@ import miniyaml  # noqa: E402
 
 # ---- technical constants: the one place -------------------------------------------------------------------------
 OVERDUE_MINUTES = 20          # an unanswered item is overdue after this many minutes (owner decision 2026-12-29, XAIOS-245; was 10, user decision 2026-12-10)
-FREEZE_THRESHOLD = 3          # lead_miss events in one session that freeze the lead
 CACHE_TTL_SECONDS = 60        # the hooks reuse a scan result this long (a failed scan too: a "negative cache", so a slow Jira stalls once, not per call)
 SCAN_DEADLINE_SECONDS = 40    # the whole scan (claims + every Jira call) must end before this; the hook timeout is 60 s
 LOOKBACK_HOURS = 48           # comments older than this are history, not inbox (also bounds the Jira reads)
@@ -528,7 +527,7 @@ def ledger_dir():
 
 
 def ledger_misses():
-    """Misses remembered outside the repository (one file per session next to the release markers; the lead cannot reach it)."""
+    """Misses remembered outside the repository (one file per session; the lead cannot reach it)."""
     out = {}
     d = ledger_dir()
     try:
@@ -631,57 +630,15 @@ def record_misses(res, repo, now, emit=emit_lead_miss):
             save_json(seen_path, state)       # not recorded: try again on the next scan
             led = load_json(lp, {})
             led.get("items", {}).pop(it["key"], None)
-            save_json(lp, led)                # ... and it must not count towards the freeze either
+            save_json(lp, led)                # ... nor in the out-of-repo ledger
             res["check_failed"] = ((res.get("check_failed") or "") + "; lead_miss not recorded for %s" % it["key"]).lstrip("; ")
     res["recorded"] = new
     return res
 
 
-# ---- freeze marker (written only by scripts/lead_unfreeze.py, run by the human) ---------------------------------
+# ---- out-of-repo ledger location (the freeze was removed by D79; the directory name is kept so existing records stay readable)
 def freeze_dir():
     return os.environ.get("AIOS_LEAD_FREEZE_DIR") or os.path.join(os.path.expanduser("~"), ".claude", "aios-lead-freeze")
-
-
-def marker_path(session):
-    return os.path.join(freeze_dir(), "%s.released" % session)
-
-
-def read_marker(session):
-    p = marker_path(session)
-    try:
-        st = os.stat(p)
-        with open(p, encoding="utf-8") as f:
-            d = json.load(f)
-        if d.get("session") != session:
-            return None
-        return {"ts": float(d["released_at"]), "mtime": st.st_mtime}
-    except (OSError, ValueError, TypeError, KeyError, AttributeError):
-        return None
-
-
-MARKER_SLACK_SECONDS = 120    # a marker dated later than now + this is forged (or the clock is wrong): it never counts
-
-
-def freeze_status(repo, session):
-    """Freeze state of one session. Frozen when FREEZE_THRESHOLD misses happened after the last VALID release.
-    A marker is valid only if it names this session and BOTH its content timestamp and its file mtime are not older than the
-    miss that started the freeze (the 3rd one): a marker written earlier (pre-written by the lead) is ignored and reported."""
-    ts = sorted(float(v.get("ts") or 0) for v in session_misses(repo, session).values())
-    mk = read_marker(session)
-    raw_marker = mk is not None
-    if mk and max(mk["ts"], mk["mtime"]) > now_epoch() + MARKER_SLACK_SECONDS:
-        mk = None                                   # dated in the future: written ahead of the freeze to defeat it
-    base, released, ignored = None, None, False
-    while True:
-        later = [t for t in ts if base is None or t > base]
-        if len(later) < FREEZE_THRESHOLD:
-            return {"count": len(ts), "since_release": len(later), "frozen": False, "released_at": released, "ignored_marker": False}
-        start = later[FREEZE_THRESHOLD - 1]
-        if mk and mk["ts"] >= start and mk["mtime"] >= start and (base is None or mk["ts"] > base):
-            base = released = mk["ts"]
-            continue
-        ignored = raw_marker                        # a marker exists but did not release THIS freeze
-        return {"count": len(ts), "since_release": len(later), "frozen": True, "released_at": released, "ignored_marker": ignored}
 
 
 # ---- cached entry point used by the hooks -----------------------------------------------------------------------

@@ -18,7 +18,7 @@ Checks
   stale-claim             a claim whose heartbeat is older than the threshold (medium)
   lead-miss               a `lead_miss` event (scripts/lead_inbox.py, XAIOS-132): the lead left a worker comment / human reply unanswered for
                           more than 20 minutes (medium; one finding per item, with minutes_late). `checked.lead_miss` is ALWAYS present
-                          (count, frozen, items), also with count 0: a session report that lacks it is an audit failure. `--session <id>` limits it.
+                          (count, by_session, items), also with count 0: a session report that lacks it is an audit failure. `--session <id>` limits it.
 Overrides for tests: $SDLC_JIRA_CMD, $SDLC_GH_CMD, $SDLC_NOW (epoch).
 """
 import argparse, glob, json, os, re, shlex, subprocess, sys
@@ -213,8 +213,7 @@ def audit_lead_miss(repo, findings, checked, session=None):
     by_session = {}
     for r in rows:
         by_session[r["session"]] = by_session.get(r["session"], 0) + 1
-    checked["lead_miss"] = dict(count=len(rows), freeze_threshold=lead_inbox.FREEZE_THRESHOLD, by_session=by_session,
-                                frozen_sessions=sorted(s for s, n in by_session.items() if n >= lead_inbox.FREEZE_THRESHOLD), items=rows)
+    checked["lead_miss"] = dict(count=len(rows), by_session=by_session, items=rows)
     for r in rows:
         findings.append(dict(check="lead-miss", severity="medium", ref=r["ticket"], by=r["session"],
                              detail="%s left unanswered for %s minutes (lead_miss %s)" % (r["kind"], r["minutes_late"], r["item"])))

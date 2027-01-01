@@ -532,6 +532,18 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 | `services/aios/adapters/erp/mock/read_tools.py`、`read_common.py`、`contracts/erp.tools.yaml`、`tests/contract/test_erp_server.py`（XAIOS-205） | `get_account_balance` 改為公開；新增只給閘道用的 `get_reconciliation_support`；銀行明細回傳類型；結帳檢查清單只以交易明細判定銀行對帳單涵蓋期末 | 佐證餘額由閘道讀；期初餘額不是收付款 |
 | `services/aios/gateway/actions/payment_reconciliation_close.py`（XAIOS-205） | 銀行扣款只計 `transaction` 類型的明細 | 同上 |
 | `services/aios/adapters/erp/mock/writes_r2r.py`、`gateway_erp.py`（XAIOS-205） | 兩個寫入與兩個補償及其分派；批次只取本期的暫存分錄 | 下期的迴轉分錄不可混入本期批次 |
+| `services/aios/tracker/rules.py`、`services/aios/adapters/erp/mock/read_tools.py`、`contracts/erp.tools.yaml`（XAIOS-206） | tracker 做略過檢查時，對 `get_entities` 自行帶入被略過項目的 `case_id`（名單 `_CASE_SCOPED_ERP_READS`）；`get_entities` 新增選用參數 `close_run_id`、`case_id`。其他略過檢查不變 | 單一公司結帳略過步驟 9、10 前，依本案件的結帳執行範圍向 ERP 核對 |
+| `services/aios/tracker/rules.py`、`services/aios/common/config.py`、`config/schemas/process.schema.yaml`（XAIOS-224） | 流程定義新增選用欄位 `case_facts_fixed_at_creation`，tracker 拒絕修改宣告的事實，設定檢查路徑存在。只有 R2R 宣告 | D54：代理不可改案件的結帳範圍 |
+| `config/tenants/demo-tw-mfg/master-data/seed.yaml`、`policy/business-rules.yaml`、`services/aios/adapters/erp/mock/seed.py`、`services/aios/common/config.py`（XAIOS-228） | 種子新增 `account_mapping` 並由 `reset` 載入；租戶規則新增 `close.comparison`；有 R2R 流程時設定檢查要求該鍵 | 報表行對應與比較期間（D57） |
+| `services/aios/adapters/erp/mock/schema.sql`、`read_tools.py`、`read_common.py`、`gateway_erp.py`、`contracts/erp.tools.yaml`、`tests/contract/test_erp_server.py`（XAIOS-228、222、207、253、223） | 只新增 R2R 的資料表、文件類型、讀取工具（`get_financial_statements`、`get_disclosure_schedule` 公開，其他僅閘道用）、ERP 寫入分派與共用計算（報表、揭露、內容雜湊、總帳位置）；`get_document` 對簽核另回傳總帳位置 | 報表、揭露、簽核、證據包、發布與鎖帳；讀取、寫入與閘道用同一份計算 |
+| `services/aios/gateway/simulate.py`（XAIOS-207、253） | 給需要案件脈絡的動作模組的 `context` 增加名冊、流程定義、證據完整度的唯讀來源、全部動作紀錄；模組可匯出 `erp_facts`，只在 ERP 預覽與寫入時併入、不保存 | 簽核查驗證者身分；證據包由閘道組成索引 |
+| `services/aios/gateway/submit.py`、`execute.py`、`docs/specs/evidence-service.md`、`docs/specs/gateway.md`（XAIOS-253） | 送出與執行時併入 `erp_facts`（續行重送已記錄的寫入時不併）；規格補實作說明。沒有匯出 `erp_facts` 的模組不受影響 | 同上 |
+| `services/aios/gateway/simulate.py`、`services/aios/common/config.py`、`config/schemas/process.schema.yaml`、`contracts/gateway.tools.yaml`、`tests/contract/test_gateway_server.py`、`.claude/skills/step-protocol/SKILL.md`（XAIOS-223） | 流程步驟新增選用欄位 `invariant_exceptions`；被拒且符合宣告時 `simulate_action` 回應帶 `exception_type`；三個流程共用的技能加一句「帶 `exception_type` 就照開」。O2C、P2P 沒有宣告，回應不變 | R15：簽核後有過帳要開 `verification_failed`（D55） |
+| `services/aios/gateway/simulate.py`、`services/aios/common/config.py`、`config/schemas/process.schema.yaml`、`services/aios/adapters/erp/mock/gateway_erp.py`（XAIOS-330） | `invariant_exceptions` 加選用欄位 `derived_fact`；發布寫入重查對象與證據包完整度，作廢證據包前查已發布報告 | 打錯編號不可開成驗證失敗；發布的把關在 ERP 端也成立 |
+| `tests/integration/fake_agent.py`、`services/aios/adapters/erp/mock/seed.py`（XAIOS-208） | `FakeAgent` 的 `run_id` 改為可覆寫的屬性（預設值不變）；`seed.py` 新增示範用的 `late_posting` | 假代理要使用派工程式給的執行編號；R15 的外部補登 |
+| `docs/specs/mock-erp.md`、`docs/specs/gateway.md`（XAIOS-206 以後各故事） | R2R 的資料表、讀取工具、寫入、不變條件的實作說明 | 規格與實作一致 |
+
+上表以 `main` 上各 R-A 故事的 squash commit 清查（XAIOS-209，`3a8f9de`）。不列：只有 R2R 使用的檔案（`gateway/actions/` 的 R2R 模組、`_typed_amounts.py`、`writes_r2r.py`、`r2r_demo.py`、R2R 的流程定義、提示與測試）；XAIOS-217、238 沒有改到共用檔案，XAIOS-209 只新增示範指令與其測試；只改規格文件的 [SPEC-PR]。同一期間合併的技術債（XAIOS-220、229、250、251、259）改了閘道與 tracker 的共用程式，但不是 R-A 的故事，記在各自的小節。
 
 ### XAIOS-203（RA-1 開帳與資料蒐集）
 
@@ -716,6 +728,37 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - 驗收測試：`tests/integration/test_dispatcher_wake.py`（新增兩項）。
 - 升級影響：舊的 `state.json` 沒有新欄位，升級前已處理、步驟仍在 `awaiting_approval` 的決定會再喚醒一次。
 - 未做：處理者標記（D77，XAIOS-317）；步驟停在 `awaiting_approval` 而核准單全部撤回（`expired`）、沒有任何決定、且不是由核准決定喚醒的執行造成時，仍沒有規則會喚醒（原有行為）。一次執行正常結束卻沒有處理某個決定、同一步驟另有待決的核准單時，要等那一張決定後才再喚醒。
+
+## R-A 驗收示範（XAIOS-209）
+
+在專案根目錄執行（不呼叫模型、不花費用，使用暫存資料目錄、不寫 `var/`；需要 `requirements.txt` 的套件）：
+
+```
+python tests/integration/run_r2r_demo.py
+python tests/integration/run_r2r_demo.py --keep <新的或空的目錄>   # 保留資料於 <目錄>/r02、<目錄>/r15
+```
+
+約兩分鐘（2026-12-31 在 Linux 量到 128 秒）。輸出約 8,600 行、1.1 MB，大部分是逐步證據，建議轉存到檔案再看。
+
+預期輸出：
+
+- `##### R02` 與 `##### R15` 兩段，各依序為「財務報表」「ERP 單據」「人做過的操作與核准單」「逐步證據」「證據鏈驗證」。
+- R02：報表「已發布」；營業收入 105,000、本期淨利 47,520、資產總計與負債及權益總計都是 3,604,000、現金淨增減 -18,900；暫估分錄 41,000；核准單 5 張（會計主管 4、財務長 1）；期間 `locked`、案件 `closed`。
+- R15：報表「已簽核、未發布」；沒有已發布的報告；期間 `closing`、案件 `open`、一張未結的 `verification_failed` 例外。
+- 最後的「預期與實際」逐項 `[OK]`，末行 `RESULT: OK`（結束碼 0）。任一項不符印 `[NG]` 與 `RESULT: FAILED`（結束碼 1）。預期值寫在指令裡，不由被檢查的資料推出。本期淨利與 R15 的案件狀態只印出，不在逐項判定中。
+
+驗收測試：`tests/integration/test_r2r_demo.py::test_r2r_demo_command_runs_r02_and_r15`（以子程序跑這條指令，CI 多約兩分鐘）。
+
+已知限制：
+
+- 提出結帳與每一次核准都由腳本以 `human:controller`、`human:cfo` 的身分代替人做，沒有真人決定。
+- 代理是腳本，不代表真實代理的判斷；單一公司 E-TW01、期間固定 2026-10；附表的帳齡、應付、關係人沒有資料列。真實代理、兩家公司、保證情境執行器與其他 R2R 情境屬 R-B 以後。
+- R15 印出的報表是簽核時的版本，簽核後補登的那筆分錄不在其中，「ERP 單據」也不列它（操作清單有 `late-posting` 一項；分錄內容見 `docs/specs/mock-erp.md` 第 7 節）。
+- 期間資料是固定最小資料，沒有銷貨成本分錄，所以營業成本為 0、營業毛利等於營收。
+- ERP 單據的時間是模擬時鐘（2026-11-16），證據紀錄的時間是系統時間。
+- 權益變動表不在本指令的輸出中（需求只列損益表、資產負債表、現金流量表）。
+- 單據的狀態值與部分代號照系統原文（例如 `active`、`posted`、`locked`）。
+- R2R 各步驟的已知限制見上面各故事的小節；仍未做的有鎖帳後拒絕寫入、下一期迴轉分錄的過帳與 1215 勾稽（XAIOS-256、274）、差異說明的證據規則（XAIOS-319）、簽核綁定獨立驗證（XAIOS-323）、步驟 15 有兩張核准單時派工程式重複啟動（XAIOS-331，跑真實代理前要處理）。
 
 ## 垂直切片的順序
 
