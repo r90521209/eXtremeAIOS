@@ -191,8 +191,8 @@ actions:
     payload: [statements_version_id, disclosure_package_id]
     derived: [content_hash, independent_review_passed, open_exceptions, unexplained_material_variances]
     invariants:
-      - {id: versions_current, rule: statements version and disclosure package are the latest and unchanged}
-      - {id: independent_review_passed, rule: an independent review with verdict pass exists for the financial statements step}
+      - {id: versions_current, rule: statements version and disclosure package are the latest and unchanged and the comparison period is still the one the policy asks for}
+      - {id: independent_review_passed, rule: the latest independent review of the financial statements step is a pass and lists this statements version with its current content hash}
       - {id: no_open_exceptions, rule: the case has no open exception}
       - {id: variances_explained, rule: no material variance is unexplained}
     compensation: revoke_statements_signoff
