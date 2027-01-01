@@ -14,8 +14,9 @@ gateway has accepted (its ``approval`` record names the item), whatever roles it
 
 It refuses, writing nothing to the tracker, when the item does not exist or is not an approval, when it is
 neither ``pending`` nor holding an invalid decision, when a new decision over an invalid one comes from someone
-without the role, when the gateway has acted on the stored decision, when the item changed meanwhile, or when the decider is a roster agent. The tenant and data
-directory come only from the run context; there is no ``--tenant`` option.
+without the role, when the gateway has acted on the stored decision, when the item changed meanwhile, or when the
+decider is a roster agent. The tenant and data directory come only from the run context; there is no
+``--tenant`` option.
 
 Exit codes: 0 recorded, 1 refused (nothing changed), 2 usage error, 4 invalid run context, storage or evidence.
 Errors are one line on stderr.

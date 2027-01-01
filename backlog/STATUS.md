@@ -734,7 +734,7 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - 交付：「決定是否有效」抽成一個函式 `invalid_decision_reason`，讀取、`approve.py`、`expire_approval`、派工程式共用。無效的決定可由具備 `approver_role` 的人覆蓋，撤回動作時轉為 `expired`，不喚醒派工程式；覆蓋或轉為 `expired` 前案件鏈上必有 `guard_denial`，寫不進去就不改。規則見 `docs/specs/tracker-service.md` 第 3、5 節與 `docs/specs/dispatcher.md` 第 2 節。
 - 驗收測試：`tests/unit/test_approve_tool.py`（AC1、AC2）、`tests/integration/test_dispatcher_wake.py`（AC3）。
 - 閘道已接受的決定（鏈上有閘道的 `approval` 紀錄）不能覆蓋或轉為 `expired`；身分檔不存在或讀不了改為讀取失敗，派工程式對該案件開例外單、不停止服務。
-- 已知限制：有效與否以判斷當時的角色資料為準；閘道還沒讀到的決定，決定者失去角色後視為無效、可被覆蓋；閘道改狀態後、寫證據前當掉時鏈上沒有紀錄。閘道對駁回不檢查角色（原有行為），它接受過的無效駁回也不能再改。`expire_approval` 寫不進紀錄時，閘道請求已是 `expired`，核准單維持原狀，重複撤回不會再呼叫它。
+- 已知限制：有效與否以判斷當時的角色資料為準；閘道還沒讀到的決定，決定者失去角色後視為無效、可被覆蓋；閘道改狀態後、寫證據前當掉時鏈上沒有紀錄。閘道經規則層讀核准單，不具角色者的駁回讀到的是待決，閘道不會接受。`expire_approval` 寫不進紀錄時，閘道請求已是 `expired`，核准單維持原狀，重複撤回不會再呼叫它。
 - 未做：登入與身分驗證；Jira 轉接器。
 
 ## R-A 驗收示範（XAIOS-209）
