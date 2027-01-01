@@ -100,7 +100,9 @@
   ],
   "processes": [{
     "process_id": "o2c",
-    "steps": [{"id": "inquiry", "seq": 1, "label": "詢問"}],
+    "steps": [{"id": "quote", "seq": 2, "label": "報價",
+               "gates": [{"action": "quote.issue", "mode": "conditional", "approver_role": "sales_manager"},
+                         {"action": "message.send", "mode": "conditional", "approver_role": "sales_manager"}]}],
     "cases": [{
       "case_id": "...", "title": "...", "customer": "...", "amount_twd": 210000,
       "status": "open", "opened_at": "...", "age_hours": 51, "cost_usd": 0.84, "url": "https://…",
@@ -308,6 +310,7 @@ R2R 通常只有一個進行中的案件（一次期間結帳），矩陣只有�
 - **一般模式的啟動自我檢查**：資料目錄或 `config/` 寫得進去就拒絕啟動（`ConsoleStartError`）。`readonly_selfcheck=False` 只給測試用（暫存目錄必然可寫）。
 - **遮罩**：欄位名為 `bank_account`、`*_bank_account`、`payee_account`、`account_number` 的值，以及任何字串中出現的 ERP 與種子資料的完整帳號，只留末 4 碼（其餘以 `*` 取代）；不用位數規則，避免誤遮單據編號。名稱含 `TOKEN`、`KEY`、`SECRET`、`PASSWORD`、`CREDENTIAL` 的環境變數值（6 字元以上）與本次通行碼不會出現在任何回應；鍵名為 `token`、`secret`、`password`、`api_key`、`authorization` 的欄位整個省略。回應都加 `Content-Security-Policy` 與 `Cache-Control: no-store`。
 - **`/api/overview`**：案件清單由此提供，不另有 `/api/cases`。指標磚另有 `gateway_today`：`{since, passed, blocked, sent_to_human}`，統計本次服務啟動（`since`）以來閘道的狀態變化：`passed` 是進入 `approved` 的筆數（政策自動通過或人核准）、`blocked` 是狀態變為 `rejected`（模擬時被政策或不變式擋下）的筆數，加上閘道自己的工具（`contracts/gateway.tools.yaml` 的工具）在 `since` 之後寫下的 `guard_denial` 證據筆數（身分不符、不在名冊、自主等級到期、案件非開啟、提交規則等只留證據、不改狀態的拒絕；Hook 的拒絕與 tracker 的 `invalid_decision` 紀錄不算）、`sent_to_human` 是進入 `pending_approval` 的筆數。矩陣只列開啟中的案件與 `show_closed_for_hours` 內結案的案件，每流程最多 `page_size` 列（`total_cases` 為總數）。
+- **步驟的核准設定（XAIOS-339）**：`processes[].steps[]` 的唯讀欄位 `gates` 依流程定義中該步驟 `actions` 的順序列出每個動作的 `{action, mode, approver_role}`，取自服務啟動時載入的租戶核准政策，與是否有案件無關。`mode` 是政策檔原值（`required`、`conditional`、`off`），不解讀條件、不加總；政策沒有該動作的設定時 `mode` 與 `approver_role` 為 `null`，不可當作 `off`。兩個值都是設定值，不是執行時的結果：自主等級被調降時，`off` 或 `conditional` 的動作仍可能需要人核准；`approver_role` 是預設的核准角色，政策的 `escalations` 可能改由其他角色核准。實際需不需要、由誰核准，以該動作的 `gate` 與核准單為準。
 - **`/api/cases/{case_id}`**：規則層 `get_case` 的結果，加上 `actions`（該案的動作請求）、`erp_events`（該案的 ERP 事件）、`cost_usd`。
 - **`/api/outbox`**：依 rowid 新到舊。寄件匣沒有時間欄，所以順序就是寫入順序；不改 ERP 結構。
 - **`/api/metrics`**：由本服務計算：近 `days` 日內各類工單的狀態筆數與閘道狀態變化筆數（`aios.tools.metrics` 尚未實作）。
@@ -320,6 +323,19 @@ R2R 通常只有一個進行中的案件（一次期間結帳），矩陣只有�
 - **事件委派**：原型的 66 個行內事件（`onclick`、`onchange`）改為標籤上的 `data-act`（click）或 `data-act-change`、`data-act-dragover`、`data-act-dragleave`、`data-act-drop`，參數放 `data-args`（JSON 陣列）；`app.js` 末尾的 `ACT` 表登記動作，一組監聽器沿事件路徑由內往外執行（`stopPropagation` 與 `return false` 的行為保留）。新頁面用 `A('動作名',參數…)` 產生屬性，不寫 `on…=`。接真實資料的頁面（XAIOS-327、328）沿用此機制。
 - **移除的示範控制**：交易執行中心的「▶ 模擬推進下一階段」按鈕與 `adv()` 函式。其餘原型內容不變。
 - **測試工具**：`pytest-playwright` 與 Chromium（`python -m playwright install chromium`）；沒有瀏覽器時測試失敗，不略過。
+
+### 5.9 實作說明：O2C 腳本模式（XAIOS-316）
+
+程式在 `services/aios/console/script_mode.py`（執行器）與 `services/aios/console/scripts/`（案件腳本，每個流程一個檔，`SCRIPTS` 彙整）；MCP 輔助程式在 `services/aios/console/mcp_agent.py`（由 `tests/integration/fake_agent.py` 搬來，測試改由原路徑匯入並加上只有測試能做的核准）。
+
+- **階段清單**：案件腳本是 `Stage` 的清單；每個階段是 async 函式，用真實的 tracker、erp、gateway、evidence 四個 MCP 伺服器（子程序）以對應的角色代理身分呼叫，結尾回傳 `Wait(approval_id, note, on_rejected)`（閘道送出需人核准的動作後）或 `Done(note)`。階段之間的筆記放在 `CaseContext.state`（只在記憶體）。
+- **停住與恢復**：執行器在階段回傳 `Wait` 後不動案件，每 `POLL_SECONDS`（0.5 秒）以 `get_item` 讀核准單，這是規則層的有效狀態：不是該核准單所需角色持有人的決定（含名冊中的代理）顯示為 `pending`，所以不會讓案件前進；`approved` 才進下一階段。`nudge()` 只讓下一次檢查提前，不決定任何事。執行器沒有決定核准的方法；決定由人（XAIOS-325 的畫面處理函式或測試）用 `aios.tools.approve` 的 `record_decision` 做。
+- **退回**：`rejected` 時讀原因（該核准單上非名冊人員的最新留言，即 `get_case` 的 `recent_human_comments`；沒有則取決定備註），交給該 `Wait` 的 `on_rejected` 掛鉤，掛鉤回傳新的 `Wait` 或 `Done` 讓腳本照退回處理；沒有掛鉤時案件停在 `rejected`。`expired` 停在 `expired`。
+- **狀態**：`ScriptRunner.status(case_id)` 回 `CaseStatus`（`running`、`waiting`、`done`、`rejected`、`expired`、`failed`、`stopped`，目前階段、等待中的核准單、原因或錯誤）；階段拋出例外時為 `failed` 並帶錯誤，不會靜靜卡住。`close()` 讓等待中的案件結束並關掉其伺服器。
+- **外部回應與時鐘**：客戶接受報價、合約簽署、客戶確認收貨與付款、工廠完工用既有的 `aios.tools.demo customer-input` 指令，模擬時鐘用 `demo advance`，都在需要它的階段才給。
+- **案件累積**：`ScriptRunner.prepare()` 只在資料目錄還沒有 ERP 時才載入種子；案件開頭不重置 ERP。為了讓案件在同一個 ERP 中互不干擾，輔助程式依案件挑選自己的單據（收款依發票號碼、營收日記帳依發票編號、營收期間取自發票日期）。
+- **處理者標記**：開案時寫 `facts.handler = "script"`（O2C 事實綱要新增 `handler`，值為 `script` 或 `agent`，列入 `case_facts_fixed_at_creation`，代理不能改）。派工程式依標記不喚醒腳本案件屬 XAIOS-317。
+- **案件互相干擾與庫存決定（XAIOS-326 選項 A）**：依本節的順序（S01、S01 含合約、S03、S04）累積時，P-CN-0401 原本可用庫存 25000 不夠 S01 的 10000、S01 含合約的 20000 與 S04 的 10000。需求方決定把租戶種子 P-CN-0401 的 `on_hand` 由 30000 改為 50000（`reserved` 仍為 5000），示範與驗證共用；時鐘與信用額度沒有互相干擾。
 
 ## 6. 行為規則
 

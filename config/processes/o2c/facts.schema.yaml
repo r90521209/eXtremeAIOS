@@ -7,6 +7,9 @@ title: O2C case facts
 type: object
 additionalProperties: false
 properties:
+  handler:
+    enum: [script, agent]
+    description: "D77: who handles the case. `script` = the demo script runner (the dispatcher never wakes the case); absent or `agent` = a real agent. Fixed when the case is opened."
   inquiry:
     type: object
     properties:
