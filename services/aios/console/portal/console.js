@@ -73,7 +73,14 @@ function draw(){
  $('controls').hidden=false;
 }
 
+let reading=null;
+// 同一時間只讀一次：前一次讀完才開始下一次，較舊的回應不會蓋掉較新的。
 async function read(){
+ while(reading)await reading;
+ reading=readOnce();
+ try{await reading}finally{reading=null}
+}
+async function readOnce(){
  if(denied)return;
  try{
   const answer=await call('/demo/state');

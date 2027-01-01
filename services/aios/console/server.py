@@ -357,7 +357,7 @@ def _make_handler(service: ConsoleService) -> type[BaseHTTPRequestHandler]:
             raw = self.rfile.read(length) if length > 0 else b""
             try:
                 return json.loads(raw.decode("utf-8")) if raw.strip() else None
-            except ValueError:
+            except (ValueError, RecursionError):  # not JSON, or nested too deeply to read
                 return None
 
         def _run_handler(self, handler: DemoHandler, request: DemoRequest) -> None:
