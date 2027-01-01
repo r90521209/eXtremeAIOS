@@ -159,7 +159,16 @@ ERP 沒有遷移機制：後續切片新增資料表時，以 `demo reset` 重�
 - `lock_period`：同一交易重查本結帳執行的 active 簽核有已發布的報告、總帳位置未變、各公司期間仍由本執行結帳中；通過後各公司期間改為 `locked`（保留 `close_run_id`、記 `locked_at`），結帳執行改為 `completed`。
 - `revoke_statements_signoff`：有引用該簽核的已發布報告就拒絕；簽核與證據包都維持 active。
 - 兩個寫入都沒有補償。`get_document`、`search_documents` 支援 `financial_report`。
-- 尚未實作：鎖帳後拒絕寫入該期間（寫入操作表中 `lock_period` 的後半句；XAIOS-216 Q4 A）。
+
+**鎖帳後拒絕寫入（XAIOS-337，D82）**：ERP 是最後一道。每個寫總帳的寫入在同一個交易中、第一筆變更之前查期間狀態（共用的一份在 `adapters/erp/mock/period_rule.py`，閘道的不變條件 `period_open` 讀同一份）：
+
+- `locked`：以 `IntegrityRejected("state", …)` 拒絕，訊息寫明期間與公司。
+- `open`、`closing`：允許（結帳中的過帳由簽核時的總帳位置比對處理，情境 R15）。
+- 期間表沒有該期間：允許；但同一家公司有更晚的期間已鎖定時視為已鎖定，拒絕，訊息寫明是哪一個期間。
+- 期間字串不是 `YYYY-MM`、或母公司（`entities` 中 `role` 為 parent）不是恰好一家：拒絕。
+- O2C、P2P 單據不帶公司，分錄記在母公司（`gl_entries.entity_id` 預設值 E-TW01），所以查母公司的期間。
+
+適用的寫入：`post_revenue_journal`（期間參數）、`post_supplier_invoice`（供應商發票日期的月份）、`post_goods_receipt`、`apply_payment`（ERP 模擬時鐘當月），以及外部輸入 `bank_confirmation`（確認時間的月份；拒絕時回 `INVALID_STATUS`，不寫證據與任何資料）。R2R 的過帳要求期間由本結帳執行結帳中，反向分錄在寫入時查是否鎖定（與上列共用同一查詢）。`publish_revenue_report` 不擋：只讀總帳、另存報告，不新增分錄（D82）。不經此檢查：示範資料載入 `seed-period`（把期初餘額寫進已鎖定的 2026-09，是載入工具、不是業務寫入）；`late-posting` 沿用自己的檢查。
 
 沒有公司欄位的表（`ar_items`、`ap_items`、`stock_p2p`、`invoices`、`supplier_invoices`）屬於母公司 E-TW01。統制科目是 `control_for` 指向該子帳且啟用的科目，餘額取截至該期間的累計，資產為借減貸、負債為貸減借。驗證規則的定義（含 `round_amount_above_materiality`＝金額大於 `materiality_twd` 且為 1,000 的倍數、`posted_outside_business_days`＝ERP 模擬時鐘的日期落在週六或週日）見 `services/aios/gateway/actions/journal_batch_validate.py` 的模組說明。
 
@@ -279,7 +288,7 @@ R2R 的連帶效果：
 | `revoke_reconciliation_certificate`、`reverse_adjusting_journal` | 上面兩個的補償：憑證改為 revoked（已撤銷的不再變更）；寫反向分錄、分錄改為 reversed、刪除暫存的迴轉分錄。期間已鎖定或迴轉分錄已過帳時拒絕，由人處理（XAIOS-205） |
 | `run_consolidation` | 依關係人科目對與持股資料產生沖銷分錄與合併試算表 |
 | `generate_financial_statements` | 依科目對應產生四張報表（資產負債表、損益表、權益變動表、現金流量表）、勾稽結果，並為每個數字產生參照代號；比較期間有給才計算與比較期間的差異；要不要給由租戶政策決定、由閘道核對（D57），示範政策為不比較（沒有重大差異）；在同一個交易中記錄總帳位置（範圍與比對同 `sign_off_statements`），供揭露資料核對數字一致（D61） |
-| `sign_off_statements` | 寫入簽核紀錄，並在同一個交易中記錄範圍內每家公司在該期間，以及所有更早期間（不論是否已鎖定）的總帳位置（`gl_entries` 的筆數與最大序號，範圍見上表）。「簽核之後有過帳」= 重算的位置與記錄的不同（D60）。已鎖定的更早期間也在範圍內，因為鎖帳後拒絕寫入的功能 R-A 不實作（D55 第 4 點）。不改 O2C、P2P 共用的表 |
+| `sign_off_statements` | 寫入簽核紀錄，並在同一個交易中記錄範圍內每家公司在該期間，以及所有更早期間（不論是否已鎖定）的總帳位置（`gl_entries` 的筆數與最大序號，範圍見上表）。「簽核之後有過帳」= 重算的位置與記錄的不同（D60）。已鎖定的更早期間也在範圍內（D60；決定當時鎖帳後拒絕寫入尚未實作，XAIOS-337 實作後此前提已改變，規則保留不動）。不改 O2C、P2P 共用的表 |
 | `publish_financial_report` | 報告狀態改為已發布；不可逆 |
 | `lock_period` | 範圍內各公司的期間狀態改為 locked；之後任何寫入該期間的操作皆被拒 |
 

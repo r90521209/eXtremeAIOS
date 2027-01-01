@@ -164,7 +164,7 @@ R2R 的實作要點：
 | financial_statements.sign_off | 內容雜湊涵蓋報表版本與揭露資料；不變條件包含：財務報表步驟的獨立驗證通過、案件無未解決例外、無未說明的重大差異、範圍內每家公司 1215 截至該期間的餘額等於該期已收貨未到票計算基礎的金額（`grni_accrual_agrees`；任一邊讀不到即不通過，D76） |
 | audit_package.assemble | 證據索引涵蓋步驟 1 至 13 的每一步（含略過的步驟 9、10，依規則 R7 判定：要有引用案件事實的決定紀錄），逐步驟呼叫 `check_step`；未略過的步驟若沒有至少一個狀態為 verified、且屬於該步驟宣告的動作，即使 `check_step` 無缺項也算不完整（`check_step` 會略過 rejected、denied、expired 的請求；tracker 自 XAIOS-252 起拒絕 R2R 步驟在沒有已驗證動作時完成，D63；本檢查仍保留，D58）；`evidence_completeness_pct` = 完整的步驟數 ÷ 13 × 100。衍生事實 `journals_without_trail` = 範圍內各公司本期在 ERP journals 表中已過帳、但證據軌跡不完整的分錄數：範本與手工分錄要同時有狀態為 verified 且證據齊全的編製動作（`journal.park`）與過帳動作（`journal_batch.post`），調整分錄要有 `adjusting_journal.post`；直接寫入總帳 `gl_entries` 的分錄不計入（已知限制）。不變條件 `journals_have_trail`：該數必須為 0，否則模擬階段拒絕，不能由人核准放行，案件停在步驟 14 等人處理（D58）。步驟 14（本動作自己）與步驟 15 不在範圍內。目前結案時沒有任何檢查強制這兩步的證據完整度（tracker 結案只檢查步驟狀態、待決核准與未解決例外）；`every_step_evidence_complete` 是保證情境執行器的檢查，執行器尚未實作。本版由 RA-6 的測試檢查全部 15 步，記為已知限制；結案時強制檢查另開票處理（XAIOS-251，D55 補註）。完整度未達 100% 依政策送會計主管 |
 | financial_report.publish | 比對內容雜湊等於簽核紀錄；衍生事實 `late_postings_since_signoff`（簽核後過帳到該期間，或任何更早的期間，基準見 mock-erp.md「簽核時的總帳位置」，D60），不變條件 `nothing_posted_since_signoff`，與 period.lock 同名同義。不通過時模擬階段拒絕，開 `verification_failed` 例外（見 14-r2r-process.md 第 8 節），不產生已發布的報告 |
-| period.lock | 之後閘道對該期間的所有寫入動作在模擬階段即回絕 |
+| period.lock | 之後閘道對該期間的所有寫入動作在模擬階段即回絕。O2C、P2P 的過帳動作以不變條件 `period_open` 判定（XAIOS-337，D82）：`revenue.recognize`（期間＝發票開立月份，須與 payload 相符）、`ap.post`（供應商發票日期的月份）、`goods_receipt.post` 與 `payment.apply`（ERP 模擬時鐘當月）；判斷規則與 ERP 寫入相同（mock-erp.md「鎖帳後拒絕寫入」），公司為母公司，狀態讀不到即不通過。R2R 的寫入動作要求本結帳執行仍為 active、期間結帳中，鎖帳後即不通過。`report.publish` 不擋：只讀總帳、另存營收報告，不新增分錄 |
 
 XAIOS-205 的實作說明：
 
