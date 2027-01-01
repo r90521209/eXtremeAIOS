@@ -2,3 +2,4 @@
 {"ts":"2027-01-01T19:41:18Z","event":"ready_for_gate","ticket":"XAIOS-345","agent":"m1/orch-20261212-ce4z","machine":"m1","session":"orch-20261212-ce4z","data":{"gate":"G1"}}
 {"ts":"2027-01-01T21:54:40Z","event":"stage_transition","ticket":"XAIOS-345","agent":"m1/orch-20261212-ce4z","machine":"m1","session":"orch-20261212-ce4z","data":{"from":"Ready","to":"In Progress"}}
 {"ts":"2027-01-01T22:21:28Z","event":"stage_transition","ticket":"XAIOS-345","agent":"m1/orch-20261212-ce4z","machine":"m1","session":"orch-20261212-ce4z","data":{"from":"In Progress","to":"Testing"}}
+{"ts":"2027-01-01T22:25:21Z","event":"reopen","ticket":"XAIOS-345","agent":"m1/orch-20261212-ce4z","machine":"m1","session":"orch-20261212-ce4z","data":{"stage":"Testing","reason_summary":"review: windows hang in preflight kill, earlier agent cases woken on the new ledger"}}
