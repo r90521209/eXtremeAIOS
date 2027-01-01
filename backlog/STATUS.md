@@ -727,7 +727,7 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - 步驟 15：`financial_report.publish`（一定由財務長核准）、`period.lock`（會計主管核准），都沒有補償。發布只在模擬 ERP 寫一列。流程定義步驟新增選用欄位 `invariant_exceptions`，`simulate_action` 回應新增選用欄位 `exception_type`。
 - `step-protocol` 技能（O2C、P2P、R2R 共用）加一句：模擬回應帶 `exception_type` 時照開。O2C、P2P 沒有宣告，回應與以前相同。
 - 驗收測試：`tests/integration/test_r2r_publish_and_lock.py`（三項）。契約測試 `test_gateway_server.py` 的回應欄位比對排除選用的 `exception_type`，比對的欄位集合與以前相同。
-- 已實作：鎖帳後拒絕寫入該期間（XAIOS-337，D82；`docs/specs/gateway.md` 第 6 節 `period.lock` 列、`mock-erp.md`「鎖帳後拒絕寫入」）。驗收測試：`tests/unit/test_locked_period.py`（三項）。已知限制：沒有解鎖期間或把遲到單據改記到下一期的流程；O2C、P2P 的補償寫入（XAIOS-232、243）新增反向分錄時必須使用同一份期間檢查。
+- 已實作：鎖帳後拒絕寫入該期間（XAIOS-337，D82；`docs/specs/gateway.md` 第 6 節 `period.lock` 列、`mock-erp.md`「鎖帳後拒絕寫入」）。驗收測試：`tests/unit/test_locked_period.py`（三項）。已知限制：沒有解鎖期間或把遲到單據改記到下一期的流程；銀行確認落在已鎖定的月份時不入帳，由人接手（`mock-erp.md` 同一段）；O2C、P2P 的補償寫入（XAIOS-232、243）新增反向分錄時必須使用同一份期間檢查。
 - 未做：撤回或更正發布、解鎖期間、退回審查；XBRL、對外公告、多公司情境、案件結案（XAIOS-208）。
 - 已知限制：分錄若剛好在執行前重查與 ERP 寫入之間進來，寫入會被擋下，但動作結果是 `failed`，例外是 `execution_failed`。
 - 已知限制（D60(2)）：發布後、鎖帳前有新分錄，鎖帳會一直被拒，案件停住由人處理。
