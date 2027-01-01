@@ -83,20 +83,22 @@ const withCode=(map,k)=>k==null?'—':T((map[k]||['其他'])[0]+'（'+k+'）',(m
 
 // ---- 資料 ----
 // down：資料介面整個讀不到；unavail：總覽回報讀不到的來源；asOf：工單系統讀不到時，畫面沿用這個時間讀到的資料。
-const REAL={down:false,sig:'',cases:[],proc:{},attention:[],unavail:[],asOf:'',sel:null,pin:false,open:null};
+const REAL={down:false,sig:'',cases:[],proc:{},attention:[],stuck:[],unavail:[],asOf:'',sel:null,pin:false,open:null};
 let GOOD=null; // 最後一次讀得到工單系統的資料
 async function getJ(path){const r=await fetch(path,{cache:'no-store',signal:AbortSignal.timeout(20000)});if(!r.ok){const e=new Error(path+' '+r.status);e.source=(await r.json().catch(()=>({}))).source;throw e}return r.json()}
 async function load(){
  let ov;
- try{ov=await getJ('/api/overview')}catch(e){return {down:true,cases:[],proc:{},attention:[],unavail:[],asOf:''}}
+ try{ov=await getJ('/api/overview')}catch(e){return {down:true,cases:[],proc:{},attention:[],stuck:[],unavail:[],asOf:''}}
  const unavail=ov.unavailable||[];
  if(unavail.includes('tracker')&&GOOD)return {...GOOD,unavail,asOf:GOOD.at};
  const proc={},list=[];
+ // 停留過久的案件：所有流程都算，也包括還沒有專屬畫面的流程。
+ const stuck=ov.processes.flatMap(p=>p.cases.map(row=>({id:row.case_id,title:row.title,pid:p.process_id,at:p.steps.filter(s=>row.cells[s.id]?.stuck).map(s=>({id:s.id,label:s.label,state:row.cells[s.id].state}))})).filter(x=>x.at.length));
  for(const p of ov.processes)if(Object.values(PROC_OF).includes(p.process_id)){proc[p.process_id]=p;for(const row of p.cases)list.push({pid:p.process_id,row})}
  await Promise.all(list.map(async c=>{try{c.d=await getJ('/api/cases/'+encodeURIComponent(c.row.case_id))}
   catch(e){c.d={failed:e.source||'case',steps:[],actions:[],erp_events:[],open_approvals:[]}}}));
  // waiting_minutes 每分鐘都變、畫面沒有顯示，不算資料改變。
- const next={down:false,cases:list,proc,attention:(ov.attention||[]).map(({waiting_minutes,...a})=>a),unavail,asOf:''};
+ const next={down:false,cases:list,proc,stuck,attention:(ov.attention||[]).map(({waiting_minutes,...a})=>a),unavail,asOf:''};
  if(!unavail.includes('tracker'))GOOD={...next,at:new Date().toTimeString().slice(0,8)};
  return next}
 // 前一次讀完才排下一次，較舊的回應不會蓋掉較新的；工單系統讀不到時放慢（規格第 8 節）。
@@ -151,7 +153,7 @@ function afterWs(){
  const of=kind=>REAL.attention.filter(a=>a.kind==kind);
  const approvals=of('approval').map(a=>({id:a.case_id,title:a.title,state:T('待核准，由'+roleName(a.role)+'核准','Awaiting approval by: '+roleName(a.role))+(a.overdue?T('（已逾時）',' (overdue)'):'')}));
  const exceptions=of('exception').map(a=>({id:a.case_id,title:a.title,state:exceptionName(a.exception_type)}));
- const stuck=REAL.cases.flatMap(c=>{const at=REAL.proc[c.pid].steps.filter(s=>c.row.cells[s.id]?.stuck).map(s=>{const st=ST[c.row.cells[s.id].state]||ST.not_started;return stepName(c.pid,s.id)+paren(st[2],st[3])});return at.length?[{id:c.row.case_id,title:c.row.title,state:at.join(T('、',', '))}]:[]});
+ const stuck=REAL.stuck.map(x=>({id:x.id,title:x.title,state:x.at.map(a=>{const st=ST[a.state]||ST.not_started;return (NAMES[x.pid]||LANG=='en'?stepName(x.pid,a.id):a.label)+paren(st[2],st[3])}).join(T('、',', '))}));
  const lists=[todoList('approval',T('案件待核准','Cases awaiting approval'),T('狀態','Status'),approvals),todoList('exception',T('案件例外','Case exceptions'),T('例外','Exception'),exceptions),todoList('stuck',T('停留過久的案件','Stalled cases'),T('停在哪一步','Stalled at'),stuck)].filter(Boolean);
  const help=$('#main .help');if(!lists.length||!help)return;
  const box=el('div',null,...lists);box.id='real-ws';box.dataset.real='1';help.after(box)}
