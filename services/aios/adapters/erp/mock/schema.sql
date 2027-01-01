@@ -502,7 +502,7 @@ CREATE TABLE bank_statement_lines (
     direction            TEXT NOT NULL CHECK (direction IN ('debit', 'credit')),
     amount_twd           REAL NOT NULL CHECK (amount_twd > 0),
     counterparty_account TEXT NOT NULL,
-    reference            TEXT NOT NULL,  -- the bank payment id
+    reference            TEXT NOT NULL,  -- the bank payment id; a customer receipt: the remittance reference (invoice number)
     date                 TEXT NOT NULL,
     entity_id            TEXT NOT NULL DEFAULT 'E-TW01' REFERENCES entities (id),
     line_type            TEXT NOT NULL DEFAULT 'transaction' CHECK (line_type IN ('opening_balance', 'transaction'))
