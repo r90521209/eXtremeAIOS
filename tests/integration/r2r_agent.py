@@ -334,9 +334,20 @@ class R2rAgent(FakeAgent):
                  "financial_statements": self.check_statements}[step_id]
         findings: list[tuple[bool, str]] = await check(case_id, run_id)
         verdict = "pass" if findings and all(ok for ok, _ in findings) else "fail"
+        read_version = {}
+        if step_id == "financial_statements":
+            read_version = {"reviewed": [await self.statements_reviewed(case_id)]}
         await self.write("evidence", "append_review", VERIFIER, case_id=case_id, step_id=step_id, verdict=verdict,
-                         findings=[f"{'ok' if ok else 'DIFFERS'}: {text}" for ok, text in findings])
+                         findings=[f"{'ok' if ok else 'DIFFERS'}: {text}" for ok, text in findings], **read_version)
         return verdict
+
+    async def statements_reviewed(self, case_id: str) -> dict[str, str]:
+        """The ``reviewed`` entry of the generated statements version, as the ERP answers it."""
+        (generated,) = await self.verified_actions(case_id, "financial_statements", "financial_statements.generate")
+        version_id = generated["execution"]["erp_refs"]["document_id"]
+        version = (await self.ok("erp", "get_financial_statements", {"version_id": version_id}))["statements"]
+        return {"document_type": "statements_version", "document_id": version_id,
+                "content_hash": version["content_hash"]}
 
     async def verified_actions(self, case_id: str, step_id: str, action_type: str) -> list[dict[str, Any]]:
         """The verified requests of one type on the step, as the gateway holds them."""
