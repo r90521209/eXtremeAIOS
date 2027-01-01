@@ -92,8 +92,8 @@ async function load(){
  const unavail=ov.unavailable||[];
  if(unavail.includes('tracker')&&GOOD)return {...GOOD,unavail,asOf:GOOD.at};
  const proc={},list=[];
- // 停留過久的案件：所有流程都算，也包括還沒有專屬畫面的流程。
- const stuck=ov.processes.flatMap(p=>p.cases.map(row=>({id:row.case_id,title:row.title,pid:p.process_id,at:p.steps.filter(s=>row.cells[s.id]?.stuck).map(s=>({id:s.id,label:s.label,state:row.cells[s.id].state}))})).filter(x=>x.at.length));
+ // 停留過久的案件：所有流程都算，也包括還沒有專屬畫面的流程；已結案的不算。
+ const stuck=ov.processes.flatMap(p=>p.cases.filter(row=>['open','on_hold'].includes(row.status)).map(row=>({id:row.case_id,title:row.title,pid:p.process_id,at:p.steps.filter(s=>row.cells[s.id]?.stuck).map(s=>({id:s.id,label:s.label,state:row.cells[s.id].state}))})).filter(x=>x.at.length));
  for(const p of ov.processes)if(Object.values(PROC_OF).includes(p.process_id)){proc[p.process_id]=p;for(const row of p.cases)list.push({pid:p.process_id,row})}
  await Promise.all(list.map(async c=>{try{c.d=await getJ('/api/cases/'+encodeURIComponent(c.row.case_id))}
   catch(e){c.d={failed:e.source||'case',steps:[],actions:[],erp_events:[],open_approvals:[]}}}));
