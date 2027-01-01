@@ -272,8 +272,8 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
 ## D4-1 營運總覽頁的唯讀資料介面（XAIOS-313）
 
 - 完成內容：`services/aios/console/`：標準函式庫的 HTTP 服務、九個唯讀資料端點、本機與 Host 檢查、示範通行碼檢查與三條示範路由的骨架（未註冊處理函式回 501，由 XAIOS-316、317 接上）、帳號遮罩與憑證排除。細節見 `docs/specs/ops-console.md` 第 5.7 節。
-- XAIOS-339：`/api/overview` 的每個步驟附 `gates`（各動作在租戶政策中的 `mode` 與 `approver_role`，缺設定為 `null`）；`test_console_data_api.py` 加一個測試。
-- 測試：`tests/integration/test_console_data_api.py` 五個測試，每個驗收條件一個；每個刻意破壞（POST 端點、GET 寫檔、讀快取、漏掉待決核准單或寄件匣、遮罩只處理欄位名、留末 6 碼、回應含環境變數值或通行碼、不檢查對端位址、綁 `0.0.0.0`、不檢查 Host、有標頭就放行、網址參數也接受、一般模式也註冊示範路由）都在副本上確認對應測試失敗。
+- XAIOS-339：`/api/overview` 的每個步驟附 `gates`（各動作在租戶政策中的 `mode` 與 `approver_role`，缺設定為 `null`）；`test_console_data_api.py` 加一個測試（共六個）。
+- 測試：`tests/integration/test_console_data_api.py` 本票五個測試，每個驗收條件一個；每個刻意破壞（POST 端點、GET 寫檔、讀快取、漏掉待決核准單或寄件匣、遮罩只處理欄位名、留末 6 碼、回應含環境變數值或通行碼、不檢查對端位址、綁 `0.0.0.0`、不檢查 Host、有標頭就放行、網址參數也接受、一般模式也註冊示範路由）都在副本上確認對應測試失敗。
 - 已知限制：
   - 讀取在同一程序內用唯讀連線，不另設資料庫帳號。
   - 資料介面的 GET 不需通行碼：同一台機器上的其他程序可以讀（已限本機與 Host）。
