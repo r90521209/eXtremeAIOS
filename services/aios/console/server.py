@@ -6,7 +6,9 @@ Every request passes, in this order: the peer address must be a loopback address
 HEAD only (any other method: 405). The demo routes (``/demo/...``) exist only in demo mode (in normal mode: 404);
 they need the demo token in the ``X-Demo-Token`` header (none: 401, wrong: 403; a token in the URL is never read)
 and then hand over to the handler registered for the route (none registered: 501). The three routes are the
-registration points of XAIOS-316 (approval decision) and XAIOS-317 (console: new case, reset).
+registration points of XAIOS-325 (approval decision, ``demo_actions.py``, registered at start-up) and XAIOS-317
+(console: new case, reset). A handler refuses a request with :class:`DemoError`. Demo mode does not start on a data
+directory inside the repository's ``var/``.
 
 Nothing the service sends contains the demo token, a credential-looking environment value or a full bank account
 (see ``redact.py``). Nothing is logged.
@@ -32,12 +34,12 @@ import yaml
 from aios.adapters.erp.mock import db as erp_db
 from aios.common import clock
 from aios.common.config import load_for_service
-from aios.common.context import REPO_ROOT, get_context
+from aios.common.context import DATA_ROOT_NAME, REPO_ROOT, get_context
 from aios.console import guards, redact
 from aios.console.api import Api, NotFound
 from aios.console.sources import ReadOnlyRules, ReadOnlyTracker, SourceUnavailable
 
-__all__ = ["ConsoleService", "ConsoleStartError", "DemoRequest"]
+__all__ = ["ConsoleService", "ConsoleStartError", "DemoError", "DemoRequest"]
 
 MODES = ("normal", "demo")
 TOKEN_HEADER = "X-Demo-Token"
@@ -69,6 +71,15 @@ _UNSAFE_METHODS = ("POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNEC
 
 class ConsoleStartError(Exception):
     """The service must not start (fail closed)."""
+
+
+class DemoError(Exception):
+    """A demo handler refuses the request: the HTTP status and the reason sent back."""
+
+    def __init__(self, status: int, reason: str) -> None:
+        super().__init__(reason)
+        self.status = status
+        self.reason = reason
 
 
 @dataclass(frozen=True)
@@ -108,6 +119,12 @@ class ConsoleService:
             raise ConsoleStartError(f"the console listens on a loopback address only, not {host!r}")
         self.mode = mode
         self.context = get_context()
+        # Before anything is opened or written: demo mode writes, and never into the repository's runtime data.
+        if mode == "demo" and self.context.data_dir.resolve().is_relative_to((REPO_ROOT / DATA_ROOT_NAME).resolve()):
+            raise ConsoleStartError(
+                f"demo mode needs its own data directory, not one inside {REPO_ROOT / DATA_ROOT_NAME}; "
+                "set AIOS_DATA_DIR"
+            )
         self.config = load_for_service()
         self.console_cfg = yaml.safe_load((REPO_ROOT / CONSOLE_CONFIG).read_text(encoding="utf-8"))
         if mode == "normal" and readonly_selfcheck:
@@ -115,6 +132,10 @@ class ConsoleService:
         self._token = guards.new_token() if mode == "demo" else None
         self._peer_of = peer_of or (lambda handler: handler.client_address[0])
         self._handlers: dict[str, DemoHandler] = {}
+        if mode == "demo":
+            from aios.console import demo_actions  # imports this module
+
+            self.register_demo_handler("approval_decision", demo_actions.approval_decision_handler(self))
         self.started_at = clock.now()
         tracker = ReadOnlyTracker()
         rules = ReadOnlyRules(
@@ -318,6 +339,8 @@ def _make_handler(service: ConsoleService) -> type[BaseHTTPRequestHandler]:
         def _run_handler(self, handler: DemoHandler, request: DemoRequest) -> None:
             try:
                 result = handler(request)
+            except DemoError as exc:
+                self._send(exc.status, {"error": "refused", "reason": exc.reason})
             except Exception as exc:  # noqa: BLE001 - class only, as for the data API
                 print(f"console: {type(exc).__name__} in demo route {request.route}", file=sys.stderr, flush=True)
                 self._send(500, {"error": "internal"})
