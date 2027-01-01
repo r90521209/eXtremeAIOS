@@ -318,14 +318,29 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
   - 信件中心尚未接系統資料（XAIOS-315），AC4 在該頁只確認沒有執行指令碼、沒有由這段文字產生的元素。
   - 夾帶指令碼的客戶名稱放在案件名稱（系統畫面上唯一會出現客戶名稱的地方）；客戶主檔名稱沒有送到畫面。
 
+## D4-4b P2P 腳本模式，在核准點停下（XAIOS-324）
+
+- 完成內容：`services/aios/console/scripts/p2p.py`（P01、P02、P12 三個階段清單）；P2P 輔助程式搬到 `services/aios/console/mcp_p2p_agent.py`（`P2pMcpAgent`，不含任何決定核准的方法），`tests/integration/p2p_agent.py` 重新匯出並保留 `human_decides` 與 `FakeAgent` 的核准。核准點：P01 1 次、P02 4 次、P12 0 次（閘道拒絕後開出 `suspected_fraud`，沒有付款）。`Script` 新增 `agent_class` 與 `open_case`；`p2p_demo requisition` 新增 `--handler`；P2P 事實綱要新增 `handler`（開案後固定）。
+- 測試：`tests/integration/test_demo_script_mode.py` 加一個測試，與 O2C 測試共用同一個暫存資料目錄（模組 fixture、同一個 xdist 群組；單獨執行 P2P 測試時會先跑四個 O2C 案件）。
+- 案件累積：O2C 案件把模擬時鐘推到 2027 年後，種子的 2026 年預算期間讓 `budget.commit` 不通過（`period_open`）；每個 P2P 案件開案前執行既有的 `p2p_demo align-dates`。種子、政策、角色與情境預期都沒有改。
+- 已知限制：與 XAIOS-316 相同（階段筆記只在記憶體；共用輔助方法的決策摘要仍是英文）。另見 `docs/specs/ops-console.md` 第 5.9 節的 P2P 小節。
+
 ## D4-4c 畫面上的核准與退回（XAIOS-325）
 
-- 完成內容：`services/aios/console/demo_actions.py`（示範模式啟動時註冊 `POST /demo/approvals/{item_id}/decision`，經 `approve.record_decision`）；O2C 腳本的退回處理；主控台程序內跑腳本時不改環境與快取的執行脈絡；示範模式拒絕以儲存庫 `var/` 內的目錄啟動。細節見 `docs/specs/ops-console.md` 第 5.10 節。
+- 完成內容：`services/aios/console/demo_actions.py`（示範模式啟動時註冊 `POST /demo/approvals/{item_id}/decision`，經 `approve.record_decision`）；O2C 腳本的退回處理；主控台程序內跑腳本時不改環境與快取的執行脈絡；示範模式拒絕以儲存庫 `var/` 內的目錄啟動。細節見 `docs/specs/ops-console.md` 第 5.12 節。
 - 測試：`tests/integration/test_console_demo_approval.py` 四個測試，每個驗收條件一個。
 - 已知限制：
   - 畫面按鈕屬 XAIOS-314 的後續接線，本票只有端點。
   - `pressed.jsonl` 不是證據，也不在雜湊鏈中。
   - 同一角色有多個持有人時取 `human_users` 中第一個。
+
+## D4-4d 退回核准後案件依流程停下（XAIOS-348）
+
+- 完成內容：O2C 與 P2P 腳本共用退回處理（`services/aios/console/scripts/rejection.py`），例外類型與案件狀態讀流程定義的 `on_outcome.rejected`；P2P 四個核准點掛上；步驟記 `outcome: rejected`；退回原因寫一筆 `decision` 證據；付款授權模擬前的理由改為繁體中文。更正 XAIOS-325：O2C 授信退回改開 `credit_rejected`、案件 `on_hold`（情境 S05）。細節見 `docs/specs/ops-console.md` 第 5.9、5.12 節。政策、角色、流程設定、種子與情境預期都沒有改。
+- 測試：`tests/integration/test_console_p2p_rejection.py` 兩個測試（共用一個暫存資料目錄）；`test_console_demo_approval.py` 的退回測試改斷言 `credit_rejected` 與 `on_hold`。
+- 已知限制：
+  - 採購單與合約兩個核准點共用同一掛鉤，沒有各自的測試。
+  - 退回後沒有重送或復原；畫面按鈕屬 XAIOS-344。
 
 ## O2C 腳本化 S01（含合約）與 S03（含生產）跑到結案（XAIOS-271）
 
@@ -729,7 +744,8 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - 分錄軌跡不採信分錄列上的批次或迴轉編號：批次要由驗證報告以現在的內容雜湊列出該分錄，調整分錄要等於動作紀錄，迴轉分錄要是原分錄的下月鏡像。
 - 已知缺口：沒有任何產品路徑會過帳應計分錄的暫存迴轉分錄；迴轉分錄的軌跡規則只以暫存資料庫人工檢查過。
 - 已知缺口：簽核只檢查 ERP 有一筆 active 的簽核列，沒有和它的閘道動作比對。
-- 尚未做：tracker 步驟完成規則（XAIOS-252）。完成後本票 AC2 的 Given（步驟 2 沒有動作）要改為直接在暫存資料庫造出。
+- tracker 步驟完成規則（D63）已由 XAIOS-252 實作：R2R 步驟沒有已驗證的動作不能完成。本票 AC2 的 Given（步驟 2 沒有動作）因此改為直接在暫存資料目錄造出。
+- 已知限制（D63）：某期沒有工作可做的步驟（例如沒有到期的範本分錄、沒有應計項目）沒有動作可以驗證，不能完成，只能開例外由人處理。示範資料不會遇到。
 
 ### 發布與鎖帳（XAIOS-223，RA-5b）
 

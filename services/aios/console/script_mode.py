@@ -98,7 +98,11 @@ Stage = Callable[["CaseContext"], Awaitable[Outcome]]
 
 @dataclass(frozen=True)
 class Script:
-    """One demo case: the customer of the order and the stages. Cases of other processes (P2P, XAIOS-324) add scripts."""
+    """One demo case: how it is opened and its stages.
+
+    An O2C case is opened from the customer fields and ``inquiry``; another process (P2P, XAIOS-324) gives its agent class
+    and ``open_case``, which opens the case with the handler marker and returns its id.
+    """
 
     key: str
     title: str
@@ -109,6 +113,8 @@ class Script:
     product: str | None = None
     inquiry: Mapping[str, str] | None = None
     trace_tools: bool = False  # a case that ends closed needs a tool_call line for every call (rule R5)
+    agent_class: type[McpAgent] = McpAgent
+    open_case: Callable[[McpAgent], str] | None = None
 
 
 @dataclass
@@ -158,13 +164,16 @@ class ScriptRunner:
         """Open a case of script ``key`` (handler marker ``script``) and run it in the background; the case id."""
         script = self.scripts[key]
         suffix = uuid.uuid4().hex[:8]
-        agent = self._agent(f"{key}-{suffix}")
+        agent = self._agent(f"{key}-{suffix}", script.agent_class)
         agent.for_customer(script.customer, script.qty, script.terms)
         if script.product is not None:
             agent.product = script.product
         agent.trace_tools = script.trace_tools
-        inquiry = dict(script.inquiry) if script.inquiry else None
-        case_id = agent.create_case(script.title, inquiry, handler=HANDLER_SCRIPT, key=f"demo-script:{key}:{suffix}")
+        if script.open_case is not None:
+            case_id = script.open_case(agent)
+        else:
+            inquiry = dict(script.inquiry) if script.inquiry else None
+            case_id = agent.create_case(script.title, inquiry, handler=HANDLER_SCRIPT, key=f"demo-script:{key}:{suffix}")
         self._set(CaseStatus(case_id, key, RUNNING, 0))
         thread = threading.Thread(target=self._drive, args=(agent, script, case_id), name=f"script-{case_id}", daemon=True)
         self._threads[case_id] = thread
@@ -194,11 +203,11 @@ class ScriptRunner:
 
     # --- internals -----------------------------------------------------------------------------
 
-    def _agent(self, name: str) -> McpAgent:
+    def _agent(self, name: str, agent_class: type[McpAgent] = McpAgent) -> McpAgent:
         logs = self.work / name
         logs.mkdir(parents=True, exist_ok=True)
         self.data_root.mkdir(parents=True, exist_ok=True)
-        return McpAgent(logs, data_root=self.data_root)
+        return agent_class(logs, data_root=self.data_root)
 
     def _set(self, status: CaseStatus) -> None:
         with self._lock:
