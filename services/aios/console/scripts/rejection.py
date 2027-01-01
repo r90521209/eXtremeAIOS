@@ -61,7 +61,7 @@ def on_rejected(step_id: str, actor: str) -> Callable[[CaseContext, Rejection], 
         current = await a.step_of(case_id, step_id)
         await a.write("tracker", "transition_item", actor, item_id=step["id"], to_status="blocked",
                       expected_version=current["version"], outcome="rejected", note=note)
-        if "case" in effect:  # the last write: no step of a case that is not open can be claimed or acted on
+        if "case" in effect:  # the last write: no step of a case that is not open can be claimed
             case = (await a.ok("tracker", "get_case", {"case_id": case_id}))["case"]
             await a.write("tracker", "set_case_status", ORCHESTRATORS[process_id], case_id=case_id,
                           to_status=effect["case"], expected_version=case["version"], note=note)
