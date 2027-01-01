@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import json
 import math
-import os
 import sqlite3
 import subprocess
 import sys
@@ -30,7 +29,7 @@ from aios.adapters.erp.mock import read_tools
 from aios.console.mcp_agent import TENANT, server_env, tool
 from aios.console.sources import ReadOnlyTracker
 from aios.dispatcher.launch import running_path
-from aios.dispatcher.run import parked_path, read_parked
+from aios.dispatcher.run import park
 
 __all__ = ["HumanStop", "Outside", "OutsideCase", "action_entry", "clock_step", "customer_inputs", "erp_query",
            "exists", "po_of", "run_tool", "sim_now", "supplier_inputs"]
@@ -245,6 +244,7 @@ class Outside:
                 if self._closing.is_set() or case.failed:
                     continue
                 try:
+                    self._park_due()  # before any time goes into a command of this or another case
                     self._step(case)
                 except HumanStop as exc:
                     print(f"console: {exc}", file=sys.stderr, flush=True)
@@ -262,9 +262,7 @@ class Outside:
             return
         steps = tracker.search(type="step", case_id=case.case_id)
         status = {s["step_id"]: s["status"] for s in steps}
-        if case.park_after and status.get(case.park_after) == "done":  # also while a run is still going
-            if not case.parked:
-                self._park(case)
+        if case.park_after and status.get(case.park_after) == "done":  # ended: parked by _park_due, no more answers
             return
         if self._run_of(case.case_id):
             return
@@ -311,15 +309,20 @@ class Outside:
         events = read_tools.get_events(case_id=case_id)["events"]
         return any(e["type"] in wanted and e["seq"] not in consumed for e in events)
 
+    def _park_due(self) -> None:
+        """Park every case whose end step is done, also while its run is still going."""
+        tracker = ReadOnlyTracker()
+        for case in list(self.cases.values()):
+            if case.park_after and not case.parked and not case.failed and any(
+                    s["step_id"] == case.park_after and s["status"] == "done"
+                    for s in tracker.search(type="step", case_id=case.case_id)):  # fmt: skip
+                self._park(case)
+
     def _park(self, case: OutsideCase) -> None:
         """Add the case to ``dispatcher/parked.json``: the dispatcher never wakes it again."""
-        parked = read_parked(self.base)
-        if parked is None:  # never overwrite a list that cannot be read: it already wakes nothing
+        try:
+            park(self.base, [case.case_id])
+        except ValueError:
             case.failed = "暫停清單讀不到，派工程式不會喚醒任何案件"
             return
-        path = parked_path(self.base)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        temp = path.with_suffix(".tmp")
-        temp.write_text(json.dumps(sorted(parked | {case.case_id})) + "\n", encoding="utf-8")
-        os.replace(temp, path)
         case.parked = True

@@ -222,7 +222,18 @@ def test_agent_case_starts_only_after_the_shown_cost_is_confirmed(
         assert state["cases"] == [] and state["agent"]["dispatcher"] == "not_started" and _invoked(tmp_path) == []
         assert not (data_dir / "tracker.sqlite").exists()
 
+        # An open agent case of an earlier start is in the data directory, with a run that was killed.
+        earlier = McpAgent(tmp_path, data_root=data_dir.parent).create_case("earlier start", handler="agent")
+        leftover = data_dir / "dispatcher" / "running.json"
+        leftover.parent.mkdir(parents=True, exist_ok=True)
+        leftover.write_text(json.dumps({"run_id": "killed", "case_id": earlier, "max_budget_usd": 3}), encoding="utf-8")
+
+        # The killed run is charged while the dispatcher starts: the amount confirmed is no longer the current one.
         status, answer = _start(service, "S08", "agent", {"estimate_usd": 0.2, "spent_usd": 1.25})
+        assert (status, answer["spent_usd"]) == (409, 4.25), answer
+        assert _state(service)["cases"] == [] and _invoked(tmp_path) == []
+
+        status, answer = _start(service, "S08", "agent", {"estimate_usd": 0.2, "spent_usd": 4.25})
         assert status == 200, answer
         case_id = answer["case_id"]
         assert LocalTrackerAdapter().get(case_id)["facts"]["handler"] == "agent"

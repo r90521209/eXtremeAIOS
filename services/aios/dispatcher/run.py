@@ -38,18 +38,20 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import yaml
 
+from aios.common.filelock import FileLock
 from aios.dispatcher import launch, preflight
 
-__all__ = ["Dispatcher", "main", "parked_path", "read_parked"]
+__all__ = ["Dispatcher", "main", "park", "parked_path", "read_parked"]
 
 HANDLER_SCRIPT = "script"
+PARK_LOCK_TIMEOUT = 10.0
 
 
 def parked_path(base: Path) -> Path:
@@ -68,6 +70,23 @@ def read_parked(base: Path) -> frozenset[str] | None:
     if not isinstance(data, list) or not all(isinstance(item, str) for item in data):
         return None
     return frozenset(data)
+
+
+def park(base: Path, case_ids: Iterable[str]) -> None:
+    """Add ``case_ids`` to ``parked.json``: the only writer of the list, under its file lock.
+
+    A list that cannot be read is never overwritten (``ValueError``; it already wakes nothing). A failed lock or write
+    raises as it is.
+    """
+    path = parked_path(base)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with FileLock(path, timeout=PARK_LOCK_TIMEOUT):
+        parked = read_parked(base)
+        if parked is None:
+            raise ValueError("dispatcher/parked.json cannot be read")
+        temp = path.with_suffix(".tmp")
+        temp.write_text(json.dumps(sorted(parked | set(case_ids))) + "\n", encoding="utf-8")
+        os.replace(temp, path)
 
 
 REPO_ROOT = launch.REPO_ROOT
@@ -377,6 +396,11 @@ class Dispatcher:
             self._log(case_id, False, reason, "lock held for this case")
             return 0, False
         try:
+            # Read again immediately before the run: a case may have been parked during this iteration.
+            parked = read_parked(self.base)
+            if parked is None or case_id in parked:
+                self._log(case_id, False, reason, "parked since this iteration began, or the list cannot be read")
+                return 0, False
             self.state["consumed_events"] = sorted({*self.state["consumed_events"], *seqs})
             self._save_state()  # before the run: an event wakes at most one run
             budget = min(self.per_run, self.per_case - spent)

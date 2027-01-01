@@ -57,6 +57,7 @@ from aios.console.scripts import SCRIPTS
 from aios.console.server import ConsoleService, DemoError, DemoRequest
 from aios.console.sources import ReadOnlyTracker
 from aios.dispatcher import launch
+from aios.dispatcher.run import park
 
 __all__ = ["CAP_USD", "DemoSession"]
 
@@ -148,17 +149,48 @@ class DemoSession:
             self._check_budget()
             self.runner.prepare()  # the ERP is there before the dispatcher starts
             self._check_can_finish(case)
+            self._park_unknown_agent_cases()  # before it starts: it must not wake cases of an earlier start
             self.dispatcher.start()
         self.dispatcher.wait_ready(READY_TIMEOUT)  # not under the lock: scripted cases go on meanwhile
         with self._lock:
             self._check_open()
+            self._check_confirmed(case.key, confirm)  # the spent amount may have moved during the wait
             self._check_budget()
             self._check_can_finish(case)
             status = self.dispatcher.status()
             if status.state != DISPATCHER_RUNNING:
                 raise DemoError(409, status.reason or "派工程式的預檢還沒完成，請稍後再試")
-            case_id = self._open_agent_case(case)
-        return case_id
+            return self._open_or_park(case)
+
+    def _park_unknown_agent_cases(self) -> None:
+        """Park every open real-agent case this start did not open: it would spend this start's money, unseen.
+
+        Cases without a handler marker stay as the dispatcher's rules say. Refused when the list cannot be read or
+        written.
+        """
+        try:
+            known = {case_id for case_id, _, _ in self._cases}
+            unknown = []
+            if (self.data_dir / DB_FILENAME).exists():
+                unknown = [item["id"] for item in ReadOnlyTracker().search(type="case", status=["open"])
+                           if (item.get("facts") or {}).get("handler") == MODE_AGENT and item["id"] not in known]
+            park(self.data_dir, unknown)
+        except Exception as exc:  # class only; nothing starts
+            print(f"console: {type(exc).__name__} parking earlier cases", file=sys.stderr, flush=True)
+            raise DemoError(409, "無法確認以前的真實 Agent 案件已暫停，沒有啟動；請按重來") from exc
+
+    def _open_or_park(self, case: DemoCase) -> str:
+        """Open the case; when that fails, whatever it left in the tracker is parked before the refusal."""
+        try:
+            return self._open_agent_case(case)
+        except Exception as exc:  # class only
+            print(f"console: {type(exc).__name__} opening an agent case", file=sys.stderr, flush=True)
+            try:
+                self._park_unknown_agent_cases()
+            except DemoError:
+                self.dispatcher.stop()  # the half-opened case could not be parked: nothing may wake it
+                raise
+            raise DemoError(409, "開案失敗，沒有啟動真實 Agent；留下的案件不會被處理，請按重來") from exc
 
     def _check_open(self) -> None:
         if self._closed:
@@ -201,7 +233,7 @@ class DemoSession:
         else:
             # As for the scripted cases: the budget period follows the simulated date (XAIOS-210).
             if tool(server_env(root), "p2p_demo", "align-dates").returncode != 0:
-                raise DemoError(409, UNREADABLE)
+                raise RuntimeError("align-dates failed")
             needed = max(sim_now(root).date(), datetime.now(UTC).date()) + timedelta(days=30)
             case_id = P2pMcpAgent(root, data_root=root).requisition_command(
                 data.requisition.format(needed=needed.isoformat()), handler=MODE_AGENT, title=data.title)
