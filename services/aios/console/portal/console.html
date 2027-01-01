@@ -1,7 +1,9 @@
 <!DOCTYPE html><html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>示範操控台</title><link rel="stylesheet" href="/portal/console.css">
 </head><body>
-<header><h1>示範操控台</h1><span>這個畫面只給示範人員看</span></header>
+<header><h1>示範操控台</h1><span>這個畫面只給示範人員看</span><button type="button" id="reset" hidden>重來</button></header>
 <p id="notice" role="alert" hidden></p>
+<section id="confirm" role="alertdialog" aria-label="確認重來" hidden></section>
+<p id="outcome" role="status" hidden></p>
 <main id="controls" hidden>
 <section aria-label="示範案件"><h2>選一個示範案件</h2><div id="catalog"></div></section>
 <section aria-label="本次已開案件"><h2>本次已開案件</h2><div id="opened"></div></section>

@@ -88,13 +88,26 @@ const withCode=(map,k)=>k==null?'—':T((map[k]||['其他'])[0]+'（'+k+'）',(m
 // done：本次啟動後結案的案件數；gate：本次啟動後的閘道計數；mails：寄件匣（新的在前）。
 const REAL={down:false,sig:'',cases:[],proc:{},attention:[],stuck:[],unavail:[],asOf:'',done:0,gate:{},mails:[],mailDown:false,sel:null,pin:false,open:null};
 let GOOD=null; // 最後一次讀得到工單系統的資料
-async function getJ(path){const r=await fetch(path,{cache:'no-store',signal:AbortSignal.timeout(20000)});if(!r.ok){const e=new Error(path+' '+r.status);e.source=(await r.json().catch(()=>({}))).source;throw e}return r.json()}
+// 主控台正在換一輪資料（XAIOS-346，回 503 resetting）：畫面維持原樣、稍後再讀，不顯示任何字樣。
+async function getJ(path){const r=await fetch(path,{cache:'no-store',signal:AbortSignal.timeout(20000)});if(!r.ok){const e=new Error(path+' '+r.status),body=await r.json().catch(()=>({}));e.source=body.source;e.resetting=body.error=='resetting';throw e}return r.json()}
+const held=e=>{if(e.resetting)throw e}; // 換輪中的回應不當成「讀不到」
+// 起算時間改變＝新的一輪：關掉舊案件的視窗、丟掉舊資料；基準日也變了（跨日）就由畫面自己重新載入，日期才會跟著換。
+let ROUND='';
+async function newRound(){
+ GOOD=null;DRAW++;REAL.open=null;REAL.sel=null;REAL.pin=false;SENDING.clear();
+ if($('#drawer [data-real]'))closeD();
+ if($('#modal [data-real]'))closeM();
+ const today=await (await fetch('/portal/today.js',{cache:'no-store'})).text();
+ if(!today.includes("'"+BASE_DAY+"'"))location.reload()}
 async function load(){
  let ov;
- try{ov=await getJ('/api/overview')}catch(e){return {down:true,cases:[],proc:{},attention:[],stuck:[],unavail:[],asOf:'',done:0,gate:{},mails:[],mailDown:false}}
+ try{ov=await getJ('/api/overview')}catch(e){held(e);return {down:true,cases:[],proc:{},attention:[],stuck:[],unavail:[],asOf:'',done:0,gate:{},mails:[],mailDown:false}}
+ const round=ov.tiles.gateway_today.since;
+ if(ROUND&&round!==ROUND)await newRound();
+ ROUND=round;
  const unavail=ov.unavailable||[];
  let mail;
- try{const o=await getJ('/api/outbox');mail={mails:o.messages.map(m=>({...m,subject:o.subjects[m.id]})),mailDown:o.unavailable.length>0}}catch(e){mail={mails:[],mailDown:true}}
+ try{const o=await getJ('/api/outbox');mail={mails:o.messages.map(m=>({...m,subject:o.subjects[m.id]})),mailDown:o.unavailable.length>0}}catch(e){held(e);mail={mails:[],mailDown:true}}
  const {since,...gate}=ov.tiles.gateway_today;
  if(unavail.includes('tracker')&&GOOD)return {...GOOD,...mail,gate,unavail,asOf:GOOD.at};
  const proc={},list=[];
@@ -102,7 +115,7 @@ async function load(){
  const stuck=ov.processes.flatMap(p=>p.cases.filter(row=>['open','on_hold'].includes(row.status)).map(row=>({id:row.case_id,title:row.title,pid:p.process_id,at:p.steps.filter(s=>row.cells[s.id]?.stuck).map(s=>({id:s.id,label:s.label,state:row.cells[s.id].state}))})).filter(x=>x.at.length));
  for(const p of ov.processes)if(Object.values(PROC_OF).includes(p.process_id)){proc[p.process_id]=p;for(const row of p.cases)list.push({pid:p.process_id,row})}
  await Promise.all(list.map(async c=>{try{c.d=await getJ('/api/cases/'+encodeURIComponent(c.row.case_id))}
-  catch(e){c.d={failed:e.source||'case',steps:[],actions:[],erp_events:[],open_approvals:[]}}}));
+  catch(e){held(e);c.d={failed:e.source||'case',steps:[],actions:[],erp_events:[],open_approvals:[]}}}));
  // waiting_minutes 每分鐘都變、畫面沒有顯示，不算資料改變。
  const next={down:false,cases:list,proc,stuck,attention:(ov.attention||[]).map(({waiting_minutes,...a})=>a),unavail,asOf:'',done:ov.tiles.completed_since_start,gate,...mail};
  if(!unavail.includes('tracker'))GOOD={...next,at:new Date().toTimeString().slice(0,8)};
@@ -114,12 +127,13 @@ let TIMER=0,BUSY=false,AGAIN=false;
 async function refresh(){
  if(BUSY){AGAIN=true;return}
  clearTimeout(TIMER);BUSY=true;
+ let soon=false;
  try{
   const next=await load(),sig=JSON.stringify(next);
   if(sig!==REAL.sig){Object.assign(REAL,next);if(document.readyState==='complete'&&WIRED.includes(page))render();REAL.sig=sig}
   else await draw();
- }catch(e){REAL.sig='';console.warn(e)} // 這次沒有畫完：清掉記號，下次重讀時重畫
- finally{BUSY=false;if(AGAIN){AGAIN=false;refresh()}else TIMER=setTimeout(refresh,REAL.unavail.includes('tracker')?30000:10000)}
+ }catch(e){if(e.resetting)soon=true;else{REAL.sig='';console.warn(e)}} // 這次沒有畫完：清掉記號，下次重讀時重畫
+ finally{BUSY=false;if(AGAIN){AGAIN=false;refresh()}else TIMER=setTimeout(refresh,soon?2000:REAL.unavail.includes('tracker')?30000:10000)}
 }
 const selected=()=>REAL.pin?null:(REAL.cases.find(c=>c.row.case_id===REAL.sel)||REAL.cases[0]||null);
 
