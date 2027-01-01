@@ -105,17 +105,20 @@ def _sides(lines: list[Mapping[str, Any]], *, mirrored: bool = False) -> list[tu
 
 
 def _is_as_adjusted(journal: Mapping[str, Any], record: Mapping[str, Any]) -> bool:
-    """Whether an adjusting journal still is what its verified action recorded."""
+    """Whether an adjusting journal still is what its verified action recorded.
+
+    The period is compared through the reversal date the action recorded: the first day after the journal's period.
+    """
     payload, amount = record["payload"], record["derived"].get("amount_twd")
     accounts = ADJUSTMENT_ACCOUNTS.get(payload.get("adjustment_type"))
     if amount is None or accounts is None:
         return False
     total, zero = number(amount), Decimal(0)
-    return (
-        (journal["entity_id"], journal["adjustment_type"], number(journal["amount_twd"]))
-        == (payload.get("entity_id"), payload["adjustment_type"], total)
-        and _sides(journal["lines"]) == [(accounts[0], total, zero), (accounts[1], zero, total)]
-    )
+    found = (journal["entity_id"], journal["adjustment_type"], number(journal["amount_twd"]),
+             journal["close_run_id"], journal["basis_document_id"], f"{next_period(journal['period'])}-01")
+    recorded = (payload.get("entity_id"), payload["adjustment_type"], total,
+                payload.get("close_run_id"), payload.get("basis_document_id"), record["derived"].get("auto_reversal_date"))
+    return found == recorded and _sides(journal["lines"]) == [(accounts[0], total, zero), (accounts[1], zero, total)]
 
 
 def _is_mirror(journal: Mapping[str, Any], original: Mapping[str, Any]) -> bool:

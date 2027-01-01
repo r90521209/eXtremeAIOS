@@ -10,7 +10,7 @@ from typing import Any
 
 from fake_agent import FakeAgent
 
-PRODUCT, QTY = "P-CN-0401", 20000  # seed: on hand 30,000, reserved 5,000
+PRODUCT, QTY = "P-CN-0401", 20000  # seed: on hand 50,000, reserved 5,000
 ADDRESS = "台北市內湖區瑞光路100號"
 FOREIGN = "高雄市某路1號"
 
@@ -40,8 +40,8 @@ def test_shipment_release_creates_released_shipment(tmp_path: Path) -> None:
     assert out["shipped"]["executed"]["state"] == "verified"
     assert [(s["status"], s["ship_to"]) for s in out["shipments"]] == [("released", ADDRESS)]
     before, after = out["before"], agent.stock_of(PRODUCT)
-    assert (before["on_hand"], before["reserved"]) == (30000, 25000)
-    assert (after["on_hand"], after["reserved"]) == (30000 - QTY, 25000 - QTY)
+    assert (before["on_hand"], before["reserved"]) == (50000, 25000)
+    assert (after["on_hand"], after["reserved"]) == (50000 - QTY, 25000 - QTY)
 
 
 def test_shipment_release_rejects_foreign_ship_to(tmp_path: Path) -> None:
