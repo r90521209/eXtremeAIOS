@@ -302,6 +302,13 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
   - 給 AI 的理由與說明：階段腳本與 `submit_action` 的理由已是繁體中文；`McpAgent` 共用輔助程式內的決策摘要仍是英文（改了會動到既有測試的字串），待 XAIOS-317 前一併處理。
   - 派工程式依標記不喚醒腳本案件屬 XAIOS-317；P2P 腳本屬 XAIOS-324；畫面核准與退回屬 XAIOS-325。
 
+## D4-4b P2P 腳本模式，在核准點停下（XAIOS-324）
+
+- 完成內容：`services/aios/console/scripts/p2p.py`（P01、P02、P12 三個階段清單）；P2P 輔助程式搬到 `services/aios/console/mcp_p2p_agent.py`（`P2pMcpAgent`，不含任何決定核准的方法），`tests/integration/p2p_agent.py` 重新匯出並保留 `human_decides` 與 `FakeAgent` 的核准。核准點：P01 1 次、P02 4 次、P12 0 次（閘道拒絕後開出 `suspected_fraud`，沒有付款）。`Script` 新增 `agent_class` 與 `open_case`；`p2p_demo requisition` 新增 `--handler`；P2P 事實綱要新增 `handler`（開案後固定）。
+- 測試：`tests/integration/test_demo_script_mode.py` 加一個測試，與 O2C 測試共用同一個暫存資料目錄（模組 fixture、同一個 xdist 群組；單獨執行 P2P 測試時會先跑四個 O2C 案件）。
+- 案件累積：O2C 案件把模擬時鐘推到 2027 年後，種子的 2026 年預算期間讓 `budget.commit` 不通過（`period_open`）；每個 P2P 案件開案前執行既有的 `p2p_demo align-dates`。種子、政策、角色與情境預期都沒有改。
+- 已知限制：與 XAIOS-316 相同（階段筆記只在記憶體；共用輔助方法的決策摘要仍是英文）。另見 `docs/specs/ops-console.md` 第 5.9 節的 P2P 小節。
+
 ## D4-2 交易執行中心與流程頁接真實案件（XAIOS-327）
 
 - 完成內容：交易執行中心與 P-B01、P-B02 流程頁顯示系統的真實案件、步驟狀態、客戶供應商銀行的回應與步驟詳情；人類核准點依 `/api/overview` 的政策 `gates` 標示（由 XAIOS-339 提供，沒有時寫「核准設定未知」）；讀不到的來源逐一標示。細節見 `docs/specs/ops-console.md` 第 5.10 節。
