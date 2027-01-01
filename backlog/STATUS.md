@@ -272,7 +272,8 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
 ## D4-1 營運總覽頁的唯讀資料介面（XAIOS-313）
 
 - 完成內容：`services/aios/console/`：標準函式庫的 HTTP 服務、九個唯讀資料端點、本機與 Host 檢查、示範通行碼檢查與三條示範路由的骨架（未註冊處理函式回 501，由 XAIOS-316、317 接上）、帳號遮罩與憑證排除。細節見 `docs/specs/ops-console.md` 第 5.7 節。
-- 測試：`tests/integration/test_console_data_api.py` 五個測試，每個驗收條件一個；每個刻意破壞（POST 端點、GET 寫檔、讀快取、漏掉待決核准單或寄件匣、遮罩只處理欄位名、留末 6 碼、回應含環境變數值或通行碼、不檢查對端位址、綁 `0.0.0.0`、不檢查 Host、有標頭就放行、網址參數也接受、一般模式也註冊示範路由）都在副本上確認對應測試失敗。
+- XAIOS-339：`/api/overview` 的每個步驟附 `gates`（各動作在租戶政策中的 `mode` 與 `approver_role`，缺設定為 `null`）；`test_console_data_api.py` 加一個測試（共六個）。
+- 測試：`tests/integration/test_console_data_api.py` 本票五個測試，每個驗收條件一個；每個刻意破壞（POST 端點、GET 寫檔、讀快取、漏掉待決核准單或寄件匣、遮罩只處理欄位名、留末 6 碼、回應含環境變數值或通行碼、不檢查對端位址、綁 `0.0.0.0`、不檢查 Host、有標頭就放行、網址參數也接受、一般模式也註冊示範路由）都在副本上確認對應測試失敗。
 - 已知限制：
   - 讀取在同一程序內用唯讀連線，不另設資料庫帳號。
   - 資料介面的 GET 不需通行碼：同一台機器上的其他程序可以讀（已限本機與 Host）。
@@ -290,6 +291,16 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
   - 其餘頁面內容仍是原型的虛構資料，由 XAIOS-327、328、315 逐頁接系統資料。
   - AC1 約 45 秒（19 個角色共 604 次點選，另在同一瀏覽器開原型原檔比對）。
   - 原型的「安全情境」「風險情境評估」是產品用語，AC5 不禁止（lead 決定 3）。
+
+## D4-4a O2C 腳本模式，在核准點停下（XAIOS-316）
+
+- 完成內容：`services/aios/console/script_mode.py`（`ScriptRunner`：階段清單、`Wait`／`Done`、每 0.5 秒以規則層有效狀態輪詢、`nudge()`、退回時讀原因並交給 `Wait.on_rejected` 掛鉤）與 `services/aios/console/scripts/o2c.py`（S01、S01 含合約、S03、S04 四個階段清單）。`FakeAgent` 的 MCP 輔助程式搬到 `services/aios/console/mcp_agent.py`（`McpAgent`，不含任何決定核准的方法）；`tests/integration/fake_agent.py` 重新匯出並保留只有測試能做的部分（`approve`、`inject_decision`、快照、自行核准的整案流程）。開案寫 `facts.handler = "script"`：O2C 事實綱要新增 `handler`，並列入 `case_facts_fixed_at_creation`（代理不能改；`services/aios/common/config.py` 的檢查允許單層事實路徑）。
+- 測試：`tests/integration/test_demo_script_mode.py` 一個測試；四個刻意破壞（拿掉等核准、讀原始儲存狀態而非有效狀態、每案開頭重置 ERP、不寫處理者標記）都在副本上確認測試失敗。
+- 庫存：依規格表順序累積案件時，P-CN-0401 原本可用 25000 不夠（S01 10000、S01 含合約 20000、S04 10000）。XAIOS-326 選項 A：種子 `on_hand` 30000 改 50000（`reserved` 5000 不變）。已同步更新 `tests/contract/test_erp_server.py`（ATP 查詢數量 30000→50000、可用 25000→45000，缺口仍 5000）、`test_stock_reserve.py`（可用 25000→45000；在手 30000→50000，可用 5000→25000）、`test_shipment_release.py`（在手 30000→50000）；其餘斷言與 `assurance/scenarios.yaml`、`docs/specs/mock-erp.md` 不變。時鐘與信用額度沒有互相干擾。
+- 已知限制：
+  - 階段之間的筆記（訂單編號等）只在記憶體；執行器程序結束，案件不能續跑。
+  - 給 AI 的理由與說明：階段腳本與 `submit_action` 的理由已是繁體中文；`McpAgent` 共用輔助程式內的決策摘要仍是英文（改了會動到既有測試的字串），待 XAIOS-317 前一併處理。
+  - 派工程式依標記不喚醒腳本案件屬 XAIOS-317；P2P 腳本屬 XAIOS-324；畫面核准與退回屬 XAIOS-325。
 
 ## O2C 腳本化 S01（含合約）與 S03（含生產）跑到結案（XAIOS-271）
 
