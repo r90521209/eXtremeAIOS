@@ -2,7 +2,8 @@
 
 One test per acceptance criterion (D45). Real MCP server subprocesses, temporary data directories, no fixed ports.
 Steps 1 to 13 run through the real path (9 and 10 skipped); every call leaves its spool line as the runtime hooks
-do, and nothing ingests the run before the first simulation of the package.
+do, and nothing ingests the run before the first simulation of the package. XAIOS-323 adds that the sign-off row
+needs the gateway action that wrote it.
 """
 
 from __future__ import annotations
@@ -149,3 +150,33 @@ def test_audit_package_exposes_untraced_journals_and_steps_without_actions(tmp_p
     assert trail["passed"] is False and "JV-UNTRACED" in trail["detail"]
     assert second["derived"]["journals_without_trail"] == 1
     assert seen["open_approvals"] == [] and seen["packages"] == []
+
+
+def test_audit_package_needs_the_signoff_action_behind_the_signoff_row(tmp_path: Path) -> None:
+    agent, case_id, done = _closed(tmp_path, certify_data=True)
+    run_id, signoff_id = done["run_id"], done["signoff_id"]
+    status = "UPDATE statements_signoffs SET status = ? WHERE id = ?"
+
+    def sign_directly() -> None:
+        """An active row of this case that no action wrote: a copy of the real one under another id."""
+        with closing(sqlite3.connect(agent.data_root / TENANT / "erp.sqlite")) as con, con:
+            con.execute(status, ("revoked", signoff_id))
+            con.execute("CREATE TEMP TABLE copied AS SELECT * FROM statements_signoffs WHERE id = ?", (signoff_id,))
+            con.execute("UPDATE copied SET id = 'SIGN-DIRECT', status = 'active'")
+            con.execute("INSERT INTO statements_signoffs SELECT * FROM copied")
+
+    async def body(a: R2rAgent) -> dict[str, Any]:
+        step = await a.r2r_step(case_id, "audit_evidence")
+        sign_directly()
+        direct = await a.simulate_audit_package(case_id, step, run_id)
+        _sql(a, status, "revoked", "SIGN-DIRECT")
+        _sql(a, status, "active", signoff_id)
+        written = await a.simulate_audit_package(case_id, step, run_id)
+        return {"direct": direct, "written": written}
+
+    seen = agent.run(body)
+
+    signed = _checks(seen["direct"])["signed_off"]
+    assert seen["direct"]["state"] == "rejected" and not signed["passed"], seen["direct"]
+    assert "SIGN-DIRECT" in signed["detail"]
+    assert seen["written"]["state"] == "simulated" and _checks(seen["written"])["signed_off"]["passed"], seen["written"]
