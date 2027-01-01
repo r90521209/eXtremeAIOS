@@ -152,7 +152,8 @@ async function aiReason(c,action){
  const own=action.payload?.rationale;if(own)return String(own.untrusted??own);
  const step=c.d.steps.find(s=>s.id===action.step_item_id);if(!step)throw new Error('step unknown');
  const records=(await getJ('/api/cases/'+encodeURIComponent(c.row.case_id)+'/evidence?step='+encodeURIComponent(step.step_id)+'&limit=200')).records;
- const made=records.filter(r=>r.kind=='decision'&&Date.parse(r.ts)<=Date.parse(action.created_at)).sort((x,y)=>Date.parse(x.ts)-Date.parse(y.ts));
+ // 核准人的退回原因也是 decision 紀錄（rejection.py 寫的）：那是人寫的，不是 AI 的理由。
+ const made=records.filter(r=>r.kind=='decision'&&!String(r.summary).startsWith('核准人退回，原因：')&&Date.parse(r.ts)<=Date.parse(action.created_at)).sort((x,y)=>Date.parse(x.ts)-Date.parse(y.ts));
  return made.length?made[made.length-1].summary:null}
 function openDecision(id,wanted){
  const a=REAL.attention.find(x=>x.kind=='approval'&&x.id===id);if(!a||!mayDecide(a))return;

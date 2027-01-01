@@ -318,7 +318,7 @@ R2R 通常只有一個進行中的案件（一次期間結帳），矩陣只有�
 
 ### 5.8 實作說明：原型外殼的靜態服務與內容安全政策（XAIOS-314）
 
-- **靜態路由**：`GET /` 回 `index.html`；`GET /portal/<檔>` 只服務白名單內的五個檔名（`index.html`、`app.js`、`bind.js`、`styles.css`、`i18n/en.js`，見 `server.py` 的 `PORTAL_FILES`），含 `..`、`%`、反斜線或不在名單的路徑一律 404。檔案在 `services/aios/console/portal/`，由 `docs/specs/mindnex-portal/src/` 複製而來（`docs/` 下的原型保持原狀，當驗收基準）。守衛與資料介面相同：本機、`Host` 檢查，只收 GET、HEAD（其他 405），`Cache-Control: no-store`。
+- **靜態路由**：`GET /` 回 `index.html`；`GET /portal/<檔>` 只服務白名單內的六個檔名（`index.html`、`app.js`、`bind.js`、`demo-session.js`、`styles.css`、`i18n/en.js`，見 `server.py` 的 `PORTAL_FILES`），含 `..`、`%`、反斜線或不在名單的路徑一律 404。檔案在 `services/aios/console/portal/`，由 `docs/specs/mindnex-portal/src/` 複製而來（`docs/` 下的原型保持原狀，當驗收基準）。守衛與資料介面相同：本機、`Host` 檢查，只收 GET、HEAD（其他 405），`Cache-Control: no-store`。
 - **內容安全政策**：`/` 與 `/portal/*` 的回應為 `default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; frame-ancestors 'none'; base-uri 'none'`。只有 `style-src` 允許行內樣式（原型的 `style=` 屬性；樣式不能執行程式）；`script-src` 不放寬，也沒有 `script-src-attr`。`/api/*` 與 `/demo/*` 維持不含 `style-src` 的原政策。
 - **事件委派**：原型的 66 個行內事件（`onclick`、`onchange`）改為標籤上的 `data-act`（click）或 `data-act-change`、`data-act-dragover`、`data-act-dragleave`、`data-act-drop`，參數放 `data-args`（JSON 陣列）；`app.js` 末尾的 `ACT` 表登記動作，一組監聽器沿事件路徑由內往外執行（`stopPropagation` 與 `return false` 的行為保留）。新頁面用 `A('動作名',參數…)` 產生屬性，不寫 `on…=`。接真實資料的頁面（XAIOS-327、328）沿用此機制。
 - **移除的示範控制**：交易執行中心的「▶ 模擬推進下一階段」按鈕與 `adv()` 函式。其餘原型內容不變。
@@ -363,7 +363,7 @@ P01、P02、P12 在 `services/aios/console/scripts/p2p.py`，沿用上述執行�
 
 程式在 `services/aios/console/portal/bind.js`。不改資料介面。
 
-- **待辦與核准頁（`ws`）**：在頁面說明之後、原型的延遲警示與假待辦之前，依序列出「案件待核准」、「案件例外」、「停留過久的案件」，每一列是案件名稱、案件編號、客戶詢價原文（O2C 案件才有）與狀態。待核准寫「待核准，由某角色核准」（逾時另標），例外寫中文的例外類型，停留過久寫停在哪一步與步驟狀態。只列出，沒有任何按鈕或可點選的動作（核准與退回屬 XAIOS-325）。某一類沒有資料時不顯示該類；三類都沒有時，本頁與原型相同。
+- **待辦與核准頁（`ws`）**：在頁面說明之後、原型的延遲警示與假待辦之前，依序列出「案件待核准」、「案件例外」、「停留過久的案件」，每一列是案件名稱、案件編號、客戶詢價原文（O2C 案件才有）與狀態。待核准寫「待核准，由某角色核准」（逾時另標），例外寫中文的例外類型，停留過久寫停在哪一步與步驟狀態。待核准列可點選，開啟交易執行中心的該案件（案件在矩陣內才可點）；示範模式帶通行碼且角色相符時，該列另有「核准」「退回」（第 5.13 節）。例外與停留過久只列出。某一類沒有資料時不顯示該類；三類都沒有時，本頁與原型相同。
 - **資料來源**：待核准與例外取自 `/api/overview` 的 `attention`；`attention` 不含停留過久，停留過久取自同一回應的案件矩陣（任一格子 `stuck` 為真；所有流程都列，已結案的不列，R2R 的步驟名稱用 `step_labels`）。矩陣每個流程最多 50 個案件，超過的部分不會列為停留過久。詢價原文取自 `/api/cases/{case_id}` 的 `case.facts.inquiry.raw_text`。案件不在矩陣內（超過每頁 50 列，或 R2R 案件）時，該列沒有詢價原文。
 - **交易執行中心**：案件標頭下多一行客戶詢價原文。
 - **外部文字**：`bind.js` 的畫面一律由 `el()` 建立，字串只會成為文字節點，不使用 `innerHTML`；詢問原文、案件名稱（客戶名稱寫在這裡）、案件編號都經過它。系統沒有另外把客戶主檔名稱送到畫面。
@@ -380,6 +380,18 @@ P01、P02、P12 在 `services/aios/console/scripts/p2p.py`，沿用上述執行�
 - **代按者**：成功後在 `<資料目錄>/<租戶>/demo/pressed.jsonl` 加一行（`item_id`、`decision`、`decided_by`、`pressed_by`、`at`）。它不是證據。決定已寫入後，留言或這一行寫失敗時仍回 200，欄位 `not_recorded` 列出沒寫成的部分。
 - **資料目錄**：示範模式的資料目錄在儲存庫 `var/` 之內時拒絕啟動。
 - **腳本的退回處理**（XAIOS-325；XAIOS-348 起 O2C 與 P2P 共用 `services/aios/console/scripts/rejection.py`）：每個核准點遇退回時，依序以該步驟的角色代理呼叫 `execute_action`（閘道把動作記為 `denied`，不寫 ERP）、接回步驟、開例外、寫一筆 `decision` 證據「核准人退回，原因：…」、把步驟交回 `blocked`（`outcome` 為 `rejected`，步驟說明含原因全文）；流程有規定時，最後以該流程的協調者身分改案件狀態。例外類型與案件狀態讀 `config/processes/<流程>/process.yaml` 該步驟的 `on_outcome.rejected`，沒有 `on_outcome` 時開 `approval_rejected`、案件狀態不變（例如 O2C 授信退回開 `credit_rejected`、案件 `on_hold`，同情境 S05）。證據摘要上限 500 字元，超過時截短並以「…（已截短，全文見核准單）」標明。執行器回報的腳本狀態為 `rejected`（不是工單系統的案件狀態）。原因只是資料，腳本不依內容分支。
+
+### 5.13 實作說明：產品畫面的「核准」「退回」按鈕（XAIOS-344）
+
+程式在 `services/aios/console/portal/bind.js` 與 `demo-session.js`。不改資料介面，不新增寫入路徑；送出走第 5.12 節的端點。
+
+- **通行碼**：視窗網址為 `/#demo=<通行碼>`。`demo-session.js`（操控台 XAIOS-317 沿用）載入時讀出，立即以 `history.replaceState` 從網址列移除，存在該分頁的 `sessionStorage`，只經 `X-Demo-Token` 標頭送出。對外只有 `DemoSession.present()`、`DemoSession.headers()`、`DemoSession.clear()`。只在頁面載入時讀取：同一分頁只改 `#` 之後的部分不會重新讀取。
+- **位置**：待辦與核准頁每一列「案件待核准」，以及交易執行中心該案件的「待人類核准」橫幅。步驟說明不放按鈕。點待核准列（按鈕以外）開啟該案件，點按鈕不會跳頁。
+- **誰看得到（只是顯示規則，不是控制）**：依選單目前的角色與第 5.4 節的角色對照；兼任不擴大。其他角色、`cfo` 的核准單、沒有通行碼時沒有按鈕。誰能決定仍由 `record_decision` 與規則層判斷，畫面不傳決定者。
+- **確認視窗**：兩顆按鈕開同一個 `#modal`，看過資訊後才送出。內容為核准單編號、動作編號、核准角色、案件名稱與編號、客戶或供應商、案件金額、詢價原文（有才列）、動作名稱、系統查核資料（動作的 `derived`，布林值寫「是／否」）與「AI 的理由（AI 建議，未經查證）」。理由取動作的 `payload.rationale`，沒有時取該步驟在動作建立前最新的 `decision` 證據摘要，不取核准人的退回紀錄。讀不到動作資料時寫「暫時讀不到」且「核准」不可按；理由讀完（含讀取失敗）之前「核准」也不可按。案件不在矩陣內（超過每流程 50 列）時屬於讀不到，只能退回。
+- **送出**：`{decision, note, pressed_by}`，`pressed_by` 為目前角色代碼；核准的 `note` 為 `null`，退回必填、最多 500 字。送出中兩顆按鈕停用，不自動重送；任何回應或斷線之後立即重讀（仍只有一個輪詢迴圈），畫面不先行改狀態。200、409、401、403、404 之後該視窗的按鈕維持停用；其他狀態碼與斷線可再按。
+- **訊息**：依狀態碼顯示中文（英文介面有對應譯文），不顯示伺服器的英文 `reason`；401、403、404 同時清掉通行碼並收起按鈕。
+- **AI 理由的語言**：開票、收入認列、發布營收報告三個核准點的 `decision` 摘要改為繁體中文。
 
 ## 6. 行為規則
 
