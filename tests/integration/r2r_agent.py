@@ -15,8 +15,10 @@ the dispatcher started, built from the step methods above, and the independent r
 
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
+import uuid
 from collections.abc import Awaitable, Callable
 from contextlib import closing
 from datetime import datetime
@@ -24,7 +26,10 @@ from pathlib import Path
 from typing import Any
 
 import yaml
+from aios.adapters.tracker.local import LocalTrackerAdapter
 from aios.common import clock
+from aios.common.config import load_for_service
+from aios.tracker.rules import TrackerRules
 from fake_agent import REPO, TENANT, FakeAgent, server_env, tool
 
 R2R_BOSS, R2R_CLOSE = "r2r-orchestrator", "r2r-close"
@@ -500,12 +505,35 @@ class R2rAgent(FakeAgent):
                 "evidence": await self.evidence_of(case_id, "financial_statements")}
 
     async def data_collection_without_action(self, case_id: str) -> None:
-        """Step 2 completed with its facts and a decision only, no action (the tracker allows it until XAIOS-252)."""
+        """Step 2 done with its facts and a decision only, no action: a state the audit package must not trust.
+
+        The tracker server refuses this since D63 (XAIOS-252), so the last transition is prepared directly in the
+        temporary data directory: the tracker rules in this process, with the D63 process setting off, write the
+        status and its evidence; the spool lines are those of the runtime hooks.
+        """
         step = await self.r2r_step(case_id, "data_collection")
         await self.write("evidence", "append_decision", R2R_CLOSE, case_id=case_id, step_id="data_collection",
                          summary="The data of the period is taken as complete.")
-        await self.r2r_finish(case_id, step, {"data": {
-            "certificate_id": "none", "completeness_pct": 100, "missing_items": []}}, "data collected")
+        case = (await self.ok("tracker", "get_case", {"case_id": case_id}))["case"]
+        await self.write("tracker", "patch_case_facts", R2R_CLOSE, case_id=case_id, patch={"data": {
+            "certificate_id": "none", "completeness_pct": 100, "missing_items": []}},
+            expected_version=case["version"])
+        current = await self.step_of(case_id, "data_collection")
+        arguments = {"actor": R2R_CLOSE, "run_id": self.run_id, "item_id": step["id"], "to_status": "done",
+                     "expected_version": current["version"], "note": "data collected"}
+        tool_use_id = uuid.uuid4().hex
+        if self.trace_tools:
+            self.spool_hook_line("tracker", "transition_item", arguments, tool_use_id)
+        with self.in_context():
+            config = load_for_service()
+            r2r = config.processes["r2r"]
+            before_d63 = {**r2r, "proc": {**r2r["proc"], "steps_require_verified_action": False}}
+            rules = TrackerRules(LocalTrackerAdapter(), roster=config.roster,
+                                 processes={**config.processes, "r2r": before_d63})
+            answer = rules.transition_item(**arguments)
+        if self.trace_tools:
+            self.spool_hook_line("tracker", "transition_item", arguments, tool_use_id,
+                                 [{"type": "text", "text": json.dumps(answer)}])
 
     async def close_through_statements(self, case_id: str, *, certify_data: bool = True) -> tuple[str, str]:
         """Steps 1 to 11 along the normal path (9 and 10 skipped); the close run id and the statements version id."""

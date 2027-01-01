@@ -52,9 +52,10 @@ agent-id = "<machine>/<session>"   例：m1/orch-20261127-a3f2   （單機模式
 ```
 認領   claim.py acquire KEY --machine m1 --session S [--steal-stale]
 心跳   claim.py heartbeat KEY ...        # 在 claim 分支上再加一個空 commit
-釋放   claim.py release KEY ...          # 刪除分支（帶 lease，只刪自己看到的那個 tip）
+釋放   claim.py release KEY ...          # 在 tip 上推一個「已釋放」空 commit（fast-forward），不刪分支（D80）
 接手   claim.py takeover KEY ...         # 僅當心跳過期（claim_stale_minutes，預設 60）
-清理   claim.py reap KEY                 # lead 專用：刪除過期的他人 claim
+清理   claim.py reap KEY                 # lead 專用：把過期的他人 claim 標為已釋放
+刪除   claim.py cleanup                  # 排程工作流程 claim-cleanup.yml 專用：刪除已釋放超過 10 分鐘的分支
 總覽   claim.py list                     # 全部 claim、年齡、是否過期、各機器 WIP
 ```
 
