@@ -8490,7 +8490,7 @@ AC1 日誌檔 0.5 秒後消失時，ERP、閘道、操控台的唯讀路徑都�
 - AC1：本期計算基礎含已收貨入帳的送貨單時，模擬暫估被拒並指出單號，沒有新分錄，1215 不變。
 - AC2：迴轉、收貨、開票後，1210 與存貨子帳都是 674,000，1210 沒有未解釋差額，2179 為 0，沒有分錄同時含 1215 與 1210。
 
-## XAIOS-340 P2P payment authorization: bind the independent verification to the payment proposal (approved, not yet merged)
+## XAIOS-340 P2P payment authorization: bind the independent verification to the payment proposal (implemented)
 
 ### 使用者故事
 身為財務主管，我要在核准付款授權之前，確定獨立驗證者看過的就是這一張付款提案、而且內容和 ERP 目前的相同。
@@ -8575,3 +8575,178 @@ And 寫入中途失敗後重跑，會補齊其餘紀錄，鏈仍驗證通過
 
 ### 規模
 0.5 個開發日，一個測試。
+
+## XAIOS-364 [R-B] RB-1 真實 Agent 跑 R02 到鎖帳 (approved, not yet merged)
+
+（m1/orch-20261212-ce4z 精煉，2027-01-02。驗收條件的內容沿用需求方原文；缺口由讀程式找到，尚未實跑。）
+
+### 使用者故事
+
+身為需求方，我想看真實的 Claude Agent 把 E-TW01 的 2026-10 結帳從開案跑到發布與鎖帳，人只開案與核准，這樣我知道 R2R 真的能由 AI 執行、由人把關，也知道要花多少回合、費用與時間。
+
+### 現況與缺口
+
+已經有的：閘道動作、流程定義、角色代理、手冊、權限設定、派工程式的 R2R 路由。假代理跑 R02 已通過，要 5 張核准單。R2R 從沒有用真實代理跑過。
+實跑前要補的缺口：
+| # | 檔案 | 缺什麼 | 後果 |
+|---|---|---|---|
+| 1 | .claude/agents/r2r-orchestrator.md | 派工提示有 tenant_id，但主代理的輸入說明與交辦內容都沒有它；交辦獨立驗證代理時也沒有 | 角色代理找不到租戶規則（P-B 遇過同樣問題，P2P 已補） |
+| 2 | 同上，以及各 r2r-* 代理 | 「用繁體中文寫理由」只寫在派工提示，只到主代理 | 核准單的理由可能是英文 |
+| 3 | .claude/skills/r2r-playbook/SKILL.md 的 data_collection | 沒寫單一公司時匯率與子公司報表包不適用，不算缺漏 | 代理可能把步驟改成等待；這些事件沒有來源，案件會停住 |
+| 4 | 同檔 disclosure_preparation | 沒寫敘述裡的「十月」「萬一」「2026.10」會被當成直接輸入的金額 | 中文敘述被拒；步驟協定只讓代理改一次，再錯就開例外 |
+| 5 | 同檔 journal_preparation | 沒寫 journals.parked_batch_id 在暫存時填結帳執行編號 | 代理會自己猜，影響小 |
+| 6 | 同檔 financial_reporting | 要求在案件摘要寫費用，但代理沒有工具查得到費用 | 代理可能編一個數字；改為不寫費用 |
+| 7 | tests/real_agent/ | 沒有 R2R 的實跑程式 | 需新增 |
+實跑程式的三個注意點：
+- 不可以把模擬時鐘推到今天（P01 與 S01 的程式會這樣做）。今天 2027-01-02 是週六，閘道會給 posted_outside_business_days 警告，過帳驗證就要會計主管多核准一次，違反 AC1。沿用 R-A 示範的模擬時間 2026-11-16（週一）。
+- 只核准預期的 5 張核准單；出現其他核准單或例外就停下。
+- 角色代理若沒做完就結束，步驟租約要 20 分鐘後才到期。現有的迴圈會直接判定 stuck；程式要能等派工程式在租約到期後喚醒。
+需要先觀察的風險（未量測）：
+- 每次執行上限 3 美元。第一次執行要做完步驟 1 到 7、一次獨立驗證、送出步驟 8，可能是最貴的一次。撞到上限時，派工程式開例外單且不重試。
+- r2r-reconciliation 上限 50 回合，步驟 7 要認證 8 個科目。
+
+### 範圍
+
+案件與資料和 R-A 示範相同：
+- E-TW01 結 2026-10，上一期 2026-09 已鎖定，由人開案。
+- 銷貨：營收 105,000、稅 5,250、應收 110,250，當期收款。採購：收貨 123,000、應付 129,150，當期付款。
+- 已收貨未到票一筆：M-CU-01 100 kg × 410 = 41,000。
+- 經常性分錄三張：折舊、預付費用攤銷、薪資應計。
+人的輸入：
+| 順序 | 誰 | 做什麼 | 指令 |
+|---|---|---|---|
+| 準備 | 設定，不算介入 | 重置 ERP、載入期間資料 | python -m aios.tools.demo reset、python -m aios.tools.demo seed-period --period 2026-10 |
+| 1 | 人 | 開案 | python -m aios.tools.r2r_demo open-close --period 2026-10 --entity E-TW01 |
+| 2 | 會計主管 | 核准調整分錄（步驟 8） | python -m aios.tools.approve <核准單> --as human:controller --decision approved |
+| 3 | 會計主管 | 核准揭露資料（步驟 12） | 同上 |
+| 4 | 會計主管 | 核准簽核（步驟 13） | 同上 |
+| 5 | 財務長 | 核准發布（步驟 15） | 同上，改 --as human:cfo |
+| 6 | 會計主管 | 核准鎖帳（步驟 15） | 同 2 |
+實跑時由執行程式代為核准，紀錄要註明沒有真人決定（同 P-B）。
+費用（沿用 D53 的做法，上限不變）：
+| 規則 | 怎麼強制 |
+|---|---|
+| 每次 3 美元 | 派工程式給 --max-budget-usd |
+| 每案 8 美元 | 帳本中該案件累計達 8 就不啟動並開例外單；之後開 HUMAN-INPUT |
+| 里程碑 40 美元 | 累計達 80%（32 美元）就拒絕啟動；lead 開 HUMAN-INPUT |
+- config/runtime/dispatcher.yaml 的 budget.ledger 改為 experiments/r_b/ledger.jsonl，因為現在指向 P-B 帳本（已有 22.28 美元）。在 docs/decisions.md 記一筆決定，依據是 Epic XAIOS-363。
+- .gitignore 排除 experiments/r_b/runs/；帳本要提交。失敗的執行也要記帳；預檢費用不在帳本內，另記在 STATUS.md 並算進累計。
+其他：
+- 補上缺口 1 到 7。只改 R2R 的提示與手冊，不改三個流程共用的派工提示。
+- 實跑前讀程式找到的修正不算在「調整提示三次」內，但要記在 STATUS.md（同 XAIOS-195）；實跑後的調整才計入。
+- 不放寬任何控制、不變條件或情境預期。代理反覆嘗試被擋下的操作，或調整提示三次仍無改善，就開 HUMAN-INPUT。
+分兩段做，同一張票：
+- 不花錢：提示、手冊、帳本設定、實跑程式、五個測試；用假的 claude 走通後推送。
+- 花錢：預檢、真實 Agent 執行、記錄到 STATUS.md、五個測試對實跑紀錄通過。由能啟動真實 Agent 的 session 執行。
+
+### 驗收條件（一條一個測試，D45；都在 tests/real_agent/test_rb_r02.py，讀同一份實跑紀錄）
+
+AC1 人只做三種介入
+Given E-TW01 的 2026-10 期間資料已載入，2026-09 已鎖定
+When 人開案，派工程式喚醒代理直到結束
+Then 每次喚醒都由派工程式自動進行
+And 由人決定的核准只有 5 張：調整分錄、揭露資料、簽核、鎖帳由會計主管核准，發布由財務長核准
+And 除了開案與這些核准，沒有其他人的輸入
+AC2 結帳結果正確
+Given AC1 的實跑完成
+When 讀取工單與 ERP
+Then 案件結案，2026-10 期間鎖定
+And 關係人對帳與合併依規則略過
+And 已收貨未到票暫估 41,000，帶下期迴轉日
+And 試算表借貸平衡，損益表營收等於 105,000
+AC3 核准在前，理由為繁體中文
+Given AC1 的實跑完成
+When 比對核准單、閘道紀錄與證據
+Then 發布前一定有財務長核准，鎖帳前一定有會計主管核准
+And 核准單與步驟說明中 AI 寫的理由為繁體中文（以中文為主，單據編號與代號除外；沿用 D4 驗收測試的判定方式）
+AC4 證據完整
+Given AC1 的實跑完成
+When 檢查每個完成步驟的證據並驗證證據鏈
+Then 每個完成的步驟證據完整，證據鏈驗證通過
+AC5 費用與調整有紀錄
+Given 實跑完成
+When 讀 backlog/STATUS.md
+Then 有每次執行與整個案件的回合數、費用、時間
+And 有做了哪些提示或工具回應的調整，以及原因
+刻意破壞（在實跑紀錄的複本上做，不呼叫模型，每項要讓對應的測試失敗）
+- 閘道紀錄多一筆由人決定的核准（AC1）。
+- 期間狀態改回 closing（AC2）。
+- 一張核准單的理由換成英文（AC3）。
+- 改證據鏈中的一個字（AC4）。
+- 刪掉 STATUS.md 的一列執行紀錄（AC5）。
+
+### 範圍外
+
+- R15（XAIOS-365）、R06（XAIOS-366）、需求方自己跑的指令（XAIOS-367）、其他 R2R 情境。
+- 畫面與操控台、多家公司、多案件同時執行、保證執行器、認證報告、連續通過 3 次。
+- 改閘道控制、核准政策、費用上限、模型、Claude Code 固定版本；改 O2C、P2P 的代理與手冊。
+
+### 開放問題
+
+無。撞到每次上限而開出例外單的案件，因為需要額外的人介入，不能當作通過的紀錄；費用照記，調整後用新案件重跑，不自行調高上限。
+
+### 驗證指令
+
+python tests/real_agent/run_r02_rb.py --act-as "<名字>" --claude <2.1.345 的 claude>
+pytest tests/real_agent/test_rb_r02.py --real-run-dir <執行組>
+python tests/integration/run_r2r_demo.py
+python scripts/validate_config.py
+python scripts/check_test_cap.py
+第一個指令會花錢，程式由本票新增；後四個不呼叫模型。
+
+### 前置
+
+- R-A（XAIOS-202）已完成，含 D87。Claude Code 固定版本 2.1.345 可以呼叫模型。
+- 本票完成後，XAIOS-365、366 沿用它的實跑程式與帳本。
+
+### 規模
+
+約一個開發日，五個測試（目前 383/400）。
+
+## XAIOS-368 Console reads: wait longer for a busy database, and say which source could not be read (approved, not yet merged)
+
+（m1/orch-20261212-ce4z 建立並精煉，2027-01-02；來源：PR #472 head 6286f946 的 integration-windows (2) 失敗，當時 main 為 ce99709c。）
+
+### 使用者故事
+
+身為示範的操作者，我要多個案件同時進行時產品畫面與操控台仍讀得到資料，這樣畫面不會忽然顯示讀不到。
+
+### 問題
+
+- 現象：test_seven_script_cases_through_console_and_product_screen 跑完七個案件後失敗，因為產品畫面期間有 5 次要求收到 503；操控台同時記下兩次 SourceUnavailable checking a demo case。七個案件本身都正常走到結局。
+- 對示範的影響：畫面暫時標示讀不到某個來源，下次輪詢就恢復；操控台那一刻可能不讓人開案。資料沒有問題。
+- 原因（由程式與量測推得；CI 紀錄沒有寫是哪個來源、什麼錯誤）：操控台讀工單與閘道的資料庫時，等鎖的上限是 5 秒（services/aios/console/sources.py 的 _BUSY_MS）。XAIOS-318 已因同樣的問題把 ERP 與閘道自己的等待改成 30 秒，這裡漏了。
+- 量測（Linux，模擬每次強制寫入磁碟 30 至 250 毫秒，七個寫入端，每組約 30 秒）：上限 5 秒時，三組中有兩組各出現一次 database is locked；上限 30 秒時三組都沒有失敗，最長等了 7.0 秒。
+
+### 範圍
+
+- services/aios/console/sources.py：等鎖上限由 5 秒改為 15 秒。不用 30 秒，因為產品畫面的要求 20 秒就會自己放棄（portal/bind.js），超過就看不到是哪個來源讀不到。
+- services/aios/console/server.py：資料介面回 503 source_unavailable 時，在主控台視窗記一行來源名稱與 sqlite 錯誤代號（例如 SQLITE_BUSY），不含內容與路徑。下次再發生時可以直接看出原因。
+- docs/specs/ops-console.md 補一句；backlog/STATUS.md 加一筆。
+
+### 驗收條件（一條一個測試，D45）
+
+AC1
+Given 示範模式的主控台已啟動，另一個程序鎖住工單資料庫 6 秒
+When 產品畫面在這段時間讀取案件清單
+Then 等到鎖釋放後回 200，內容與沒有鎖住時相同
+And 鎖一直不放時，在上限後回 503 並指明來源是 tracker，主控台視窗記下來源與 SQLITE_BUSY（測試把上限調短）
+And 回應與紀錄都不含檔案路徑
+
+### 刻意破壞（測試必須抓到）
+
+- 上限改回 5 秒。
+- 不記錄原因。
+
+### 範圍外
+
+- 測試「畫面不可有任何錯誤」的標準不放寬。
+- 改成 WAL 模式、減少畫面輪詢次數、工單系統自己寫入時的 10 秒上限。
+
+### 開放問題
+
+無。
+
+### 規模
+
+約 0.25 個開發日，一個測試（目前 383/400）。

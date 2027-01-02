@@ -94,7 +94,7 @@ XAIOS-253 的實作說明：閘道的 `audit_package.assemble` 是本檢查的�
 | 工具 | 額外規則 |
 |---|---|
 | `append_decision` | `summary` 必填且不超過 500 字；`actor` 必須在名冊；寫入 `kind: decision` |
-| `append_review` | `actor` 必須是名冊中的驗證者；寫入 `kind: independent_review`。選填 `reviewed`：陣列，每項 `document_type`、`document_id`、`content_hash` 為非空白文字；只檢查格式並寫進紀錄的 `data`，不判斷內容（由閘道判斷，XAIOS-323） |
+| `append_review` | `actor` 必須是名冊中的驗證者；寫入 `kind: independent_review`。選填 `reviewed`：陣列，每項 `document_type`、`document_id`、`content_hash` 為非空白文字；只檢查格式並寫進紀錄的 `data`，不判斷內容（由閘道判斷：報表簽核，XAIOS-323；付款授權，D86） |
 | `get_case_evidence` | 預設回傳最近 100 筆；`data` 過大時截斷並標示 |
 | `verify_chain` | 重算整條鏈；回傳第一個斷點的紀錄編號 |
 | `check_step_completeness` | 見上 |

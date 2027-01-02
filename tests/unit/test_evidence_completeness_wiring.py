@@ -48,7 +48,7 @@ class _ProposalErp:
     def __init__(self, case_id: str) -> None:
         self.proposal = {
             "id": "PP-1", "case_id": case_id, "status": "proposed", "amount_twd": 100, "supplier_id": "S-1",
-            "ap_item_id": "AP-1", "bank_account": "001", "bank_account_changed_at": None,
+            "ap_item_id": "AP-1", "bank_account": "001", "bank_account_changed_at": None, "content_hash": "hash-1",
         }
 
     def get_document(self, document_type: str, document_id: str) -> dict[str, object]:
@@ -67,7 +67,7 @@ def test_a_long_review_keeps_its_verdict(env: None) -> None:
     case_id = adapter.create("case", {"process_id": "p2p", "title": "case"}, "k-case").item["id"]
     fields = {"process_id": "p2p", "title": "step", "step_id": "payment_proposal", "role": "payables"}
     adapter.create("step", {**fields, "case_id": case_id}, "k-step")
-    created = {"erp_refs": {"document_id": "PP-1"}}
+    created = {"erp_refs": {"document_type": "payment_proposal", "document_id": "PP-1"}}
     chain.append(case_id, "execution", AGENT, "proposed", created, step_id="payment_proposal")
     erp = _ProposalErp(case_id)
     _, check = evidence.make_read_tools(
@@ -75,7 +75,8 @@ def test_a_long_review_keeps_its_verdict(env: None) -> None:
     )
 
     for verdict, passed in (("pass", True), ("fail", False)):
-        data = {"verdict": verdict, "findings": "f" * (chain.BLOB_THRESHOLD_BYTES + 1)}
+        reviewed = [{"document_type": "payment_proposal", "document_id": "PP-1", "content_hash": "hash-1"}]
+        data = {"verdict": verdict, "findings": "f" * (chain.BLOB_THRESHOLD_BYTES + 1), "reviewed": reviewed}
         chain.append(case_id, "independent_review", AGENT, "review", data, step_id="payment_proposal")
         assert "_blob" in chain.read(case_id)[-1]["data"]
         rules = [item["rule"] for item in check(case_id=case_id, step_id="payment_proposal")["missing"]]
