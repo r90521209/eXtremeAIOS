@@ -5670,7 +5670,7 @@ R-A（Epic XAIOS-202）完成後才開發；XAIOS-220（已合併）。
 ### 依賴
 無；XAIOS-132、138、236 已合併。
 
-## XAIOS-233 模擬 ERP：P2P 請購到應付的補償 (G1 approved 2026-12-29; blocked until R-A XAIOS-202, XAIOS-232, XAIOS-243 are done)
+## XAIOS-233 模擬 ERP：P2P 請購到應付的補償 (implemented)
 
 ### 來源
 XAIOS-221 Q6 A 的 P2P 部分；m1 精煉並拆出付款類 XAIOS-246。
@@ -8523,7 +8523,7 @@ AC1 日誌檔 0.5 秒後消失時，ERP、閘道、操控台的唯讀路徑都�
 - AC1：沒有已收貨未到票的月份略過步驟 8 並通過獨立驗證，證據完整，簽核模擬沒有不通過的條件。
 - AC2：ERP 的基礎是 41,000 或缺列時，不論案件事實寫什麼，略過都被拒。
 
-## XAIOS-361 Windows test: count only real child processes when the demo windows close (implemented)
+## XAIOS-361 Windows test: count only real child processes when the demo windows close (approved, not yet merged)
 
 ### 使用者故事
 身為開發團隊，我要示範啟動程式的測試在 Windows 上只計算自己的程序，這樣測試不會誤報失敗，也不會誤結束他人的程式。
@@ -8536,3 +8536,42 @@ AC1 日誌檔 0.5 秒後消失時，ERP、閘道、操控台的唯讀路徑都�
 
 ### 驗收條件（D45）
 沿用現有測試：關閉兩個視窗後，啟動程式底下的程序全部結束，較早建立的無關程序不列入。
+
+## XAIOS-362 Evidence: one forced disk write per batch, so a busy case does not block opening another (approved, not yet merged)
+
+### 使用者故事
+身為示範的操作者，我要多個案件同時進行時，開新案件不會因為別的案件正在寫證據而失敗，這樣示範不必按「重來」。
+
+### 問題
+Windows CI 失敗一次（PR #474，head b38593fc，`integration-windows (2)`，2027-01-02）：`test_seven_script_cases_through_console_and_product_screen` 開 P12 時，畫面回「開案只完成一半，請按重來」。紀錄：`could not lock ...evidence\<另一個案件>.jsonl.lock within 10s`。
+
+### 原因（已用量測重現機制）
+- 代理的工具呼叫紀錄會整批併入案件的證據檔（`spool.ingest` 呼叫 `chain._append_once_batch`）。整批在同一次上鎖內完成，而且每一筆都各自強制寫入磁碟（`fsync`）。
+- 同一個測試實際量到一批最多新增 364 筆。模擬每次強制寫入 30 毫秒時，鎖被握住 11.2 秒，超過等待上限 10 秒（`LOCK_TIMEOUT_SECONDS`）。
+- 開採購案件時會讀每一個案件的證據（查重複的交易編號），所以會撞上任何一個正在併入的案件；這時請購單已開一半，只能重來。
+
+### 範圍
+- `services/aios/evidence/chain.py`：`_append_once_batch` 與 `_append_missing` 改成整批只強制寫入磁碟一次，在釋放鎖與回傳之前完成。單筆的 `append` 不變。
+- 每一筆的內容、順序、雜湊、`prev_hash`、去重規則與寫入前的檢查都不變；函式回傳時，整批都已確定寫入磁碟。
+- 寫到一半失敗時，已寫入的紀錄仍是有效的鏈，重跑會補上其餘的（現有的去重行為）。
+- 模組說明與 `docs/specs/evidence-service.md` 對應的文字同步；`backlog/STATUS.md` 加一筆。
+
+### 驗收條件（一個測試，D45）
+```gherkin
+Given 一個案件有 300 筆尚未併入的工具呼叫紀錄，而每次強制寫入磁碟要花 50 毫秒
+When 併入這批紀錄，同時另一個程序或執行緒要讀這個案件的證據
+Then 整批只強制寫入證據檔一次，讀取在等待上限內成功
+And 證據鏈驗證通過，紀錄的筆數與順序正確，最後一筆寫入後才回傳
+And 再併入同一批時沒有新增紀錄
+And 寫入中途失敗後重跑，會補齊其餘紀錄，鏈仍驗證通過
+```
+
+### 範圍外
+- 調高等待上限、改鎖的作法、開採購案件時掃描所有案件的方式、單筆寫入的行為。
+- blob 檔的寫入方式。
+
+### 開放問題
+無。
+
+### 規模
+0.5 個開發日，一個測試。

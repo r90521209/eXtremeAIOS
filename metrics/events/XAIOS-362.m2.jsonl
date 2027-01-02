@@ -1,0 +1,4 @@
+{"ts":"2027-01-02T11:28:49Z","event":"stage_transition","ticket":"XAIOS-362","agent":"m2/orch-20270101-hauf","machine":"m2","session":"orch-20270101-hauf","data":{"from":"Refining","to":"Awaiting Gate"}}
+{"ts":"2027-01-02T11:39:36Z","event":"gate_review","ticket":"XAIOS-362","agent":"m2/orch-20270101-hauf","machine":"m2","session":"orch-20270101-hauf","data":{"gate":"G1","decision":"approved","mode":"auto"}}
+{"ts":"2027-01-02T11:39:38Z","event":"stage_transition","ticket":"XAIOS-362","agent":"m2/orch-20270101-hauf","machine":"m2","session":"orch-20270101-hauf","data":{"from":"Awaiting Gate","to":"Ready"}}
+{"ts":"2027-01-02T11:39:40Z","event":"stage_transition","ticket":"XAIOS-362","agent":"m2/orch-20270101-hauf","machine":"m2","session":"orch-20270101-hauf","data":{"from":"Ready","to":"In Progress"}}
