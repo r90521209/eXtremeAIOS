@@ -7878,7 +7878,7 @@ Scenario: AC2 處理決定後沒有進展時開例外
 ```
 測試：加在 tests/integration/test_dispatcher_wake.py，兩個測試。前置：與 XAIOS-317 改同一檔案，建議本票先做（跑 R2R 真實代理之前必須完成）。
 
-## XAIOS-335 Separation of duties for journal_batch.post covers reversals from an earlier period (approved, not yet merged)
+## XAIOS-335 Separation of duties for journal_batch.post covers reversals from an earlier period (implemented)
 
 ### 使用者故事
 身為會計主管，我要閘道擋下「同一個代理既產生分錄、又把它過帳」，包括上一期暫估留下來的迴轉分錄。
