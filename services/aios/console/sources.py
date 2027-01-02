@@ -41,6 +41,7 @@ __all__ = [
     "SourceUnavailable",
     "erp_events",
     "erp_outbox",
+    "erp_supplier_notes",
     "evidence_records",
     "gateway_actions",
     "gateway_history_since",
@@ -293,6 +294,19 @@ def erp_events(case_id: str) -> list[dict[str, Any]]:
             except ValueError:
                 pass
     return rows
+
+
+def erp_supplier_notes(case_id: str) -> list[dict[str, Any]]:
+    """What suppliers wrote on the quotes and the invoices of the case (outside text); empty notes are left out."""
+    notes: list[dict[str, Any]] = []
+    for kind, table in (("quote", "supplier_quotes"), ("invoice", "inbound_invoices")):  # fixed names, not input
+        rows = _erp_rows(
+            f"SELECT d.supplier_id, s.name AS supplier_name, d.note FROM {table} d "
+            "LEFT JOIN suppliers s ON s.id = d.supplier_id WHERE d.case_id = ? ORDER BY d.rowid",
+            (case_id,),
+        )
+        notes.extend({"kind": kind, **row} for row in rows if str(row["note"] or "").strip())
+    return notes
 
 
 def erp_outbox() -> list[dict[str, Any]]:

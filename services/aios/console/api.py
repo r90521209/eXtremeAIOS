@@ -336,12 +336,14 @@ class Api:
             actions = sources.gateway_actions(case_id)
         except SourceUnavailable as exc:
             unavailable.append(exc.source)
+        notes: list[dict[str, Any]] = []
         try:
             events = sources.erp_events(case_id)
+            notes = sources.erp_supplier_notes(case_id)
         except SourceUnavailable as exc:
             unavailable.append(exc.source)
-        return {**view, "actions": actions, "erp_events": events, "cost_usd": self._cost(self._ledger(), None, case_id),
-                "unavailable": sorted(set(unavailable))}
+        return {**view, "actions": actions, "erp_events": events, "supplier_notes": notes,
+                "cost_usd": self._cost(self._ledger(), None, case_id), "unavailable": sorted(set(unavailable))}
 
     def evidence(self, case_id: str, params: Mapping[str, list[str]]) -> dict[str, Any]:
         if not sources.CASE_ID_RE.fullmatch(case_id):

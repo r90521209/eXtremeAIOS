@@ -19,6 +19,7 @@ import pytest
 from aios.adapters.erp.mock import db as erp_db
 from aios.adapters.tracker.local import LocalTrackerAdapter
 from aios.console import ConsoleService
+from aios.console.scripts.p2p import FRAUD_NOTE
 from aios.console.sources import gateway_actions
 from playwright.sync_api import Page, expect
 from test_console_portal import _in_browser, _watch
@@ -192,6 +193,12 @@ def test_seven_script_cases_through_console_and_product_screen(
             listed = tabs.evaluate_all("tabs => tabs.map(t => JSON.parse(t.dataset.args)[0])")
             assert sorted(listed) == sorted(started.values())
             assert service.started_at == since and not (data_dir.parent / "previous").exists()
+
+            # What the supplier wrote on P12's forged invoice is readable in the drawer of that step.
+            product.locator(f"[data-act=realTab][data-args*='{started['P12']}']").click()
+            product.locator("#real-tx .st[data-args*='\"invoice_matching\"']").click()
+            expect(product.locator("#drawer [data-sec=events] .ext")).to_have_text(FRAUD_NOTE, timeout=30_000)
+            product.evaluate("ACT.closeD()")
 
             # The evidence chain of each case, as the trace page shows it.
             product.evaluate("go('trace')")
