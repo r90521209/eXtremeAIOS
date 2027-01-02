@@ -158,12 +158,14 @@ def _standing_lines(connection: sqlite3.Connection, reference_id: str) -> list[t
 def _mirror(
     connection: sqlite3.Connection, case_id: str, reference_id: str, lines: list[tuple[Any, ...]]
 ) -> list[dict[str, Any]]:
-    """The same lines with debit and credit swapped, under ``REV-<entry_no>``; the originals stay."""
+    """The same lines with debit and credit swapped, to the last digit (a goods receipt is not rounded to cents),
+    under ``REV-<entry_no>``; the originals stay."""
     changes = []
     for entry_no, period in dict.fromkeys((line[0], line[1]) for line in lines):
         changes += _post_journal(
             connection, f"REV-{entry_no}", case_id=case_id, period=period, reference_id=reference_id,
-            lines=[(line[2], _cents(line[4]), _cents(line[3])) for line in lines if line[:2] == (entry_no, period)],
+            lines=[(line[2], Decimal(str(line[4])), Decimal(str(line[3])))
+                   for line in lines if line[:2] == (entry_no, period)],
         )
     return changes
 
