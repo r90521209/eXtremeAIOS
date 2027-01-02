@@ -7,9 +7,9 @@ description: Business guidance for each of the 15 Record-to-Report steps of a pe
 
 Read only the section for the step you were delegated. Thresholds, the close checklist, the
 reconciliation list, allowed adjustment types and the accounting rule set live in
-`config/tenants/<tenant>/policy/business-rules.yaml` (section `close`). The process graph and
-exit criteria are in `config/processes/r2r/process.yaml`; action definitions in
-`config/processes/r2r/actions.yaml`.
+`config/tenants/<tenant_id>/policy/business-rules.yaml` (section `close`; `tenant_id` is in your
+delegation message). The process graph and exit criteria are in
+`config/processes/r2r/process.yaml`; action definitions in `config/processes/r2r/actions.yaml`.
 
 A case is one period close. Read `close.period`, `close.entities` and `close.is_group` from
 the case facts first. Most steps repeat one action per entity, per account or per template:
@@ -42,6 +42,11 @@ Goal: everything the close needs is present before anyone computes from it.
 - `get_close_checklist`. Check each item: bank statements through period end
   (`get_bank_statement_lines`), subledger summaries, calculation bases
   (`get_calculation_basis`), exchange rates, subsidiary packages.
+- Exchange rates and subsidiary packages can be `not_applicable`, which is not missing. Only the
+  gateway decides it, in `close_data.certify`: `fx_rates` when every entity of the close run
+  reports in TWD; `subsidiary_packages` when `close.is_group` is false and the close run covers one
+  entity. The checklist then says in `detail` that no rates are held or no subsidiary is in scope.
+  That is expected: do not set the step to `waiting` for it (nothing will ever deliver it); certify.
 - Items missing: set `waiting` with `wake_on: [bank.statement_loaded,
   subsidiary.package_submitted, timer.due]`. When woken, check again.
 - Action `close_data.certify`. Incomplete data goes to a human with the missing list; do not
@@ -56,7 +61,9 @@ Goal: every recurring journal for the period parked once, with its basis.
 - Check first that no journal exists for the template, entity and period (`search_journals`).
 - A journal with no template is `manual`. Manual journals are not supported yet: the gateway
   rejects the simulation. If an entry without a template seems to be needed, open an exception.
-- Produces: `journals.parked_count`, `journals.parked_batch_id`, `journals.manual_count`.
+- Produces: `journals.parked_count`, `journals.parked_batch_id`, `journals.manual_count`. Parking
+  creates no batch id (a batch gets one only when it is posted): record the close run id
+  (`cutoff.close_run_id`) as `journals.parked_batch_id`.
 
 ## accounting_rule_validation (general_ledger)
 
@@ -190,6 +197,12 @@ Goal: schedules and draft notes whose every figure traces to the statements or t
 - Never put a digit, a Chinese numeral, another reference or a magnitude word (萬, million, ...)
   directly before or after a reference, no minus sign or 負 before it, and never brackets around a
   reference alone.
+- The gateway reads numbers in every `title` and `text` as possibly typed amounts and refuses when
+  in doubt. Ordinary Chinese wording that it refuses: `十月`, `十一月`, `十二月` (write `10 月`),
+  `萬一` (write `如果`), `2026.10` (write `2026-10` or `2026 年 10 月`). It also refuses a number
+  with a decimal point or thousands separator, five or more digits in a row, and a number next to a
+  currency, percent or magnitude word. A refused simulation gets one corrected try
+  (step-protocol section 5), so check the whole text before you simulate.
 - After execution read the package (`get_document` `disclosure_package`);
   `disclosure.open_items` is the number of its `open_items`.
 - Action `disclosure_package.prepare`. It always goes to a human in the default policy.
@@ -246,5 +259,6 @@ Goal: the signed-off report is issued by a human with authority, and the period 
 - After publication: action `period.lock` (close run id). It needs the controller. A posting
   after publication keeps it refused: open an exception and leave the case to a human.
 - Add a case summary comment: period, entities, days from period end to publication,
-  journals posted, adjustments, reconciliations, human approvals, exceptions, cost.
+  journals posted, adjustments, reconciliations, human approvals, exceptions. Do not state what
+  the runs cost: no tool of yours reports it.
 - Produces: `report.id`, `report.published_by_role`, `report.published_at`, `report.period_locked`.
