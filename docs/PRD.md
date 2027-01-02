@@ -7445,7 +7445,7 @@ Scenario: AC1 四個 O2C 腳本案件在每個核准點停下，核准後到達�
 - 只驗規格表的順序；若案件互相干擾（庫存、信用額度、時鐘），依 SPEC-PR 處理，不放寬預期。
 - 測試約數分鐘，CI 照常執行。
 
-## XAIOS-317 [D4] D4-5 操控台與啟動捷徑 (approved, not yet merged)
+## XAIOS-317 [D4] D4-5 操控台與啟動捷徑 (implemented)
 
 ### 使用者故事
 身為示範人員，我要在自己的螢幕上選一個示範案件，客戶看的產品畫面就多一筆新交易，由腳本處理並停在核准點。
@@ -8061,7 +8061,7 @@ Scenario: AC2 沒送出與已失效的動作
 ```
 測試：兩個，一條驗收一個，加在 XAIOS-336 新增的 `tests/integration/test_step_protocol_approval.py`（源文件未列測試名稱）。案件已取消的 INVALID_STATUS 已由 D74 的測試涵蓋，不重複。不啟動真實代理。前置：XAIOS-336（PR #384）合併後開發；R2R 真實代理執行（R-B）之前完成。估計半個開發日。
 
-## XAIOS-344 [D4] D4-4d Approve and reject buttons on the product screen, by the role mapping (approved, not yet merged)
+## XAIOS-344 [D4] D4-4d Approve and reject buttons on the product screen, by the role mapping (implemented)
 
 ### 使用者故事
 身為示範人員，我要在產品畫面看清楚要決定什麼，再直接按「核准」或「退回」，讓案件當場繼續或停下。
@@ -8239,7 +8239,7 @@ Scenario: AC3 不能安全啟動時說明原因並結束
 ```
 測試：三個，一條驗收一個。前置：XAIOS-317、XAIOS-345、XAIOS-346。測試數 +3。
 
-## XAIOS-348 [D4] D4-4e P2P script cases handle a rejected approval (approved, not yet merged)
+## XAIOS-348 [D4] D4-4e P2P script cases handle a rejected approval (implemented)
 
 ### 使用者故事
 身為示範人員，我要在退回任何一張核准後看到案件依流程規定停下並開出例外，讓客戶看到退回確實擋住後續動作。
