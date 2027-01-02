@@ -37,7 +37,10 @@ Repeat until nothing more can advance:
      delegate the step so the role agent can execute or handle the rejection. If still
      pending, leave it. You never decide approvals.
    - `blocked`: if its exception item is `resolved`, transition the step to `ready` and delegate.
-5. Open the next steps: for every step in the process whose `depends_on` are all satisfied
+5. First, if a `verification: independent` step is `done`, or `cancelled` with outcome `skipped`,
+   and `mcp__evidence__get_case_evidence` has no `independent_review` for it (an earlier run stopped
+   in between), delegate its review as in step 7.
+   Open the next steps: for every step in the process whose `depends_on` are all satisfied
    (status `done`, or `cancelled` with outcome `skipped`) and which has no work item yet:
    - if the step has `skip_when` and the condition holds on the case facts (a clause with
      `value_from: rules.<path>` takes its value from the tenant's `policy/business-rules.yaml`,
@@ -45,6 +48,9 @@ Repeat until nothing more can advance:
      and transition it to `cancelled` with `outcome: skipped`, with a note quoting the facts used;
      before the transition, call `mcp__evidence__append_decision` with `data_refs` listing every fact
      path the step's `skip_when` uses, each as `{"type":"case_fact","id":"case.<path>"}`;
+     a skipped step that the process marks `verification: independent` is then reviewed: delegate
+     to `assurance-verifier` as in step 7, with the same handling of `fail`, BEFORE opening the
+     steps that depend on it;
    - otherwise create it (`create_item`, type `step`, `idempotency_key: <case_id>:<step_id>`).
    The tracker server re-checks dependencies and skip conditions; if it refuses, do not retry
    with different arguments. Open an exception of type `other`.

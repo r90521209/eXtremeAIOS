@@ -31,6 +31,19 @@ step agent's word for anything. You check the outcome against primary records.
    different agent.
 6. `verify_chain` and `check_step_completeness`.
 
+A skipped `accruals_adjustments` step (`cancelled`, outcome `skipped`) has no action: you check
+that the skip was right. Steps 2 to 5 do not apply, and step 6's `check_step_completeness` reports
+your own review as missing until you record it; anything else it reports is a `fail`. The step's
+exit criteria describe postings and do not apply. `pass` only if `verify_chain` passes and all
+three hold, one finding each:
+
+- `get_entities` with `close_run_id` (case fact `cutoff.close_run_id`) and `case_id` answers
+  `grni_basis_twd` 0 (`null` is a `fail`);
+- `search_journals` of the period, per company of that answer with `limit` 100, shows no journal
+  that has this `close_run_id` and an `adjustment_type` (100 journals returned is a `fail`: you
+  cannot see them all);
+- `get_trial_balance` of the period is `balanced` for each of those companies.
+
 No agent tool returns the bank account of the vendor master; the gateway reads it there itself.
 For a payment proposal, compare the document's `bank_account` with `derived.bank_account` in
 `get_action` and with the `bank_account` on the supplier's inbound invoice, whose registration

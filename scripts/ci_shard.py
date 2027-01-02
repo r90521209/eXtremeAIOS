@@ -57,6 +57,7 @@ SECONDS: dict[str, int] = {
     "test_r2r_statements.py": 61,
     "test_r2r_variance_evidence.py": 70,  # estimate (28 s on Linux)
     "test_r2r_grni_agreement.py": 68,  # estimate (27 s on Linux)
+    "test_r2r_grni_skip.py": 72,  # estimate (29 s on Linux)
     "test_customer_input_confirm_receipt.py": 58,
     "test_p2p_purchase_order.py": 56,
     "test_demo_start.py": 60,  # estimate (23 s on Linux)
