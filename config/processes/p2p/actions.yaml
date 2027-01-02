@@ -122,6 +122,7 @@ actions:
     payload: [po_id, delivery_note_id]
     derived: [received_qty, open_po_qty, short_qty, over_qty]
     invariants:
+      - {id: period_open, rule: accounting period is open}
       - {id: delivery_note_for_po, rule: delivery note references the purchase order and its supplier}
       - {id: quantities_from_delivery_note, rule: received quantities are taken from the delivery note by the gateway}
       - {id: not_over_receive, rule: received quantity does not exceed open order quantity beyond tenant tolerance}
