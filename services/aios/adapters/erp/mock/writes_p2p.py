@@ -40,6 +40,7 @@ from aios.adapters.erp.mock.writes import (
     PREVIEW_ID,
     MockErpWriter,
     _check_case,
+    _require_open_period,
     _text,
 )
 from aios.common import clock
@@ -490,6 +491,7 @@ class P2pErpWriter(MockErpWriter):
                 received += Decimal(str(line["qty"]))
             clock_row = connection.execute("SELECT sim_time FROM clock WHERE id = 1").fetchone()
             received_at = clock_row[0] if clock_row is not None else note["delivered_at"]
+            _require_open_period(connection, received_at[:7])
             receipt_id = PREVIEW_ID if preview else f"GR-{new_ulid()}"
             connection.execute(
                 "INSERT INTO goods_receipts (id, case_id, po_id, delivery_note_id, lines, status, received_at) "
@@ -673,6 +675,7 @@ class P2pErpWriter(MockErpWriter):
             if commitment is None:
                 raise IntegrityRejected("state", f"purchase order {order['id']!r} has no budget commitment to release")
             commitment_id, cost_center, committed = commitment
+            _require_open_period(connection, invoice["invoice_date"][:7])
             item_id = PREVIEW_ID if preview else f"AP-{new_ulid()}"
             connection.execute(
                 "INSERT INTO ap_items (id, case_id, invoice_id, supplier_id, original_twd, open_twd, due_date) "

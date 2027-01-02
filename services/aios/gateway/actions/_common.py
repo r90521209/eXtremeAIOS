@@ -8,7 +8,7 @@ from typing import Any
 
 from aios.common.errors import ToolError
 
-__all__ = ["money", "number", "read", "shipped_quantities", "unwrap"]
+__all__ = ["money", "number", "period_open", "read", "shipped_quantities", "unwrap"]
 
 _TWO_PLACES = Decimal("0.01")
 SHIPMENT_READ_LIMIT = 100  # the ERP read tool's MAX_LIMIT for search_documents
@@ -43,6 +43,17 @@ def read(result: Mapping[str, Any], key: str) -> Any:
     if error.get("code") == "NOT_FOUND":
         return None
     raise ToolError(str(error.get("code")), str(error.get("message") or "ERP read failed"))
+
+
+def period_open(erp: Any, period: str | None = None, without_clock: str | None = None) -> tuple[bool, str]:
+    """Whether the period an O2C or P2P posting lands in takes it, and why not (XAIOS-337); the ERP answers with the
+    rule its writes apply. Without ``period``: the month of the ERP clock. Anything but a clear yes is a no."""
+    status = read(erp.get_posting_status(period, without_clock), "posting")
+    if not isinstance(status, Mapping):
+        return False, "the status of the accounting period cannot be read"
+    if status.get("open") is True:
+        return True, ""
+    return False, str(status.get("reason") or "the status of the accounting period cannot be read")
 
 
 def shipped_quantities(erp: Any, order_id: str) -> dict[str, Decimal] | None:
