@@ -25,7 +25,7 @@ wake_rules:
   - id: exception_resolved
     when: a step is blocked and its exception item is resolved
   - id: case_resumed
-    when: the dispatcher saw the case on hold, it is open again and no rule above holds (D89)
+    when: the dispatcher saw the case on hold, it is open again with no open exception and no rule above holds (D89)
 # When none of them holds and a step waits longer than waits_for.timeout_days of its process definition, the
 # dispatcher starts no run: it opens a wait_timeout exception and blocks the step (D85).
 

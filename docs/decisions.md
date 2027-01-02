@@ -796,10 +796,10 @@
 
 ## D89 人用指令恢復暫停的案件，派工程式喚醒一次
 
-- **決定**（XAIOS-370）：新增人用指令 `python3 -m aios.tools.case resume <case_id> --as human:<帳號> --reason "…"`，不是 MCP 工具，代理不能呼叫；執行者與理由的要求同 D73，不檢查角色。只接受 `on_hold` 的案件；案件還有 `open` 的例外單、或 `facts.handler` 為 `script` 時拒絕。先在案件鏈寫一筆 `work_item_change`（`data.operation` 為 `resume_case`），寫入成功才改為 `open`。派工程式的喚醒規則最後加 `case_resumed`：看過案件是 `on_hold`、現在是 `open`、其他規則都不符合時喚醒一次。三個主代理恢復後先重新驗證未通過的步驟，讀例外單的處理說明。
+- **決定**（XAIOS-370）：新增人用指令 `python3 -m aios.tools.case resume <case_id> --as human:<帳號> --reason "…"`，不是 MCP 工具，代理不能呼叫；執行者與理由的要求同 D73，不檢查角色。只接受 `on_hold` 的案件；案件還有 `open` 的例外單、或 `facts.handler` 為 `script` 時拒絕。先在案件鏈寫一筆 `work_item_change`（`data.operation` 為 `resume_case`），寫入成功才改為 `open`。派工程式的喚醒規則最後加 `case_resumed`：看過案件是 `on_hold`、現在是 `open`、沒有 `open` 的例外單、其他規則都不符合時喚醒一次。三個主代理恢復後先重新驗證未通過的步驟，讀例外單的處理說明。
 - **原因**：代理把案件設為 `on_hold` 後，派工程式不再掃描，人只能解決例外單或取消案件（D73），處理完也接不下去。只改回 `open` 不夠：獨立驗證不通過的案件步驟是 `done`、後面的步驟還沒開，沒有任何規則會喚醒。
 - **控制**：恢復是人的決定，每次留下是誰、為什麼。恢復不是核准，也不略過獨立驗證、閘道檢查或花費上限。
-- **代價**：恢復後先重新驗證靠提示，不是工單系統的檢查；付款授權與財報簽核仍由閘道的 `independent_review_passed` 擋住。派工程式多記一份暫停清單（`state.json` 的 `held_cases`）。
+- **代價**：主代理不得自行恢復案件，靠提示的硬性規則；`set_case_status` 仍允許 `on_hold` 轉 `open`，工單系統不擋。恢復後先重新驗證也靠提示，不是工單系統的檢查；付款授權與財報簽核仍由閘道的 `independent_review_passed` 擋住。派工程式多記一份暫停清單（`state.json` 的 `held_cases`）。
 - **放棄**：只把狀態改回 `open`、不加喚醒規則（上述案件沒人處理）；解決例外單時自動恢復；畫面按鈕；在工單系統強制「驗證不通過就不能開下一步」（屬於新的控制，另外決定）。
 - **來源**：需求方 Boris Lin 2027-01-02，XAIOS-369 留言 13091（「A，現在做」）。實作為 XAIOS-370。
 

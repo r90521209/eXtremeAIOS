@@ -355,7 +355,7 @@ class Dispatcher:
                     mine = [e for e in exceptions if e.get("step_id") == step["step_id"]]
                     if step["status"] == "blocked" and mine and all(e["status"] == "resolved" for e in mine):
                         return rule, f"exceptions of {step['step_id']} are resolved", [], None, None
-            if rule == "case_resumed" and case_id in self.state["held_cases"]:
+            if rule == "case_resumed" and case_id in self.state["held_cases"] and not open_exceptions:
                 return rule, "case was on hold and is open again", [], None, None
         return None, "no wake rule matched", [], None, None
 
