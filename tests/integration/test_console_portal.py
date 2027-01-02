@@ -441,6 +441,9 @@ def _check_supplier_notes(service: ConsoleService, page: Page, case_id: str) -> 
             assert shown.text_content() == note.replace(NEW_ACCOUNT, MASKED_ACCOUNT), step
             assert shown.evaluate("e=>e.childElementCount") == 0, step
             assert (NOTE_SUPPLIER in drawer) == (step == "rfq"), step
+            block = page.locator("#drawer table:has(.ext)").inner_text()  # the note names its own writer
+            assert (NOTE_SUPPLIER in block) == (step == "rfq"), step
+            assert shown.inner_text() == note.replace(NEW_ACCOUNT, MASKED_ACCOUNT), step  # line breaks as written
             assert page.evaluate("(d=>d.scrollWidth<=d.clientWidth)(document.querySelector('#drawer'))"), step
         assert page.evaluate("window.__pwned === undefined"), step
         assert page.locator("#drawer script, #drawer img, #drawer a").count() == 0, step
