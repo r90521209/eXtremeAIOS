@@ -765,8 +765,10 @@ class TrackerRules:
         Not a tool. It takes only a service identity and only a step that is ``waiting`` at ``expected_version`` and
         whose process definition declares ``waits_for`` with ``on_timeout: exception``; the exception goes to the role
         the process declares. Whether the time limit has passed is the caller's to know: no time is checked here.
-        The exception comes first and is idempotent per wait, so a call that failed half-way can be repeated. Returns
-        ``{"item", "exception", "created"}``.
+        The exception comes first and is idempotent per wait, so a call that failed before the step was blocked can be
+        repeated; if the step changed or the case closed in between, the exception stays open for a person. As with the
+        write tools, evidence that cannot be written for a stored change fails the call and is not written later.
+        Returns ``{"item", "exception", "created"}``.
 
         The evidence is at case level (no ``step_id``; ``data.step_id`` names the step), like every record of a service
         identity: no agent tool call caused it, so it is not part of the step's own evidence (rule R5).

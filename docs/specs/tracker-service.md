@@ -49,8 +49,8 @@ MCP 工具 ──> rules.py（規則層，與產品無關） ──> 轉接器�
 
 1. `create_item` 且 `type=exception`（流程已宣告的任一例外類型；`owner_role` 照流程宣告），寫 `work_item_change` 與 `exception` 證據。
 2. 內部函式 `time_out_wait(actor, run_id, step_item_id, expected_version, summary_md)`（D85，不對外暴露為 MCP 工具）：把等待逾時的步驟交給人。
-   - 條件：案件為 `open`；步驟是 `waiting`（否則 `INVALID_STATUS`）；版本相符（否則 `CONFLICT`）；流程定義宣告 `waits_for.on_timeout: exception`（否則 `INVALID_STATUS`）。拒絕時工單不變，只寫一筆 `guard_denial`。是否真的逾時由呼叫者判斷，這裡不檢查時間。
-   - 順序：先開 `wait_timeout` 例外單（帶 `step_id`，負責角色照流程宣告），以「步驟工作項編號加這次等待開始時的版本」冪等；再把步驟改為 `blocked`，清除租約與喚醒條件。中途失敗可以整個重做，例外單不會重複。
+   - 條件：案件為 `open`；步驟是 `waiting`（否則 `INVALID_STATUS`）；版本相符（否則 `CONFLICT`）；流程定義宣告 `waits_for.on_timeout: exception`（否則 `INVALID_STATUS`）。拒絕時工單不變，只寫一筆 `guard_denial`（唯一例外見「順序」）。是否真的逾時由呼叫者判斷，這裡不檢查時間。
+   - 順序：先開 `wait_timeout` 例外單（帶 `step_id`，負責角色照流程宣告），以「步驟工作項編號加這次等待開始時的版本」冪等；再把步驟改為 `blocked`，清除租約與喚醒條件。步驟還沒停住就失敗時可以整個重做，例外單不會重複。兩次寫入之間步驟剛好被改動或案件被關閉時，第二步被拒絕，已開的例外單留給人處理。
    - 證據：`create_item`（含 `exception`）與 `time_out_wait` 的 `work_item_change`，寫在案件層級，不帶 `step_id`，步驟記在 `data.step_id`（理由見 D85）。
 
 tracker MCP 伺服器在呼叫規則層之前，拒絕任何以 `service:` 開頭的 actor（`NOT_IN_ROSTER`），所以代理無法使用；只有程序內的呼叫者（派工程式）可以。原因：這兩件事都只把工作交給人，不寫 ERP、不核准、不推進案件。

@@ -423,17 +423,15 @@ def test_an_answer_in_time_is_no_timeout_and_the_service_can_do_nothing_else(
 
     agent, script = _setup(tmp_path)
     agent.for_customer("C-1001", 20000, "eom30")
-    answered, silent = _quote_waiting(agent, "answered"), _quote_waiting(agent, "silent")
+    answered = _quote_waiting(agent, "answered")
     _pass(tmp_path, script, agent)
+    _pass(tmp_path, script, agent, advance_days=31)  # over the limit: without an answer the next pass times it out
     agent.customer_accepts(answered)
-    moved = tool(agent.env, "demo", "advance", "--days", "31")
-    assert moved.returncode == 0, moved.stderr
-    done = subprocess.run(_command(tmp_path, script, "--max-iterations", "1"), cwd=REPO, env=_env(tmp_path),
-                          capture_output=True, text=True, encoding="utf-8", timeout=WAIT, check=False)
-    assert done.returncode == 0, done.stderr
+    _pass(tmp_path, script, agent)
     assert [(r["case_id"], r["wake_reason"]) for r in _records(tmp_path)] == [(answered, "event_arrived")]
     assert not _exceptions(agent, answered) and _quote_step(agent, answered)["status"] == "done"
 
+    silent = _quote_waiting(agent, "silent")
     step = _quote_step(agent, silent)
     with agent.in_context():
         adapter, config = LocalTrackerAdapter(), load_for_service()

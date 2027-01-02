@@ -23,8 +23,8 @@ the tracker rules layer as ``service:dispatcher``.
 
 Waits without an answer (D85): when no wake rule matches, a step that has been ``waiting`` longer than its
 ``waits_for.timeout_days`` (ERP time since the dispatcher first saw this wait) gets a ``wait_timeout`` exception and is
-blocked. No run is started. The same check must hold in two passes in a row, so an answer that is given right after
-the simulated clock jumped is read first.
+blocked. No run is started. The same check must hold in two passes with a pause between them, so an answer that is
+given right after the simulated clock jumped is read first.
 
 State under ``<data-dir>/<tenant>/``: ``dispatcher/state.json`` (consumed events and approvals, blocked cases,
 error counts, waits seen),
@@ -194,6 +194,7 @@ class Dispatcher:
         self.log_path = self.base / "dispatcher" / "dispatcher-log.jsonl"
         self.lock_dir = self.base / "locks"
         self.iteration = 0
+        self.paused = True  # the last pass did nothing, so the loop slept before this one (also true at the start)
         self.adapter = LocalTrackerAdapter()
         loaded = load_for_service()
         self.processes = loaded.processes
@@ -384,10 +385,11 @@ class Dispatcher:
             self._save_state()
 
     def _overdue_waits(self, case: dict[str, Any]) -> list[tuple[dict[str, Any], str]]:
-        """``(step, text for the exception)`` of each wait over its limit, in this pass and in the one before.
+        """``(step, text for the exception)`` of each wait over its limit, in this pass and before the last pause.
 
         The time is counted from the pass that first saw the wait. A comment on the step changes its version but not
-        the wait; a step that was resumed and waits again is a new wait.
+        the wait; a step that was resumed and waits again is a new wait. A step whose own ``wake_at`` is still to
+        come is not overdue: the agent chose that time, and ``timer_due`` wakes it then.
         """
         waits = self.state["waits"]
         definitions = self.processes.get(case["process_id"], {}).get("steps", {})
@@ -404,8 +406,9 @@ class Dispatcher:
                 started = self.rules.last_move_version(step)
                 if since is None or entry.get("started") != started:
                     since, entry = now, {"started": started, "since": now.isoformat(), "overdue": False}
-            overdue = now - since > timedelta(days=limit["timeout_days"])
-            if overdue and entry["overdue"]:
+            planned = _parse(step.get("wake_at"))
+            overdue = now - since > timedelta(days=limit["timeout_days"]) and (planned is None or planned <= now)
+            if overdue and entry["overdue"] and self.paused:
                 events = "、".join(step.get("wake_on") or limit["events"])
                 text = (
                     f"步驟 {step['step_id']}（{definition['name']}）從 {since.astimezone().date()} 起等待外部回應（{events}），"
@@ -442,7 +445,7 @@ class Dispatcher:
                     done += 1
             finally:
                 lock.unlink(missing_ok=True)
-        except ToolError as exc:  # nothing is lost: the next pass looks at the wait again
+        except ToolError as exc:  # a step that still waits is looked at again by the next pass
             self._log(case_id, False, "wait_timeout", f"the wait could not be timed out: {exc}")
         return done
 
@@ -632,6 +635,7 @@ class Dispatcher:
             if code != 0:
                 return actions, code
             actions += int(acted)
+        self.paused = actions == 0
         return actions, 0
 
 

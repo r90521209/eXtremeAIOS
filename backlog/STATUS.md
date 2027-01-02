@@ -850,7 +850,7 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 
 ### 外部逾時沒有回應時開例外單並停住步驟（XAIOS-352，D85）
 
-- 交付：派工程式讀流程定義的 `waits_for.timeout_days` 與 `on_timeout`；沒有任何喚醒規則成立、且連續兩輪都超過期限時，開 `wait_timeout` 例外單並把步驟改為 `blocked`，不啟動代理。規則層新增內部函式 `time_out_wait()`，只接受 `service:dispatcher`。`state.json` 新增 `waits`。規則見 `docs/specs/dispatcher.md` 第 2 節。
+- 交付：派工程式讀流程定義的 `waits_for.timeout_days` 與 `on_timeout`；沒有任何喚醒規則成立、且隔一次輪詢再看仍超過期限時，開 `wait_timeout` 例外單並把步驟改為 `blocked`，不啟動代理。規則層新增內部函式 `time_out_wait()`，只接受 `service:dispatcher`。`state.json` 新增 `waits`。規則見 `docs/specs/dispatcher.md` 第 2 節。
 - 驗收測試：`tests/integration/test_dispatcher_wake.py`（新增兩項）。
 - 已知限制：派工程式停機期間才開始的等待，計時會晚於實際。等人核准的期限不在範圍內。
 - 升級影響：升級時已在等待的步驟，從升級後第一次看到起重新計時。
