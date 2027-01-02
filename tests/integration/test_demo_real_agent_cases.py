@@ -9,6 +9,7 @@ servers are real. One test per acceptance criterion (D45).
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import time
 from pathlib import Path
@@ -29,6 +30,12 @@ fields = dict(line.split(": ", 1) for line in prompt.splitlines() if ": " in lin
 case, reason = fields["case_id"], fields["wake_reason"]
 with open(os.environ["FAKE_LOG"], "a", encoding="utf-8") as fh:
     fh.write(json.dumps({"case": case, "reason": reason}) + "\n")
+hang = Path(os.environ["FAKE_TMP"]) / "hang"
+if hang.exists():  # a run that is still going when the reset comes
+    import time
+
+    hang.with_name("hang.pid").write_text(str(os.getpid()), encoding="utf-8")
+    time.sleep(600)
 
 from aios.console.mcp_agent import ACCOUNTING, BILLING, BOSS, FULFILL, SALES, McpAgent
 from aios.console.mcp_p2p_agent import P2P_SOURCING, P2pMcpAgent
@@ -220,7 +227,7 @@ def test_agent_case_starts_only_after_the_shown_cost_is_confirmed(
             assert (answer["estimate_usd"], answer["spent_usd"], answer["cap_usd"]) == (0.2, 1.25, 20.0)
         state = _state(service)
         assert state["cases"] == [] and state["agent"]["dispatcher"] == "not_started" and _invoked(tmp_path) == []
-        assert not (data_dir / "tracker.sqlite").exists()
+        assert LocalTrackerAdapter().search(type="case") == []  # the start made empty stores (XAIOS-346)
 
         # An open agent case of an earlier start is in the data directory, with a run that was killed.
         earlier = McpAgent(tmp_path, data_root=data_dir.parent).create_case("earlier start", handler="agent")
@@ -243,6 +250,37 @@ def test_agent_case_starts_only_after_the_shown_cost_is_confirmed(
         assert _case_of(service, case_id)["state"] == "done"  # its end: the suspected injection is open
         agent = _state(service)["agent"]
         assert agent["dispatcher"] == "running" and set(agent["servers"].values()) == {"connected"}
+
+        # A reset while a run is going (XAIOS-346): nothing of the old round is left, the run is charged once.
+        hang = tmp_path / "fake" / "hang"
+        hang.parent.mkdir(exist_ok=True)
+        hang.touch()
+        running_id = _start_confirmed(service, "S08")
+        pid_file = hang.with_name("hang.pid")
+        _wait("the hanging run", lambda: pid_file.exists() and pid_file.read_text(encoding="utf-8") != "")
+        state = _state(service)
+        assert len(state["agents"]) == 1 and running_id in state["agents"][0], state["agents"]
+        spent, ledger = state["agent"]["spent_usd"], session.ledger
+        old_dispatcher = session.dispatcher._proc.pid
+        status, answer = _request(service, "POST", "/demo/reset", {"confirm": True})
+        assert status == 200, answer
+        if os.name != "nt":  # no process of the old round: neither the claude nor anything in the dispatcher's group
+            with pytest.raises(ProcessLookupError):
+                os.kill(int(pid_file.read_text(encoding="utf-8")), 0)
+            with pytest.raises(ProcessLookupError):
+                os.killpg(old_dispatcher, 0)
+        lines = [json.loads(x) for x in ledger.read_text(encoding="utf-8").splitlines()]
+        assert [x["total_cost_usd"] for x in lines if x["case_id"] == running_id] == [session.per_run]
+        state = _state(service)
+        assert (session.ledger, state["agent"]["spent_usd"]) == (ledger, round(spent + session.per_run, 2))
+        assert state["cases"] == [] and state["agents"] == []
+        assert state["agent"]["dispatcher"] in ("checking", "running")  # again, without a case
+        assert session.dispatcher._proc.pid != old_dispatcher
+        hang.unlink()
+        again = _start_confirmed(service, "S08")
+        _wait("the run of the new round", lambda: _invoked(tmp_path)[-1] == again)
+        _iterations(data_dir)
+        assert _case_of(service, again)["state"] == "done"
 
 
 def test_demo_cost_cap_stops_agent_runs_and_cannot_be_raised(

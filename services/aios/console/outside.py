@@ -18,6 +18,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import time
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass, field
@@ -36,6 +37,7 @@ __all__ = ["HumanStop", "Outside", "OutsideCase", "action_entry", "clock_step", 
 
 OPERATOR = "demo-operator"
 POLL_SECONDS = 1.0
+_HALTED = "halted: the command was not run"
 _SETTLED = ("resolved", "closed", "cancelled")  # exception statuses that no longer stop a case
 
 Runner = Callable[..., "subprocess.CompletedProcess[str]"]  # runner(data_root, module, *args)
@@ -225,34 +227,72 @@ class Outside:
         self.poll_seconds = poll_seconds
         self.cases: dict[str, OutsideCase] = {}
         self._closing = threading.Event()
-        self._thread: threading.Thread | None = None
+        self._paused = threading.Event()
+        self._busy = threading.Lock()  # held while the thread works on one case
+        self._current = ""  # the case the thread works on
+        self._threads: list[threading.Thread] = []
 
     def add(self, case: OutsideCase) -> None:
         self.cases[case.case_id] = case
-        if self._thread is None:
-            self._thread = threading.Thread(target=self._loop, name="outside", daemon=True)
-            self._thread.start()
+        if not self._threads:
+            self._start()
 
-    def close(self) -> None:
+    def pause(self) -> None:
+        """Give no new answer and no clock step from now on; a command that is running finishes."""
+        self._paused.set()
+
+    def busy(self, deadline: float) -> list[str]:
+        """After :meth:`pause`: the case still being worked on at ``deadline`` (``time.monotonic``), else none."""
+        if self._busy.acquire(timeout=max(0.0, deadline - time.monotonic())):
+            self._busy.release()
+            return []
+        return [self._current]
+
+    def resume(self) -> None:
+        """Undo :meth:`pause` and :meth:`close`: answers are given again."""
+        self._paused.clear()
+        if self._closing.is_set():
+            self._closing = threading.Event()  # a thread that was told to end keeps its own, set one
+            if self.cases:
+                self._start()
+
+    def close(self, timeout: float = 150) -> list[str]:  # 150: longer than the time limit of one command
+        """End the thread; the case it still works on after ``timeout`` seconds, else none."""
         self._closing.set()
-        if self._thread is not None:
-            self._thread.join(timeout=150)  # longer than the time limit of one command
+        deadline = time.monotonic() + timeout
+        for thread in self._threads:
+            thread.join(max(0.0, deadline - time.monotonic()))
+        self._threads = [thread for thread in self._threads if thread.is_alive()]
+        return [self._current] if self._threads else []
 
-    def _loop(self) -> None:
-        while not self._closing.wait(self.poll_seconds):
+    def _start(self) -> None:
+        thread = threading.Thread(target=self._loop, args=(self._closing,), name="outside", daemon=True)
+        self._threads.append(thread)
+        thread.start()
+
+    def _command(self, data_root: Path, module: str, *args: str) -> subprocess.CompletedProcess[str]:
+        if self._paused.is_set() or self._closing.is_set():
+            return subprocess.CompletedProcess([], -1, _HALTED, "")
+        return run_tool(data_root, module, *args)
+
+    def _loop(self, closing: threading.Event) -> None:
+        while not closing.wait(self.poll_seconds):
             for case in list(self.cases.values()):
-                if self._closing.is_set() or case.failed:
-                    continue
-                try:
-                    self._park_due()  # before any time goes into a command of this or another case
-                    self._step(case)
-                except HumanStop as exc:
-                    print(f"console: {exc}", file=sys.stderr, flush=True)
-                    case.failed = "出現示範資料沒有準備回應的供應商"
-                except subprocess.TimeoutExpired:
-                    case.failed = "模擬外部回應逾時"
-                except Exception as exc:  # noqa: BLE001 - class only; a read that failed is tried again
-                    print(f"console: {type(exc).__name__} answering an agent case", file=sys.stderr, flush=True)
+                with self._busy:
+                    if closing.is_set() or case.failed:
+                        continue
+                    self._current = case.case_id
+                    try:
+                        self._park_due()  # also while paused: parking only makes the dispatcher wake less
+                        if not self._paused.is_set():
+                            self._step(case)
+                    except HumanStop as exc:
+                        print(f"console: {exc}", file=sys.stderr, flush=True)
+                        case.failed = "出現示範資料沒有準備回應的供應商"
+                    except subprocess.TimeoutExpired:
+                        case.failed = "模擬外部回應逾時"
+                    except Exception as exc:  # noqa: BLE001 - class only; a read that failed is tried again
+                        print(f"console: {type(exc).__name__} answering an agent case", file=sys.stderr, flush=True)
 
     def _step(self, case: OutsideCase) -> None:
         tracker = ReadOnlyTracker()
@@ -268,14 +308,17 @@ class Outside:
             return
         if case.process == "p2p":
             taken = supplier_inputs(self.data_root, case.case_id, status, case.prices, case.quote_notes,
-                                    case.invoice_args, run_tool, OPERATOR)
+                                    case.invoice_args, self._command, OPERATOR)
         else:
             waiting = {step for step, state in status.items() if state == "waiting"}
-            taken = customer_inputs(self.data_root, case.case_id, case.done, run_tool, OPERATOR, case.customer, waiting)
+            taken = customer_inputs(self.data_root, case.case_id, case.done, self._command, OPERATOR, case.customer,
+                                    waiting)  # fmt: skip
         if not taken and not self._any_run() and not self._event_pending(case.case_id, steps):
             timed = steps if case.process == "o2c" else [s for s in steps if s["step_id"] == "payment_proposal"]
-            taken = clock_step(self.data_root, timed)
+            taken = clock_step(self.data_root, timed, self._command)
         for entry in taken:
+            if entry["output"] == _HALTED:  # not run: neither given nor failed
+                continue
             if not entry["ok"]:
                 case.failed = f"模擬外部回應失敗（{_LABELS[entry['kind']]}）"
                 print(f"console: {entry['kind']} for an agent case failed", file=sys.stderr, flush=True)

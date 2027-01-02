@@ -14,6 +14,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -152,11 +153,19 @@ class DemoDispatcher:
             ok, servers, _ = self._preflight()
             return DispatcherStatus(RUNNING if ok else CHECKING, None, servers)
 
-    def wait_ready(self, timeout: float) -> DispatcherStatus:
-        """Wait until the preflight has passed or the dispatcher has ended, at most ``timeout`` seconds."""
+    def alive(self) -> bool:
+        """The process runs. Never blocks and changes nothing: for a state read."""
+        proc = self._proc
+        return proc is not None and proc.poll() is None
+
+    def wait_ready(self, timeout: float, give_up: Callable[[], bool] = lambda: False) -> DispatcherStatus:
+        """Wait until the preflight has passed or the dispatcher has ended, at most ``timeout`` seconds.
+
+        ``give_up`` true ends the wait early.
+        """
         deadline = time.monotonic() + timeout
         while True:
             status = self.status()
-            if status.state != CHECKING or time.monotonic() >= deadline:
+            if status.state != CHECKING or time.monotonic() >= deadline or give_up():
                 return status
             time.sleep(0.2)

@@ -142,11 +142,13 @@ def test_operator_console_exists_only_in_demo_mode(data_dir: Path) -> None:
             assert _request(normal, "GET", path)[0] == 404, path
         assert _request(normal, "POST", "/demo/cases", asked)[0] == 404
     before = context.get_context()
+    assert not data_dir.exists()  # normal mode writes nothing at all
     with ConsoleService("demo", port=0).start() as demo:
+        made = _snapshot(data_dir)  # the start of a demo makes the data of its round (XAIOS-346)
         assert _request(demo, "GET", "/console", token=False)[0] == 200  # the page; its data needs the token
         assert _request(demo, "GET", "/demo/state", token=False)[0] == 401
         assert _request(demo, "POST", "/demo/cases", asked, token=False)[0] == 401
-        assert not data_dir.exists()  # no case, and nothing written at all
+        assert _snapshot(data_dir) == made and not (data_dir / "demo").exists()  # no case, nothing written
         status, started = _request(demo, "POST", "/demo/cases", asked)
         assert status == 200, started
         _waiting(demo, started["case_id"])
