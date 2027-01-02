@@ -2,8 +2,8 @@
 
 Derived facts (the approval gate reads ``unposted_subledger_documents``):
 
-- ``unposted_subledger_documents``: documents of the subledgers (customer invoices without a ledger entry, supplier
-  invoices not posted) dated in the period. The O2C and P2P documents carry no entity: they belong to the parent
+- ``unposted_subledger_documents``: documents of the subledgers (customer invoices without a standing ledger
+  entry: none, or reversed; supplier invoices not posted) dated in the period. The O2C and P2P documents carry no entity: they belong to the parent
   entity, so they count when the parent is in scope. ``None`` when the count cannot be told (more documents than one
   read returns), which the approval point counts as met;
 - ``open_operational_cases``: O2C and P2P cases still open in the tracker at the time of the request (accrual
