@@ -64,6 +64,8 @@ Common behaviour of the write tools:
   not stop that one write.
 - An agent cannot move a case that is ``on_hold``: ``set_case_status`` refuses it with ``FORBIDDEN_TYPE``
   (rule ``held_case``, XAIOS-371). A person resumes or cancels it with ``aios.tools.case``.
+- An agent cancels an ``open`` case only when a ``done`` step had an outcome the process definition says cancels
+  the case; any other cancellation is ``FORBIDDEN_TYPE`` (rule ``cancel_case``, XAIOS-372).
 - Nothing the caller sends reaches the adapter unless it is on the allow list of the item
   type; ``status``, ``role``, ``process_id`` and ``owner_role`` are decided here.
 - The evidence record's ``run_id`` is the run context's; the ``run_id`` argument is kept in
@@ -1039,6 +1041,10 @@ class TrackerRules:
 
         Moving an ``on_hold`` case to ``open`` or ``cancelled`` is refused (``held_case``, ``FORBIDDEN_TYPE``,
         XAIOS-371): only a person does that, with ``aios.tools.case``, which does not go through this method.
+
+        Moving an ``open`` case to ``cancelled`` is refused (``cancel_case``, ``FORBIDDEN_TYPE``, XAIOS-372)
+        unless a ``done`` step of the case has an outcome whose ``on_outcome`` in the process definition says
+        ``case: cancelled``.
         """
         target = self._peek(case_id)
         chain_case = target["id"] if target and target["type"] == "case" else PLATFORM_CASE
@@ -1060,6 +1066,8 @@ class TrackerRules:
             self._check_version(case, expected_version)
             if to_status == "closed":
                 self._check_closable(case, process)
+            if to_status == "cancelled":
+                self._check_cancellable(case, process)
             moved = self._guarded_write(lambda: self._adapter.transition(case["id"], to_status, expected_version))
             return {
                 "case": self._record_change(
@@ -1069,6 +1077,27 @@ class TrackerRules:
         except Denied as denied:
             self._record_denial("set_case_status", denied, actor, run_id, chain_case)
             raise
+
+    def _check_cancellable(self, case: Mapping[str, Any], process: Mapping[str, Any]) -> None:
+        """XAIOS-372: an agent cancels only after a ``done`` step had an outcome the definition says cancels.
+
+        Fail closed: a missing or malformed step, outcome or definition does not allow the cancellation.
+        """
+        for item in self._adapter.search(type="step", case_id=case["id"]):
+            outcome = item.get("outcome")
+            if item.get("status") != "done" or not _is_text(outcome):
+                continue
+            definition: Any = process["steps"].get(item.get("step_id"))
+            for key in ("on_outcome", outcome, "case"):
+                definition = definition.get(key) if isinstance(definition, Mapping) else None
+            if definition == "cancelled":
+                return
+        _deny(
+            "cancel_case",
+            "FORBIDDEN_TYPE",
+            "the process declares no outcome of this case's done steps that cancels it; "
+            "open an exception and let a person decide.",
+        )
 
     def _check_closable(self, case: Mapping[str, Any], process: Mapping[str, Any]) -> None:
         steps = self._adapter.search(type="step", case_id=case["id"])
@@ -1127,7 +1156,10 @@ class TrackerRules:
         wake_at: str | None = None,
         note: str | None = None,
     ) -> dict[str, Any]:
-        """Move a step to ``to_status``; return ``{"item"}``. ``note`` is required."""
+        """Move a step to ``to_status``; return ``{"item"}``. ``note`` is required.
+
+        ``outcome`` is stored as given; a move without it clears the outcome of an earlier move.
+        """
         target = self._peek(item_id)
         chain_case = (target or {}).get("case_id") or PLATFORM_CASE
         step_id = (target or {}).get("step_id")
@@ -1166,9 +1198,9 @@ class TrackerRules:
                 self._check_wake_events(item, wake_on)
             if to_status == "done":
                 self._check_completion(item)
-            fields = {"lease": None, "wake_on": wake_on, "wake_at": wake_at}
-            if outcome is not None:
-                fields["outcome"] = outcome
+            # The outcome belongs to this move only: one left from an earlier round (a rejected approval, say) must
+            # not count when the step is done later (XAIOS-372, _check_cancellable).
+            fields = {"lease": None, "outcome": outcome, "wake_on": wake_on, "wake_at": wake_at}
             try:
                 moved = self._adapter.transition(item_id, to_status, expected_version, fields)
             except ToolError as exc:
