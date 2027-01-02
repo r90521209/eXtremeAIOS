@@ -35,7 +35,9 @@ only the gateway decides that state.
 ## 2. Claim
 
 `mcp__tracker__claim_item(item_id, lease_minutes: 20)`. On `ALREADY_CLAIMED` or
-`ROLE_MISMATCH`, stop and return `error`. Do not work on a step you could not claim.
+`ROLE_MISMATCH`, stop and return `error`. On `INVALID_STATUS` the case is not open (for
+example cancelled) or the step cannot be claimed in its status: stop and return `error` with
+that reason; open no exception. Do not work on a step you could not claim.
 
 ## 3. Find out what already exists
 
@@ -54,8 +56,8 @@ Then act on the gateway state of each action:
 - `pending_approval` -> section 6.
 - `denied` -> a person rejected it, and that decision stands: section 9, exception type
   `approval_rejected`. Never treat it as not done; the last paragraph of section 6 says when a
-  changed proposal is allowed. If a later action of the step is that changed proposal, act on
-  the later action instead.
+  changed proposal is allowed. If the approver's note asked for a changed proposal and a later
+  action of the step is that proposal, act on the later action instead.
 - `failed` or `compensated` -> section 9, exception type `execution_failed`.
 - `expired` -> counts as not done: nothing was written and it can never be executed.
 - `rejected` -> counts as not done: here this means a simulation that failed its invariants
