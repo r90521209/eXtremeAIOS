@@ -39,7 +39,7 @@ def sql(agent: P2pAgent, query: str) -> list[tuple[Any, ...]]:
 
 
 def through_inspection(work: Path, human: list[str] | None = None, later_days: int = 0,
-                       large: bool = False) -> tuple[P2pAgent, str, str]:
+                       large: bool = False, quote_notes: dict[str, str] | None = None) -> tuple[P2pAgent, str, str]:
     """PA-1 to PA-4: an accepted goods receipt for the order of the case; ``human`` collects the stand-in inputs.
 
     ``large`` is the P02 order (1,200 kg): people approve the budget, the order and the contract, and the contract
@@ -75,7 +75,8 @@ def through_inspection(work: Path, human: list[str] | None = None, later_days: i
 
     agent.run(sourcing)
     for supplier_id, price in PRICES.items():
-        agent.supplier_quote_command(case_id, supplier_id, price)
+        note = (quote_notes or {}).get(supplier_id)
+        agent.supplier_quote_command(case_id, supplier_id, price, *(("--note", note) if note else ()))
         human.append(f"supplier_quote:{supplier_id}")
 
     async def ordered(a: P2pAgent) -> str:
