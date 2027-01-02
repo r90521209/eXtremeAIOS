@@ -544,7 +544,7 @@ class Dispatcher:
         """``resumed_from`` is the fingerprint before a ``case_resumed`` run, otherwise ``None``."""
         case_id = case["id"]
         on_hold = self.adapter.get(case_id)["status"] == "on_hold"
-        held = set(self.state["held_cases"])
+        held = set(self.state.setdefault("held_cases", []))
         if on_hold and case_id not in held:  # also after a failed run: a person may resume before the next pass
             self.state["held_cases"] = sorted(held | {case_id})
             self._save_state()
