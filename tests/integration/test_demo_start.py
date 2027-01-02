@@ -21,7 +21,7 @@ from contextlib import closing, contextmanager
 from datetime import datetime
 from http.client import HTTPConnection
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from aios.console.mcp_agent import TENANT
 from test_dispatcher_wake import FAKE, REPO, _wait
@@ -146,24 +146,46 @@ def _state(port: int, token: str) -> dict[str, Any]:
     return state
 
 
-def _processes() -> dict[int, int]:
-    """Every running process: id to parent id (ended ones that are not collected yet are left out)."""
+class _Process(NamedTuple):
+    pid: int
+    parent: int
+    started: int  # Windows: creation time in 100 ns; elsewhere 0, because a live process never has a dead parent's id
+    name: str
+
+
+def _processes() -> dict[int, _Process]:
+    """Every running process by id (ended ones that are not collected yet are left out)."""
     if os.name == "nt":
-        command = ["powershell", "-NoProfile", "-Command",
-                   "Get-CimInstance Win32_Process | % { \"$($_.ProcessId) $($_.ParentProcessId) R\" }"]  # fmt: skip
+        line = '"$($_.ProcessId) $($_.ParentProcessId) $at R $($_.Name)"'
+        at = "$at = if ($_.CreationDate) { $_.CreationDate.Ticks } else { 0 }"
+        command = ["powershell", "-NoProfile", "-Command", f"Get-CimInstance Win32_Process | % {{ {at}; {line} }}"]
     else:
-        command = ["ps", "-A", "-o", "pid=,ppid=,stat="]
+        command = ["ps", "-A", "-o", "pid=,ppid=,stat=,comm="]
     listed = subprocess.run(command, capture_output=True, text=True, check=True, timeout=60).stdout.splitlines()
-    return {int(pid): int(parent) for pid, parent, stat in (x.split()[:3] for x in listed if x.strip())
-            if not stat.startswith("Z")}
+    found = {}
+    for line in filter(str.strip, listed):
+        if os.name == "nt":
+            pid, parent, started, stat, *name = line.split(maxsplit=4)
+        else:
+            (pid, parent, stat, *name), started = line.split(maxsplit=3), "0"
+        if not stat.startswith("Z"):
+            found[int(pid)] = _Process(int(pid), int(parent), int(started), "".join(name))
+    return found
 
 
-def _tree(root: int) -> set[int]:
-    """The descendants of ``root``."""
-    processes, found = _processes(), {root}
-    while more := {pid for pid, parent in processes.items() if parent in found and pid not in found}:
+def _tree(root: int) -> dict[int, _Process]:
+    """The descendants of ``root``, by id.
+
+    Windows keeps the parent id of a process whose parent has ended, and gives ended ids to new processes: a process
+    older than the one that has its parent's id now is no child of it (XAIOS-361).
+    """
+    processes = _processes()
+    found = {root: processes[root]} if root in processes else {}
+    while more := {pid: p for pid, p in processes.items()
+                   if pid not in found and p.parent in found and p.started >= found[p.parent].started}:  # fmt: skip
         found |= more
-    return found - {root}
+    found.pop(root, None)
+    return found
 
 
 def _end(pid: int) -> None:
@@ -235,7 +257,8 @@ def test_closing_the_windows_stops_everything(tmp_path: Path) -> None:
 
         # At once: the launcher stopped them itself and the run is paid for. An orphaned dispatcher would also end and
         # charge the run (--stop-with-parent), but only some time after the launcher is gone.
-        assert not ours & set(_processes())
+        now = _processes()
+        assert [p for p in ours.values() if p.pid in now and now[p.pid].started == p.started] == []
         assert list(root.glob("demo-ledger-*.jsonl"))
         with socket.socket() as probe:
             probe.settimeout(5)
