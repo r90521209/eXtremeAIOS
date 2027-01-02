@@ -976,7 +976,7 @@ python tests/integration/run_r2r_demo.py --keep <新的或空的目錄>   # 保�
 
 - 交付：`cancel_payment_proposal`、`revoke_payment_authorization`、`reopen_payment_reconciliation`（`writes_p2p.py`，由 `MockGatewayErp` 分派）；不改資料庫結構、政策與不變條件。規則見 `docs/specs/mock-erp.md` 第 3 節。
 - 驗收測試：`tests/unit/test_p2p_compensations.py`（新增一項）。
-- 已知限制：`independent_review_passed` 不指明覆核的是哪一張提案；舊提案的覆核若在新提案建立之後才寫入，會被接受（仍須財務主管核准）。見 XAIOS-340。
+- 已知限制：`independent_review_passed` 不核對覆核的是哪一張提案：同一案件內，任何其他提案（包括已取消的）的覆核，只要寫在本提案最後一筆執行紀錄之後，就會被接受（仍須財務主管核准）。這在本票之前就存在，由 XAIOS-340 處理。
 - 未做：`supplier_payment.execute` 的補償（宣告為 null）、同一案件內重新授權或重新對帳、補償失敗後重試。
 
 ## 垂直切片的順序
