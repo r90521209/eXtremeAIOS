@@ -55,6 +55,7 @@ from aios.console.outside import Outside, OutsideCase, sim_now
 from aios.console.script_mode import (
     DONE,
     FAILED,
+    QUEUED,
     REJECTED,
     RUNNING,
     STOPPED,
@@ -121,7 +122,7 @@ class DemoSession:
         self.ledger = root / f"demo-ledger-{stamp}.jsonl"
         self.runs_dir = root / f"demo-runs-{stamp}"
         self.dispatcher = self._new_dispatcher()
-        self.outside = Outside(root)
+        self.outside = self._new_outside()
         self._restart_dispatcher = False  # a reset stopped it; kept until it runs again
         if self._rounds is not None:
             self._rounds.before_move = self.settle_killed_start
@@ -133,7 +134,12 @@ class DemoSession:
         self._closed = False
 
     def _new_runner(self) -> ScriptRunner:
-        return ScriptRunner(self.data_dir.parent, self.data_dir / "demo" / "logs", SCRIPTS)
+        return ScriptRunner(self.data_dir.parent, self.data_dir / "demo" / "logs", SCRIPTS,
+                            names={key: case.name for key, case in CATALOG.items()})
+
+    def _new_outside(self) -> Outside:
+        """The outside answers; the clock steps they make take turns with the stages of the current script runner."""
+        return Outside(self.data_dir.parent, clock_turn=self.runner.clock_turn)
 
     def _new_dispatcher(self) -> DemoDispatcher:
         return DemoDispatcher(self.data_dir.parent, self.tenant, self.ledger, self.runs_dir, CAP_USD)
@@ -249,7 +255,7 @@ class DemoSession:
     def restart(self) -> None:
         with self._lock:
             self.runner = self._new_runner()
-            self.outside = Outside(self.data_dir.parent)
+            self.outside = self._new_outside()
             self.dispatcher = self._new_dispatcher()
             self._cases = []
             self._start_dispatcher_again()
@@ -442,7 +448,7 @@ class DemoSession:
         opened = []
         for case_id, key, mode in list(self._cases):
             view = self._script_view(case_id, key) if mode == MODE_SCRIPT else self._agent_view(case_id)
-            if mode == MODE_AGENT and dispatcher.state == DISPATCHER_STOPPED and view["state"] in (RUNNING, WAITING):
+            if mode == MODE_AGENT and dispatcher.state == DISPATCHER_STOPPED and view["state"] in (RUNNING, QUEUED, WAITING):
                 # Only what the screen says: for the checks before a start the case is still unfinished.
                 view = {**view, "state": STOPPED, "approval_id": None, "note": "派工程式已停止，這個案件目前不會再前進"}
             opened.append({"case_id": case_id, "case": key, "name": CATALOG[key].name, "mode": mode, **view})
@@ -497,6 +503,8 @@ class DemoSession:
         if pending:
             role = pending[0]["approver_role"]
             return {**view, "state": WAITING, "approval_id": pending[0]["id"], "note": f"等待{_ROLES.get(role, role)}核准"}
+        if outside.queued:
+            return {**view, "state": QUEUED, "note": outside.queued}
         return view
 
     # --- the checks before a case is opened ------------------------------------------------------
