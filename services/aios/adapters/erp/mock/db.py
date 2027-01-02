@@ -5,7 +5,8 @@ locations come from the ``storage`` block of the tenant's ERP adapter config. No
 here accepts a tenant.
 
 - :func:`connect_readonly` is for the read tools: the database file is opened with
-  ``mode=ro`` and no other database can be attached, so SQLite itself rejects every write.
+  ``mode=ro`` and no other database can be attached, so SQLite itself rejects every write
+  (:mod:`aios.common.sqlite_ro`).
 - :func:`connect_readwrite` is only for the ERP write functions (called by the gateway);
   foreign keys are enforced on it. It returns a :class:`GuardedConnection`: while the write
   framework protects it (from ``_guard_transaction`` until the authorizer is removed) it expands
@@ -24,6 +25,7 @@ from typing import Any
 
 import yaml
 
+from aios.common import sqlite_ro
 from aios.common.context import DATA_ROOT_NAME, REPO_ROOT, get_context
 
 __all__ = [
@@ -139,21 +141,13 @@ class GuardedConnection(sqlite3.Connection):
         return super().blobopen(*args, **kwargs)
 
 
-def _connect(mode: str, **options: Any) -> Any:
-    uri = f"{database_path().resolve().as_uri()}?mode={mode}"
-    return sqlite3.connect(uri, uri=True, **options)
-
-
 def connect_readonly() -> sqlite3.Connection:
-    connection = _connect("ro")
-    # mode=ro covers only the opened file: ATTACH reopens it (or any other file) writable,
-    # and VACUUM INTO attaches its target. SQL cannot raise this limit again.
-    connection.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
-    return connection
+    return sqlite_ro.connect_readonly(database_path())
 
 
 def connect_readwrite() -> GuardedConnection:
     # No statement cache: every statement is prepared anew, so an authorizer judges each execution.
-    connection = _connect("rw", cached_statements=0, factory=GuardedConnection)
+    connection = sqlite3.connect(f"{database_path().resolve().as_uri()}?mode=rw", uri=True, cached_statements=0,
+                                 factory=GuardedConnection)  # fmt: skip
     connection.execute("PRAGMA foreign_keys = ON")
     return connection

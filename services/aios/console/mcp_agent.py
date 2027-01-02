@@ -16,7 +16,6 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
-import sqlite3
 import subprocess
 import sys
 import threading
@@ -32,7 +31,7 @@ from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
 from aios.adapters.erp.mock import sim_clock
-from aios.common import clock
+from aios.common import clock, sqlite_ro
 
 REPO = Path(__file__).resolve().parents[3]
 TENANT = "demo-tw-mfg"
@@ -599,7 +598,7 @@ class McpAgent:
     def payment_rows(self) -> dict[str, list[tuple[Any, ...]]]:
         """AR items, bank receipts and payment applications, read-only (setup, not an action)."""
         database = self.data_root / TENANT / "erp.sqlite"
-        with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as con:
+        with closing(sqlite_ro.connect_readonly(database)) as con:
             return {
                 "ar": con.execute("SELECT invoice_id, original_twd, open_twd FROM ar_items").fetchall(),
                 "receipts": con.execute("SELECT id, payer, amount_twd, reference, unapplied_twd FROM bank_receipts").fetchall(),
@@ -650,7 +649,7 @@ class McpAgent:
     def reconciliation_rows(self) -> list[tuple[Any, ...]]:
         """Reconciliations, read-only (setup, not an action)."""
         database = self.data_root / TENANT / "erp.sqlite"
-        with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as con:
+        with closing(sqlite_ro.connect_readonly(database)) as con:
             return con.execute("SELECT order_id, status, difference_twd FROM reconciliations").fetchall()
 
     # --- revenue recognition (XAIOS-148) --------------------------------------------------------
@@ -677,7 +676,7 @@ class McpAgent:
     def gl_rows(self) -> list[tuple[Any, ...]]:
         """GL lines, read-only (setup, not an action)."""
         database = self.data_root / TENANT / "erp.sqlite"
-        with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as con:
+        with closing(sqlite_ro.connect_readonly(database)) as con:
             return con.execute("SELECT entry_no, period, account_id, debit, credit, reference_id FROM gl_entries ORDER BY rowid").fetchall()
 
     # --- revenue report (XAIOS-160) -------------------------------------------------------------
@@ -728,5 +727,5 @@ class McpAgent:
     def report_rows(self) -> list[tuple[Any, ...]]:
         """Revenue reports, read-only (setup, not an action)."""
         database = self.data_root / TENANT / "erp.sqlite"
-        with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as con:
+        with closing(sqlite_ro.connect_readonly(database)) as con:
             return con.execute("SELECT period, total_twd, status FROM revenue_reports").fetchall()
