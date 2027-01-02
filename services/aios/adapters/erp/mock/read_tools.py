@@ -963,9 +963,10 @@ _HASHED_COLUMNS = tuple(
     c for c in _JOURNAL_COLUMNS.split(", ") if c not in ("status", "batch_id", *_ADJUSTING_COLUMNS)
 )
 # Documents of the parent's subledger dated in the period without their ledger posting (as close.initiate counts them).
+# A credited invoice (XAIOS-243) has nothing left to post.
 _UNPOSTED = {
-    "receivables": "SELECT COUNT(*) FROM main.invoices i WHERE substr(i.issued_at, 1, 7) = ? AND NOT EXISTS "
-    f"({standing_posting('i.id')})",
+    "receivables": "SELECT COUNT(*) FROM main.invoices i WHERE substr(i.issued_at, 1, 7) = ? AND i.status <> 'credited' "
+    f"AND NOT EXISTS ({standing_posting('i.id')})",
     "payables": "SELECT COUNT(*) FROM main.supplier_invoices WHERE substr(invoice_date, 1, 7) = ? AND status <> 'posted'",
 }
 

@@ -59,6 +59,7 @@ CREATE TABLE shipments (
 ) STRICT;
 
 -- invoice.issue (XAIOS-146): one invoice per shipment; its AR item is written in the same transaction.
+-- Its compensation (XAIOS-243) marks the row credited and sets the AR item's open amount to 0; both rows stay.
 CREATE TABLE invoices (
     id           TEXT PRIMARY KEY NOT NULL,
     invoice_no   TEXT NOT NULL,
@@ -69,7 +70,7 @@ CREATE TABLE invoices (
     tax_twd      REAL NOT NULL CHECK (tax_twd >= 0),
     total_twd    REAL NOT NULL CHECK (total_twd > 0),
     due_date     TEXT NOT NULL,
-    status       TEXT NOT NULL CHECK (status IN ('issued')),
+    status       TEXT NOT NULL CHECK (status IN ('issued', 'credited')),
     issued_at    TEXT NOT NULL
 ) STRICT;
 
