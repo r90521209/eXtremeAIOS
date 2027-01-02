@@ -868,7 +868,7 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - 1215 每期核對（XAIOS-274，D76）：1215 列入對帳清單（共 8 個科目），步驟 7 以未結項目解釋；簽核新增 `grni_accrual_agrees`，1215 與該期已收貨未到票基礎不相等就不能簽核。示範資料 2026-10、2026-11 各加一筆 1215 未結項目。驗收測試：`tests/integration/test_r2r_reconciliation_accrual.py::test_the_eight_listed_accounts_reconcile_without_an_unexplained_difference`、`tests/integration/test_r2r_grni_agreement.py`。已有資料的示範要重新載入種子才有新的未結項目。
 - 已有發布的報告就拒絕撤銷簽核：已由 XAIOS-223 實作。
 - XAIOS-323：`append_review` 加選填 `reviewed`；簽核要求最新的驗證紀錄列出本報表版本的編號與內容雜湊，並以現行政策重查比較期間；`assurance-verifier` 驗證 `financial_statements` 時必填。驗收測試：`tests/integration/test_r2r_signoff.py`（另加兩項）。
-- 已知限制（XAIOS-323）：`reviewed` 由驗證者填寫，只證明驗證者聲明驗了這一版；既有案件的驗證紀錄沒有 `reviewed`，簽核前要重新驗證；簽核之後、發布之前政策才改變不處理；P2P 付款授權的驗證仍只比對鏈上順序。
+- 已知限制（XAIOS-323）：`reviewed` 由驗證者填寫，只證明驗證者聲明驗了這一版；既有案件的驗證紀錄沒有 `reviewed`，簽核前要重新驗證；簽核之後、發布之前政策才改變不處理。P2P 付款授權的驗證由 XAIOS-340 補上。
 
 ### 稽核證據包（XAIOS-253，RA-5a-2）
 
@@ -1008,8 +1008,13 @@ python tests/integration/run_r2r_demo.py --keep <新的或空的目錄>   # 保�
 
 - 交付：`cancel_payment_proposal`、`revoke_payment_authorization`、`reopen_payment_reconciliation`（`writes_p2p.py`，由 `MockGatewayErp` 分派）；不改資料庫結構、政策與不變條件。規則見 `docs/specs/mock-erp.md` 第 3 節。
 - 驗收測試：`tests/unit/test_p2p_compensations.py`（新增一項）。
-- 已知限制：`independent_review_passed` 不核對覆核的是哪一張提案：同一案件內，任何其他提案（包括已取消的）的覆核，只要寫在本提案最後一筆執行紀錄之後，就會被接受（仍須財務主管核准）。這在本票之前就存在，由 XAIOS-340 處理。
 - 未做：`supplier_payment.execute` 的補償（宣告為 null）、同一案件內重新授權或重新對帳、補償失敗後重試。
+
+## 付款授權的驗證要指明提案（XAIOS-340，D86）
+
+- 交付：`supplier_payment.authorize` 只接受列出本提案編號與目前內容雜湊的獨立驗證，而且看針對本提案的最新一筆；ERP 的 `get_document` 為付款提案附 `content_hash`；`assurance-verifier` 驗證步驟 `payment_proposal` 時必填 `reviewed`。規則見 `docs/specs/gateway.md` 的動作表。
+- 驗收測試：`tests/unit/test_payment_review_binding.py`（兩項）。
+- 已知限制：`reviewed` 只證明驗證者聲明驗了這一張；既有案件的驗證沒有 `reviewed`，授權前要重新驗證；同一步驟有多張提案時，完成度規則 R6 仍只看最新一筆驗證。
 
 ## R-B 第一段：真實代理跑 R02 的準備（XAIOS-364，不花費用）
 

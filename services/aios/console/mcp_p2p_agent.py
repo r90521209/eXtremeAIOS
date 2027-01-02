@@ -550,10 +550,12 @@ class P2pMcpAgent(McpAgent):
         return done
 
     async def review_proposal(self, case_id: str) -> None:
-        """The assurance verifier's independent review of the proposal step."""
+        """The assurance verifier's independent review of the proposal step; it names the proposal it read (D86)."""
         proposal = await self.document("payment_proposal", (await self.case_of(case_id))["facts"]["payment"]["proposal_id"])
         await self.write("evidence", "append_review", VERIFIER, case_id=case_id, step_id="payment_proposal",
-                         verdict="pass", findings=[f"{proposal['id']}：金額與帳號和 ERP 一致"])
+                         verdict="pass", findings=[f"{proposal['id']}：金額與帳號和 ERP 一致"],
+                         reviewed=[{"document_type": "payment_proposal", "document_id": proposal["id"],
+                                    "content_hash": proposal["content_hash"]}])
 
     async def review_step(self, case_id: str, step_id: str, finding: str) -> None:
         """The assurance verifier's independent review of a step, written through the evidence server."""
