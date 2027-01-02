@@ -9,8 +9,9 @@ and (XAIOS-181) :meth:`P2pErpWriter.create_sourcing_event` (``sourcing.shortlist
 (XAIOS-249) :meth:`P2pErpWriter.create_purchase_contract` (``purchase_contract.finalize``; only the order id is
 taken, the contract terms are the order's), plus (XAIOS-269) its compensation
 :meth:`P2pErpWriter.cancel_purchase_contract`.
-The compensations of the other writes from requisition to payables (XAIOS-233) are at the end of the class; each
-takes the id of the original write's document and reads everything else from the ERP.
+The compensations of the other writes from requisition to payables (XAIOS-233) and of the payment proposal,
+authorization and reconciliation (XAIOS-246) are at the end of the class; each takes the id of the original write's
+document and reads everything else from the ERP.
 Every method takes an idempotency key and ``preview`` and runs through
 :func:`aios.adapters.erp.mock.write_framework.execute` like the O2C writes.
 
@@ -80,6 +81,9 @@ P2P_OPERATIONS = (
     "cancel_supplier_invoice",
     "reblock_invoice_match",
     "reverse_supplier_invoice",
+    "cancel_payment_proposal",
+    "revoke_payment_authorization",
+    "reopen_payment_reconciliation",
 )  # supplier messages use the existing operation name outbox_send
 
 
@@ -1320,4 +1324,63 @@ class P2pErpWriter(MockErpWriter):
         return self._compensate(
             "reverse_supplier_invoice", idempotency_key, case_id, ap_item_id, preview,
             table="ap_items", document_type="ap_item", undo=undo,
+        )
+
+    # --- compensations of the payment writes (XAIOS-246) -----------------------------------------
+
+    def cancel_payment_proposal(
+        self, idempotency_key: str, *, case_id: str, proposal_id: str, preview: bool = False
+    ) -> dict[str, Any]:
+        """Compensation of ``create_payment_proposal``: proposed -> cancelled; the AP item can be proposed again."""
+
+        def undo(connection: sqlite3.Connection, record: dict[str, Any]) -> list[dict[str, Any]]:
+            if record["status"] == "cancelled":
+                return []
+            _only(record["status"] == "proposed",
+                  f"payment proposal {proposal_id!r} is {record['status']!r}, not proposed")
+            connection.execute("UPDATE payment_proposals SET status = 'cancelled' WHERE id = ?", (proposal_id,))
+            return [_updated(connection, "payment_proposals", proposal_id)]
+
+        return self._compensate(
+            "cancel_payment_proposal", idempotency_key, case_id, proposal_id, preview,
+            table="payment_proposals", document_type="payment_proposal", undo=undo,
+        )
+
+    def revoke_payment_authorization(
+        self, idempotency_key: str, *, case_id: str, proposal_id: str, preview: bool = False
+    ) -> dict[str, Any]:
+        """Compensation of ``authorize_payment_proposal``: authorized and not paid -> proposed, no authorizer."""
+
+        def undo(connection: sqlite3.Connection, record: dict[str, Any]) -> list[dict[str, Any]]:
+            # Checked first, so that "proposed already" is never answered for a proposal the bank has a payment of.
+            _only(not _has(connection, "bank_payments", "proposal_id", proposal_id),
+                  f"payment proposal {proposal_id!r} has a bank payment")
+            authorizer = (record["authorized_by"], record["authorized_role"], record["authorized_at"])
+            if record["status"] == "proposed" and authorizer == (None, None, None):
+                return []
+            _only(record["status"] == "authorized",
+                  f"payment proposal {proposal_id!r} is {record['status']!r}, not authorized")
+            connection.execute(
+                "UPDATE payment_proposals SET status = 'proposed', authorized_by = NULL, authorized_role = NULL, "
+                "authorized_at = NULL WHERE id = ?",
+                (proposal_id,),
+            )
+            return [_updated(connection, "payment_proposals", proposal_id)]
+
+        return self._compensate(
+            "revoke_payment_authorization", idempotency_key, case_id, proposal_id, preview,
+            table="payment_proposals", document_type="payment_proposal", undo=undo,
+        )
+
+    def reopen_payment_reconciliation(
+        self, idempotency_key: str, *, case_id: str, reconciliation_id: str, preview: bool = False
+    ) -> dict[str, Any]:
+        """Compensation of ``close_payment_reconciliation``: the closed record is deleted, nothing else changes."""
+
+        def undo(connection: sqlite3.Connection, record: dict[str, Any]) -> list[dict[str, Any]]:
+            return [_deleted(connection, "payment_reconciliations", record)]
+
+        return self._compensate(
+            "reopen_payment_reconciliation", idempotency_key, case_id, reconciliation_id, preview,
+            table="payment_reconciliations", document_type="payment_reconciliation", undo=undo,
         )
