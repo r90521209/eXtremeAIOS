@@ -54,6 +54,8 @@ ERP 預覽被拒絕時（第 6 步），請求以 `rejected` 儲存，`invariant
 
 送出前另檢查職責分離：動作若宣告 `separation_of_duties`，查同一案件中列出的動作的動作請求，其 `actor` 不得與本次相同，否則回傳 `SEPARATION_OF_DUTIES`。
 
+跨案件（XAIOS-335）：動作模組可提供 `produced_elsewhere`，回傳本次要處理、但由別的動作產生的單據（動作類型與單據編號）；目前只有 `journal_batch.post` 提供，內容是批次內各迴轉分錄的原分錄（`adjusting_journal.post`）。閘道以自己的動作紀錄找產生者（`execution.erp_refs.document_id`），不分案件、不分狀態；不採 ERP 分錄列上的案件或代理寫的內容。產生者是本次送出者、找不到產生者、或批次讀不完整時，回傳 `SEPARATION_OF_DUTIES`；`guard_denial` 另記衝突的 `action_ids` 或查不到產生者的 `journal_ids`（原分錄編號）。沒有提供此函式的動作只做同案件檢查。讀取批次時的 `ERP_UNAVAILABLE`、`TIMEOUT` 原樣回傳。
+
 ## 4. `execute_action`
 
 0. 請求狀態為 `pending_approval` 或 `approved` 時，向 tracker 讀取案件狀態：`cancelled` 或 `closed` 時回傳 `INVALID_STATUS`，寫 `guard_denial`（`rule: case_status`），不改請求狀態、不呼叫 ERP；讀不到回傳 `TRACKER_UNAVAILABLE`。`executing`、`executed` 照第 5 點接續，終態照舊回傳（D74）。
@@ -155,7 +157,7 @@ R2R 的實作要點：
 | close_data.certify | 檢查項目取自租戶的結帳檢查清單，逐項判定為「已取得」「缺漏」或「不適用」。不適用只由閘道依固定規則判定，不採用代理的說法：結帳範圍內每家公司的幣別（ERP `entities` 的幣別）都是 TWD 時，匯率不適用；案件不是集團結帳（`close.is_group` 為 false）時，子公司報表包不適用。完整度 = 已取得項目數 ÷ 適用項目數 × 100。資料證明逐項列出狀態，不適用的項目也列出。衍生事實 `checklist` 就是這份逐項狀態（XAIOS-203 新增），由閘道傳給 ERP 寫入；`close.is_group` 由 action 模組從案件事實讀取（`NEEDS_CONTEXT`），事實缺漏時不當作 false |
 | journal.park | 範本分錄的明細與金額完全由閘道依計算基礎產生，忽略代理提供的任何金額；手工分錄才採用代理提供的明細，並標示 `is_manual` |
 | journal_batch.validate | 規則集取自租戶設定，分為錯誤與警告；報告記錄每張分錄的內容雜湊 |
-| journal_batch.post | 逐張比對內容雜湊與驗證報告；整批在單一 ERP 交易中過帳；職責分離比對的是同一結帳執行中 `journal.park` 的行為者 |
+| journal_batch.post | 逐張比對內容雜湊與驗證報告；整批在單一 ERP 交易中過帳；職責分離比對的是同一案件中 `journal.park`、`adjusting_journal.post` 的行為者，以及批次內各迴轉分錄原分錄的 `adjusting_journal.post` 行為者（可在前期案件；查不到產生者就拒絕，第 3 節） |
 | account_reconciliation.certify | 未解釋差額 = 總帳餘額 − 佐證餘額 − 所選調節項目合計；調節項目必須是該科目該公司 `open_items` 中的項目，其金額正負號與「總帳餘額 − 佐證餘額」同向（佐證已有、總帳尚未入帳者為負數）；項目天數 = 期末日 − 項目日期。佐證餘額由閘道依租戶對帳清單的來源讀 ERP 計算：`bank_statement` = 該公司銀行對帳單的期初餘額明細，加上本期截至期末的明細（存入為正、扣款為負）；四個子帳來源同子帳關帳；`goods_received_not_invoiced_report` = 該期間該公司已收貨未到票計算基礎的金額；`contract_liability_schedule` = 合約負債明細表該公司截至期末的合計。來源查詢成功、沒有資料列時，佐證餘額為 0；來源不存在、查詢失敗、權限不足時不得視為 0：`balances_from_erp` 不通過，模擬階段拒絕（D59） |
 | adjusting_journal.post | 金額取自計算基礎或已認證的調節項目；`shifts_revenue_or_expense_between_periods` 在分錄碰到損益科目且其基礎文件日期不在本期時為真；應計類型自動帶迴轉日；已收貨未到票（`goods_received_not_invoiced`）借 1215 暫估存貨－未開票收貨（GRNI Inventory Accrual，非統制科目）、貸 2179 暫估應付，金額為該計算基礎合計，不得借記 1210 等統制科目（D59） |
 | intercompany.certify | 兩邊餘額各自從該公司的帳讀取，不採用報表包或確認函中的數字作為餘額 |
@@ -164,7 +166,7 @@ R2R 的實作要點：
 | financial_statements.sign_off | 內容雜湊涵蓋報表版本與揭露資料；不變條件包含：財務報表步驟的獨立驗證通過、案件無未解決例外、無未說明的重大差異、範圍內每家公司 1215 截至該期間的餘額等於該期已收貨未到票計算基礎的金額（`grni_accrual_agrees`；任一邊讀不到即不通過，D76） |
 | audit_package.assemble | 證據索引涵蓋步驟 1 至 13 的每一步（含略過的步驟 9、10，依規則 R7 判定：要有引用案件事實的決定紀錄），逐步驟呼叫 `check_step`；未略過的步驟若沒有至少一個狀態為 verified、且屬於該步驟宣告的動作，即使 `check_step` 無缺項也算不完整（`check_step` 會略過 rejected、denied、expired 的請求；tracker 自 XAIOS-252 起拒絕 R2R 步驟在沒有已驗證動作時完成，D63；本檢查仍保留，D58）；`evidence_completeness_pct` = 完整的步驟數 ÷ 13 × 100。衍生事實 `journals_without_trail` = 範圍內各公司本期在 ERP journals 表中已過帳、但證據軌跡不完整的分錄數：範本與手工分錄要同時有狀態為 verified 且證據齊全的編製動作（`journal.park`）與過帳動作（`journal_batch.post`），調整分錄要有 `adjusting_journal.post`；直接寫入總帳 `gl_entries` 的分錄不計入（已知限制）。不變條件 `journals_have_trail`：該數必須為 0，否則模擬階段拒絕，不能由人核准放行，案件停在步驟 14 等人處理（D58）。步驟 14（本動作自己）與步驟 15 不在範圍內。目前結案時沒有任何檢查強制這兩步的證據完整度（tracker 結案只檢查步驟狀態、待決核准與未解決例外）；`every_step_evidence_complete` 是保證情境執行器的檢查，執行器尚未實作。本版由 RA-6 的測試檢查全部 15 步，記為已知限制；結案時強制檢查另開票處理（XAIOS-251，D55 補註）。完整度未達 100% 依政策送會計主管 |
 | financial_report.publish | 比對內容雜湊等於簽核紀錄；衍生事實 `late_postings_since_signoff`（簽核後過帳到該期間，或任何更早的期間，基準見 mock-erp.md「簽核時的總帳位置」，D60），不變條件 `nothing_posted_since_signoff`，與 period.lock 同名同義。不通過時模擬階段拒絕，開 `verification_failed` 例外（見 14-r2r-process.md 第 8 節），不產生已發布的報告 |
-| period.lock | 之後閘道對該期間的所有寫入動作在模擬階段即回絕 |
+| period.lock | 之後閘道對該期間的所有寫入動作在模擬階段即回絕。O2C、P2P 的過帳動作以不變條件 `period_open` 判定（XAIOS-337，D82）：`revenue.recognize`（期間＝發票開立月份，須與 payload 相符）、`ap.post`（供應商發票日期的月份）、`goods_receipt.post` 與 `payment.apply`（ERP 模擬時鐘當月）；判斷規則與 ERP 寫入相同（mock-erp.md「鎖帳後拒絕寫入」），公司為母公司，狀態讀不到即不通過。R2R 的寫入動作要求本結帳執行仍為 active、期間結帳中，鎖帳後即不通過。`report.publish` 不擋：只讀總帳、另存營收報告，不新增分錄 |
 
 XAIOS-205 的實作說明：
 

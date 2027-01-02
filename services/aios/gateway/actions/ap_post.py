@@ -9,8 +9,8 @@ the tenant's due-date rules of XAIOS-153 (``net30`` = invoice date + 30 days; th
 but applied to the invoice date, not to today and not with the receivables default ``eom30``). ``None`` when it cannot
 be computed.
 
-The tenant has no period table yet (docs/specs/mock-erp.md, R2R tables): as in ``revenue.recognize`` (D2) every period is
-open, so ``period_open`` holds when the posting period, the month of the invoice date, can be determined.
+``period_open`` holds when the posting period, the month of the invoice date, can be determined and takes postings
+(XAIOS-337).
 """
 
 from __future__ import annotations
@@ -21,7 +21,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from aios.gateway.actions import InvariantResult, VerificationResult
-from aios.gateway.actions._common import money, number, read
+from aios.gateway.actions._common import money, number, period_open, read
 from aios.gateway.actions.invoice_issue import _due_date
 
 __all__ = ["PAYLOAD_SCHEMA", "check_invariants", "derive", "verify"]
@@ -71,7 +71,11 @@ def check_invariants(
         invoice["match_result"]
     )
     items = read(erp.get_ap_items(invoice_id=payload["invoice_id"]), "items")
-    period_known = invoice is not None and _invoice_date(invoice) is not None
+    posted_on = None if invoice is None else _invoice_date(invoice)
+    if posted_on is None:
+        open_ok, open_detail = False, "the posting period cannot be determined from the invoice date"
+    else:
+        open_ok, open_detail = period_open(erp, posted_on.isoformat()[:7])
     due = derived.get("due_date")
     return [
         InvariantResult(
@@ -82,11 +86,7 @@ def check_invariants(
         InvariantResult(
             "not_already_posted", not items, "" if not items else "an AP item exists for the invoice already"
         ),
-        InvariantResult(
-            "period_open",
-            period_known,
-            "" if period_known else "the posting period cannot be determined from the invoice date",
-        ),
+        InvariantResult("period_open", open_ok, open_detail),
         InvariantResult(
             "due_date_from_po_terms",
             due is not None,

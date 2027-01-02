@@ -419,6 +419,11 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
 - 完成內容：步驟詳情顯示供應商在報價單（詢價及比價）與發票（發票登錄及驗證）上寫的備註，一律為純文字；案件詳情回應新增唯讀欄位 `supplier_notes`。既有遮罩只認得 ERP 帳號欄位與種子資料中的帳號，只寫在備註裡的帳號原本會完整送出；`redact.py` 現在把備註中 9 位以上的數字串也視為帳號（細節與限制見 `docs/specs/ops-console.md` 第 5.4 節）。
 - 測試：`test_console_portal.py::test_supplier_notes_are_shown_as_text`；總掃加一項 P12 備註的檢查。三個刻意破壞（改用 `innerHTML`、拿掉遮罩、沒有備註時顯示空列）都讓測試失敗，已還原。
 
+## 發票帳號欄不能遮掉其他資料（XAIOS-356）
+
+- 完成內容：供應商在發票帳號欄填採購單號或 `case_id` 之類的文字時，營運總覽其他地方的單號與鍵名不再被遮掉；帳號欄本身照舊遮罩，只有其中 9 位以上的數字會拿去比對其他文字。限制見 `docs/specs/ops-console.md` 第 5.7 節。
+- 測試：`test_console_data_api.py::test_an_invoice_account_masks_no_key_and_no_document_number`。兩個刻意破壞（仍收發票帳號整串比對、完全不比對）都讓測試失敗。
+
 ## O2C 腳本化 S01（含合約）與 S03（含生產）跑到結案（XAIOS-271）
 
 `tests/integration/test_fake_agent_s01_s03.py` 兩個測試（假代理，不花模型費用）：
@@ -746,11 +751,20 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - 已知限制：
   - 未結項目沒有沖銷或結清的寫入，舊項目會一直列出。
   - 1215 列入對帳清單與簽核檢查（D76）、收貨與發票及避免重複暫估不在本票。D76 實作時，2026-11 也要有 1215 的未結項目。
-  - 鎖帳後拒絕寫入未實作（D55 第 4 點）。
+  - 鎖帳後拒絕寫入已實作（XAIOS-337，D82）。
   - 步驟 7 的 `ledger_posted` 要求本結帳執行有已過帳的分錄：批次只有迴轉分錄（例如補償後只重新過帳迴轉分錄、沒有重建範本分錄）時不通過，由人處理。
   - 補償只還原分錄；步驟 4 已完成時要重新驗證與過帳，需重開子帳、取消結帳執行後另開案件。
   - 某期沒有未到票收貨時步驟 8 沒有動作的處理：XAIOS-252、D58。
 - 驗收測試：`tests/integration/test_r2r_period_reversal.py`，兩個測試對應兩條驗收條件。
+
+### XAIOS-335（迴轉分錄的職責分離）
+
+- `journal_batch.post` 與 `journal.park`、`adjusting_journal.post` 職責分離。上期暫估的迴轉分錄紀錄在上一期的案件，所以閘道在送出時另依自己的動作紀錄（不分案件、不分狀態）找產生者：`adjusting_journal.post` 紀錄的 `execution.erp_refs.document_id` 等於迴轉分錄的 `reverses_journal_id`。產生者是送出者、找不到產生者或批次讀不完整時回 `SEPARATION_OF_DUTIES`。
+- `guard_denial` 多記 `action_ids`（衝突的動作）或 `journal_ids`（查不到產生者的原分錄編號，即迴轉分錄的 `reverses_journal_id`）。
+- 已知限制：
+  - 迴轉分錄的讀回驗證，補償只依總帳分錄編號辨認（XAIOS-256）。讀回驗證已逐行比對編號、期間、科目與金額，要騙過它必須直接寫 ERP，代理沒有這個途徑。
+  - 迴轉分錄的讀回驗證沒有比對公司：總帳查詢不回傳公司欄位。總帳列的公司由 ERP 從分錄帶入，各公司試算表平衡另有檢查，目前租戶只有一家公司；啟用多公司結帳時再處理。
+- 驗收測試：`tests/integration/test_r2r_period_reversal.py` 的 `test_producer_of_the_earlier_accrual_cannot_post_its_reversal`、`test_reversal_without_a_known_producer_is_not_posted`。
 
 ### 緊急停止所有寫入（XAIOS-294）
 
@@ -844,7 +858,7 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - 步驟 15：`financial_report.publish`（一定由財務長核准）、`period.lock`（會計主管核准），都沒有補償。發布只在模擬 ERP 寫一列。流程定義步驟新增選用欄位 `invariant_exceptions`，`simulate_action` 回應新增選用欄位 `exception_type`。
 - `step-protocol` 技能（O2C、P2P、R2R 共用）加一句：模擬回應帶 `exception_type` 時照開。O2C、P2P 沒有宣告，回應與以前相同。
 - 驗收測試：`tests/integration/test_r2r_publish_and_lock.py`（三項）。契約測試 `test_gateway_server.py` 的回應欄位比對排除選用的 `exception_type`，比對的欄位集合與以前相同。
-- 未實作：鎖帳後拒絕寫入該期間（XAIOS-216 Q4 A；`docs/specs/gateway.md` 第 6 節 `period.lock` 列、`mock-erp.md` 的 `lock_period`）。
+- 已實作：鎖帳後拒絕寫入該期間（XAIOS-337，D82；`docs/specs/gateway.md` 第 6 節 `period.lock` 列、`mock-erp.md`「鎖帳後拒絕寫入」）。驗收測試：`tests/unit/test_locked_period.py`（三項）。已知限制：沒有解鎖期間或把遲到單據改記到下一期的流程；銀行確認落在已鎖定的月份時不入帳，由人接手（`mock-erp.md` 同一段）；O2C、P2P 的補償寫入（XAIOS-232、243）新增反向分錄時必須使用同一份期間檢查。
 - 未做：撤回或更正發布、解鎖期間、退回審查；XBRL、對外公告、多公司情境、案件結案（XAIOS-208）。
 - 已知限制：分錄若剛好在執行前重查與 ERP 寫入之間進來，寫入會被擋下，但動作結果是 `failed`，例外是 `execution_failed`。
 - 已知限制（D60(2)）：發布後、鎖帳前有新分錄，鎖帳會一直被拒，案件停住由人處理。
@@ -854,7 +868,7 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - `invariant_exceptions` 加選用欄位 `derived_fact`；發布的宣告只在 `late_postings_since_signoff` 大於 0 時帶 `verification_failed`。
 - ERP 發布寫入重查租戶的 `report_audiences` 與證據包完整度 100；`discard_audit_package` 拒絕作廢已發布報告引用的證據包。
 - 驗收測試：`tests/integration/test_r2r_publish_and_lock.py`（另加三項）。
-- 未做：總帳位置定義（D60）、簽核綁定獨立驗證（XAIOS-323）、鎖帳後拒絕寫入。
+- 未做：總帳位置定義（D60）、簽核綁定獨立驗證（XAIOS-323）。鎖帳後拒絕寫入已由 XAIOS-337 實作。
 
 ### 腳本化情境 R02、R15（XAIOS-208，RA-6）
 
@@ -929,7 +943,7 @@ python tests/integration/run_r2r_demo.py --keep <新的或空的目錄>   # 保�
 - ERP 單據的時間是模擬時鐘（2026-11-16），證據紀錄的時間是系統時間。
 - 權益變動表不在本指令的輸出中（需求只列損益表、資產負債表、現金流量表）。
 - 單據的狀態值與部分代號照系統原文（例如 `active`、`posted`、`locked`）。
-- R2R 各步驟的已知限制見上面各故事的小節；仍未做的有鎖帳後拒絕寫入、下一期迴轉分錄的過帳與 1215 勾稽（XAIOS-256、274）、差異說明的證據規則（XAIOS-319）、簽核綁定獨立驗證（XAIOS-323）、步驟 15 有兩張核准單時派工程式重複啟動（XAIOS-331，跑真實代理前要處理）。
+- R2R 各步驟的已知限制見上面各故事的小節；仍未做的有下一期迴轉分錄的過帳與 1215 勾稽（XAIOS-256、274）、差異說明的證據規則（XAIOS-319）、簽核綁定獨立驗證（XAIOS-323）、步驟 15 有兩張核准單時派工程式重複啟動（XAIOS-331，跑真實代理前要處理）。
 
 ## O2C 開票與收款入總帳（XAIOS-322，D81）
 
@@ -937,7 +951,7 @@ python tests/integration/run_r2r_demo.py --keep <新的或空的目錄>   # 保�
 - 驗收測試：`tests/integration/test_o2c_ledger.py`（兩項）。
 - 已知限制：收款日與沖銷日在不同月份時，銀行未達帳沒有處理（示範在同一月完成）。
 - 已知限制：已登錄但尚未沖銷的收款，銀行對帳單上有、1101 沒有，也不會列為調節項目。
-- 已知限制：`payment.apply` 還不會拒絕已鎖帳的期間，由 XAIOS-337 補上。
+- `payment.apply` 拒絕已鎖帳的期間已由 XAIOS-337 補上。
 - 未做：銷貨成本與製成品存貨分錄；預收款、合約負債、部分收款的帳務；營業稅申報。
 
 ## 垂直切片的順序

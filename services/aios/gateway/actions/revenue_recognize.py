@@ -5,7 +5,7 @@ The payload names only the invoice and the accounting period. The amount (``reco
 amount excluding VAT) and ``trigger_met`` are derived by the gateway from the ERP, never taken from the agent.
 The tenant's ``revenue.recognition_trigger`` decides what must hold: ``delivery_confirmed`` needs a delivered
 shipment, ``shipment_released`` a released one; either way the invoice must be issued. The period is the
-month of the invoice date (``issued_at``); the payload period must equal it. Periods are always open in D2.
+month of the invoice date (``issued_at``); the payload period must equal it and take postings (XAIOS-337).
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from aios.gateway.actions import InvariantResult, VerificationResult
-from aios.gateway.actions._common import money, number, read
+from aios.gateway.actions._common import money, number, period_open, read
 
 __all__ = ["PAYLOAD_SCHEMA", "check_invariants", "derive", "verify"]
 
@@ -95,11 +95,12 @@ def check_invariants(
     amount = InvariantResult(
         "amount_ex_vat", amount_ok, None if amount_ok else "the amount is not the invoice amount excluding VAT"
     )
-    # D2: every period is open; the payload period must be the month of the invoice date.
-    period_ok = _period(invoice) == payload["period"]
-    period = InvariantResult(
-        "period_open", period_ok, None if period_ok else "the period is not the month of the invoice date"
-    )
+    # The payload period must be the month of the invoice date, and that period must take postings (XAIOS-337).
+    if _period(invoice) == payload["period"]:
+        period_ok, period_detail = period_open(erp, payload["period"])
+    else:
+        period_ok, period_detail = False, "the period is not the month of the invoice date"
+    period = InvariantResult("period_open", period_ok, None if period_ok else period_detail)
     return [trigger, fresh, amount, period]
 
 

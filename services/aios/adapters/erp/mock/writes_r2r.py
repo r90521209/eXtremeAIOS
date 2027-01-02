@@ -47,6 +47,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from aios.adapters.erp.mock import db
+from aios.adapters.erp.mock.period_rule import period_status
 from aios.adapters.erp.mock.read_tools import (
     REFERENCE_PATTERN,
     SCHEDULE_NAMES,
@@ -151,9 +152,7 @@ def _first_day_after(period: str) -> str:
 
 
 def _locked_period(connection: sqlite3.Connection, period: str, entity: str) -> bool:
-    return connection.execute(
-        "SELECT 1 FROM periods WHERE period = ? AND entity_id = ? AND status = 'locked'", (period, entity)
-    ).fetchone() is not None
+    return period_status(connection, period, entity) == "locked"
 
 
 def _recorded_position(connection: sqlite3.Connection, version_id: str) -> list[dict[str, Any]]:
@@ -673,10 +672,7 @@ class R2rErpWriter(P2pErpWriter):
                 raise IntegrityRejected("reference", f"subledger close {subledger_close_id!r} does not exist")
             if row[0] == "open":
                 return {"document_type": "subledger_close", "document_id": subledger_close_id, "changes": []}
-            locked = connection.execute(
-                "SELECT 1 FROM periods WHERE period = ? AND entity_id = ? AND status = 'locked'", (row[1], row[2])
-            ).fetchone()
-            if locked:
+            if _locked_period(connection, row[1], row[2]):
                 raise IntegrityRejected("state", f"period {row[1]} of entity {row[2]!r} is locked")
             connection.execute("UPDATE subledger_status SET status = 'open' WHERE id = ?", (subledger_close_id,))
             record = _row(connection, "subledger_status", subledger_close_id)
@@ -711,10 +707,7 @@ class R2rErpWriter(P2pErpWriter):
                 if status != "posted":  # compensated already: reversed, or a reversal that is parked again
                     continue
                 journal = _row(connection, "journals", journal_id)
-                if connection.execute(
-                    "SELECT 1 FROM periods WHERE period = ? AND entity_id = ? AND status = 'locked'",
-                    (journal["period"], journal["entity_id"]),
-                ).fetchone():
+                if _locked_period(connection, journal["period"], journal["entity_id"]):
                     raise IntegrityRejected("state", f"period {journal['period']} of the batch is locked")
                 entry_no = _entry_no(connection, f"REV-{journal_id}")
                 changes += _ledger(connection, entry_no, journal["case_id"], journal, reverse=True)

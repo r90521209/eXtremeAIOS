@@ -132,6 +132,7 @@ actions:
     payload: [receipt_id, invoice_id, amount_twd]
     derived: [match_confidence, difference_twd]
     invariants:
+      - {id: period_open, rule: accounting period is open}
       - {id: receipt_unapplied, rule: bank receipt exists and unapplied amount >= amount_twd}
       - {id: same_customer, rule: receipt payer and invoice customer are the same}
       - {id: not_over_apply, rule: amount_twd <= invoice open amount}
