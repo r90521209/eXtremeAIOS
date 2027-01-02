@@ -1,8 +1,10 @@
-"""The demo session of the operator console: start the scripted demo cases (XAIOS-317).
+"""The demo session of the operator console: start the scripted demo cases (XAIOS-317) and reset (XAIOS-346).
 
-Spec: docs/specs/ops-console.md sections 5.6 and 5.14. Created by :class:`aios.console.server.ConsoleService` in demo mode
-only. The scripts run in this process on the console's own data directory; the environment of the process is never
-changed. Creating the session writes nothing: the ERP is seeded at the first start of a case.
+Spec: docs/specs/ops-console.md sections 5.6, 5.14 and 5.17. Created by :class:`aios.console.server.ConsoleService` in
+demo mode only. The scripts run in this process on the console's own data directory; the environment of the process is
+never changed. The session is the script runner's :class:`aios.console.demo_round.RoundComponent`. Creating it writes
+nothing: a round of the demo's own is made by ``demo_round``; a directory the demo did not create gets its ERP seeded
+at the first start of a case.
 
 A case is started only when it can reach its end: the checks below read the ERP and the tracker and refuse to open a case.
 They loosen no control; the gateway checks every action as before. One lock serialises "check, then start".
@@ -12,6 +14,7 @@ from __future__ import annotations
 
 import sys
 import threading
+import time
 from contextlib import closing
 from decimal import Decimal
 from typing import Any
@@ -27,6 +30,7 @@ from aios.console.demo_catalog import (
     Purchase,
     Stock,
 )
+from aios.console.demo_round import RoundError
 from aios.console.mcp_agent import TENANT
 from aios.console.script_mode import (
     FAILED,
@@ -43,7 +47,10 @@ from aios.console.sources import ReadOnlyTracker
 __all__ = ["DemoSession"]
 
 NOT_YET = "尚未提供"
+#: POST /demo/reset only with ``{"confirm": true}``; the console asks the person first.
+NOT_CONFIRMED = "需要確認（confirm: true）才能重來"
 RESET_HINT = "請按重來"
+DISCARD_MINIMUM_SECONDS = 15.0
 UNREADABLE = "暫時讀不到系統資料，無法開案"
 _BUDGET_STEP = "budget_check"
 _STEP_SETTLED = ("done", "cancelled")  # cancelled: the step was skipped
@@ -59,19 +66,50 @@ def _erp(answer: dict[str, Any]) -> dict[str, Any]:
 class DemoSession:
     """The cases this start of the console opened, and the runner that drives them."""
 
+    name = "示範腳本"
+
     def __init__(self, service: ConsoleService) -> None:
+        self._service = service
+        self._rounds = service.rounds
         context = service.context
         self.tenant = context.tenant
         self.data_dir = context.data_dir  # <data root>/<tenant>
-        self.runner = ScriptRunner(context.data_dir.parent, context.data_dir / "demo" / "logs", SCRIPTS)
+        self.runner = self._new_runner()
         self._lock = threading.Lock()
         self._cases: list[tuple[str, str]] = []  # (case id, catalog key), in the order they were started
         self._closed = False
+
+    def _new_runner(self) -> ScriptRunner:
+        return ScriptRunner(self.data_dir.parent, self.data_dir / "demo" / "logs", SCRIPTS)
 
     def close(self) -> None:
         with self._lock:  # a case that is being started is there when the runner stops
             self._closed = True
             self.runner.close()
+
+    # --- the round hook (demo_round.RoundComponent): the requests are drained before any of these -------
+
+    def running_agents(self) -> list[str]:
+        return []  # a script is not a real agent; XAIOS-345's dispatcher lists its runs
+
+    def halt(self, deadline: float) -> list[str]:
+        return self._named(self.runner.pause(deadline))
+
+    def discard(self, deadline: float) -> list[str]:
+        # halt shares the deadline and may have used it up: the threads still get their time to end
+        return self._named(self.runner.close(max(DISCARD_MINIMUM_SECONDS, deadline - time.monotonic())))
+
+    def resume(self) -> None:
+        self.runner.resume()
+
+    def restart(self) -> None:
+        with self._lock:
+            self.runner = self._new_runner()
+            self._cases = []
+
+    def _named(self, case_ids: list[str]) -> list[str]:
+        keys = dict(self._cases)
+        return [f"{CATALOG[keys[c]].name if c in keys else '示範腳本'}（案件 {c}）" for c in case_ids]
 
     # --- POST /demo/cases ------------------------------------------------------------------------
 
@@ -99,16 +137,30 @@ class DemoSession:
             self._cases.append((case_id, case.key))
         return {"case_id": case_id, "case": case.key}
 
+    # --- POST /demo/reset ------------------------------------------------------------------------
+
+    def reset(self, request: DemoRequest) -> dict[str, Any]:
+        if not (isinstance(request.body, dict) and request.body.get("confirm") is True):
+            raise DemoError(400, NOT_CONFIRMED)
+        assert self._rounds is not None
+        try:
+            self._rounds.reset()
+        except RoundError as exc:
+            raise DemoError(exc.status, exc.reason) from exc
+        return {"reset": True}
+
     # --- GET /demo/state -------------------------------------------------------------------------
 
     def state(self, request: DemoRequest) -> dict[str, Any]:
         """The catalog, whether each case can be started and why not, and the cases opened by this start. Read only."""
-        seeded = erp_db.database_path().exists()
+        assert self._rounds is not None
+        problem = self._rounds.problem  # an incomplete round is not read: nothing can be started on it
+        seeded = problem is None and erp_db.database_path().exists()
         catalog = []
         for case in CATALOG.values():
             modes: dict[str, dict[str, Any]] = {}
             for mode in case.modes:
-                reason = NOT_YET if mode == MODE_AGENT else None
+                reason = NOT_YET if mode == MODE_AGENT else problem
                 if mode == MODE_SCRIPT and seeded:  # before the first start there is nothing to check against
                     try:
                         reason = self._refusal(case)
@@ -129,7 +181,7 @@ class DemoSession:
                 "reason": status.reason if status.state == REJECTED else None,
                 "error": status.error if status.state == FAILED else None,
             })
-        return {"catalog": catalog, "cases": opened}
+        return {"catalog": catalog, "cases": opened, **self._rounds.describe()}
 
     # --- the checks before a case is opened ------------------------------------------------------
 

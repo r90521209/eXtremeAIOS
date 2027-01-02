@@ -24,4 +24,9 @@ button:focus-visible{outline:3px solid #e29a00;outline-offset:2px}
 .run.stopped{border-left-color:#8a96a6}
 .head{display:flex;justify-content:space-between;gap:10px;align-items:start;font-size:17px}
 .badge{white-space:nowrap;font-size:14px;font-weight:700;border:1px solid currentColor;border-radius:999px;padding:1px 10px}
+#reset{margin-left:auto;background:#fff;color:#a32d20;border-color:#fff}
+#reset:disabled{background:#c3ccd8;color:#55657a}
+#confirm,#outcome{margin:16px 20px 0;padding:14px 18px;background:#fff;border:2px solid #a32d20;border-radius:8px;font-size:18px}
+#outcome{border-color:#2f6fb3}
+#confirm .buttons{flex-direction:row;margin-top:10px}
 @media (max-width:900px){main{grid-template-columns:1fr}}
