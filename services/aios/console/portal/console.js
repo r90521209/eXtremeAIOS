@@ -41,7 +41,8 @@ function ask(){
   el('p',null,'本次示範的案件會從畫面清掉，回到起點；舊資料保留在 previous 資料夾，不刪除。通行碼、連接埠與花費帳本不變。'),
   el('p',null,agents.length?'正在執行的真實 Agent（會一併停止）：':'目前沒有正在執行的真實 Agent。'),
   el('ul',null,...agents.map(name=>el('li',null,name))),
-  ...(agents.length?[el('p',null,'停止執行中的真實 Agent，仍以該次執行的上限全額記帳（每次最多 '+state.agent.per_run_usd+' 美元）。')]:[]),
+  // 派工程式執行中時一律說明：按下確定之前或停止途中，還可能開始一次新的執行。
+  ...(agents.length||state&&state.agent&&state.agent.dispatcher==='running'?[el('p',null,'停止時若有真實 Agent 正在執行，仍以該次執行的上限全額記帳（每次最多 '+state.agent.per_run_usd+' 美元）。')]:[]),
   el('div','buttons',yes,no));
  $('confirm').hidden=false;no.focus();
 }

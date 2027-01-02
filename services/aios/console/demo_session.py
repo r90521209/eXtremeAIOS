@@ -208,6 +208,8 @@ class DemoSession:
 
     def resume(self) -> None:
         with self._lock:
+            if self._closed:  # the console ended while the reset was given up: nothing goes on
+                return
             self.runner.resume()
             self.outside.resume()
             self._start_dispatcher_again()
