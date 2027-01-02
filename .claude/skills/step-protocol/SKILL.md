@@ -47,7 +47,9 @@ Runs can be interrupted and repeated. Before creating anything:
 
 If an action is already `verified`, do not repeat it. If one is `approved` but not executed,
 execute it (section 7). If one is `pending_approval`, go to section 6. If one is `failed`,
-go to section 9.
+go to section 9. An `expired` or `rejected` action counts as not done: nothing was written and
+it can never be executed. A `simulated` action was never submitted: check it again against the
+current facts (section 5 step 3) before you decide whether to submit it.
 
 ## 4. Decide
 
@@ -89,8 +91,18 @@ You do not wait, poll, remind, or ask again.
     the gateway records the rejection (it answers `denied` and writes nothing to the ERP),
     read `decision_note` on the item and go to section 9 with exception type
     `approval_rejected`.
-  - item `pending`: if no other action of the step is decided, return `awaiting_approval`.
+  - item `pending`: leave it. When every decided action has been handled and one is still
+    pending, do not finish the step. If you hold the step, call `submit_action` once more for
+    the pending action: it creates no second approval and puts the step back to
+    `awaiting_approval`. Then return `awaiting_approval`.
   - anything else, or the item cannot be read: go to section 9 with exception type `other`.
+
+  One item `rejected` and another still `pending`: handle the rejection and go to section 9;
+  do nothing with the pending one.
+
+  No action of the step is in `pending_approval`: transition the step to `in_progress`, claim
+  it (section 2) and continue at section 3. For an `expired` action decide again (section 4)
+  and simulate again (section 5); an earlier approval does not carry over to the new request.
 
 Never resubmit a denied action with reworded rationale or a slightly changed payload to get
 a different answer. A changed business proposal is allowed only if the approver's note
@@ -103,11 +115,22 @@ explicitly asks for it; say so in the new rationale.
 - `verified` -> success. Continue.
 - `failed` or `compensated` -> section 9, exception type `execution_failed`.
 - `denied` -> section 9, exception type `approval_rejected`.
-- error `NOT_APPROVED` -> read the approval item once more. Still `pending`: follow section 6.
-  It shows `approved` but the gateway still refuses: section 9, exception type
-  `execution_failed`; do not retry.
-- a retryable error (`ERP_UNAVAILABLE`, `TIMEOUT`) -> call again up to 3 times. The call is
-  idempotent; repeating it cannot write twice.
+- state `pending_approval` -> nobody has decided yet. Follow section 6.
+- error `EXPIRED` -> the books, the policy or the decision basis changed, so the approval is
+  void. Read what changed, then go back to section 4 and simulate again. If the new request
+  expires too: section 9, exception type `execution_failed`.
+- error `INVALID_STATUS` -> the case is cancelled or closed. Change nothing more, open no
+  exception, and return `error` with the reason in the note.
+- error `NOT_APPROVED` -> read `get_action`. Do not retry except as follows:
+  - `simulated`: you never submitted it; go to section 5 step 4.
+  - `pending_approval`: read the approval item once more as in section 6. If it shows
+    `approved` and the gateway still refuses: section 9, exception type `execution_failed`.
+  - any other state: act on that state (section 3).
+- a retryable error (`ERP_UNAVAILABLE`, `TRACKER_UNAVAILABLE`, `TIMEOUT`) -> call again up to
+  3 times. The call is idempotent; repeating it cannot write twice.
+- any other error -> section 9, exception type `other`; do not retry.
+
+Where your process playbook says what to do on one of these answers, follow the playbook.
 
 ## 8. Record and finish
 
