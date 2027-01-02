@@ -5613,7 +5613,7 @@ Epic XAIOS-202（R-A 單一公司結帳）的端對端驗收；細化由 m1 完�
 ### 依賴
 被 XAIOS-205、206、228、222、207、223 擋住；前置票的答覆若改變，依描述列出的段落重新核對。
 
-## XAIOS-232 模擬 ERP：O2C 營收與對帳類補償（S1） (G1 approved 2026-12-29; blocked until R-A XAIOS-202 is done)
+## XAIOS-232 模擬 ERP：O2C 營收與對帳類補償（S1） (implemented)
 
 ### 來源
 XAIOS-221 Q6 A（留言 11648）決定 O2C 補償一張 Story、排在 R-A 之後；精煉時超過一個開發日，拆成本票 S1、XAIOS-243（S2，`cancel_sales_order`、`set_order_credit_status_hold`、`release_reservation`、`reverse_payment_application`、`issue_credit_note`）、S3（`cancel_contract`、`cancel_production_order`，原寫入不存在，HUMAN-INPUT XAIOS-244）。

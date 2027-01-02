@@ -1,9 +1,9 @@
 """Action ``report.publish``: publish the revenue report of one accounting period.
 
-Both totals are computed by the gateway from the ERP, never taken from the agent. ``gl_total_twd`` is the sum of
-the 4101 (sales revenue) credits of the period in the general ledger. ``report_total_twd`` is the total the report
-will carry: the ex-VAT amount (``subtotal_twd``) of every invoice that has a revenue journal in the period, read
-from the invoice documents. The two come from different ERP records (invoices versus journal lines), so the
+Both totals are computed by the gateway from the ERP, never taken from the agent. ``gl_total_twd`` is the 4101
+(sales revenue) of the period in the general ledger, credits less debits. ``report_total_twd`` is the total the
+report will carry: the ex-VAT amount (``subtotal_twd``) of every invoice whose 4101 lines of the period do not net
+to zero (a reversed journal does), read from the invoice documents. The two come from different ERP records (invoices versus journal lines), so the
 invariant ``ties_to_gl`` is a real check: a journal that differs from its invoice makes them differ, and a journal
 of an unknown invoice leaves the report total ``None``; either way the action is rejected.
 """
@@ -35,13 +35,18 @@ def derive(payload: Mapping[str, Any], erp: Any, rules: Mapping[str, Any]) -> di
     derived: dict[str, Any] = {"report_total_twd": None, "gl_total_twd": None}
     lines = read(erp.get_gl_entries(period=payload["period"], account_id="4101"), "entries") or []
     try:
-        derived["gl_total_twd"] = money(sum((number(line["credit"]) for line in lines), Decimal(0)))
+        nets: dict[str, Decimal] = {}
+        for line in lines:
+            reference = line["reference_id"]
+            nets[reference] = nets.get(reference, Decimal(0)) + number(line["credit"]) - number(line["debit"])
+        derived["gl_total_twd"] = money(sum(nets.values(), Decimal(0)))
         total = Decimal(0)
-        for invoice_id in dict.fromkeys(line["reference_id"] for line in lines):
+        for invoice_id, net in nets.items():
             invoice = read(erp.get_document("invoice", invoice_id), "document")
             if invoice is None:
                 return derived
-            total += number(invoice["subtotal_twd"])
+            if money(net) != 0:  # a reversed journal leaves no revenue of its invoice
+                total += number(invoice["subtotal_twd"])
         derived["report_total_twd"] = money(total)
     except (InvalidOperation, KeyError, TypeError, ValueError):
         pass

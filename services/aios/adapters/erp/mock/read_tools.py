@@ -22,6 +22,7 @@ from aios.adapters.erp.mock import db, sim_clock
 from aios.adapters.erp.mock import read_common as common
 from aios.adapters.erp.mock.period_rule import LEDGER_ENTITY, ledger_posting_refusal
 from aios.adapters.erp.mock.shipped import shipped_by_product
+from aios.adapters.erp.mock.standing import standing_posting
 from aios.common.errors import ToolError
 from aios.common.ids import canonical_json
 
@@ -964,7 +965,7 @@ _HASHED_COLUMNS = tuple(
 # Documents of the parent's subledger dated in the period without their ledger posting (as close.initiate counts them).
 _UNPOSTED = {
     "receivables": "SELECT COUNT(*) FROM main.invoices i WHERE substr(i.issued_at, 1, 7) = ? AND NOT EXISTS "
-    "(SELECT 1 FROM main.gl_entries g WHERE g.reference_id = i.id)",
+    f"({standing_posting('i.id')})",
     "payables": "SELECT COUNT(*) FROM main.supplier_invoices WHERE substr(invoice_date, 1, 7) = ? AND status <> 'posted'",
 }
 
