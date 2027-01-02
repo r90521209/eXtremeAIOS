@@ -78,7 +78,7 @@ class Scenario:
     # Called after success; returns what went wrong, or None.
     after_goal: Callable[[Path, argparse.Namespace, list[dict[str, Any]]], str | None] | None = None
     waiting: Waiting = _waiting_for  # manual mode: is the printed human step still undone
-    notes:dict[str, Any] = field(default_factory=dict)  # filled by the hooks, added to runset.json
+    notes: dict[str, Any] = field(default_factory=dict)  # filled by the hooks, added to runset.json
 
     @property
     def goal(self) -> str:

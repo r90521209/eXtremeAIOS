@@ -101,7 +101,7 @@ def show(problems: list[str], key: str, runset_dir: Path, scratch: Path) -> tupl
         return show_tail(runset, recs, exceptions, chain, "outside the agents")
     except Exception as exc:  # noqa: BLE001 - the verdict still has to name the case
         traceback.print_exc()
-        problems.append(f"{key}: cannot read the run set:{type(exc).__name__}: {exc}")
+        problems.append(f"{key}: cannot read the run set: {type(exc).__name__}: {exc}")
         return 0, 0.0, 0.0
 
 
