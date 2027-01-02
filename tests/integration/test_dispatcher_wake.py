@@ -406,10 +406,10 @@ def test_an_overdue_wait_opens_one_exception_and_stops(tmp_path: Path) -> None:
 
     # The dispatcher's records are on the chain and are no gap in the step's evidence, which would keep the case open.
     records, _ = agent.run(lambda a: a.evidence(case_id))
-    ours = [r for r in records if r["actor"] == {"type": "service", "id": "dispatcher"} and "operation" in r["data"]]
-    assert {r["data"]["operation"] for r in ours} == {"create_item", "time_out_wait"}
+    ours = [r for r in records if r["actor"] == {"type": "service", "id": "dispatcher"}]
+    assert {ref["operation"] for r in ours for ref in r["refs"]} == {"create_item", "time_out_wait"}
     checked = agent.run(lambda a: a.ok("evidence", "check_step_completeness", {"case_id": case_id, "step_id": "quote"}))
-    assert not [m for m in checked["missing"] if any(r["id"] in m["message"] for r in ours)], checked
+    assert not [m for m in checked["missing"] if any(r["record_id"] in m["message"] for r in ours)], checked
 
 
 def test_an_answer_in_time_is_no_timeout_and_the_service_can_do_nothing_else(
