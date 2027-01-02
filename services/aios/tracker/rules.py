@@ -1037,8 +1037,8 @@ class TrackerRules:
     ) -> dict[str, Any]:
         """Move a case to ``to_status`` (orchestrator only); return ``{"case"}`` read after the note.
 
-        A case that is ``on_hold`` is refused whatever the target (``held_case``, ``FORBIDDEN_TYPE``, XAIOS-371):
-        only a person resumes or cancels it, with ``aios.tools.case``, which does not go through this method.
+        Moving an ``on_hold`` case to ``open`` or ``cancelled`` is refused (``held_case``, ``FORBIDDEN_TYPE``,
+        XAIOS-371): only a person does that, with ``aios.tools.case``, which does not go through this method.
         """
         target = self._peek(case_id)
         chain_case = target["id"] if target and target["type"] == "case" else PLATFORM_CASE
