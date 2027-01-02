@@ -101,9 +101,15 @@ Goal: each listed account explained against something outside the general ledger
   their open items of this period. The sign-off checks that 1215 then equals the basis.
 - Unexplained difference or old reconciling items go to a human. An item you cannot trace to
   a document stays unexplained; do not attach an unrelated item because the amount fits.
-- A difference whose cause is documented may become an adjustment in the next step. Note the
-  certificate id and the cause in a comment for the journals agent; you do not post it.
-- Produces: `recon.accounts_total`, `recon.accounts_certified`, `recon.unexplained_difference_twd`.
+- Read `get_entities` with `close_run_id` (case fact `cutoff.close_run_id`) and `case_id`, and
+  record its `grni_basis_twd` unchanged as `recon.grni_basis_twd`. If it is `null`, record `null`:
+  never add up the bases yourself and never put 0.
+- The next step is skipped when `recon.grni_basis_twd` is 0, so raise these here, not there. A
+  difference that needs a correcting journal: open a `reconciliation_difference` exception with
+  the certificate id and the cause. An accrual other than goods received not invoiced that is due
+  this period: open an `other` exception. You do not post either.
+- Produces: `recon.accounts_total`, `recon.accounts_certified`, `recon.unexplained_difference_twd`,
+  `recon.grni_basis_twd`.
 
 ## accruals_adjustments (journal_preparation)
 
@@ -113,6 +119,8 @@ Goal: the period carries its own costs and income, and documented errors are cor
   find the basis (`get_calculation_basis`) and action `adjusting_journal.post`. The rationale
   must name the basis document id. The gateway decides amount and accounts, and parks the
   reversal in the next period.
+- A company whose goods received not invoiced basis is 0 gets no `adjusting_journal.post`
+  (an amount of 0 is refused).
 - Only `goods_received_not_invoiced` is implemented. For another type that is due, open an
   exception; do not try a different type to get it booked.
 - Corrections cite the reconciliation certificate that documents the cause.

@@ -45,6 +45,9 @@ Repeat until nothing more can advance:
      and transition it to `cancelled` with `outcome: skipped`, with a note quoting the facts used;
      before the transition, call `mcp__evidence__append_decision` with `data_refs` listing every fact
      path the step's `skip_when` uses, each as `{"type":"case_fact","id":"case.<path>"}`;
+     a skipped step that the process marks `verification: independent` is then reviewed: delegate
+     to `assurance-verifier` as in step 7, with the same handling of `fail`, BEFORE opening the
+     steps that depend on it;
    - otherwise create it (`create_item`, type `step`, `idempotency_key: <case_id>:<step_id>`).
    The tracker server re-checks dependencies and skip conditions; if it refuses, do not retry
    with different arguments. Open an exception of type `other`.
