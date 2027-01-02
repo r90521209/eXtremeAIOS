@@ -35,7 +35,7 @@ def simulated(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
         await a.subledger_processing(case_id, run_id)
         await a.gl_posting(case_id, run_id, validated["report_id"])
         certificate = (await a.account_reconciliation(case_id, run_id))["certificates"]["1210"]["id"]
-        await a.accruals_adjustments(case_id, run_id)
+        basis = (await a.accruals_adjustments(case_id, run_id))["basis"]["basis_document_id"]
         for skipped in ("intercompany_reconciliation", "consolidation"):
             await a.skip_when_single_entity(case_id, await a.open_r2r_step(case_id, skipped))
         step = await a.r2r_step(case_id, "financial_statements", R2R_REPORTING)
@@ -46,7 +46,7 @@ def simulated(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
             "other account": ["R2R-2610-SALE"],
             "other period": ["R2R-OPENING-E-TW01"],
             "entry": ["R2R-2610-RECEIPT"],
-            "source document": ["R2R-2610-PURCHASE", case_id],
+            "source document": ["R2R-2610-PURCHASE", case_id, basis],
         }
         answers = {"silent": await a.simulate_statements(case_id, step, run_id, PRIOR)}
         for name, evidence in cited.items():
@@ -66,7 +66,8 @@ def test_evidence_that_is_not_behind_the_change_is_rejected(simulated: dict[str,
 
 
 def test_an_entry_behind_the_change_or_its_source_document_explains_it(simulated: dict[str, Any]) -> None:
-    """AC2: the entry itself, or its source document next to the close case."""
+    """AC2: the entry itself, or its source document next to ids that do not count: the close case and the calculation
+    basis of its accrual."""
     unexplained = simulated["silent"]["derived"]["unexplained_material_variances"]
     assert unexplained > 0
     for name in ("entry", "source document"):

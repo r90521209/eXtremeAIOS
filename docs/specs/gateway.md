@@ -180,12 +180,12 @@ XAIOS-205 的實作說明：
 XAIOS-228 的實作說明（`financial_statements.generate`）：
 
 - 閘道用 `get_trial_balance` 與只給閘道用的 `get_account_mapping` 自行計算四張報表，和 ERP 寫入、預覽用的是同一個函式；`source_is_ledger` 把結果和 `get_statement_calculation`（ERP 依總帳當下計算，不寫入）逐行比對。結帳執行必須屬於本案、只含一家公司、期間等於 `close.period`。
-- payload 的 `variance_explanations` 是 `{line, text, evidence}` 的陣列或 null。`line` 是資產負債表或損益表的明細行（例如 `balance_sheet.inventory`）；`evidence` 是分錄、總帳分錄編號或參照、ERP 單據、案件的編號，至少一個且全部存在；`text` 以 `{{ref:<報表>.<行>[.comparison|.change]}}` 引用數字（不含版本編號），解析不到或含直接輸入的金額即不通過。
+- payload 的 `variance_explanations` 是 `{line, text, evidence}` 的陣列或 null。`line` 是資產負債表或損益表的明細行（例如 `balance_sheet.inventory`）；`evidence` 是分錄、總帳分錄編號或參照、ERP 單據、報表版本、本期分錄的計算基礎、案件的編號，至少一個且全部存在；`text` 以 `{{ref:<報表>.<行>[.comparison|.change]}}` 引用數字（不含版本編號），解析不到或含直接輸入的金額即不通過。
 - 衍生事實 `content_hash` 涵蓋各行的值（含比較值）、勾稽、重大差異與說明，不含版本編號與總帳位置；寫入函式在交易內重算並比對，不同即拒絕。
 - 重大差異只看資產負債表與損益表的明細行（含「本期淨利（未結帳）」），不看小計、合計、權益變動表與現金流量表。比較需要的門檻讀不到時，`comparison_matches_policy` 不通過。
 - 有關的證據（D78、D83，XAIOS-319）：`evidence` 中至少一個編號必須等於某筆總帳分錄的 `entry_no` 或 `reference_id`（來源單據，或 R2R 分錄的編號），而且該編號至少有一行分錄同時符合：屬於報表的公司；記到科目對應表中屬於該報表行的科目（「本期淨利（未結帳）」對應所有收入與費用科目）；落在造成差異的期間。資產負債表的行，期間是比較期間之後、到本期為止；損益表的行是本期或比較期間；沒有比較期間時只算本期。
 - 本結帳案件、結帳執行與它產生的文件不是任何分錄的編號或參照，所以不計入；本次結帳過帳的分錄算。這些編號、其他案件與單據可以附帶引用，但不能取代有關的證據。分錄或科目對應讀不到時不通過。拒絕訊息列出該報表行的科目。簽核的 `variances_explained` 用同一個函式。
-- 限制：不判斷說明文字是否合理，也不檢查引用的分錄金額是否足以解釋整個差異；這由會計主管與獨立驗證把關。
+- 限制：不判斷說明文字是否合理，也不檢查引用的分錄金額；金額為 0 的分錄行，以及過帳後又被補償沖銷的分錄，仍算有關。這由會計主管與獨立驗證把關。
 
 XAIOS-222 的實作說明（`disclosure_package.prepare`）：
 
