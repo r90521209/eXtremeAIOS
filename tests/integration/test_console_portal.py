@@ -13,7 +13,7 @@ import json
 import re
 import threading
 from collections.abc import Callable, Iterator
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -32,11 +32,15 @@ NAV_INVENTORY = PROTOTYPE / "docs" / "nav_inventory.json"
 # Pages that show system data (XAIOS-327, XAIOS-328); they have no prototype twin. A page id with ``:`` (a process
 # page) is listed whole; a name without it covers the page of that name. The transaction centre is not listed: without
 # real cases it is the prototype's page, and that is still compared.
-WIRED_PAGES: set[str] = {"proc:P-B01", "proc:P-B02"}
+# The assurance, autonomy and agent-roster pages (XAIOS-349) always show the configured O2C and P2P rows; everything
+# else on them is compared with the prototype in test_portal_evidence_and_governance.py. The trace page is not listed:
+# without cases it is the prototype's page.
+WIRED_PAGES: set[str] = {"proc:P-B01", "proc:P-B02", "assure", "auto", "agents"}
 REMOVED_DEMO_CONTROL = "▶ 模擬推進下一階段"  # the one control of the original that the portal does not have
 DEMO_WORDS = ("情境", "腳本", "即時資料", "示範")
 PRODUCT_PHRASES = ("風險情境評估", "安全情境")  # product wording of the prototype, not demo controls (lead decision 3)
 TENANT = "demo-tw-mfg"
+PROTOTYPE_TODAY = datetime(2026, 12, 27, 12, tzinfo=UTC)  # the prototype's fixed "today"; noon, so any local zone agrees
 
 
 @pytest.fixture
@@ -126,7 +130,11 @@ def _csp(headers: dict[str, str]) -> dict[str, list[str]]:
 
 def test_every_menu_page_opens_under_every_role(env: None) -> None:
     inventory = json.loads(NAV_INVENTORY.read_text(encoding="utf-8"))
-    with ConsoleService("normal", port=0, readonly_selfcheck=False).start() as service:
+    # The portal's dates follow the day the console starts (XAIOS-315). Started on the prototype's own "today" they
+    # are the prototype's, so every page that shows dates is still compared with the original, date by date.
+    with clock.use_clock(clock.FixedClock(PROTOTYPE_TODAY)):
+        console = ConsoleService("normal", port=0, readonly_selfcheck=False)
+    with console.start() as service:
         for path in ("/", "/portal/app.js"):
             status, headers, _ = _fetch(service, path)
             assert status == 200, path
@@ -378,7 +386,7 @@ def _check_markup_is_text(service: ConsoleService, page: Page, attack: str) -> N
         page.evaluate(f"go('{name}')")
         if name == "txflow":
             page.locator(f".tabs button[data-args*='{attack}']").click()
-        if name != "mail":  # the mail page shows no system data yet: only that nothing of the text is on it as markup
+        if name != "mail":  # the mail page shows only mails the system sent (none here): nothing of the text as markup
             text = page.locator("#main").inner_text()
             assert ATTACK_NAME in text and ATTACK_TEXT in text, (name, text)
         assert page.evaluate("window.__pwned === undefined"), name

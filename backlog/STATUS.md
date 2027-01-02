@@ -356,6 +356,30 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
 - 測試：`tests/integration/test_demo_operator_console.py` 三個測試，每個驗收條件一個；`test_demo_writes_require_token` 的 `create_case` 預期由 501 改為 400。
 - 已知限制：真實 Agent 屬 XAIOS-345；重來與時鐘屬 XAIOS-346；啟動捷徑屬 XAIOS-347。
 
+## D4-3a 產品畫面的數字、信件中心與日期（XAIOS-315）
+
+- 完成內容：控制塔、營運總覽、職務儀表板的數字為原型起點加本次啟動後的真實增量；信件中心最上面列寄件匣的信；原型的固定日期改由啟動當天推算（`/portal/today.js`）。細節見 `docs/specs/ops-console.md` 第 5.15 節。
+- 測試：`tests/integration/test_portal_numbers_mail_dates.py` 三個測試，每個驗收條件一個；`test_console_portal.py` 的逐頁比對改在原型的「今天」啟動主控台。規格列的刻意破壞都讓測試失敗，已還原。
+- 已知限制：
+  - 寄件匣沒有時間欄，資料目錄沿用舊資料時，先前寄的信也標「本次寄出」。
+  - 客戶接受報價等部分 ERP 事件取系統時間、其他取模擬時鐘；兩者對齊屬 XAIOS-346。
+
+## D4-3b 產品畫面的資料串連、確信、自主管理、Agent 名冊（XAIOS-349）
+
+- 完成內容：資料串連列出交易案件的證據與整條鏈的驗證結果；確信、自主管理、Agent 名冊的 O2C、P2P 列改為系統的情境、認證標準、租戶自主政策與名冊。`/api/cases/{case_id}/evidence` 加 `chain`。細節見 `docs/specs/ops-console.md` 第 5.16 節。
+- 測試：`tests/integration/test_portal_evidence_and_governance.py` 兩個測試，每個驗收條件一個。
+- 已知限制：
+  - 沒有認證執行結果的來源，確信頁固定寫「尚無認證結果」；保證執行器實作後要接上。
+  - 自主管理顯示政策設定的等級，不反映閘道的自動降級。
+  - 原型的確信與自主流程方框維持原樣（仍畫成已執行）。
+  - 證據的內容摘要照紀錄原文顯示，多為英文；翻譯會和雜湊保護的紀錄不一致。
+
+## D4-5c 重來：開始乾淨的新一輪（XAIOS-346）
+
+- 完成內容：示範啟動與操控台「重來」共用同一段程式：舊資料改名到 `previous/`（只動帶標記檔的示範目錄，不刪除）、以既有指令建新資料、時鐘與預算期間對齊今天；產品畫面自動回到起點；共用腳本輔助方法寫入的摘要、理由、審查意見與步驟說明改為繁體中文。細節與中途失敗的狀態見 `docs/specs/ops-console.md` 第 5.17 節。
+- 測試：`tests/integration/test_demo_reset.py` 三個測試；`test_demo_writes_require_token` 的 `reset` 預期由 501 改為 400；`test_operator_console_exists_only_in_demo_mode` 原本斷言示範啟動後資料目錄不存在，改為啟動建立的資料在未授權要求後不變。
+- 已知限制：派工程式接上掛鉤屬 XAIOS-345；同一資料根目錄用不同連接埠的兩個示範主控台沒有互鎖。
+
 ## O2C 腳本化 S01（含合約）與 S03（含生產）跑到結案（XAIOS-271）
 
 `tests/integration/test_fake_agent_s01_s03.py` 兩個測試（假代理，不花模型費用）：
