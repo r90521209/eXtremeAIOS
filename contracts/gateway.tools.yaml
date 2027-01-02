@@ -61,7 +61,7 @@ tools:
     input: {action_id: string}
     output: {action: object, history: array}
     errors: [SCHEMA_VIOLATION, INTERNAL_ERROR]
-    notes: An unknown action_id is SCHEMA_VIOLATION.
+    notes: An unknown action_id is SCHEMA_VIOLATION. After a human has decided, the state stays pending_approval until execute_action is called.
   cancel_action:
     access: write
     input: {actor: string, run_id: string, action_id: string, reason: string}

@@ -1,12 +1,17 @@
 """The console's HTTP service: standard library only, local only, the portal's static files, read-only data API,
-guarded demo routes.
+guarded demo routes, and in demo mode the operator console page.
 
 Every request passes, in this order: the peer address must be a loopback address and the ``Host`` header must be
 ``127.0.0.1`` or ``localhost`` (else 403, no data); then the route. Data API paths (``/api/...``) answer GET and
 HEAD only (any other method: 405). The demo routes (``/demo/...``) exist only in demo mode (in normal mode: 404);
 they need the demo token in the ``X-Demo-Token`` header (none: 401, wrong: 403; a token in the URL is never read)
-and then hand over to the handler registered for the route (none registered: 501). The three routes are the
-registration points of XAIOS-316 (approval decision) and XAIOS-317 (console: new case, reset).
+and then hand over to the handler registered for the route (none registered: 501). All are POST but
+``GET /demo/state``. The registration points: the approval decision (XAIOS-325, ``demo_actions.py``), new case and
+state (XAIOS-317, ``demo_session.py``) and reset (XAIOS-346, ``demo_session.py`` and ``demo_round.py``), all registered
+at start-up. While a reset changes the data, the data API and the other demo routes answer 503. The operator console
+page (``/console``) and its files exist only in demo mode (in normal mode: 404). A handler refuses a request with
+:class:`DemoError`. Demo mode does not start on a data directory inside the repository's ``var/``; on start it makes a
+new round when there is no data directory yet or the demo created it (``demo_round.py``).
 
 Nothing the service sends contains the demo token, a credential-looking environment value or a full bank account
 (see ``redact.py``). Nothing is logged.
@@ -18,6 +23,7 @@ import json
 import os
 import re
 import secrets
+import socket
 import sys
 import threading
 from collections.abc import Callable
@@ -32,12 +38,12 @@ import yaml
 from aios.adapters.erp.mock import db as erp_db
 from aios.common import clock
 from aios.common.config import load_for_service
-from aios.common.context import REPO_ROOT, get_context
-from aios.console import guards, redact
+from aios.common.context import DATA_ROOT_NAME, REPO_ROOT, get_context
+from aios.console import demo_round, guards, redact
 from aios.console.api import Api, NotFound
 from aios.console.sources import ReadOnlyRules, ReadOnlyTracker, SourceUnavailable
 
-__all__ = ["ConsoleService", "ConsoleStartError", "DemoRequest"]
+__all__ = ["ConsoleService", "ConsoleStartError", "DemoError", "DemoRequest"]
 
 MODES = ("normal", "demo")
 TOKEN_HEADER = "X-Demo-Token"
@@ -54,15 +60,29 @@ PORTAL_DIR = Path(__file__).resolve().parent / "portal"
 PORTAL_FILES = {
     "index.html": "text/html; charset=utf-8",
     "app.js": "text/javascript; charset=utf-8",
+    "bind.js": "text/javascript; charset=utf-8",
+    "demo-session.js": "text/javascript; charset=utf-8",  # shared by the product page and the operator console
     "styles.css": "text/css; charset=utf-8",
     "i18n/en.js": "text/javascript; charset=utf-8",
+    "today.js": "text/javascript; charset=utf-8",  # not a file: ConsoleService.today_script
 }
+# The operator console's files, from the same folder: served in demo mode only.
+CONSOLE_FILES = {
+    "console.html": "text/html; charset=utf-8",
+    "console.js": "text/javascript; charset=utf-8",
+    "console.css": "text/css; charset=utf-8",
+}
+CONSOLE_PAGE = "/console"
 MAX_BODY_BYTES = 64 * 1024
 _DEMO_ROUTES = (
     (re.compile(r"^/demo/approvals/([A-Za-z0-9_.-]{1,128})/decision$"), "approval_decision"),
     (re.compile(r"^/demo/cases$"), "create_case"),
     (re.compile(r"^/demo/reset$"), "reset"),
+    (re.compile(r"^/demo/state$"), "state"),
 )
+_GET_ROUTES = frozenset({"state"})  # every other demo route is POST
+_NEEDS_ROUND = frozenset({"approval_decision", "create_case"})  # refused while the round is incomplete
+_RESETTING = {"error": "resetting", "reason": "重來中"}
 _UNSAFE_METHODS = ("POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT")
 
 
@@ -70,11 +90,21 @@ class ConsoleStartError(Exception):
     """The service must not start (fail closed)."""
 
 
+class DemoError(Exception):
+    """A demo handler refuses the request: the HTTP status, the reason and further fields sent back."""
+
+    def __init__(self, status: int, reason: str, extra: dict[str, Any] | None = None) -> None:
+        super().__init__(reason)
+        self.status = status
+        self.reason = reason
+        self.extra = extra or {}
+
+
 @dataclass(frozen=True)
 class DemoRequest:
     """What a registered demo handler gets after the guards passed."""
 
-    route: str  # approval_decision | create_case | reset
+    route: str  # approval_decision | create_case | reset | state
     params: dict[str, str]  # approval_decision: {"item_id": ...}
     body: Any  # the parsed JSON body, or None
 
@@ -107,6 +137,12 @@ class ConsoleService:
             raise ConsoleStartError(f"the console listens on a loopback address only, not {host!r}")
         self.mode = mode
         self.context = get_context()
+        # Before anything is opened or written: demo mode writes, and never into the repository's runtime data.
+        if mode == "demo" and self.context.data_dir.resolve().is_relative_to((REPO_ROOT / DATA_ROOT_NAME).resolve()):
+            raise ConsoleStartError(
+                f"demo mode needs its own data directory, not one inside {REPO_ROOT / DATA_ROOT_NAME}; "
+                "set AIOS_DATA_DIR"
+            )
         self.config = load_for_service()
         self.console_cfg = yaml.safe_load((REPO_ROOT / CONSOLE_CONFIG).read_text(encoding="utf-8"))
         if mode == "normal" and readonly_selfcheck:
@@ -114,6 +150,24 @@ class ConsoleService:
         self._token = guards.new_token() if mode == "demo" else None
         self._peer_of = peer_of or (lambda handler: handler.client_address[0])
         self._handlers: dict[str, DemoHandler] = {}
+        self._demo_session = None
+        self.gate = demo_round.RequestGate()  # shut only by a reset (demo mode)
+        self.rounds = None
+        if mode == "demo":
+            from aios.console import (  # both import this module
+                demo_actions,
+                demo_session,
+            )
+
+            self.rounds = demo_round.DemoRounds(
+                self.context.data_dir, self.context.tenant, self.gate, self.round_started
+            )
+            self.register_demo_handler("approval_decision", demo_actions.approval_decision_handler(self))
+            self._demo_session = demo_session.DemoSession(self)
+            self.register_demo_handler("create_case", self._demo_session.create_case)
+            self.register_demo_handler("state", self._demo_session.state)
+            self.register_demo_handler("reset", self._demo_session.reset)
+            self.register_round_component(self._demo_session)
         self.started_at = clock.now()
         tracker = ReadOnlyTracker()
         rules = ReadOnlyRules(
@@ -122,9 +176,16 @@ class ConsoleService:
         )
         self.api = Api(self.config, tracker, rules, self.console_cfg, self.started_at, self.redactor)
         listen = (self.console_cfg.get("server") or {}).get("port", 8787) if port is None else port
-        self.httpd = ThreadingHTTPServer((host, listen), _make_handler(self))
-        self.httpd.daemon_threads = True
+        self.httpd = _ConsoleServer((host, listen), _make_handler(self))
         self._thread: threading.Thread | None = None
+        # After the port is taken: a second start on the same port must not move a running demo's data.
+        if self.rounds is not None:
+            try:
+                if self.rounds.start():
+                    self.round_started()
+            except demo_round.RoundError as exc:
+                self.httpd.server_close()
+                raise ConsoleStartError(exc.reason) from exc
 
     # --- life cycle ----------------------------------------------------------------------------------
     @property
@@ -141,7 +202,7 @@ class ConsoleService:
         return self._token
 
     def register_demo_handler(self, route: str, handler: DemoHandler) -> None:
-        """Connect the behaviour of a demo route: ``approval_decision``, ``create_case`` or ``reset``."""
+        """Connect the behaviour of a demo route: ``approval_decision``, ``create_case``, ``reset`` or ``state``."""
         if self.mode != "demo":
             raise ConsoleStartError("demo handlers exist in demo mode only")
         if route not in {name for _, name in _DEMO_ROUTES}:
@@ -150,6 +211,16 @@ class ConsoleService:
 
     def demo_handler(self, route: str) -> DemoHandler | None:
         return self._handlers.get(route)
+
+    def register_round_component(self, component: demo_round.RoundComponent) -> None:
+        """The hook for stopping and restarting further components at a reset (XAIOS-345: the dispatcher)."""
+        if self.rounds is None:
+            raise ConsoleStartError("round components exist in demo mode only")
+        self.rounds.components.append(component)
+
+    def round_started(self) -> None:
+        """New data is in place: the numbers "since start" and the base day of the dates begin again."""
+        self.started_at = self.api.started_at = clock.now()
 
     def start(self) -> ConsoleService:
         if self._thread is not None:
@@ -163,6 +234,10 @@ class ConsoleService:
             self.httpd.shutdown()
             self._thread.join(timeout=10)
         self.httpd.server_close()
+        if self.rounds is not None:
+            self.rounds.wait(self.rounds.stop_timeout)
+        if self._demo_session is not None:  # after the server: no new case can be asked for
+            self._demo_session.close()
 
     def __enter__(self) -> Self:
         self.start()
@@ -187,25 +262,53 @@ class ConsoleService:
             )
 
     # --- response bodies -----------------------------------------------------------------------------
-    def redactor(self) -> redact.Redactor:
-        try:
-            accounts = redact.known_accounts(erp_db.database_path(), erp_db.seed_path())
-        except Exception as exc:  # noqa: BLE001 - an unreadable ERP must not stop the other sources
-            print(f"console: accounts not loaded ({type(exc).__name__})", file=sys.stderr, flush=True)
-            accounts = set()
-        return redact.Redactor(accounts, redact.secret_values([self._token] if self._token else []))
+    def today_script(self) -> bytes:
+        """``/portal/today.js``: the base day of the portal's dates, the local date of this start."""
+        return f"const BASE_DAY='{self.started_at.astimezone().date().isoformat()}';\n".encode()
+
+    def redactor(self, accounts: bool = True) -> redact.Redactor:
+        """``accounts=False`` opens no database: for the fixed texts answered outside the request gate."""
+        found: set[str] = set()
+        if accounts:
+            try:
+                found = redact.known_accounts(erp_db.database_path(), erp_db.seed_path())
+            except Exception as exc:  # noqa: BLE001 - an unreadable ERP must not stop the other sources
+                print(f"console: accounts not loaded ({type(exc).__name__})", file=sys.stderr, flush=True)
+        return redact.Redactor(found, redact.secret_values([self._token] if self._token else []))
+
+
+class _ConsoleServer(ThreadingHTTPServer):
+    """The port belongs to one process.
+
+    On Windows the address reuse of ``HTTPServer`` lets a second process bind a port that is in use (a double click on
+    the start shortcut would then move the data of the running demo), so the socket is made exclusive there. Elsewhere
+    the reuse stays: it only lets a restart take the port of the process that just ended.
+    """
+
+    daemon_threads = True
+
+    def server_bind(self) -> None:
+        exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)  # exists on Windows only
+        if exclusive is not None:
+            self.allow_reuse_address = False
+            self.socket.setsockopt(socket.SOL_SOCKET, exclusive, 1)
+        super().server_bind()
 
 
 def _make_handler(service: ConsoleService) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.0"
+        gated = False  # set while the request is let in by the gate (one request per instance: HTTP/1.0)
 
         # --- plumbing ---
         def log_message(self, format: str, *args: Any) -> None:  # nothing is logged (no tokens in URLs)
             return None
 
         def _send(self, status: int, payload: dict[str, Any], extra: dict[str, str] | None = None) -> None:
-            body = service.redactor().dump(payload)
+            # Data of the round is only answered inside the gate; the answers outside it are fixed texts, and reading
+            # the accounts for them would open an ERP database that a reset may be moving or building.
+            redactor = service.redactor() if self.gated else service.redactor(accounts=False)
+            body = redactor.dump(payload)
             self.send_response(status)
             self.send_header("Content-Type", "application/json; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
@@ -224,7 +327,8 @@ def _make_handler(service: ConsoleService) -> type[BaseHTTPRequestHandler]:
                 self._send(403, {"error": "forbidden"})
                 return
             path = urlsplit(self.path)
-            if path.path == "/" or path.path.startswith("/portal/"):
+            console_page = path.path == CONSOLE_PAGE and service.mode == "demo"
+            if path.path == "/" or path.path.startswith("/portal/") or console_page:
                 self._static(method, path.path)
             elif path.path == "/demo" or path.path.startswith("/demo/"):
                 self._demo(method, path.path)
@@ -238,13 +342,15 @@ def _make_handler(service: ConsoleService) -> type[BaseHTTPRequestHandler]:
             if method not in ("GET", "HEAD"):
                 self._send(405, {"error": "method_not_allowed"}, {"Allow": "GET, HEAD"})
                 return
-            name = "index.html" if path == "/" else path[len("/portal/"):]
-            content_type = PORTAL_FILES.get(name)
+            pages = {"/": "index.html", CONSOLE_PAGE: "console.html"}
+            name = pages[path] if path in pages else path[len("/portal/"):]
+            files = {**PORTAL_FILES, **CONSOLE_FILES} if service.mode == "demo" else PORTAL_FILES
+            content_type = files.get(name)
             if content_type is None or ".." in path or "%" in path or "\\" in path:
                 self._send(404, {"error": "not_found"})
                 return
             try:
-                body = (PORTAL_DIR / name).read_bytes()
+                body = service.today_script() if name == "today.js" else (PORTAL_DIR / name).read_bytes()
             except OSError:
                 self._send(404, {"error": "not_found"})
                 return
@@ -263,17 +369,22 @@ def _make_handler(service: ConsoleService) -> type[BaseHTTPRequestHandler]:
             if method not in ("GET", "HEAD"):
                 self._send(405, {"error": "method_not_allowed"}, {"Allow": "GET, HEAD"})
                 return
-            try:
-                payload = service.api.get(path, query)
-            except NotFound:
-                self._send(404, {"error": "not_found"})
-            except SourceUnavailable as exc:
-                self._send(503, {"error": "source_unavailable", "source": exc.source})
-            except Exception as exc:  # noqa: BLE001 - the detail stays on the machine's stderr, class only
-                print(f"console: {type(exc).__name__} on a data request", file=sys.stderr, flush=True)
-                self._send(500, {"error": "internal"})
-            else:
-                self._send(200, payload)
+            with service.gate.request() as entered:
+                if not entered:
+                    self._send(503, _RESETTING)
+                    return
+                self.gated = True
+                try:
+                    payload = service.api.get(path, query)
+                except NotFound:
+                    self._send(404, {"error": "not_found"})
+                except SourceUnavailable as exc:
+                    self._send(503, {"error": "source_unavailable", "source": exc.source})
+                except Exception as exc:  # noqa: BLE001 - the detail stays on the machine's stderr, class only
+                    print(f"console: {type(exc).__name__} on a data request", file=sys.stderr, flush=True)
+                    self._send(500, {"error": "internal"})
+                else:
+                    self._send(200, payload)
 
         # --- demo routes ---
         def _demo(self, method: str, path: str) -> None:
@@ -291,15 +402,26 @@ def _make_handler(service: ConsoleService) -> type[BaseHTTPRequestHandler]:
                 found = pattern.match(path)
                 if found is None:
                     continue
-                if method != "POST":
-                    self._send(405, {"error": "method_not_allowed"}, {"Allow": "POST"})
+                allowed = "GET" if route in _GET_ROUTES else "POST"
+                if method != allowed:
+                    self._send(405, {"error": "method_not_allowed"}, {"Allow": allowed})
                     return
                 handler = service.demo_handler(route)
                 if handler is None:
                     self._send(501, {"error": "not_implemented"})
                     return
-                self._run_handler(handler, DemoRequest(route, {"item_id": found.group(1)} if found.groups() else {},
-                                                       self._body()))
+                request = DemoRequest(route, {"item_id": found.group(1)} if found.groups() else {}, self._body())
+                if route == "reset":  # it shuts the gate itself; a second one is refused by the round's lock
+                    self._run_handler(handler, request)
+                    return
+                with service.gate.request() as entered:
+                    self.gated = entered
+                    if not entered:
+                        self._send(503, _RESETTING)
+                    elif route in _NEEDS_ROUND and service.rounds is not None and service.rounds.problem:
+                        self._send(409, {"error": "refused", "reason": service.rounds.problem})
+                    else:
+                        self._run_handler(handler, request)
                 return
             self._send(404, {"error": "not_found"})
 
@@ -311,12 +433,14 @@ def _make_handler(service: ConsoleService) -> type[BaseHTTPRequestHandler]:
             raw = self.rfile.read(length) if length > 0 else b""
             try:
                 return json.loads(raw.decode("utf-8")) if raw.strip() else None
-            except ValueError:
+            except (ValueError, RecursionError):  # not JSON, or nested too deeply to read
                 return None
 
         def _run_handler(self, handler: DemoHandler, request: DemoRequest) -> None:
             try:
                 result = handler(request)
+            except DemoError as exc:
+                self._send(exc.status, {**exc.extra, "error": "refused", "reason": exc.reason})
             except Exception as exc:  # noqa: BLE001 - class only, as for the data API
                 print(f"console: {type(exc).__name__} in demo route {request.route}", file=sys.stderr, flush=True)
                 self._send(500, {"error": "internal"})
