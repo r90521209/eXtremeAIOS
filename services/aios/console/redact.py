@@ -4,9 +4,12 @@
   named ``bank_account``, ``*_bank_account``, ``payee_account`` and ``account_number`` are masked by name; any
   string anywhere that contains a full account number of the ERP master data or the seed (decision 7: matched
   against the known accounts, not by digit length) has it replaced by the masked form.
-- A note a supplier wrote on a quote or an invoice may name an account that no account field holds (XAIOS-355):
-  every run of nine or more digits in such a note (hyphens or spaces between them, ISO dates apart) counts as a
-  known account too, so it is masked in every response that repeats it. Over-masking a phone number is accepted.
+- A note a supplier wrote on a quote or an invoice may name an account that no account field holds (XAIOS-355), so
+  for this text alone a digit rule applies: every run of nine or more digits (hyphens or spaces between them; ISO
+  dates and ERP document numbers apart) is masked in every ``note``, and where another string repeats one of the first notes' runs.
+  Over-masking a phone number is accepted.
+- Accounts are replaced in strings and dictionary keys only, never in the serialized text: outside parties write
+  account numbers and notes, and a run such as 100000000 must not turn an amount into invalid JSON.
 - No value of an environment variable whose name contains TOKEN, KEY, SECRET, PASSWORD or CREDENTIAL, and no
   demo token, is ever sent; fields named ``token``, ``secret``, ``password``, ``api_key``, ``authorization`` are
   left out.
@@ -33,10 +36,11 @@ CREDENTIAL_WORDS = ("TOKEN", "KEY", "SECRET", "PASSWORD", "CREDENTIAL")
 KEEP_LAST = 4
 _MIN_SECRET_LENGTH = 6  # shorter values would blank out ordinary words
 REDACTED = "[redacted]"
-_NOTE_TABLES = frozenset({"supplier_quotes", "inbound_invoices"})  # their ``note`` is the supplier's free text
-_ISO_DATE = re.compile(r"(?<!\d)(?:19|20)\d\d-\d\d-\d\d(?![-\d])")
-# Not after a Latin letter: ``PO-123456789`` is a document id, not an account.
-_NOTE_ACCOUNT = re.compile(r"(?<![A-Za-z0-9_])(?<![A-Za-z][-_])\d(?:[ \-‐-―－]?\d){8,}")
+_NOTE_TABLES = ("supplier_quotes", "inbound_invoices")  # their ``note`` is the supplier's free text
+# Never an account: an ISO date, and a document number of the ERP (``PO-2027-000123``), which a supplier often quotes.
+_NO_ACCOUNT = re.compile(r"(?<!\d)(?:19|20)\d\d-\d\d-\d\d(?![-\d])|(?<![A-Za-z])[A-Z]{1,6}-(?:19|20)\d\d-\d{1,6}(?![-\d])")
+_NOTE_ACCOUNT = re.compile(r"(?<!\d)\d(?:[ \u00a0\u3000\-‐-―－]?\d){8,}")
+_MAX_NOTE_ACCOUNTS = 100  # looked for outside the notes: a note full of numbers must not slow every response down
 
 
 def mask_account(value: str, keep: int = KEEP_LAST) -> str:
@@ -46,13 +50,46 @@ def mask_account(value: str, keep: int = KEEP_LAST) -> str:
     return "*" * (len(value) - keep) + value[-keep:]
 
 
+def _mask_note(note: str) -> str:
+    """A note with every digit run masked that may be an account; dates and document numbers stay."""
+    parts, last = [], 0
+    for kept in _NO_ACCOUNT.finditer(note):
+        parts += [_NOTE_ACCOUNT.sub(lambda m: mask_account(m[0]), note[last:kept.start()]), kept[0]]
+        last = kept.end()
+    return "".join(parts) + _NOTE_ACCOUNT.sub(lambda m: mask_account(m[0]), note[last:])
+
+
 def _is_account_key(key: str) -> bool:
     lowered = key.lower()
     return lowered in ACCOUNT_KEYS or lowered.endswith("_bank_account")
 
 
+def _note_accounts(note: str) -> list[str]:
+    return _NOTE_ACCOUNT.findall(_NO_ACCOUNT.sub("|", note))
+
+
+def note_accounts(database: Path | None) -> set[str]:
+    """The digit runs in the notes of supplier quotes and invoices, at most ``_MAX_NOTE_ACCOUNTS``."""
+    found: set[str] = set()
+    if database is None or not database.exists():
+        return found
+    db = sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True)
+    try:
+        for table in _NOTE_TABLES:
+            if "note" not in [c[1] for c in db.execute(f'PRAGMA table_info("{table}")')]:
+                continue  # an ERP database without this table
+            for (note,) in db.execute(f'SELECT note FROM "{table}" WHERE note IS NOT NULL ORDER BY rowid'):
+                for account in _note_accounts(str(note)):
+                    if len(found) >= _MAX_NOTE_ACCOUNTS:
+                        return found
+                    found.add(account)
+    finally:
+        db.close()
+    return found
+
+
 def known_accounts(database: Path | None, seed: Path | None) -> set[str]:
-    """Every full account number in the ERP database (read-only) and the seed file, and those in supplier notes."""
+    """Every full account number in the ERP database (read-only) and the seed file."""
     found: set[str] = set()
     if database is not None and database.exists():
         db = sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True)
@@ -62,10 +99,6 @@ def known_accounts(database: Path | None, seed: Path | None) -> set[str]:
                 for column in columns:
                     rows = db.execute(f'SELECT "{column}" FROM "{table}"').fetchall()
                     found.update(row[0] for row in rows if isinstance(row[0], str) and row[0])
-                if table in _NOTE_TABLES:
-                    for (note,) in db.execute(f'SELECT note FROM "{table}"').fetchall():
-                        if isinstance(note, str):
-                            found.update(_NOTE_ACCOUNT.findall(_ISO_DATE.sub("|", note)))
         finally:
             db.close()
     if seed is not None and seed.exists():
@@ -96,10 +129,13 @@ def secret_values(extra: Iterable[str] = ()) -> set[str]:
 class Redactor:
     """Built per request, so accounts and environment values are current."""
 
-    def __init__(self, accounts: Iterable[str], secrets_: Iterable[str]) -> None:
+    def __init__(self, accounts: Iterable[str], secrets_: Iterable[str], noted: Iterable[str] = ()) -> None:
         # Longest first: a number that contains another one is replaced as a whole.
         self._accounts = sorted(set(accounts), key=len, reverse=True)
         self._secrets = sorted(set(secrets_), key=len, reverse=True)
+        # Accounts only a note names: whole digit runs, so that a part of another number never matches.
+        runs = "|".join(re.escape(a) for a in sorted(set(noted), key=len, reverse=True))
+        self._noted = re.compile(rf"(?<!\d)(?:{runs})(?!\d)") if runs else None
 
     def clean(self, node: Any, in_account: bool = False) -> Any:
         """A copy of ``node`` with keys omitted or masked and strings scrubbed."""
@@ -109,7 +145,10 @@ class Redactor:
                 if isinstance(key, str) and key.lower() in OMITTED_KEYS:
                     continue
                 named = isinstance(key, str) and _is_account_key(key)
-                if isinstance(value, str) and (named or (in_account and key in _LEAF_KEYS)):
+                name, key = key, self.scrub(key) if isinstance(key, str) else key
+                if name == "note" and isinstance(value, str):
+                    value = _mask_note(value)
+                if isinstance(value, str) and (named or (in_account and name in _LEAF_KEYS)):
                     out[key] = mask_account(value)
                 elif named and isinstance(value, (int, float)) and not isinstance(value, bool):
                     out[key] = mask_account(str(value))
@@ -126,17 +165,18 @@ class Redactor:
         for account in self._accounts:
             if account in text:
                 text = text.replace(account, mask_account(account))
+        if self._noted is not None:
+            text = self._noted.sub(lambda found: mask_account(found[0]), text)
         for secret in self._secrets:
             if secret in text:
                 text = text.replace(secret, REDACTED)
         return text
 
     def dump(self, payload: Any) -> bytes:
-        """The response body: cleaned, serialized, and scrubbed once more as text (dictionary keys, escapes)."""
-        text = json.dumps(self.clean(payload), ensure_ascii=False, separators=(",", ":"), default=str)
+        """The response body: cleaned, serialized, and searched once more for credentials as text (escapes)."""
+        text = json.dumps(self.clean(payload), ensure_ascii=False, separators=(",", ":"),
+                          default=lambda value: self.scrub(str(value)))
         for secret in self._secrets:
             for form in {secret, json.dumps(secret, ensure_ascii=False)[1:-1]}:
                 text = text.replace(form, REDACTED)
-        for account in self._accounts:
-            text = text.replace(account, mask_account(account))
         return text.encode("utf-8")

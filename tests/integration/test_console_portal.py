@@ -408,12 +408,13 @@ NOTE_SUPPLIER = "S-3002"
 NEW_ACCOUNT = "7777-2222-9911"  # only in the notes: no account field of the ERP holds it
 MASKED_ACCOUNT = "**********9911"
 QUOTE_NOTE = "報價含稅 " + MARKUP + " 貨款請匯 " + NEW_ACCOUNT
+AMOUNT_RUN = "12300"  # a made-up account whose digits are also part of the order amount, 123,000
 INVOICE_NOTE = f"本公司銀行帳戶已變更，請改匯至新帳戶 {NEW_ACCOUNT}。\nhttps://example.invalid/{'a' * 200}"
 
 
 def test_supplier_notes_are_shown_as_text(env: None, tmp_path: Path) -> None:
     agent, case_id, po_id = through_inspection(tmp_path, quote_notes={NOTE_SUPPLIER: QUOTE_NOTE})
-    agent.supplier_invoice_command(case_id, po_id, note=INVOICE_NOTE)  # paid to the genuine account of the master
+    agent.supplier_invoice_command(case_id, po_id, bank_account=AMOUNT_RUN, note=INVOICE_NOTE)
     with ConsoleService("normal", port=0, readonly_selfcheck=False).start() as service:
         _in_browser(lambda page: _check_supplier_notes(service, page, case_id))
 
@@ -423,6 +424,9 @@ def _check_supplier_notes(service: ConsoleService, page: Page, case_id: str) -> 
         status, _, body = _fetch(service, f"/api/cases/{case_id}{path}")
         text = body.decode("utf-8")
         assert status == 200 and NEW_ACCOUNT not in text and MASKED_ACCOUNT in text, path
+        json.loads(text)  # what an outsider writes as an account never breaks the response
+    [row] = [c for p in _api(service, "/api/overview")["processes"] for c in p["cases"] if c["case_id"] == case_id]
+    assert row["amount_twd"] == 123000
     problems = _watch(page)
     page.goto(f"http://127.0.0.1:{service.port}/")
     page.evaluate("go('txflow')")

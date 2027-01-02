@@ -274,12 +274,14 @@ class ConsoleService:
     def redactor(self, accounts: bool = True) -> redact.Redactor:
         """``accounts=False`` opens no database: for the fixed texts answered outside the request gate."""
         found: set[str] = set()
+        noted: set[str] = set()
         if accounts:
             try:
                 found = redact.known_accounts(erp_db.database_path(), erp_db.seed_path())
+                noted = redact.note_accounts(erp_db.database_path())
             except Exception as exc:  # noqa: BLE001 - an unreadable ERP must not stop the other sources
                 print(f"console: accounts not loaded ({type(exc).__name__})", file=sys.stderr, flush=True)
-        return redact.Redactor(found, redact.secret_values([self._token] if self._token else []))
+        return redact.Redactor(found, redact.secret_values([self._token] if self._token else []), noted)
 
 
 class _ConsoleServer(ThreadingHTTPServer):
