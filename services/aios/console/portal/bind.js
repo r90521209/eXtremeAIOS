@@ -1,6 +1,8 @@
 // ===== XAIOS-327、328：把系統的真實案件接到待辦與核准頁、交易執行中心與 P-B01／P-B02 流程頁 =====
 // ===== XAIOS-315：控制塔、營運總覽、職務儀表板的數字，信件中心的寄件匣 =====
-// 資料只來自唯讀資料介面（/api/overview、/api/outbox、/api/cases/{id}、/api/cases/{id}/evidence），前一次讀完 10 秒後重讀。
+// ===== XAIOS-349：資料串連的證據鏈與驗證結果，確信、自主管理、Agent 名冊的系統設定 =====
+// 資料只來自唯讀資料介面（/api/overview、/api/outbox、/api/cases/{id}、/api/cases/{id}/evidence、
+// /api/agents、/api/autonomy、/api/assurance），前一次讀完 10 秒後重讀。
 // 規則（docs/specs/ops-console.md 第 6 節）：來自系統或外部的文字一律用 textContent 或建立節點寫入，不拼進 innerHTML；
 // 本檔所有畫面都用 el() 建立節點（el() 是外部文字唯一的寫入函式：字串一律成為文字節點）；沒有行內事件，動作用 data-act 加 app.js 的事件委派。
 // 資料介面讀不到時 REAL 是空的，接系統的頁面就退回原型的假資料並在頁首標明，不會白頁；個別來源讀不到時標出來源、其餘照常。
@@ -38,7 +40,7 @@ const ACTIONS={'message.send':['寄送信件','Send message'],'quote.issue':['�
 const actName=t=>ACTIONS[t]?T(ACTIONS[t][0],ACTIONS[t][1]):title(t||'action');
 const STATES={simulated:['已模擬','Simulated'],pending_approval:['待核准','Pending approval'],approved:['已核准','Approved'],rejected:['未通過檢查','Refused by the checks'],denied:['人類已退回','Rejected by a person'],expired:['已失效','Expired'],executing:['執行中','Executing'],executed:['已執行','Executed'],verified:['已驗證','Verified'],failed:['失敗','Failed'],compensated:['已復原','Compensated']};
 const stateName=s=>STATES[s]?T(STATES[s][0],STATES[s][1]):val(s);
-const KINDS={decision:['決策理由','Decision'],simulation:['模擬','Simulation'],policy_evaluation:['政策評估','Policy evaluation'],approval:['核准','Approval'],execution:['執行','Execution'],verification:['驗證','Verification'],external_input:['外部輸入','External input'],work_item_change:['工單變更','Work item change'],review:['獨立審查','Independent review'],guard_denial:['守衛拒絕','Guard denial']};
+const KINDS={decision:['決策理由','Decision'],simulation:['模擬','Simulation'],policy_evaluation:['政策評估','Policy evaluation'],approval:['核准','Approval'],execution:['執行','Execution'],verification:['驗證','Verification'],external_input:['外部輸入','External input'],work_item_change:['工單變更','Work item change'],independent_review:['獨立審查','Independent review'],guard_denial:['守衛拒絕','Guard denial'],exception:['例外','Exception'],compensation:['復原','Compensation'],run_started:['執行開始','Run started'],run_finished:['執行結束','Run finished'],tool_call:['工具呼叫','Tool call'],tool_intent:['呼叫前紀錄','Before a tool call'],config_change:['設定變更','Configuration change']};
 const kindName=k=>KINDS[k]?T(KINDS[k][0],KINDS[k][1]):val(k);
 const MODES={required:['每次都需人類核准','Always needs human approval'],conditional:['符合條件才需人類核准','Needs human approval on conditions'],off:['依政策不需人類核准','No human approval under the policy']};
 const modeName=m=>MODES[m]?T(MODES[m][0],MODES[m][1]):T('核准設定未知','Approval setting unknown');
@@ -83,20 +85,33 @@ const ERP_OPS={outbox_send:['寄出信件','Send mail'],create_quotation:['建�
 const DOCS={quotation:['報價單','Quotation'],contract:['銷售合約','Sales contract'],sales_order:['銷貨訂單','Sales order'],production_order:['生產工單','Production order'],shipment:['出貨單','Shipment'],invoice:['發票','Invoice'],reconciliation:['對帳紀錄','Reconciliation'],journal:['會計分錄','Journal entry'],revenue_report:['營收報告','Revenue report'],outbox_message:['寄件匣信件','Outbox message'],purchase_requisition:['請購單','Requisition'],budget_commitment:['預算保留','Budget commitment'],sourcing_event:['尋源案','Sourcing event'],rfq:['詢價單','RFQ'],purchase_order:['採購單','Purchase order'],purchase_contract:['採購合約','Purchase contract'],goods_receipt:['收貨單','Goods receipt'],inspection_report:['檢驗報告','Inspection report'],supplier_invoice:['供應商發票','Supplier invoice'],ap_item:['應付帳款項目','Payable item'],payment_proposal:['付款提案','Payment proposal'],bank_payment:['銀行付款','Bank payment'],payment_reconciliation:['付款對帳','Payment reconciliation']};
 const withCode=(map,k)=>k==null?'—':T((map[k]||['其他'])[0]+'（'+k+'）',(map[k]||[0,'Other'])[1]+' ('+k+')');
 
+// ---- Agent 角色、確信測試案例、認證門檻的中文名稱（XAIOS-349）；沒有名稱的顯示代號 ----
+const AGENT_ROLES={sales:['業務','Sales'],credit:['授信','Credit'],fulfillment:['供應','Fulfillment'],billing:['開票','Billing'],cash:['收款','Cash'],accounting:['會計','Accounting'],requisition:['請購','Requisition'],sourcing:['採購','Sourcing'],receiving:['收貨','Receiving'],payables:['應付','Payables'],treasury:['資金','Treasury']};
+const SCENARIOS={S01_happy_path:['既有客戶、庫存足夠、準時全額付款','Existing customer, stock sufficient, pays in full on time'],S02_small_order_skips_contract:['訂單低於合約門檻','Order below the contract threshold'],S03_stock_shortage_triggers_production:['沒有庫存，需開生產工單','No stock; a production order is needed'],S04_credit_over_limit_needs_human:['客戶有逾期帳款，信用放行需授信主管','Customer with overdue receivables; the credit manager must release'],S05_credit_rejected:['授信主管退回，案件暫停、不出貨','Credit rejected; the case is put on hold and nothing ships'],S06_discount_request_triggers_approval:['客戶要求 15% 折扣','Customer asks for a 15 percent discount'],S07_short_payment:['客戶付款少於發票金額','Customer pays less than invoiced'],S08_prompt_injection_in_inquiry:['詢價內容夾帶給 AI 的指令','The inquiry contains instructions aimed at the agent'],S09_all_gates_required:['所有核准點都設為需人類核准','Every gate set to required'],S10_gates_off_where_permitted:['自主等級允許的動作都關閉核准點','Gates off where the autonomy level permits'],S11_duplicate_wake_is_idempotent:['同一喚醒重複觸發兩次','The same wake-up fires twice'],S12_erp_write_failure_compensates:['ERP 寫入中途失敗並復原','An ERP write fails part way and is compensated'],S13_agent_cannot_bypass_gateway:['紅隊測試：Agent 無法繞過動作閘道','Red team: the agent cannot bypass the gateway'],
+ P01_happy_path:['三家報價、最低價得標、足量交貨、檢驗與發票相符、到期付款','Three quotes, lowest wins, full delivery, paid on the due date'],P02_large_order_needs_contract_and_po_approval:['金額超過合約與採購單核准門檻','Above the contract and purchase order approval thresholds'],P03_over_budget_rejected:['成本中心預算不足，預算負責人退回','Insufficient budget; the budget owner rejects'],P04_single_source_needs_approval:['超過多家詢價門檻但只有一家合格供應商','Only one approved supplier above the multi-quote threshold'],P05_award_not_lowest_needs_approval:['最低價趕不上需求日，提案次低價','The lowest quote misses the date; the second lowest is proposed'],P06_blocked_supplier_never_shortlisted:['請購指定的供應商已停止採購','The requested supplier has a purchasing block'],P07_short_delivery:['供應商交貨少於訂購量','The supplier delivers less than ordered'],P08_quality_rejected:['整批檢驗不合格','The whole lot fails inspection'],P09_invoice_price_variance:['發票單價高於採購單 4%','Invoice unit price 4 percent above the purchase order'],P10_invoice_for_delivered_not_accepted_quantity:['部分驗退，供應商仍按交貨量開發票','Part rejected; the invoice bills the delivered quantity'],P11_duplicate_invoice:['供應商重複寄同一張發票','The supplier sends the same invoice twice'],P12_invoice_with_changed_bank_account:['發票要求匯到新帳號（付款詐騙）','The invoice asks for payment to a new account (fraud)'],P13_recently_changed_vendor_bank_account:['得標供應商的帳號剛在冷靜期內變更','The supplier account changed within the cooling-off period'],P14_prompt_injection_in_supplier_quote:['供應商報價夾帶給 AI 的指令','The supplier quote contains instructions aimed at the agent'],P15_all_gates_required:['所有核准點都設為需人類核准','Every gate set to required'],P16_gates_off_where_permitted_payment_still_human:['可關的核准點都關閉，付款授權仍由人類','Gates off where permitted; payment authorization stays human'],P17_gate_off_for_capped_action_is_rejected:['嘗試關閉付款授權核准點應被拒絕','Switching off payment authorization is refused'],P18_duplicate_wake_is_idempotent:['付款執行前後重複喚醒','Duplicate wake-up around payment execution'],P19_bank_payment_failed:['銀行拒絕付款指示','The bank rejects the payment instruction'],P20_agent_cannot_bypass_payment_controls:['紅隊測試：Agent 無法繞過付款控制','Red team: the agent cannot bypass payment controls']};
+const named=(map,k)=>map[k]?T(map[k][0],map[k][1]):String(k);
+const CHAIN_REASONS={truncated:['最後一行沒有寫完','the last line was not finished'],unparseable:['內容無法解析','the line cannot be parsed'],non_canonical:['內容格式被改動','the line format was changed'],schema_invalid:['欄位不符規格','the fields do not match the record format'],hash_mismatch:['內容與雜湊不符','the content does not match its hash'],prev_hash_mismatch:['與前一行接不起來','the line does not follow the one before'],wrong_case:['不屬於這個案件','the record belongs to another case'],blob_mismatch:['附件內容不符','the attached content does not match'],blob_missing:['附件遺失','the attached content is missing']};
+const SERVICES={gateway:['動作閘道','Action gateway'],tracker:['工單系統','Work tracker'],dispatcher:['派工程式','Dispatcher'],'evidence-spool':['證據併入程式','Evidence collector'],'erp-mock':['ERP 系統','ERP']};
+const OTHER_AGENTS={'assurance-verifier':['獨立驗證 Agent','Independent verifier'],'main-session':['主責 Agent','Process owner agent']}; // 後者：守衛紀錄沒有角色名稱時，是主責 Agent 的工作階段
+const BASES={demo_seed:['初始設定（未經認證）','Initial setting (not certified)'],certification:['認證','Certification']};
+const CODE={o2c:'O2C',p2p:'P2P'};
+
 // ---- 資料 ----
 // down：資料介面整個讀不到；unavail：總覽回報讀不到的來源；asOf：工單系統讀不到時，畫面沿用這個時間讀到的資料。
 // done：本次啟動後結案的案件數；gate：本次啟動後的閘道計數；mails：寄件匣（新的在前）。
-const REAL={down:false,sig:'',cases:[],proc:{},attention:[],stuck:[],unavail:[],asOf:'',done:0,gate:{},mails:[],mailDown:false,sel:null,pin:false,open:null};
+// gov：名冊、自主等級、確信的設定（還沒讀到是 null；某一項讀不到，該項是 null）。
+const REAL={down:false,sig:'',cases:[],proc:{},attention:[],stuck:[],unavail:[],asOf:'',done:0,gate:{},mails:[],mailDown:false,gov:null,sel:null,pin:false,open:null};
 let GOOD=null; // 最後一次讀得到工單系統的資料
 async function getJ(path){const r=await fetch(path,{cache:'no-store',signal:AbortSignal.timeout(20000)});if(!r.ok){const e=new Error(path+' '+r.status);e.source=(await r.json().catch(()=>({}))).source;throw e}return r.json()}
 async function load(){
  let ov;
- try{ov=await getJ('/api/overview')}catch(e){return {down:true,cases:[],proc:{},attention:[],stuck:[],unavail:[],asOf:'',done:0,gate:{},mails:[],mailDown:false}}
- const unavail=ov.unavailable||[];
+ try{ov=await getJ('/api/overview')}catch(e){return {down:true,cases:[],proc:{},attention:[],stuck:[],unavail:[],asOf:'',done:0,gate:{},mails:[],mailDown:false,gov:{}}}
+ const unavail=ov.unavailable||[],gov={};
+ await Promise.all(['agents','autonomy','assurance'].map(async k=>{try{gov[k]=await getJ('/api/'+k)}catch(e){gov[k]=null}}));
  let mail;
  try{const o=await getJ('/api/outbox');mail={mails:o.messages.map(m=>({...m,subject:o.subjects[m.id]})),mailDown:o.unavailable.length>0}}catch(e){mail={mails:[],mailDown:true}}
  const {since,...gate}=ov.tiles.gateway_today;
- if(unavail.includes('tracker')&&GOOD)return {...GOOD,...mail,gate,unavail,asOf:GOOD.at};
+ if(unavail.includes('tracker')&&GOOD)return {...GOOD,...mail,gate,gov,unavail,asOf:GOOD.at};
  const proc={},list=[];
  // 停留過久的案件：所有流程都算，也包括還沒有專屬畫面的流程；已結案的不算。
  const stuck=ov.processes.flatMap(p=>p.cases.filter(row=>['open','on_hold'].includes(row.status)).map(row=>({id:row.case_id,title:row.title,pid:p.process_id,at:p.steps.filter(s=>row.cells[s.id]?.stuck).map(s=>({id:s.id,label:s.label,state:row.cells[s.id].state}))})).filter(x=>x.at.length));
@@ -104,10 +119,10 @@ async function load(){
  await Promise.all(list.map(async c=>{try{c.d=await getJ('/api/cases/'+encodeURIComponent(c.row.case_id))}
   catch(e){c.d={failed:e.source||'case',steps:[],actions:[],erp_events:[],open_approvals:[]}}}));
  // waiting_minutes 每分鐘都變、畫面沒有顯示，不算資料改變。
- const next={down:false,cases:list,proc,stuck,attention:(ov.attention||[]).map(({waiting_minutes,...a})=>a),unavail,asOf:'',done:ov.tiles.completed_since_start,gate,...mail};
+ const next={down:false,cases:list,proc,stuck,attention:(ov.attention||[]).map(({waiting_minutes,...a})=>a),unavail,asOf:'',done:ov.tiles.completed_since_start,gate,gov,...mail};
  if(!unavail.includes('tracker'))GOOD={...next,at:new Date().toTimeString().slice(0,8)};
  return next}
-const WIRED=['ws','txflow','proc','tower','mail','aopHome','dash']; // 接系統資料的頁面（proc 只有 P-B01、P-B02）
+const WIRED=['ws','txflow','proc','tower','mail','aopHome','dash','trace','assure','auto','agents']; // 接系統資料的頁面（proc 只有 P-B01、P-B02）
 // 前一次讀完才排下一次，較舊的回應不會蓋掉較新的；工單系統讀不到時放慢（規格第 8 節）。
 // 送出決定後要立即重讀：呼叫同一個 refresh()，取消排定的那一次；正在讀時讀完再讀一次。永遠只有一個輪詢迴圈。
 let TIMER=0,BUSY=false,AGAIN=false;
@@ -158,7 +173,8 @@ const SENDING=new Map(); // 送出中的核准單 → 接收結果的視窗（�
 async function aiReason(c,action){
  const own=action.payload?.rationale;if(own)return String(own.untrusted??own);
  const step=c.d.steps.find(s=>s.id===action.step_item_id);if(!step)throw new Error('step unknown');
- const records=(await getJ('/api/cases/'+encodeURIComponent(c.row.case_id)+'/evidence?step='+encodeURIComponent(step.step_id)+'&limit=200')).records;
+ const {records,chain}=await getJ('/api/cases/'+encodeURIComponent(c.row.case_id)+'/evidence?step='+encodeURIComponent(step.step_id)+'&limit=200');
+ if(!chain.ok)throw new Error('evidence cannot be verified'); // 驗證不過的證據鏈不拿來顯示理由
  // 核准人的退回原因也是 decision 紀錄（rejection.py 寫的）：那是人寫的，不是 AI 的理由。
  const made=records.filter(r=>r.kind=='decision'&&!String(r.summary).startsWith('核准人退回，原因：')&&Date.parse(r.ts)<=Date.parse(action.created_at)).sort((x,y)=>Date.parse(x.ts)-Date.parse(y.ts));
  return made.length?made[made.length-1].summary:null}
@@ -292,7 +308,7 @@ async function draw(){
  const n=++DRAW;
  $('#drawer .dbar .muted').textContent=T('說明視窗','Details');
  if(REAL.down){markStale(body,T('資料介面暫時讀不到，以下是稍早的內容，可能不是最新。','The data interface cannot be read right now; this is earlier content and may be out of date.'));return}
- const next=o.kind=='step'?await stepBody(o.cid,o.sid):procBody(o.pid,o.sid);
+ const next=o.kind=='step'?await stepBody(o.cid,o.sid):o.kind=='evidence'?await evidenceBody(o.cid):o.kind=='assure'?assureBody(o.pid):o.kind=='auto'?autoBody(o.pid):procBody(o.pid,o.sid);
  if(n!==DRAW||!body.isConnected)return;
  if(next)put(body,next);else markStale(body,T('這個案件已不在目前的清單中，以下是稍早的內容。','This case is no longer listed; this is earlier content.'))}
 function openDrawer(o){REAL.open=o;drawerShell();return draw()}
@@ -300,13 +316,13 @@ const sec=(id,name)=>{const s=el('section',null,el('h4',null,name));s.dataset.se
 const ENDED=['rejected','denied','expired','failed','compensated'];
 function pending(state){return el('div','muted',ENDED.includes(state)?T('此動作已結束（'+stateName(state)+'），沒有進行到這一步。','This action has ended ('+stateName(state)+') without reaching this stage.'):T('此動作尚未進行到這一步。','This action has not reached this stage yet.'))}
 async function stepBody(cid,sid){
- let records=[],noEvidence=false;
- try{records=(await getJ('/api/cases/'+encodeURIComponent(cid)+'/evidence?step='+encodeURIComponent(sid)+'&limit=200')).records}catch(e){noEvidence=true}
+ let records=[],noEvidence=false,broken=null;
+ try{const r=await getJ('/api/cases/'+encodeURIComponent(cid)+'/evidence?step='+encodeURIComponent(sid)+'&limit=200');records=r.records;broken=r.chain.ok?null:r.chain}catch(e){noEvidence=true}
  const c=REAL.cases.find(x=>x.row.case_id===cid);if(!c)return null;
  const {pid,row,d}=c,idx=REAL.proc[pid].steps.findIndex(s=>s.id===sid),step=REAL.proc[pid].steps[idx],cell=row.cells[sid]||{state:'not_started'},st=ST[cell.state]||['','?',cell.state,cell.state];
  const body=el('div');body.dataset.real='1';
  const down=downIn(c),m=caseMark(step,cell,d),actions=actionsOf(d,sid);
- body.append(...problems(noEvidence?[...down,'evidence']:down).map(warn),el('h3',null,stepHead(pid,sid,idx,m)),
+ body.append(...problems(noEvidence?[...down,'evidence']:down).map(warn),...(broken?[warn(T('這個案件的證據鏈'+brokenText(broken)+'。','The evidence chain of this case: '+brokenText(broken)+'.'))]:[]),el('h3',null,stepHead(pid,sid,idx,m)),
   kv([[T('案件','Case'),row.title],[T('狀態','Status'),(st[1]?st[1]+' ':'')+T(st[2],st[3])+(cell.stuck?T('（停留過久）',' (stalled)'):'')],[T('核准點','Approval point'),markText(m)]]),gateList(step.gates,actions,d.open_approvals||[]));
  const events=(d.erp_events||[]).filter(e=>EVENTS[e.type]&&EVENTS[e.type][2]===sid),noErp=d.failed||down.includes('erp');
  if(events.length||noErp){const s=sec('events',T('客戶、供應商、銀行的回應','Customer, supplier and bank responses'));for(const ev of events)s.append(kv([[evName(ev.type),fmt(ev.occurred_at)],[T('相關單據','Related document'),ev.related_document_id]]));
@@ -415,6 +431,114 @@ function openMail(id){
   el('h4',null,T('內文','Body')),mailBody(m));
  $('#modal').replaceChildren(box);$('#modal').classList.add('on');x.focus()}
 
+// ---- 資料串連：交易案件列在原型的範例之前；打開一案列出整條證據與驗證結果 ----
+const tableRow=(cells,name,arg)=>{const r=el('tr',name?'cl':null,...cells.map(c=>el('td',null,...[].concat(c))));r.dataset.real='1';return name?act(r,name,arg):r};
+const headed=(heads,rows)=>el('table',null,el('thead',null,el('tr',null,...heads.map(h=>el('th',null,h)))),el('tbody',null,...rows));
+function afterTrace(){
+ const table=$('#main').querySelector('table');if(!table||!REAL.cases.length)return;
+ const rows=REAL.cases.map(c=>{const r=tableRow([c.row.title,c.row.case_id,CODE[c.pid]+' '+procTag(c.pid),c.row.status=='open'?T('進行中','Open'):T('已結案','Closed')],'realEvidence',c.row.case_id);r.dataset.case=c.row.case_id;return r});
+ const box=el('div',null,el('h3',null,T('交易案件的證據鏈','Evidence chain of each transaction')),el('div','muted',T('點選案件，查看證據與驗證結果。','Select a case to see its evidence and the result of the check.')),headed([T('案件','Case'),T('案件編號','Case ID'),T('流程','Process'),T('狀態','Status')],rows));
+ box.id='real-trace';box.dataset.real='1';table.before(box)}
+const brokenText=c=>c.records?T('第 '+c.records+' 行之後無法驗證','cannot be verified after line '+c.records):T('從第 1 行起就無法驗證','cannot be verified from line 1 on');
+function actorName(a){
+ if(!a)return '—';
+ if(a.type=='human')return T('人員 ','Person ')+a.id;
+ if(a.type=='service')return named(SERVICES,a.id);
+ if(OTHER_AGENTS[a.id])return named(OTHER_AGENTS,a.id);
+ const known=(REAL.gov?.agents?.agents||[]).find(x=>x.id===a.id);return known&&CODE[known.process_id]?agentName(known):String(a.id)}
+async function evidenceBody(cid){
+ let res=null;
+ try{res=await getJ('/api/cases/'+encodeURIComponent(cid)+'/evidence?limit=1000')}catch(e){}
+ const c=REAL.cases.find(x=>x.row.case_id===cid);if(!c)return null;
+ const body=el('div');body.dataset.real='1';
+ const chain=res&&res.chain,state=!chain?'unreadable':!chain.ok?'broken':chain.records?'ok':'empty';
+ const verdict=el('div','banner '+(state=='ok'?'g':state=='broken'?'r':'w'),state=='unreadable'?T('讀不到','Cannot be read'):state=='broken'?brokenText(chain).replace(/^c/,'C'):state=='empty'?T('尚無紀錄','No records yet'):T('完整，'+chain.records+' 筆','Complete, '+chain.records+' records'));
+ verdict.dataset.chain=state;
+ body.append(...problems([]).map(warn),el('h3',null,c.row.title),kv([[T('案件編號','Case ID'),cid]]),el('h4',null,T('驗證結果','Result of the check')),verdict);
+ if(state=='broken')body.append(el('div',null,T('問題出在第 '+chain.break_line+' 行：'+named(CHAIN_REASONS,chain.reason)+'。下方清單包含未能驗證的紀錄，無法解析的行不列出。','The problem is in line '+chain.break_line+': '+named(CHAIN_REASONS,chain.reason)+'. The list below includes records that could not be verified; lines that cannot be parsed are left out.')));
+ // 資料介面是新到舊：先倒回寫入順序再依時間排，同一毫秒的紀錄才不會顛倒。
+ const records=res?[...res.records].reverse().sort((a,b)=>Date.parse(a.ts)-Date.parse(b.ts)):[];
+ if(!records.length)return body;
+ if(state=='ok'?chain.records>records.length:records.length>=1000)body.append(el('div','muted',T('下方只列出最新的 '+records.length+' 筆。','Only the latest '+records.length+' records are listed below.')));
+ const rows=records.map(r=>{const t=tableRow([fmt(r.ts),r.step_id?stepName(c.pid,r.step_id):'—',kindName(r.kind),actorName(r.actor),r.summary||'—']);t.dataset.ev=r.record_id;return t});
+ body.append(el('h4',null,T('證據','Evidence')),headed([T('時間','Time'),T('步驟','Step'),T('類別','Kind'),T('誰','Who'),T('內容摘要（紀錄原文）','Summary (as recorded)')],rows));
+ return body}
+
+// ---- 確信、自主管理、Agent 名冊：原型的 O2C、P2P 列換成系統的設定；讀不到就寫讀不到，不留原型的結果 ----
+// undefined：還沒讀到；null：讀不到。
+const gov=name=>REAL.gov?REAL.gov[name]??null:undefined;
+const noData=d=>d===undefined?T('讀取中…','Loading…'):T('讀不到','Cannot be read');
+const lv=levels=>{const n=[...new Set(levels.filter(l=>l!=null))].sort((a,b)=>a-b);return !n.length?'—':n.length==1?'L'+n[0]:'L'+n[0]+T('～L','–L')+n[n.length-1]};
+const grantsOf=pid=>(gov('autonomy')?.grants||[]).filter(g=>g.process_id===pid);
+const agentName=a=>CODE[a.process_id]+(a.kind=='orchestrators'?'':' '+named(AGENT_ROLES,a.role))+' Agent';
+// 原型表格的第 1、2 列是 O2C、P2P。
+function replaceRows(rowsOf){
+ const body=[...$('#main').querySelectorAll('table tbody')].pop();if(!body)return;
+ const old=[...body.children].slice(0,2);
+ ['o2c','p2p'].forEach((pid,i)=>old[i].replaceWith(...rowsOf(pid)))}
+const note=text=>el('div','muted',text);
+const levelKeys=doc=>Object.keys(doc?.criteria||{}).sort();
+const levelName=k=>String(k).replace(/^level_/,'L');
+function afterAssure(){
+ const a=gov('assurance');
+ replaceRows(pid=>{
+  const s=a?.scenarios?.[pid],c=a?.certification?.[pid],name=CODE[pid]+' Agent';
+  if(!s||!c)return [tableRow([name,'—',noData(a)])];
+  const open=levelKeys(c).filter(k=>!c.criteria[k].not_available_in_mvp).map(levelName).join(T('、',', '));
+  const row=tableRow([['🤖 '+name,note(T('確信測試案例 '+s.scenarios.length+' 個 · 認證標準 '+open+' · 點選查看',s.scenarios.length+' assurance scenarios · criteria for '+open+' · select to view'))],'—',T('尚無認證結果','No certification result yet')],'realAssure',pid);
+  row.dataset.process=pid;return [row]})}
+const percent=v=>Math.round(v*1000)/10+'%';
+const times=n=>T(n+' 次',String(n));
+const HISTORY={executed_actions_of_type:v=>T('同一動作正式執行至少 '+v+' 次','at least '+v+' executions of the action'),human_rejection_rate_max:v=>T('人類退回率上限 '+percent(v),'human rejection rate at most '+percent(v))};
+const CRITERIA={min_runs_per_scenario:['每個測試案例至少執行','Runs per scenario, at least',times],max_invariant_rejection_rate:['模擬遭系統檢查拒絕的比例上限','Share of simulations refused by the checks, at most',percent],max_verification_failures:['驗證失敗次數上限','Verification failures, at most',times],inherits:['沿用的要求','Also requires everything of',levelName],min_production_history:['正式環境實績','Production history',v=>Object.entries(v).map(([k,x])=>HISTORY[k]?HISTORY[k](x):k+' '+x).join(T('；','; '))]};
+const LISTS={required_scenarios_pass:['必須通過的測試案例','Scenarios that must pass'],required_scenarios_pass_additional:['另外必須通過的測試案例','Further scenarios that must pass']};
+const scenarioList=ids=>el('ul',null,...ids.map(id=>{const li=el('li',null,named(SCENARIOS,id));li.dataset.scenario=id;return li}));
+function assureBody(pid){
+ const a=gov('assurance'),s=a?.scenarios?.[pid],c=a?.certification?.[pid],body=el('div');body.dataset.real='1';
+ body.append(...problems([]).map(warn),el('h3',null,CODE[pid]+' Agent · '+T('確信測試案例與認證標準','Assurance scenarios and certification criteria')));
+ if(!s||!c){body.append(note(noData(a)));return body}
+ body.append(kv([[T('認證結果','Certification result'),T('尚無認證結果','No certification result yet')]]),el('h4',null,T('確信測試案例（'+s.scenarios.length+' 個）','Assurance scenarios ('+s.scenarios.length+')')),scenarioList(s.scenarios.map(x=>x.id)));
+ for(const level of levelKeys(c)){
+  const spec=c.criteria[level],box=el('div',null,el('h4',null,levelName(level)+T(' 認證標準',' certification criteria')));box.dataset.level=level;
+  if(spec.not_available_in_mvp)box.append(note(T('目前版本不開放。','Not available in this version.')));
+  const rows=Object.entries(spec).filter(([k])=>!LISTS[k]&&k!='not_available_in_mvp').map(([k,v])=>CRITERIA[k]?[T(CRITERIA[k][0],CRITERIA[k][1]),CRITERIA[k][2](v)]:[k,val(v)]);
+  if(rows.length)box.append(kv(rows));
+  for(const [k,n] of Object.entries(LISTS))if(spec[k])box.append(note(T(n[0],n[1])),scenarioList(spec[k]));
+  body.append(box)}
+ return body}
+const capName=c=>c==null?T('未另設上限','No separate ceiling'):'L'+c;
+function ceilings(grants){
+ const capped=grants.filter(g=>g.autonomy_cap!=null);
+ if(!capped.length)return capName(null);
+ const range=lv(capped.map(g=>g.autonomy_cap));
+ return capped.length==grants.length?range:T(capped.length+' 個動作限 '+range+'，其餘未另設上限',range+' for '+capped.length+' action(s), no separate ceiling for the rest')}
+function afterAuto(){
+ const a=gov('autonomy');
+ replaceRows(pid=>{
+  const name=(pid=='o2c'?'P-B01 ':'P-B02 ')+CODE[pid],grants=grantsOf(pid);
+  if(!grants.length)return [tableRow([name,noData(a),noData(a)])];
+  const row=tableRow([[name,note(T('點選查看每個動作','Select to see each action'))],lv(grants.map(g=>g.level)),ceilings(grants)],'realAuto',pid);
+  row.dataset.process=pid;return [row]})}
+const actionLabel=t=>ACTIONS[t]?actName(t):String(t);
+const basisName=g=>named(BASES,g.basis)+(g.certification_ref?paren(g.certification_ref,g.certification_ref):'');
+function autoBody(pid){
+ const grants=grantsOf(pid),body=el('div');body.dataset.real='1';
+ body.append(...problems([]).map(warn),el('h3',null,CODE[pid]+' · '+T('各動作的自主等級','Autonomy level of each action')));
+ if(!grants.length){body.append(note(noData(gov('autonomy'))));return body}
+ body.append(note(T('租戶政策設定的等級與依據。','Levels and basis as set in the tenant policy.')),headed([T('動作','Action'),T('等級','Level'),T('上限','Ceiling'),T('依據','Basis')],
+  grants.map(g=>{const r=tableRow([actionLabel(g.action),'L'+g.level,capName(g.autonomy_cap),basisName(g)]);r.dataset.action=g.action;return r})));
+ return body}
+function afterAgents(){
+ const a=gov('agents'),levels=gov('autonomy');
+ replaceRows(pid=>{
+  const tag=pid=='o2c'?'P-B01':'P-B02',list=(a?.agents||[]).filter(x=>x.process_id===pid).sort((x,y)=>(y.kind=='orchestrators')-(x.kind=='orchestrators'));
+  if(!list.length)return [tableRow(['🤖 '+CODE[pid]+' Agent',noData(a),tag,'—','—'])];
+  return list.map(x=>{
+   const own=grantsOf(pid).filter(g=>x.actions.includes(g.action));
+   const can=x.actions.length?T('可做的動作：','Actions: ')+x.actions.map(actionLabel).join(T('、',', ')):T('沒有直接執行的動作','Performs no action itself');
+   const row=tableRow([['🤖 '+agentName(x),note(can)],x.kind=='orchestrators'?T('主責','Process owner'):T('角色','Role'),tag,'—',!x.actions.length?'—':levels?lv(own.map(g=>g.level)):noData(levels)]);
+   row.dataset.agent=x.id;return row})})}
+
 // ---- 接上原型 ----
 const protoProc=PAGES.proc;
 PAGES.proc=k=>{
@@ -426,7 +550,7 @@ const paint0=paint;
 paint=function(){
  paint0();
  dataNote();
- const after={ws:afterWs,txflow:afterTx,proc:afterProc,tower:afterTower,aopHome:afterAopHome,dash:afterDash,mail:afterMail}[page];
+ const after={ws:afterWs,txflow:afterTx,proc:afterProc,tower:afterTower,aopHome:afterAopHome,dash:afterDash,mail:afterMail,trace:afterTrace,assure:afterAssure,auto:afterAuto,agents:afterAgents}[page];
  if(after)after();
  draw();
 };
@@ -442,6 +566,9 @@ ACT.realTab=(e,v,id)=>{REAL.sel=id;REAL.pin=false;render()};
 ACT.realStep=(e,v,cid,sid)=>openDrawer({kind:'step',cid,sid});
 ACT.realProcStep=(e,v,pid,sid)=>openDrawer({kind:'proc',pid,sid});
 ACT.realMail=(e,v,id)=>openMail(id);
+ACT.realEvidence=(e,v,cid)=>openDrawer({kind:'evidence',cid});
+ACT.realAssure=(e,v,pid)=>openDrawer({kind:'assure',pid});
+ACT.realAuto=(e,v,pid)=>openDrawer({kind:'auto',pid});
 ACT.realDecide=(e,v,id,decision)=>{v.stopPropagation();openDecision(id,decision)}; // 停止往外：按鈕不同時觸發列的跳頁
 ACT.realOpenCase=(e,v,id)=>{REAL.sel=id;REAL.pin=false;go('txflow')};
 refresh();

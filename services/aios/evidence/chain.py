@@ -25,6 +25,11 @@ repairs evidence, principle 3):
 - ``verify(case_id) -> ChainResult``. Reads all bytes under the lock, checks outside it,
   writes no evidence. Per line, in order: trailing newline, UTF-8 and JSON, canonical form,
   schema, hash, prev_hash, case_id and tenant_id. Reports the first failure.
+- ``check_content(content, case_id, tenant, check_blob) -> ChainResult``. That check on the
+  bytes of one chain file, which the caller has read; ``verify`` and the read-only console use
+  it (XAIOS-349). It opens no file and takes no lock: ``check_blob(data)`` returns the reason a
+  record's blob reference is bad, or None. Both callers pass ``blob_problem(data)``, which only
+  reads the referenced blob file.
 - ``read(case_id, kinds=None, step_id=None, limit=None) -> list[dict]``. Records in file order
   (oldest first); ``kinds`` (any of) and ``step_id`` (exact) are ANDed; ``limit=N`` keeps the
   latest N, still oldest first. ``limit <= 0`` or a kind not in the schema raises
@@ -64,7 +69,7 @@ import logging
 import os
 import re
 import sys
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -83,6 +88,8 @@ __all__ = [
     "ChainBroken",
     "ChainResult",
     "append",
+    "blob_problem",
+    "check_content",
     "full_data",
     "read",
     "verify",
@@ -494,7 +501,12 @@ def _reject_constant(name: str) -> Any:
 
 
 def _check_line(
-    raw: bytes, terminated: bool, expected_prev: str, case_id: str, tenant: str
+    raw: bytes,
+    terminated: bool,
+    expected_prev: str,
+    case_id: str,
+    tenant: str,
+    check_blob: Callable[[Any], str | None],
 ) -> tuple[str | None, str | None]:
     """Return (reason, hash) for one line; reason is None when the line is valid."""
     if not terminated:
@@ -520,7 +532,7 @@ def _check_line(
         return "prev_hash_mismatch", None
     if record["case_id"] != case_id or record["tenant_id"] != tenant:
         return "wrong_case", None
-    blob_reason = _blob_problem(record["data"])
+    blob_reason = check_blob(record["data"])
     if blob_reason is not None:
         return blob_reason, None
     return None, claimed
@@ -544,8 +556,11 @@ def _load_blob(ref: Any) -> tuple[str | None, bytes]:
     return None, content
 
 
-def _blob_problem(data: Any) -> str | None:
-    """Check the blob a record references (hash already proven authentic); None if fine."""
+def blob_problem(data: Any) -> str | None:
+    """Check the blob a record references (hash already proven authentic); None if fine.
+
+    Reads the blob file of the context's tenant; takes no lock and writes nothing.
+    """
     return _load_blob(data["_blob"])[0] if _is_blob_ref(data) else None
 
 
@@ -577,7 +592,13 @@ def verify(case_id: str) -> ChainResult:
         return ChainResult(ok=True, records=0)
     with FileLock(path, timeout=LOCK_TIMEOUT_SECONDS):
         content = path.read_bytes()
-    tenant = get_context().tenant
+    return check_content(content, case_id, get_context().tenant, blob_problem)
+
+
+def check_content(
+    content: bytes, case_id: str, tenant: str, check_blob: Callable[[Any], str | None]
+) -> ChainResult:
+    """Check the bytes of one whole chain file; report the first break, if any. Opens no file."""
     parts = content.split(b"\n")
     tail = parts.pop()  # bytes after the last newline; b"" when the file ends properly
     lines = [(part, True) for part in parts]
@@ -585,7 +606,7 @@ def verify(case_id: str) -> ChainResult:
         lines.append((tail, False))
     previous = _ZERO_HASH
     for number, (raw, terminated) in enumerate(lines, start=1):
-        reason, claimed = _check_line(raw, terminated, previous, case_id, tenant)
+        reason, claimed = _check_line(raw, terminated, previous, case_id, tenant, check_blob)
         if reason is not None:
             return ChainResult(
                 ok=False,
