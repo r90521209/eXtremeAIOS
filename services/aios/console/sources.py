@@ -27,6 +27,7 @@ import yaml
 
 from aios.adapters.erp.mock import db as erp_db
 from aios.adapters.tracker.local import DB_FILENAME, LocalTrackerAdapter
+from aios.common import sqlite_ro
 from aios.common.context import REPO_ROOT, get_context
 from aios.common.errors import ToolError
 from aios.evidence import chain
@@ -71,9 +72,7 @@ def parse_time(text: Any) -> datetime | None:
 def _open_ro(path: Path, source: str) -> sqlite3.Connection:
     if not path.exists():
         raise SourceUnavailable(source, "the database does not exist yet")
-    db = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=_BUSY_MS / 1000)
-    db.setlimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
-    return db
+    return sqlite_ro.connect_readonly(path, timeout=_BUSY_MS / 1000)
 
 
 class ReadOnlyTracker(LocalTrackerAdapter):
