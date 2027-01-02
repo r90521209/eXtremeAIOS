@@ -1,8 +1,8 @@
 """XAIOS-318: the seven script cases of the demo reach their ends through the operator console and the product screen.
 
 Spec: docs/specs/ops-console.md sections 5.6 and 9. A demo console as the launcher starts it (its own data root, build
-mode for the process, a dynamic port) and two pages of one headless Chromium: the operator console starts the cases, the
-product page approves. One test (D45). What stops a case or rejects it is covered by the tests of those tickets.
+mode for the process, a dynamic port) and two pages of one headless Chromium: the operator console starts the cases so
+that they run together, the product page approves. One test (D45). What stops a case or rejects it is covered by the tests of those tickets.
 """
 
 from __future__ import annotations
@@ -31,6 +31,7 @@ from test_demo_reset import CHINESE, ENGLISH_SENTENCE, not_chinese, written_by_a
 
 CASES = ("S01", "S01C", "S03", "S04", "P01", "P02", "P12")  # the order of the table in section 5.6
 CLOSED = ("S01", "S01C", "S03", "P01", "P02")
+APPROVALS = {"S01": 3, "S01C": 4, "S03": 3, "S04": 1, "P01": 1, "P02": 4, "P12": 0}  # approvals a person presses
 # The portal role that sees the buttons of each approver role (spec section 5.4).
 PORTAL_ROLE = {**dict.fromkeys(("credit_manager", "finance_manager", "controller", "budget_owner"), "CFO"),
                **dict.fromkeys(("sales_manager", "operations_manager", "procurement_manager", "quality_manager"), "COO")}
@@ -68,32 +69,49 @@ def _approve(product: Page, approval_id: str) -> None:
     product.evaluate("closeM()")
 
 
-def _start(operator: Page, key: str) -> str:
-    """Press the script button of one case on the operator console; the id of the new case."""
+def _state(service: ConsoleService) -> dict:
+    status, state = _request(service, "GET", "/demo/state")
+    assert status == 200, state
+    return state
+
+
+def _start(service: ConsoleService, operator: Page, key: str) -> str | None:
+    """Press the script button of one case on the operator console if the console accepts it now; the new case's id.
+
+    The one refusal expected here: a purchase while the one before it has not passed its budget step.
+    """
+    [mode] = [c["modes"]["script"] for c in _state(service)["catalog"] if c["case"] == key]
+    if not mode["startable"]:
+        assert "預算步驟還沒完成" in mode["reason"], (key, mode)
+        return None
     with operator.expect_response("**/demo/cases", timeout=STAGE_TIMEOUT * 1000) as answered:
-        operator.click(f"button[data-case={key}][data-mode=script]")
+        operator.click(f"button[data-case={key}][data-mode=script]")  # waits for the page to enable the button
     answer = answered.value.json()
     assert answered.value.status == 200, (key, answer)
     return answer["case_id"]
 
 
-def _finish(service: ConsoleService, product: Page, key: str, case_id: str, pressed: dict[str, str]) -> None:
-    """Approve on the product screen whatever the case waits for, until it is done."""
+def _run_together(service: ConsoleService, operator: Page, product: Page, pressed: dict[str, str]) -> dict[str, str]:
+    """Start the cases in the table's order, each as soon as it is accepted, and approve on the product screen whatever
+    any of them waits for, until all are done; the case ids by key."""
+    to_start, started = list(CASES), {}
     seen, changed = None, time.monotonic()
     while True:
-        status, state = _request(service, "GET", "/demo/state")
-        assert status == 200, state
-        [case] = [c for c in state["cases"] if c["case_id"] == case_id]
-        assert case["state"] not in ("failed", "rejected", "expired", "stopped"), (key, case)
-        if case["state"] == "done":
-            return
-        progress = (case["state"], case["stage"], case["approval_id"])
+        if to_start and (case_id := _start(service, operator, to_start[0])):
+            started[to_start.pop(0)] = case_id
+            continue  # the next one at once
+        cases = _state(service)["cases"]
+        assert not [c for c in cases if c["state"] in ("failed", "rejected", "expired", "stopped")], cases
+        if not to_start and all(c["state"] == "done" for c in cases):
+            return started
+        progress = [(c["case"], c["state"], c["stage"], c["approval_id"]) for c in cases]
         if progress != seen:
             seen, changed = progress, time.monotonic()
-        assert time.monotonic() - changed < STAGE_TIMEOUT, (key, case)
-        if case["state"] == "waiting" and case["approval_id"] not in pressed:
-            _approve(product, case["approval_id"])
-            pressed[case["approval_id"]] = product.locator("#role").input_value()
+        assert time.monotonic() - changed < STAGE_TIMEOUT, cases
+        waiting = [c["approval_id"] for c in cases if c["state"] == "waiting" and c["approval_id"] not in pressed]
+        if waiting:
+            _approve(product, waiting[0])
+            pressed[waiting[0]] = product.locator("#role").input_value()
         else:
             product.wait_for_timeout(200)  # then ask the console again
 
@@ -111,6 +129,9 @@ def _assert_end(key: str, case_id: str) -> None:
     actions = [(a["action_type"], a["state"]) for a in gateway_actions(case_id)]
     assert (case["status"] == "closed") == (key in CLOSED), (key, case["status"])
     assert exceptions == ([("suspected_fraud", "open")] if key == "P12" else []), (key, exceptions)
+    assert not [a for a in actions if a[1] == "expired"], (key, actions)
+    approvals = [i["status"] for i in tracker.search(type="approval", case_id=case_id)]
+    assert approvals == ["approved"] * APPROVALS[key], (key, approvals)
     if key.startswith("S"):
         [(order_id, credit)] = _rows("SELECT id, credit_status FROM sales_orders WHERE case_id = ?", case_id)
         assert _rows("SELECT count(*) FROM shipments WHERE order_id = ?", order_id) == [(1,)], key
@@ -142,12 +163,9 @@ def test_seven_script_cases_through_console_and_product_screen(
             problems = _watch(operator) + _watch(product)
             operator.goto(f"{base}/console#demo={token}")
             product.goto(f"{base}/#demo={token}")
-            # One case at a time: the console also lets a case start while others run, but the scripts share the
-            # simulated clock, and a case that moves it makes another one fail (reported on XAIOS-318).
-            started, pressed = {}, {}
-            for key in CASES:
-                started[key] = _start(operator, key)
-                _finish(service, product, key, started[key], pressed)
+            pressed: dict[str, str] = {}
+            started = _run_together(service, operator, product, pressed)
+            assert sorted(started) == sorted(CASES)
 
             # Every approval item of the seven cases was pressed on the screen, by the role mapped to it.
             tracker = LocalTrackerAdapter()
