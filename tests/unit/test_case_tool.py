@@ -120,6 +120,58 @@ def test_ac4_wrong_state_or_missing_item_changes_nothing(env):
     assert after == before
 
 
+def _hold(env: Env, case_id: str) -> None:
+    env.adapter.transition(case_id, "on_hold", env.adapter.get(case_id)["version"])
+
+
+def test_resume_opens_a_held_case_with_evidence(env):
+    """XAIOS-370 AC1."""
+    _hold(env, env.case_id)
+    assert case.main(["resolve-exception", env.exception_id, "--as", HUMAN, "--resolution", "done"]) == 0
+    n = len(chain.read(env.case_id))
+    assert case.main(["resume", env.case_id, "--as", HUMAN, "--reason", "checked by hand"]) == 0
+    assert env.adapter.get(env.case_id)["status"] == "open"
+    assert len(chain.read(env.case_id)) == n + 1
+    record = _changes(env.case_id)[-1]
+    assert (record["data"]["operation"], record["data"]["reason"]) == ("resume_case", "checked by hand")
+    assert record["actor"]["id"] == HUMAN
+
+
+def test_resume_refusals_change_nothing(env, monkeypatch, capsys):
+    """XAIOS-370 AC2."""
+    def resume(case_id: str, actor: str = HUMAN, reason: str = "go on") -> int:
+        return case.main(["resume", case_id, "--as", actor, "--reason", reason])
+
+    script = env.adapter.create("case", {"process_id": "o2c", "title": "s", "facts": {"handler": "script"}}, "s").item["id"]
+    waiting = env.adapter.create("case", {"process_id": "o2c", "title": "w"}, "w").item["id"]
+    running = env.adapter.create("case", {"process_id": "o2c", "title": "r"}, "r").item["id"]
+    for case_id in (env.case_id, script, waiting):
+        _hold(env, case_id)
+    cases = (env.case_id, script, waiting, running)
+
+    def everything() -> tuple:
+        items = [(i["id"], i["status"], i["version"]) for i in env.adapter.search()]
+        return sorted(items), [len(chain.read(c)) for c in cases]
+
+    before = everything()
+    assert resume(env.case_id) == 1  # an exception is still open
+    assert env.exception_id in capsys.readouterr().err
+    assert resume(running) == 1  # not on hold
+    assert resume(script) == 1
+    assert "never wakes" in capsys.readouterr().err
+    assert resume(waiting, actor=min(load_for_service().roster)) == 1
+    assert resume(waiting, actor="service:dispatcher") == 1
+    assert resume(waiting, reason="  ") == 1
+    assert everything() == before
+
+    def broken(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(chain, "append", broken)
+    assert resume(waiting) == 4
+    assert env.adapter.get(waiting)["status"] == "on_hold"
+
+
 def test_ac5_evidence_failure_leaves_tracker_unchanged(env, monkeypatch):
     def broken(*args, **kwargs):
         raise OSError("disk full")
