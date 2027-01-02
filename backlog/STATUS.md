@@ -760,7 +760,7 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - 第二期間資料：2026-11（E-TW01），`demo seed-period --period 2026-11`。`tests/integration/r2r_agent.py` 的期間可指定，批次需要核准時由會計主管核准，調節項目只選本期日期的項目。
 - 已知限制：
   - 未結項目沒有沖銷或結清的寫入，舊項目會一直列出。
-  - 1215 列入對帳清單與簽核檢查（D76）、收貨與發票及避免重複暫估不在本票。D76 實作時，2026-11 也要有 1215 的未結項目。
+  - 收貨與發票及避免重複暫估不在本票（XAIOS-275）。1215 的對帳與簽核檢查由 XAIOS-274 完成。
   - 鎖帳後拒絕寫入已實作（XAIOS-337，D82）。
   - 步驟 7 的 `ledger_posted` 要求本結帳執行有已過帳的分錄：批次只有迴轉分錄（例如補償後只重新過帳迴轉分錄、沒有重建範本分錄）時不通過，由人處理。
   - 補償只還原分錄；步驟 4 已完成時要重新驗證與過帳，需重開子帳、取消結帳執行後另開案件。
@@ -850,7 +850,7 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - 驗收測試：`tests/integration/test_r2r_signoff.py::test_signoff_requires_the_controller_and_records_what_was_signed`。
 - 已知限制（D58）：同一位會計主管可核准調整分錄與揭露又簽核，人的這一端沒有四眼原則。
 - D39 未實作，XAIOS-93 依 D45 撤掉；規格文字保留，待日後實作或改規格。
-- 尚未做：簽核還沒有 D76 的 1215 檢查（`grni_accrual_agrees`，XAIOS-274）。
+- 1215 每期核對（XAIOS-274，D76）：1215 列入對帳清單（共 8 個科目），步驟 7 以未結項目解釋；簽核新增 `grni_accrual_agrees`，1215 與該期已收貨未到票基礎不相等就不能簽核。示範資料 2026-10、2026-11 各加一筆 1215 未結項目。驗收測試：`tests/integration/test_r2r_reconciliation_accrual.py::test_the_eight_listed_accounts_reconcile_without_an_unexplained_difference`、`tests/integration/test_r2r_grni_agreement.py`。已有資料的示範要重新載入種子才有新的未結項目。
 - 已有發布的報告就拒絕撤銷簽核：已由 XAIOS-223 實作。
 - XAIOS-323：`append_review` 加選填 `reviewed`；簽核要求最新的驗證紀錄列出本報表版本的編號與內容雜湊，並以現行政策重查比較期間；`assurance-verifier` 驗證 `financial_statements` 時必填。驗收測試：`tests/integration/test_r2r_signoff.py`（另加兩項）。
 - 已知限制（XAIOS-323）：`reviewed` 由驗證者填寫，只證明驗證者聲明驗了這一版；既有案件的驗證紀錄沒有 `reviewed`，簽核前要重新驗證；簽核之後、發布之前政策才改變不處理；P2P 付款授權的驗證仍只比對鏈上順序。
@@ -956,7 +956,7 @@ python tests/integration/run_r2r_demo.py --keep <新的或空的目錄>   # 保�
 - ERP 單據的時間是模擬時鐘（2026-11-16），證據紀錄的時間是系統時間。
 - 權益變動表不在本指令的輸出中（需求只列損益表、資產負債表、現金流量表）。
 - 單據的狀態值與部分代號照系統原文（例如 `active`、`posted`、`locked`）。
-- R2R 各步驟的已知限制見上面各故事的小節；仍未做的有下一期迴轉分錄的過帳與 1215 勾稽（XAIOS-256、274）、簽核綁定獨立驗證（XAIOS-323）、步驟 15 有兩張核准單時派工程式重複啟動（XAIOS-331，跑真實代理前要處理）。
+- R2R 各步驟的已知限制見上面各故事的小節；仍未做的有收貨後避免重複暫估（XAIOS-275）。
 
 ## O2C 開票與收款入總帳（XAIOS-322，D81）
 

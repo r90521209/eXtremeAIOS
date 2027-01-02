@@ -206,7 +206,7 @@ XAIOS-207 的實作說明（`financial_statements.sign_off`）：
 - `independent_review_passed`：證據鏈可驗證；步驟 `financial_statements` 最新的 `independent_review` 是名冊中 verifier 寫的 `pass`，而且在鏈上排在產生該報表版本的 `execution` 紀錄之後。以鏈的順序比較，不比時間（ERP 模擬時間與證據時間不可比）。該紀錄的 `reviewed` 還必須列出本報表版本（`document_type` 為 `statements_version`），`document_id` 與 `content_hash` 都和 ERP 目前的版本相同；沒有列出即不通過（XAIOS-323）。`reviewed` 由驗證者填寫，閘道只比對內容，不證明驗證者確實讀過。
 - `no_open_exceptions`：tracker 中本案沒有 `open` 的例外。`variances_explained`：由重算的內容判定，差異說明以 `financial_statements.generate` 的同一套規則再查一次。
 - 衍生事實 `content_hash` 是 `signed_content_hash`；讀不到時為空值且 `versions_current` 不通過。
-- 本版沒有 `grni_accrual_agrees`（D76，XAIOS-274）。
+- `grni_accrual_agrees`（D76，XAIOS-274）：結帳執行範圍內每家公司，1215（`adjusting_journal.post` 暫估所用的科目）截至該期間的餘額等於該期 `goods_received_not_invoiced` 計算基礎的金額，金額都取到分。餘額、基礎或公司範圍讀不到即不通過；沒有這類收貨的期間也要有金額為 0 的基礎。不通過時由人處理：代理不能改基礎，步驟 8 已完成後也不能再補暫估。
 
 XAIOS-253 的實作說明（`audit_package.assemble`）：
 
