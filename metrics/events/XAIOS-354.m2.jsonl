@@ -1,0 +1,2 @@
+{"ts":"2027-01-02T00:22:47Z","event":"stage_transition","ticket":"XAIOS-354","agent":"m2/orch-20270101-hauf","machine":"m2","session":"orch-20270101-hauf","data":{"from":"Backlog","to":"Refining"}}
+{"ts":"2027-01-02T00:27:49Z","event":"stage_transition","ticket":"XAIOS-354","agent":"m2/orch-20270101-hauf","machine":"m2","session":"orch-20270101-hauf","data":{"from":"Refining","to":"Awaiting Gate"}}
