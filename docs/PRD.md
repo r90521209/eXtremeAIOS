@@ -5730,7 +5730,7 @@ R-A（XAIOS-202）、XAIOS-232、XAIOS-243 完成後開發；XAIOS-220 已合併
 ### 依賴
 R-A、XAIOS-232、XAIOS-243、XAIOS-233 完成後開發；XAIOS-220 已合併。
 
-## XAIOS-243 模擬 ERP：O2C 單據狀態類補償（S2） (G1 approved 2026-12-29; blocked until R-A XAIOS-202 and XAIOS-232 are done)
+## XAIOS-243 模擬 ERP：O2C 單據狀態類補償（S2） (implemented)
 
 ### 來源
 由 XAIOS-232 拆出的 S2；XAIOS-221 Q6 A；m1 精煉。
