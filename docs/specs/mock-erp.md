@@ -115,6 +115,7 @@ ERP 沒有遷移機制：後續切片新增資料表時，以 `demo reset` 重�
 **XAIOS-205（RA-3 科目對帳與暫估）實作的部分**：
 
 - `open_items`（id、科目、公司、金額、日期、來源文件）、`contract_liability_schedule`（公司、期間、合約、金額）。兩張都是期間資料（`seed-period` 載入），沒有寫入函式。
+- 計算基礎 `calculation_bases` 的明細可帶 `delivery_note_id`（XAIOS-275），用來把已收貨未到票的明細連到 P2P 送貨單；閘道在 `adjusting_journal.post` 據此拒絕已入帳的收貨（見 `gateway.md`）。示範種子資料沒有這個欄位。
 - `reconciliation_certificates`（結帳執行、公司、科目、總帳餘額、佐證餘額、調節項目、項目合計、未解釋差額、最舊項目天數、狀態 active／revoked）。
 - `bank_statement_lines` 的類型欄位名稱是 `line_type`，`get_bank_statement_lines` 回傳它。期初餘額明細不算收付款：付款對帳只取 `transaction`，結帳檢查清單的「銀行對帳單至期末」也只看 `transaction`。
 - `journals` 新增 `adjustment_type`、`auto_reversal_date`、`reverses_journal_id`（迴轉分錄指向原分錄）。同一調整類型、基礎文件、公司、期間只能有一張 parked 或 posted（資料庫唯一索引），reversed 的不計。內容雜湊只在這三欄有值時涵蓋它們，既有分錄的雜湊不變。
