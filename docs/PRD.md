@@ -8458,7 +8458,7 @@ AC1 帳號欄填 `case_id`、該案的採購單號、不在主檔的 12 位數�
 ### 驗收條件（D45）
 AC1 日誌檔 0.5 秒後消失時，ERP、閘道、操控台的唯讀路徑都讀取成功；日誌檔一直都在時，在時限後以原來的錯誤失敗；對唯讀連線的寫入仍立即被拒絕。全文見 XAIOS-357。前置：XAIOS-318。
 
-## XAIOS-274 Account 1215 is reconciled every period and must equal the received-not-invoiced basis at sign-off (approved, not yet merged)
+## XAIOS-274 Account 1215 is reconciled every period and must equal the received-not-invoiced basis at sign-off (implemented)
 
 ### 使用者故事
 身為會計主管，我要每期結帳都核對 1215 與已收貨未到票清單，讓漏記或多記的暫估在簽核前被擋下。

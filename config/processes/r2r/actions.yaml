@@ -195,6 +195,7 @@ actions:
       - {id: independent_review_passed, rule: the latest independent review of the financial statements step is a pass and lists this statements version with its current content hash}
       - {id: no_open_exceptions, rule: the case has no open exception}
       - {id: variances_explained, rule: no material variance is unexplained}
+      - {id: grni_accrual_agrees, rule: the balance of account 1215 through the period equals the goods received not invoiced basis of the period for every company of the close run}
     compensation: revoke_statements_signoff
     verify: {read: get_document, expect: sign-off exists for the content hash with the signing human recorded}
 
