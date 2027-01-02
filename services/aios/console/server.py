@@ -91,12 +91,13 @@ class ConsoleStartError(Exception):
 
 
 class DemoError(Exception):
-    """A demo handler refuses the request: the HTTP status and the reason sent back."""
+    """A demo handler refuses the request: the HTTP status, the reason and further fields sent back."""
 
-    def __init__(self, status: int, reason: str) -> None:
+    def __init__(self, status: int, reason: str, extra: dict[str, Any] | None = None) -> None:
         super().__init__(reason)
         self.status = status
         self.reason = reason
+        self.extra = extra or {}
 
 
 @dataclass(frozen=True)
@@ -439,7 +440,7 @@ def _make_handler(service: ConsoleService) -> type[BaseHTTPRequestHandler]:
             try:
                 result = handler(request)
             except DemoError as exc:
-                self._send(exc.status, {"error": "refused", "reason": exc.reason})
+                self._send(exc.status, {**exc.extra, "error": "refused", "reason": exc.reason})
             except Exception as exc:  # noqa: BLE001 - class only, as for the data API
                 print(f"console: {type(exc).__name__} in demo route {request.route}", file=sys.stderr, flush=True)
                 self._send(500, {"error": "internal"})

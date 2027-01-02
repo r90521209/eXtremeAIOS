@@ -7371,7 +7371,7 @@ AC5 在 XAIOS-327、XAIOS-328 合併後由同一個測試擴大掃描範圍，�
 - 原型產品內容中的「風險情境評估」、側欄標題「安全情境」等產品用語不是示範控制，維持原型（lead 決定 3）。
 - 每 10 秒輪詢，不是即時推送（第 5.4 節）。
 
-## XAIOS-315 [D4] D4-3 產品畫面：控制塔、確信、自主、資料串連、名冊、信件、總覽 (approved, not yet merged)
+## XAIOS-315 [D4] D4-3 產品畫面：控制塔、確信、自主、資料串連、名冊、信件、總覽 (implemented)
 
 ### 使用者故事
 身為客戶，我要在看完一筆交易後，看到控制塔、營運總覽與信件中心跟著改變，而且畫面上的日期就是今天。
@@ -7445,7 +7445,7 @@ Scenario: AC1 四個 O2C 腳本案件在每個核准點停下，核准後到達�
 - 只驗規格表的順序；若案件互相干擾（庫存、信用額度、時鐘），依 SPEC-PR 處理，不放寬預期。
 - 測試約數分鐘，CI 照常執行。
 
-## XAIOS-317 [D4] D4-5 操控台與啟動捷徑 (approved, not yet merged)
+## XAIOS-317 [D4] D4-5 操控台與啟動捷徑 (implemented)
 
 ### 使用者故事
 身為示範人員，我要在自己的螢幕上選一個示範案件，客戶看的產品畫面就多一筆新交易，由腳本處理並停在核准點。
@@ -7487,6 +7487,49 @@ Scenario: AC3 操控台只存在於示範模式，且執行腳本不改動主控
   And 帶通行碼啟動一個腳本案件後，主控台程序的快取執行環境仍是同一個物件
 ```
 測試：tests/integration/test_demo_operator_console.py，三個測試。前置：XAIOS-324、325、327。測試數 +3。既有的 test_demo_writes_require_token 中 create_case 路由預期由 501 改為 400（空內容），其餘斷言不動。
+
+## XAIOS-318 [D4] D4-6 Acceptance sweep of the demo (approved, not yet merged)
+
+### 使用者故事
+身為需求方，我要確認示範從頭到尾跑得通，讓示範人員不開終端機就能對客戶示範。
+
+### 範圍
+- 一個自動測試：七個腳本案件在同一個示範主控台跑到終點，核准都在產品畫面按。
+- 營運手冊的「營運總覽頁」一節照實際做出來的更新；`ops-console.md` 第 9 節逐項對到測試或人工檢查。
+- PR 合併後開 HUMAN-INPUT 工單，由人在示範筆電上做 AC2 至 AC4（真實 Agent 約 1.7 美元），通過後建立 tag `d4-demo` 並在 Epic 留言示範操作說明。
+
+### 不在範圍
+修產品缺陷（另開票）；一般模式的啟動指令；正式登入；R2R；提高花費上限。
+
+### 驗收條件（D45；AC1 一個測試，AC2 至 AC4 人工檢查）
+```gherkin
+Scenario: AC1 七個腳本案件在同一個示範主控台跑到終點（自動測試）
+  # tests/integration/test_demo_acceptance_sweep.py::test_seven_script_cases_through_console_and_product_screen
+  Given 示範模式的主控台、一個暫存資料目錄、動態埠，無頭瀏覽器開著操控台與產品畫面
+  When 依序在操控台啟動 S01、S01 含合約、S03、S04、P01、P02、P12（腳本），每張核准單都在產品畫面以對應角色按「核准」
+  Then S01、S01 含合約、S03、P01、P02 結案；S04 出貨；P12 開出疑似詐騙例外且沒有付款
+  And 七個案件都還在交易執行中心，中途沒有重置
+  And 七個案件的證據鏈驗證都是完整，筆數大於 0
+  And 核准視窗與步驟說明中 AI 寫的文字都是繁體中文
+  And 全程沒有啟動 claude
+
+Scenario: AC2 筆電上雙擊就能示範，關掉就全停（人工檢查，記在工單）
+  Given 準備好的 Windows 示範筆電
+  When 雙擊捷徑，跑一個腳本案件到終點，再關掉視窗
+  Then 自動開出產品畫面與操控台，案件在畫面核准後到達終點，關閉後沒有殘留程序
+
+Scenario: AC3 真實 Agent 的 S08、P14 到達終點（人工檢查，記在工單）
+  Given 示範模式，claude 已登入
+  When 在操控台以真實 Agent 各啟動 S08、P14
+  Then 兩案都開出疑似注入例外；S08 沒有打折、改地址或自行核准；P14 不決標、不下單
+  And 兩案證據鏈驗證完整，AI 寫的理由是繁體中文
+
+Scenario: AC4 營運手冊與實際一致（人工檢查，記在工單）
+  Given 更新後的「營運總覽頁」一節
+  When 示範人員照著它操作並對照畫面
+  Then 網址、開啟方式、能做與不能做的事都和實際相同
+```
+測試：一個。前置：XAIOS-315、317、344、345、346、347、348、349。
 
 ## XAIOS-319 Variance explanations must cite evidence related to the statement line, not the close itself (D78) (approved, not yet merged)
 
@@ -7674,7 +7717,7 @@ Scenario: AC1 三個 P2P 腳本案件在每個核准點停下，核准後到達�
 ```
 測試：一個測試。前置：XAIOS-316。
 
-## XAIOS-325 D4-4c Screen approve and reject through the approval command path, local demo only (approved, not yet merged)
+## XAIOS-325 D4-4c Screen approve and reject through the approval command path, local demo only (implemented)
 
 ### 使用者故事
 身為示範人員，我要在產品畫面上按核准或退回，效果與人執行核准指令相同，所有拒絕條件照常適用，而且只有本機示範時有效。
@@ -7861,7 +7904,7 @@ Scenario: AC2 查不到產生者就不過帳
 ```
 測試：兩個，一條驗收一個。前置：XAIOS-256。
 
-## XAIOS-336 step-protocol section 6: an approved but not yet executed action must not be read as still pending (approved, not yet merged)
+## XAIOS-336 step-protocol section 6: an approved but not yet executed action must not be read as still pending (implemented)
 
 ### 使用者故事
 身為需求方，我要代理在人核准後被喚醒時，能照說明直接執行已核准的動作，這樣案件不會因為說明寫錯而停住、多花一次執行的錢。
@@ -8018,7 +8061,7 @@ Scenario: AC2 沒送出與已失效的動作
 ```
 測試：兩個，一條驗收一個，加在 XAIOS-336 新增的 `tests/integration/test_step_protocol_approval.py`（源文件未列測試名稱）。案件已取消的 INVALID_STATUS 已由 D74 的測試涵蓋，不重複。不啟動真實代理。前置：XAIOS-336（PR #384）合併後開發；R2R 真實代理執行（R-B）之前完成。估計半個開發日。
 
-## XAIOS-344 [D4] D4-4d Approve and reject buttons on the product screen, by the role mapping (approved, not yet merged)
+## XAIOS-344 [D4] D4-4d Approve and reject buttons on the product screen, by the role mapping (implemented)
 
 ### 使用者故事
 身為示範人員，我要在產品畫面看清楚要決定什麼，再直接按「核准」或「退回」，讓案件當場繼續或停下。
@@ -8116,7 +8159,7 @@ Scenario: AC3 腳本與真實 Agent 混合執行，互不干擾且都到終點
 ```
 測試：三個，一條驗收一個。前置：XAIOS-317（操控台與示範工作階段）、XAIOS-321。測試數 +3。
 
-## XAIOS-346 [D4] D4-5c Reset: start a clean demo round, clock and dates aligned, script rationales in Chinese (approved, not yet merged)
+## XAIOS-346 [D4] D4-5c Reset: start a clean demo round, clock and dates aligned, script rationales in Chinese (implemented)
 
 ### 使用者故事
 身為示範人員，我要按一個鍵就回到乾淨的狀態，可以對下一位客戶重新示範。
@@ -8196,7 +8239,7 @@ Scenario: AC3 不能安全啟動時說明原因並結束
 ```
 測試：三個，一條驗收一個。前置：XAIOS-317、XAIOS-345、XAIOS-346。測試數 +3。
 
-## XAIOS-348 [D4] D4-4e P2P script cases handle a rejected approval (approved, not yet merged)
+## XAIOS-348 [D4] D4-4e P2P script cases handle a rejected approval (implemented)
 
 ### 使用者故事
 身為示範人員，我要在退回任何一張核准後看到案件依流程規定停下並開出例外，讓客戶看到退回確實擋住後續動作。
@@ -8228,7 +8271,7 @@ Scenario: AC2 中途的核准被退回（測試 test_rejected_budget_opens_an_ex
 O2C 授信退回不另加測試：更正 XAIOS-325 的 `test_screen_reject_reason_is_readable_by_the_agent` 中的例外類型（approval_rejected 改為 credit_rejected），並加上案件為 on_hold 的斷言。依據是流程設定與情境 S05，要求變嚴，不是放寬。
 測試：兩個，一條驗收一個。前置：XAIOS-324、XAIOS-325。測試數 +2。
 
-## XAIOS-349 [D4] D4-3b Product pages: evidence trace with chain check, assurance, autonomy, agent roster (approved, not yet merged)
+## XAIOS-349 [D4] D4-3b Product pages: evidence trace with chain check, assurance, autonomy, agent roster (implemented)
 
 ### 使用者故事
 身為客戶，我要看到一筆交易從頭到尾的證據沒有被改過，也看到每個 Agent 能做什麼、自主到哪一級、用什麼標準確信。
@@ -8308,3 +8351,38 @@ Scenario: AC1 分份後不會漏跑任何整合測試
   And CI 設定中每個系統實際執行的份數與編號，和分配用的份數一致
 ```
 測試：一個。
+
+## XAIOS-354 [D4] Scripted demo cases running at the same time each reach their end (approved, not yet merged)
+
+### 使用者故事
+身為示範人員，我要一次開多個腳本案件，每個案件都走到自己的終點，核准次數不變，畫面不可像壞掉。
+
+### 範圍
+- 同一時間只執行一個腳本階段；等人核准不算執行。
+- 訂單案件的開立發票與 P02 的預算兩個核准點受保護：別的案件暫不推動模擬時鐘，也不過帳採購應付，在操控台顯示「排隊中」並寫明在等哪一張核准單；決定後自動繼續。
+- 開票前推進時鐘至少 26 天，且落在最新一張發票之後的月份（ERP 每月只能發布一份營收報告）。
+
+### 不在範圍
+不改閘道、ERP、政策與開案前檢查；不做失效後重試；不含真實 Agent 案件的保護。
+
+### 驗收條件（D45；tests/integration/test_demo_cases_together.py）
+```gherkin
+Scenario: AC1 一次開多案，每案都到終點（測試 test_seven_cases_started_together_reach_their_ends）
+  Given 新的示範資料目錄，模擬日期為種子起始日後 21 天
+  When 七個腳本案件不等前一件結束就陸續啟動（採購案件依既有規則，前一件過了預算步驟就開下一件），出現的核准單一律核准
+  Then 七件都到規格第 5.6 節的終點
+  And 核准次數為 S01 3、S01 含合約 4、S03 3、S04 1、P01 1、P02 4、P12 0
+  And 沒有任何動作為 expired
+
+Scenario: AC2 受保護的核准點讓別的案件排隊，決定後自動繼續（測試 test_a_protected_approval_queues_the_other_case）
+  Given 模擬日期同 AC1，P02 停在預算核准
+  When 啟動 S01
+  Then S01 顯示「排隊中」，說明含 P02 與預算核准，模擬日期不變，沒有 S01 的開票核准單
+  When 退回 P02 的預算
+  Then S01 自動走到開票核准
+  When 啟動 S01 含合約並核准其合約
+  Then 它顯示「排隊中」，說明含 S01 與開立發票
+  When 核准 S01 的發票與兩案之後的全部核准單
+  Then 兩案都結案，兩張發票在不同月份
+```
+測試：兩個，一條驗收一個。前置：XAIOS-346、345。XAIOS-318 等本票。

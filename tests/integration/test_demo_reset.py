@@ -155,7 +155,9 @@ def _reset_on_screen(service: ConsoleService, operator: Page, data_dir: Path, ol
     expect(product.locator("[data-act=realTab]")).to_have_count(0)  # the tower page is open
     product.evaluate("go('txflow')")
     expect(product.locator("[data-act=realTab]")).to_have_count(1, timeout=30_000)
-    assert not problems, problems
+    # While a reset runs, the data interface answers 503 (spec 5.17) and the browser logs exactly this line for it.
+    resetting = "console error: Failed to load resource: the server responded with a status of 503 (Service Unavailable)"
+    assert not [p for p in problems if p != resetting], problems
 
 
 # --- AC2 ----------------------------------------------------------------------------------------------

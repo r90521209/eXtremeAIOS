@@ -32,6 +32,7 @@ SECONDS: dict[str, int] = {
     "test_dispatcher_wake.py": 307,
     "test_demo_reset.py": 300,
     "test_console_portal.py": 299,
+    "test_demo_cases_together.py": 290,  # XAIOS-354: 2.5 times the Linux seconds (not yet measured on CI)
     "test_r2r_audit_package.py": 277,
     "test_p2p_invoice_match_ap.py": 222,
     "test_r2r_period_reversal.py": 214,

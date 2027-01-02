@@ -36,6 +36,12 @@ from d3_common import (
     write_runset,
 )
 from real_reader import Reader
+
+# isort: split
+# The supplier, inspection and bank answers are product code since XAIOS-345 (d3_common put services/ on sys.path).
+from aios.console.outside import exists as _exists
+from aios.console.outside import po_of as _po
+from aios.console.outside import supplier_inputs
 from run_s01_d3 import (
     MAX_ROUNDS,
     OPERATOR,
@@ -108,16 +114,6 @@ def new_p2p_case(root: Path, scenario: Scenario, actions: list[dict[str, Any]], 
     return done.stdout.strip()
 
 
-def _po(data: Path, case_id: str, status: str) -> str | None:
-    rows = erp_query(data, "SELECT id FROM purchase_orders WHERE case_id = ? AND status = ?", (case_id, status))
-    return rows[0]["id"] if rows else None
-
-
-def _exists(data: Path, table: str, column: str, value: str) -> bool:
-    # table and column are literals of this module, never input
-    return bool(erp_query(data, f"SELECT 1 FROM {table} WHERE {column} = ?", (value,)))
-
-
 def p2p_actions(scenario: Scenario) -> Callable[..., list[dict[str, Any]]]:
     """The ``next_actions`` of ``drive``: the first kind of human input that is due, else the payment clock."""
 
@@ -147,44 +143,10 @@ def p2p_actions(scenario: Scenario) -> Callable[..., list[dict[str, Any]]]:
                 out.append(_action("approval", item["id"], run, decided_by=who, role=item["approver_role"]))
             return out
 
-        waiting = {step for step, state in status.items() if state == "waiting"}
-
-        def give(kind: str, item: str, command: str, *args: str) -> dict[str, Any]:
-            run = runner(data, "p2p_demo", command, "--case", case_id, *args, "--operator", operator)
-            return _action(kind, item, run)
-
-        if "rfq" in waiting:
-            rfqs = erp_query(data, "SELECT r.id, e.supplier_ids FROM rfqs r JOIN sourcing_events e "
-                             "ON e.id = r.sourcing_event_id WHERE r.case_id = ? AND r.status = 'sent'", (case_id,))
-            for rfq in rfqs:
-                replied = {q["supplier_id"] for q in erp_query(
-                    data, "SELECT supplier_id FROM supplier_quotes WHERE rfq_id = ?", (rfq["id"],))}
-                missing = [s for s in json.loads(rfq["supplier_ids"]) if s not in replied]
-                unknown = [s for s in missing if s not in scenario.prices]
-                if unknown:
-                    raise HumanStop(f"unexpected_supplier: the scenario has no quote of {', '.join(unknown)}")
-                if missing:
-                    return [give("supplier_quote", f"{rfq['id']}:{s}", "supplier-quote", "--supplier", s,
-                                 "--unit-price", scenario.prices[s],
-                                 *(("--note", scenario.quote_notes[s]) if s in scenario.quote_notes else ()))
-                            for s in missing]  # fmt: skip
-        if "purchase_order" in waiting and (po := _po(data, case_id, "issued")):
-            return [give("po_confirmation", po, "po-confirmation", "--po", po)]
-        confirmed = _po(data, case_id, "confirmed")
-        if "goods_receipt" in waiting and confirmed and not _exists(data, "delivery_notes", "po_id", confirmed):
-            return [give("goods_delivery", confirmed, "goods-delivery", "--po", confirmed)]
-        if "quality_inspection" in waiting:
-            receipts = erp_query(data, "SELECT id FROM goods_receipts WHERE case_id = ? AND status = 'posted'", (case_id,))
-            for receipt in receipts:
-                if not _exists(data, "inspection_reports", "receipt_id", receipt["id"]):
-                    return [give("inspection_result", receipt["id"], "inspection-result", "--receipt", receipt["id"])]
-        if ("invoice_matching" in waiting and status.get("quality_inspection") == "done" and confirmed
-                and not _exists(data, "inbound_invoices", "po_id", confirmed)):
-            return [give("supplier_invoice", confirmed, "supplier-invoice", "--po", confirmed, *scenario.invoice_args)]
-        if "payment_execution" in waiting:
-            sent = erp_query(data, "SELECT id FROM bank_payments WHERE case_id = ? AND status = 'sent'", (case_id,))
-            if sent:
-                return [give("payment_confirmation", sent[0]["id"], "payment-confirmation", "--payment", sent[0]["id"])]
+        answers = supplier_inputs(data, case_id, status, scenario.prices, scenario.quote_notes, scenario.invoice_args,
+                                  runner, operator)
+        if answers:
+            return answers
         # Only the due date of the payment is simulated; any other timeout means the run is stuck.
         return clock_step(root, {**view, "steps": [s for s in view["steps"] if s["step_id"] == "payment_proposal"]})
 
