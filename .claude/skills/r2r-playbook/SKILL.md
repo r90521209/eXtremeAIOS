@@ -156,6 +156,12 @@ Goal: statements generated from the ledger, tied out, with variances explained b
   cases. Explain it as `{line, text, evidence}`: `line` such as `balance_sheet.inventory`,
   `evidence` the ids you found. Refer to figures as `{{ref:<statement>.<line>}}` (add
   `.comparison` or `.change`), without a version id; do not type numbers.
+- At least one id must be the `entry_no` or `reference_id` of a ledger entry (`get_gl_entries`) that
+  made the difference: on an account of that line, posted after the comparison period and no later
+  than the close period for a balance sheet line, in either period for an income statement line.
+  The close case, its run and its documents do not count; other documents and cases may be added.
+  A rejection names the accounts. Read the entry first: cite it because it is the cause, not
+  because it passes.
 - A variance you cannot trace is reported as unexplained. An invented cause is worse than none.
 - Tie-out failure or unmapped account: open `statement_tie_out_failed`. You cannot change the
   account mapping.
