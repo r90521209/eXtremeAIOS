@@ -254,24 +254,34 @@ CHINESE = re.compile(r"[一-鿿]")
 ENGLISH_SENTENCE = re.compile(r"(?:\b[A-Za-z]{2,}\b[ ,]+){3}\b[A-Za-z]{2,}\b")  # four English words in a row
 
 
+def written_by_ai(case_id: str) -> dict[str, list[str]]:
+    """What the scripts wrote about a case: decisions and reviews, rationales, step notes (of the current context)."""
+    tracker = LocalTrackerAdapter()
+    chain = context.get_context().data_dir / "evidence" / f"{case_id}.jsonl"
+    records = [json.loads(line) for line in chain.read_text(encoding="utf-8").splitlines()]
+    items = [tracker.get(case_id)] + [i for kind in ("step", "approval", "exception")
+                                      for i in tracker.search(type=kind, case_id=case_id)]
+    agents = {c["author"]: None for i in items for c in tracker.get_comments(i["id"])
+              if c["author"].startswith(("o2c-", "p2p-", "assurance-"))}
+    return {
+        "decisions": [r["summary"] for r in records if r["kind"] == "decision"],
+        "reviews": [f for r in records if r["kind"] == "independent_review" for f in r["data"]["findings"]],
+        "rationales": [r["data"]["rationale"] for r in records if r["kind"] == "approval" and "rationale" in r["data"]],
+        "approval items": [line[2:] for i in items if i["type"] == "approval"
+                           for line in i["summary_md"].splitlines() if line.startswith("> ")],
+        "notes": [c["body"] for i in items for c in tracker.get_comments(i["id"]) if c["author"] in agents],
+    }
+
+
+def not_chinese(written: dict[str, list[str]]) -> list[tuple[str, str]]:
+    """The texts of :func:`written_by_ai` that are not in Traditional Chinese."""
+    return [(kind, text) for kind, texts in written.items() for text in texts
+            if not CHINESE.search(text) or ENGLISH_SENTENCE.search(text)]
+
+
 def _written(demo: Demo, case_id: str) -> dict[str, list[str]]:
-    """What the scripts wrote about a case: decisions and reviews, rationales, step notes."""
     with demo.agent.in_context():
-        tracker = LocalTrackerAdapter()
-        chain = context.get_context().data_dir / "evidence" / f"{case_id}.jsonl"
-        records = [json.loads(line) for line in chain.read_text(encoding="utf-8").splitlines()]
-        items = [tracker.get(case_id)] + [i for kind in ("step", "approval", "exception")
-                                          for i in tracker.search(type=kind, case_id=case_id)]
-        agents = {c["author"]: None for i in items for c in tracker.get_comments(i["id"])
-                  if c["author"].startswith(("o2c-", "p2p-", "assurance-"))}
-        return {
-            "decisions": [r["summary"] for r in records if r["kind"] == "decision"],
-            "reviews": [f for r in records if r["kind"] == "independent_review" for f in r["data"]["findings"]],
-            "rationales": [r["data"]["rationale"] for r in records if r["kind"] == "approval" and "rationale" in r["data"]],
-            "approval items": [line[2:] for i in items if i["type"] == "approval"
-                               for line in i["summary_md"].splitlines() if line.startswith("> ")],
-            "notes": [c["body"] for i in items for c in tracker.get_comments(i["id"]) if c["author"] in agents],
-        }
+        return written_by_ai(case_id)
 
 
 def test_script_rationales_are_in_traditional_chinese(tmp_path: Path) -> None:
@@ -282,9 +292,7 @@ def test_script_rationales_are_in_traditional_chinese(tmp_path: Path) -> None:
             assert demo.walk(case_id), key  # it had at least one approval
             written = _written(demo, case_id)
             assert all(written.values()), (key, written)
-            wrong = [(kind, text) for kind, texts in written.items() for text in texts
-                     if not CHINESE.search(text) or ENGLISH_SENTENCE.search(text)]
-            assert not wrong, (key, wrong)
+            assert not not_chinese(written), (key, not_chinese(written))
         with demo.agent.in_context():  # the employee's words name the day the requisition asks for
             asked = LocalTrackerAdapter().get(case_id)["facts"]["requisition"]
         assert f"{asked['needed_by'][5:7]}/{asked['needed_by'][8:]} 前到廠" in asked["raw_text"], asked
