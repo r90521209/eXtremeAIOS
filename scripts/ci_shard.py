@@ -22,8 +22,9 @@ DEFAULT_SECONDS = 20
 # Refresh it when the shards drift apart.
 SECONDS: dict[str, int] = {
     "test_p2p_demo.py": 750,
-    "test_demo_acceptance_sweep.py": 650,  # estimate
     "test_p2p_flows.py": 478,
+    "test_demo_acceptance_sweep.py": 360,  # estimate (145 s on Linux)
+    "test_demo_real_agent_cases.py": 340,  # XAIOS-345: 264 s on Windows CI for the longest test, the rest an estimate
     "test_demo_script_mode.py": 459,
     "test_p2p_contract.py": 415,
     "test_p2p_payment_reconciliation.py": 350,
@@ -32,7 +33,7 @@ SECONDS: dict[str, int] = {
     "test_dispatcher_wake.py": 307,
     "test_demo_reset.py": 300,
     "test_console_portal.py": 299,
-    "test_demo_cases_together.py": 290,  # XAIOS-354: 2.5 times the Linux seconds (not yet measured on CI)
+    "test_demo_cases_together.py": 279,  # XAIOS-354: Windows CI run of its branch
     "test_r2r_audit_package.py": 277,
     "test_p2p_invoice_match_ap.py": 222,
     "test_r2r_period_reversal.py": 214,
@@ -55,7 +56,8 @@ SECONDS: dict[str, int] = {
     "test_r2r_statements.py": 61,
     "test_customer_input_confirm_receipt.py": 58,
     "test_p2p_purchase_order.py": 56,
-    "test_console_data_api.py": 52,
+    "test_demo_start.py": 60,  # estimate (23 s on Linux)
+    "test_console_data_api.py": 55,  # estimate
     "test_customer_payment_input.py": 38,
     "test_p2p_requisition_budget.py": 37,
     "test_r2r_open_and_data.py": 35,
