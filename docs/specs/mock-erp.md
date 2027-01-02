@@ -217,7 +217,7 @@ XAIOS-204 的五個讀取工具（唯讀）：
 
 R2R 四個讀取工具（唯讀）：
 
-- `get_entities(close_run_id?)`：公司（id、名稱、角色 parent／subsidiary、幣別、母公司、持股比例）、關係人科目對、`is_group`。不給 `close_run_id` 時，`is_group` 為 ERP 內的公司多於一家時為 true（行為不變）。給了 `close_run_id`（案件事實 `cutoff.close_run_id`）時，只看該結帳執行的公司範圍：回傳的公司只含範圍內的公司，`is_group` 為範圍內公司多於一家時為 true。讀取時一併核對該結帳執行屬於呼叫端所指的案件（`close_runs` 的案件欄位）；結帳執行不存在或不屬於該案件，回 `NOT_FOUND`，略過因此被拒（D51）。
+- `get_entities(close_run_id?)`：公司（id、名稱、角色 parent／subsidiary、幣別、母公司、持股比例）、關係人科目對、`is_group`。不給 `close_run_id` 時，`is_group` 為 ERP 內的公司多於一家時為 true（行為不變）。給了 `close_run_id`（案件事實 `cutoff.close_run_id`）時，只看該結帳執行的公司範圍：回傳的公司只含範圍內的公司，`is_group` 為範圍內公司多於一家時為 true。讀取時一併核對該結帳執行屬於呼叫端所指的案件（`close_runs` 的案件欄位）；結帳執行不存在或不屬於該案件，回 `NOT_FOUND`，略過因此被拒（D51）。給了 `close_run_id` 時另回 `grni_basis_twd`（D87，XAIOS-360）：該結帳執行期間、範圍內各公司 `goods_received_not_invoiced` 計算基礎的合計，取到分；任一公司缺基礎列為 `null`（沒有列不等於 0）。不給時沒有這個欄位。
 - `get_period(period, entity_id?)`：每家公司該期間的狀態（open、closing、locked）、結帳執行 id、鎖定時間；沒有符合的期間回 `NOT_FOUND`。
 - `get_trial_balance(period, entity_id?, consolidated?)`：單一公司截至該期間（含）的累計試算表，每個科目一行（借方、貸方、餘額），加上借貸合計與 `balanced`。合併試算表待合併步驟實作，之前要求 `consolidated` 或不給 `entity_id` 一律回 `SCHEMA_VIOLATION`。
 - `get_close_checklist(close_run_id)`：結帳執行範圍內各公司，ERP 對五個檢查項目（銀行對帳單至期末、子帳彙總、計算基礎、匯率、子公司報表包）持有與否（`obtained`）與原因。這只是證據；「不適用」由閘道依固定規則判定（見 `docs/specs/gateway.md`），不在此讀取。ERP 沒有匯率表與子公司報表包表：範圍內全為 TWD 或沒有子公司時視為不需要而取得，否則回未取得。

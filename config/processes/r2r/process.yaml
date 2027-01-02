@@ -119,7 +119,7 @@ steps:
     depends_on: [gl_posting]
     actions: [account_reconciliation.certify]
     verification: gateway
-    produces_facts: [recon.accounts_total, recon.accounts_certified, recon.unexplained_difference_twd]
+    produces_facts: [recon.accounts_total, recon.accounts_certified, recon.unexplained_difference_twd, recon.grni_basis_twd]
     exit_criteria:
       - Every account on the tenant reconciliation list reconciled to its supporting balance per entity
       - Reconciling items listed with age; unexplained differences approved or raised as exception
@@ -130,6 +130,12 @@ steps:
     role: journal_preparation
     depends_on: [account_reconciliation]
     actions: [adjusting_journal.post]
+    skip_when:  # D87: no goods received not invoiced in the period; the skip is still reviewed independently (R6)
+      all:
+        - fact: case.recon.grni_basis_twd
+          op: eq
+          value: 0
+          erp_check: {read: get_entities, args: {close_run_id: {fact: case.cutoff.close_run_id}}, field: grni_basis_twd}  # D51: the ERP's get_entities.grni_basis_twd must equal the case fact
     verification: independent
     produces_facts: [adjustments.posted_count, adjustments.total_twd, adjustments.types]
     exit_criteria:

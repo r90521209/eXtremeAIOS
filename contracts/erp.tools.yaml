@@ -154,9 +154,9 @@ tools:
   get_entities:
     subset: declared
     input: {close_run_id: "string?", case_id: "string?"}
-    output: {entities: array, intercompany_pairs: array, is_group: boolean}
+    output: {entities: array, intercompany_pairs: array, is_group: boolean, grni_basis_twd: "number?"}
     errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
-    notes: Legal entities with ownership percentages and intercompany account pairs; is_group is true when the ERP holds more than one entity. With close_run_id only the entities of that close run are listed and is_group counts them (D51, XAIOS-215); a close run that does not exist, or that does not belong to case_id when case_id is given, is NOT_FOUND. case_id is added by the tracker on a skip check, never taken from case facts; a call without it is not ownership-checked (read-only company scope).
+    notes: Legal entities with ownership percentages and intercompany account pairs; is_group is true when the ERP holds more than one entity. With close_run_id only the entities of that close run are listed and is_group counts them (D51, XAIOS-215), and grni_basis_twd is returned (D87, XAIOS-360), the goods_received_not_invoiced calculation bases of the run's period added up over those entities, to the cent, null when any entity has no basis row; a close run that does not exist, or that does not belong to case_id when case_id is given, is NOT_FOUND. case_id is added by the tracker on a skip check, never taken from case facts; a call without it is not ownership-checked (read-only company scope).
   get_period:
     subset: declared
     input: {period: string, entity_id: "string?"}
