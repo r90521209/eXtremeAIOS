@@ -8537,7 +8537,7 @@ AC1 日誌檔 0.5 秒後消失時，ERP、閘道、操控台的唯讀路徑都�
 ### 驗收條件（D45）
 沿用現有測試：關閉兩個視窗後，啟動程式底下的程序全部結束，較早建立的無關程序不列入。
 
-## XAIOS-362 Evidence: one forced disk write per batch, so a busy case does not block opening another (approved, not yet merged)
+## XAIOS-362 Evidence: one forced disk write per batch, so a busy case does not block opening another (implemented)
 
 ### 使用者故事
 身為示範的操作者，我要多個案件同時進行時，開新案件不會因為別的案件正在寫證據而失敗，這樣示範不必按「重來」。
