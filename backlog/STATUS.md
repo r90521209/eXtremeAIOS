@@ -388,6 +388,12 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
 - 測試：`tests/integration/test_demo_reset.py` 三個測試；`test_demo_writes_require_token` 的 `reset` 預期由 501 改為 400；`test_operator_console_exists_only_in_demo_mode` 原本斷言示範啟動後資料目錄不存在，改為啟動建立的資料在未授權要求後不變。
 - 已知限制：派工程式已由 XAIOS-345 接上掛鉤；同一資料根目錄用不同連接埠的兩個示範主控台沒有完整的互鎖（見第 5.17 節）。
 
+## D4-5d 啟動程式與捷徑（XAIOS-347）
+
+- 完成內容：`demo/start-demo.cmd` 與 `python -m aios.console.demo_start`：先檢查（套件、資料目錄、瀏覽器、重複啟動、連接埠），以示範模式啟動主控台與派工程式，開產品畫面與操控台兩個視窗，兩個視窗都關掉就全部停止；操控台可重新開啟產品畫面。細節見 `docs/specs/ops-console.md` 第 5.19 節，操作見 `docs/demo-laptop.md`。
+- 測試：`tests/integration/test_demo_start.py` 三個測試，每個驗收條件一個，以假的瀏覽器與假的 `claude` 執行。
+- 未做：雙擊捷徑、兩個螢幕、瀏覽器自行重新啟動的情形需在示範筆電確認（XAIOS-318）。
+
 ## D4-5e 同時開多個腳本案件：互相影響的步驟排隊（XAIOS-354）
 
 - 完成內容：腳本執行器一次只執行一個階段；訂單的開立發票與 P02 的預算是受保護的核准點，受保護期間別的案件不推時鐘、不過帳應付，操控台顯示「排隊中」與在等哪一件的哪一個核准。開票前的推進天數改為至少 26 天且落在最新發票之後的月份。細節見 `docs/specs/ops-console.md` 第 5.6、5.9 節。

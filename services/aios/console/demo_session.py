@@ -175,9 +175,41 @@ class DemoSession:
     def close(self) -> None:
         with self._lock:  # a case that is being started is there when the runner stops
             self._closed = True
-            self.dispatcher.stop()  # first: nothing spends after this
+            self.dispatcher.close()  # first: nothing spends after this
             self.outside.close()
             self.runner.close()
+
+    # --- for the launcher (XAIOS-347) ------------------------------------------------------------
+
+    def start_dispatcher(self) -> bool:
+        """Start the dispatcher before the first real-agent case, so that its preflight is over by then.
+
+        Nobody has confirmed a cost here, so it must find nothing to wake: earlier agent cases are parked as before a
+        start of a case, and with an open case that has no handler marker it is not started (False).
+        """
+        # Through the gate, like a request: a reset must not move the data under this start.
+        with self._service.gate.request() as entered, self._lock:
+            if not entered:
+                raise DemoError(409, RESET_WAITING)
+            self._check_open()
+            self._check_budget()
+            self.runner.prepare()  # the ERP is there before the dispatcher starts
+            self._park_unknown_agent_cases()
+            if (self.data_dir / DB_FILENAME).exists() and any(
+                    not (item.get("facts") or {}).get("handler")
+                    for item in ReadOnlyTracker().search(type="case", status=["open"])):  # fmt: skip
+                return False
+            self._check_open()
+            self.dispatcher.start()
+        return True
+
+    def begin_shutdown(self) -> None:
+        """The console is about to close: open no case any more and stop whatever can spend, at once.
+
+        It does not wait for the session's lock: closing a console window on Windows leaves only a few seconds.
+        """
+        self._closed = True
+        self.dispatcher.close()
 
     # --- the round hook (demo_round.RoundComponent): the requests are drained before any of these -------
 

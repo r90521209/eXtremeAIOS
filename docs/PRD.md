@@ -7999,7 +7999,7 @@ Scenario: AC1 步驟附上政策的核准設定
 ```
 測試：tests/integration/test_console_data_api.py，一個測試。前置：無。本票擋住 XAIOS-327 的合併。
 
-## XAIOS-342 housekeeping.py and audit.py still use gh pr (GraphQL), which cloud sessions refuse (approved, not yet merged)
+## XAIOS-342 housekeeping.py and audit.py still use gh pr (GraphQL), which cloud sessions refuse (implemented)
 
 ### 使用者故事
 身為雲端的 lead 或 worker，我要收尾用的兩支腳本在雲端也能完整執行，而且做不到時清楚說沒做到，這樣統計資料不會漏開 PR，稽核也不會漏查卻看起來正常。
@@ -8114,7 +8114,7 @@ Scenario: AC4 送不成功時顯示中文，畫面照實（測試 test_failed_de
 ```
 測試：tests/integration/test_console_approvals.py，四個測試。前置：XAIOS-325、XAIOS-328（XAIOS-317 不是前置，只共用 `demo-session.js`）。測試數 +4。
 
-## XAIOS-345 [D4] D4-5b Operator console: real agent cases, confirmed cost, 20 USD cap (approved, not yet merged)
+## XAIOS-345 [D4] D4-5b Operator console: real agent cases, confirmed cost, 20 USD cap (implemented)
 
 ### 使用者故事
 身為示範人員，我要選真實 Agent 處理案件，先看到要花多少錢、確認後才開始，而且系統自己守住上限。
