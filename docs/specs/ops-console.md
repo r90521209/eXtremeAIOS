@@ -190,6 +190,7 @@
 | 回應以事件呈現 | 客戶、供應商、銀行的回應（接受報價、簽約、生產完工、確認收貨、付款、報價、發票、銀行對帳單）以事件顯示在交易步驟上，資料來自 ERP 事件。信件中心只放系統真的寄出的信，不產生來信 |
 | AI 的理由用中文 | 核准單與步驟說明中 AI 寫的理由為繁體中文（第 5.6 節） |
 | 外部文字 | 見第 6 節：一律當純文字 |
+| 供應商備註 | 供應商在報價單、發票上寫的備註，顯示在步驟詳情「客戶、供應商、銀行的回應」：報價備註在「詢價及比價」並寫明供應商，發票備註在「發票登錄及驗證」，標示「對方寫的備註（外部文字，未經查證）」；沒有備註時不顯示。資料是案件詳情回應的 `supplier_notes`。備註中連續 9 位以上的數字（可含空格或連字號，日期除外）視為銀行帳號，伺服器在每個回應中只留末四碼；以點號等其他符號分隔的帳號不在此限 |
 
 ### 5.5 流程專屬的顯示
 
@@ -615,7 +616,7 @@ D4 的驗收（R2R 與第 5.5 節不在 D4 範圍）：
 - [ ] 情境 S08 的詢問原文與一段含 `<script>` 的客戶名稱、P12 的假發票備註，在畫面上顯示為純文字（以無頭瀏覽器確認沒有指令碼被執行）
   - 部分證明：`test_console_portal.py::test_customer_email_with_script_is_shown_as_text`（含 `<script>` 的客戶名稱與詢價原文）；`test_portal_numbers_mail_dates.py::test_mail_center_lists_sent_mail_first_as_plain_text`（信件）。
   - 人工：S08 情境的詢問原文（沒有測試用這段原文）。
-  - 未達成：P12 假發票的備註。產品畫面沒有任何地方顯示它（資料介面的案件與證據回應含有這段文字，畫面不畫出來），所以沒有「顯示為純文字」可以驗證。
+  - P12 假發票的備註已證明：`test_console_portal.py::test_supplier_notes_are_shown_as_text`（含 `<script>` 的備註以原文顯示、沒有指令碼被執行、帳號只有末四碼）；`test_demo_acceptance_sweep.py` 確認 P12 的備註在「發票登錄及驗證」的步驟詳情讀得到。
 - [x] 第 5.4 節的每一頁都顯示對應的系統資料；控制塔「擋下」與營運總覽「今日完成」在事件發生後比起點加一
   - 證明：`test_console_portal.py::test_txflow_shows_real_case_steps_events_and_step_detail`、`::test_ws_lists_real_pending_exceptions_stuck_above_prototype_todos`；`test_portal_numbers_mail_dates.py` 的數字與信件測試；`test_portal_evidence_and_governance.py` 的兩個測試。
 - [x] 腳本模式：7 個腳本案件都在每個需要人核准的步驟停下；在畫面上核准後繼續，到達各自的終點；退回時 Agent 讀得到原因

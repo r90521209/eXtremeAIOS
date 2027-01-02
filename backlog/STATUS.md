@@ -406,8 +406,13 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
 - 完成內容：AC1 的自動測試 `tests/integration/test_demo_acceptance_sweep.py`（操控台依案件表順序啟動 7 個腳本案件、同時在跑，核准只按產品畫面按鈕；沒有動作失效，各案核准次數如案件表）；AC5 的測試 `test_console_data_api.py::test_normal_mode_refuses_a_writable_data_directory`；`docs/10-operations-runbook.md` 的「營運總覽頁」照實作改寫；`docs/specs/ops-console.md` 第 9 節逐項對到測試或人工檢查；`scripts/ci_shard.py` 時間表更新。
 - 測試時間：總掃在 Linux 約 145 秒。
 - 原先發現的缺陷（腳本案件同時執行時，停在核准點的案件失效）已由 XAIOS-354 修正，總掃改為七案同時跑。
-- 尚未達成：產品畫面沒有任何地方顯示 P12 假發票的備註，第 9 節「顯示為純文字」的這一半沒有可驗證的東西；沒有改產品程式。
+- 總掃時產品畫面沒有顯示 P12 假發票的備註（本票沒有改產品程式）；已由 XAIOS-355 補上。
 - 尚待：AC2、AC3、AC4 的人工檢查（含 S08 詢問原文的顯示）。真實 Agent 案件停在核准點時，先決定它的核准單再推進腳本案件（手冊已寫明）。
+
+## D4 供應商備註顯示在步驟詳情（XAIOS-355）
+
+- 完成內容：步驟詳情顯示供應商在報價單（詢價及比價）與發票（發票登錄及驗證）上寫的備註，一律為純文字；案件詳情回應新增唯讀欄位 `supplier_notes`。既有遮罩只認得 ERP 帳號欄位與種子資料中的帳號，只寫在備註裡的帳號原本會完整送出；`redact.py` 現在把備註中 9 位以上的數字串也視為帳號（細節與限制見 `docs/specs/ops-console.md` 第 5.4 節）。
+- 測試：`test_console_portal.py::test_supplier_notes_are_shown_as_text`；總掃加一項 P12 備註的檢查。三個刻意破壞（改用 `innerHTML`、拿掉遮罩、沒有備註時顯示空列）都讓測試失敗，已還原。
 
 ## O2C 腳本化 S01（含合約）與 S03（含生產）跑到結案（XAIOS-271）
 
