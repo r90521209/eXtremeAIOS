@@ -848,6 +848,13 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - 升級影響：舊的 `state.json` 沒有新欄位，升級前已處理、步驟仍在 `awaiting_approval` 的決定會再喚醒一次。
 - 未做：處理者標記（D77，XAIOS-317）；步驟停在 `awaiting_approval` 而核准單全部撤回（`expired`）、沒有任何決定、且不是由核准決定喚醒的執行造成時，仍沒有規則會喚醒（原有行為）。一次執行正常結束卻沒有處理某個決定、同一步驟另有待決的核准單時，要等那一張決定後才再喚醒。
 
+### 外部逾時沒有回應時開例外單並停住步驟（XAIOS-352，D85）
+
+- 交付：派工程式讀流程定義的 `waits_for.timeout_days` 與 `on_timeout`；沒有任何喚醒規則成立、且連續兩輪都超過期限時，開 `wait_timeout` 例外單並把步驟改為 `blocked`，不啟動代理。規則層新增內部函式 `time_out_wait()`，只接受 `service:dispatcher`。`state.json` 新增 `waits`。規則見 `docs/specs/dispatcher.md` 第 2 節。
+- 驗收測試：`tests/integration/test_dispatcher_wake.py`（新增兩項）。
+- 已知限制：派工程式停機期間才開始的等待，計時會晚於實際。等人核准的期限不在範圍內。
+- 升級影響：升級時已在等待的步驟，從升級後第一次看到起重新計時。
+
 ### 步驟協定：已核准未執行的動作不再誤讀為待決（XAIOS-336）
 
 - 交付：`.claude/skills/step-protocol/SKILL.md` 第 6 節改為讀核准單（`approval.item_id` 加 `get_item`），不看 `get_action` 的狀態（人決定後、呼叫 `execute_action` 前仍是 `pending_approval`）；第 7 節補 `denied` 與 `NOT_APPROVED` 的處理；`contracts/gateway.tools.yaml` 的 `get_action` 備註補一句。
