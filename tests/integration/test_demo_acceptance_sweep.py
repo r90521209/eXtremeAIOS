@@ -93,13 +93,20 @@ def _start(service: ConsoleService, operator: Page, key: str) -> str | None:
 
 
 def _run_together(service: ConsoleService, operator: Page, product: Page, pressed: dict[str, str]) -> dict[str, str]:
-    """Start the cases in the table's order, each as soon as it is accepted, and approve on the product screen whatever
-    any of them waits for, until all are done; the case ids by key."""
+    """Start the cases in the table's order, each as soon as it is accepted, then approve on the product screen whatever
+    any of them waits for, until all are done; the case ids by key.
+
+    While a case is still to be started, only P02 is approved (P12 is not accepted before P02's budget step is done),
+    so no other case can end before the last one is started, however slow the machine.
+    """
     to_start, started = list(CASES), {}
     seen, changed = None, time.monotonic()
     while True:
         if to_start and (case_id := _start(service, operator, to_start[0])):
             started[to_start.pop(0)] = case_id
+            if not to_start:  # they run together: when the last one starts, none of the six before it has ended
+                others = {c["case"]: c["state"] for c in _state(service)["cases"] if c["case_id"] != case_id}
+                assert len(others) == len(CASES) - 1 and "done" not in others.values(), others
             continue  # the next one at once
         cases = _state(service)["cases"]
         assert not [c for c in cases if c["state"] in ("failed", "rejected", "expired", "stopped")], cases
@@ -109,7 +116,8 @@ def _run_together(service: ConsoleService, operator: Page, product: Page, presse
         if progress != seen:
             seen, changed = progress, time.monotonic()
         assert time.monotonic() - changed < STAGE_TIMEOUT, cases
-        waiting = [c["approval_id"] for c in cases if c["state"] == "waiting" and c["approval_id"] not in pressed]
+        waiting = [c["approval_id"] for c in cases if c["state"] == "waiting" and c["approval_id"] not in pressed
+                   and (not to_start or c["case"] == "P02")]
         if waiting:
             _approve(product, waiting[0])
             pressed[waiting[0]] = product.locator("#role").input_value()
@@ -161,7 +169,7 @@ def test_seven_script_cases_through_console_and_product_screen(
 
         def body(operator: Page) -> None:
             product = operator.context.new_page()
-            problems = _watch(operator) + _watch(product)
+            problems = [_watch(operator), _watch(product)]  # each list is filled by its page's listeners
             operator.goto(f"{base}/console#demo={token}")
             product.goto(f"{base}/#demo={token}")
             pressed: dict[str, str] = {}
@@ -207,7 +215,7 @@ def test_seven_script_cases_through_console_and_product_screen(
                 written = written_by_ai(case_id)
                 assert any(written.values()), key
                 assert not not_chinese(written), (key, not_chinese(written))
-            assert not problems, problems
+            assert not any(problems), problems
 
         _in_browser(body)
     assert not claude_trace.exists(), claude_trace.read_text(encoding="utf-8")
