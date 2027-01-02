@@ -645,7 +645,7 @@ def get_gl_entries(period: Any = None, account_id: Any = None, reference_id: Any
             clauses += f" AND {column} = ?"
             values.append(value)
     sql = (
-        "SELECT entry_no, case_id, period, account_id, debit, credit, reference_id "
+        "SELECT entry_no, case_id, period, account_id, debit, credit, reference_id, entity_id "
         f"FROM main.gl_entries WHERE 1 = 1{clauses} ORDER BY rowid"
     )
     with closing(_connect()) as connection:
