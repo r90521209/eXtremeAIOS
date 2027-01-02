@@ -17,7 +17,8 @@ The wired compensations (XAIOS-220 and XAIOS-205: the eight R2R ones; XAIOS-266:
 ``reverse_payment_application``; all in :meth:`MockGatewayErp._write`; XAIOS-233, dispatched by
 ``_P2P_COMPENSATIONS``: ``cancel_purchase_requisition``, ``release_budget_commitment``, ``cancel_sourcing_event``,
 ``cancel_rfq``, ``revoke_award``, ``cancel_purchase_order``, ``reverse_goods_receipt``, ``reverse_inspection_result``,
-``cancel_supplier_invoice``, ``reblock_invoice_match`` and ``reverse_supplier_invoice``) get the
+``cancel_supplier_invoice``, ``reblock_invoice_match`` and ``reverse_supplier_invoice``; XAIOS-246, same map:
+``cancel_payment_proposal``, ``revoke_payment_authorization`` and ``reopen_payment_reconciliation``) get the
 references of the original write as their payload; its ``document_id`` is the id each of them undoes.
 Any other declared compensation has no function here and is a fault like any unknown ``erp_op``.
 """
@@ -49,7 +50,7 @@ from aios.gateway.simulate import PreviewRejected
 __all__ = ["MockGatewayErp"]
 
 _PREVIEW_KEY = "preview"  # required by the write interface; a preview records nothing under it
-# XAIOS-233: the P2P compensations and the name each one has for the original write's document_id.
+# XAIOS-233, XAIOS-246: the P2P compensations and the name each one has for the original write's document_id.
 _P2P_COMPENSATIONS = {
     "cancel_purchase_requisition": "requisition_id",
     "release_budget_commitment": "commitment_id",
@@ -62,6 +63,9 @@ _P2P_COMPENSATIONS = {
     "cancel_supplier_invoice": "invoice_id",
     "reblock_invoice_match": "invoice_id",
     "reverse_supplier_invoice": "ap_item_id",
+    "cancel_payment_proposal": "proposal_id",
+    "revoke_payment_authorization": "proposal_id",
+    "reopen_payment_reconciliation": "reconciliation_id",
 }
 
 

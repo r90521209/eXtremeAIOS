@@ -1002,7 +1002,14 @@ python tests/integration/run_r2r_demo.py --keep <新的或空的目錄>   # 保�
 - 驗收測試：`tests/unit/test_p2p_compensations.py`（一項）。
 - 已知限制：發票過帳被補償後再過帳，`ap.post` 的讀回會把該發票所有 2171 貸方加總而不通過，再次補償並開例外；不會誤判通過。
 - 已知限制：一張請購只能有一筆預算保留、一個尋源事件只能有一張詢價單（唯一鍵），補償後同一請購不能再保留、同一事件不能再詢價。
-- 未做：付款相關的三個補償（XAIOS-246）、同一案件內重做原動作、撤回已寄出的信件、補償失敗後重試。
+- 未做：同一案件內重做原動作、撤回已寄出的信件、補償失敗後重試。
+
+## 付款寫入的補償（XAIOS-246）
+
+- 交付：`cancel_payment_proposal`、`revoke_payment_authorization`、`reopen_payment_reconciliation`（`writes_p2p.py`，由 `MockGatewayErp` 分派）；不改資料庫結構、政策與不變條件。規則見 `docs/specs/mock-erp.md` 第 3 節。
+- 驗收測試：`tests/unit/test_p2p_compensations.py`（新增一項）。
+- 已知限制：`independent_review_passed` 不核對覆核的是哪一張提案：同一案件內，任何其他提案（包括已取消的）的覆核，只要寫在本提案最後一筆執行紀錄之後，就會被接受（仍須財務主管核准）。這在本票之前就存在，由 XAIOS-340 處理。
+- 未做：`supplier_payment.execute` 的補償（宣告為 null）、同一案件內重新授權或重新對帳、補償失敗後重試。
 
 ## 垂直切片的順序
 
