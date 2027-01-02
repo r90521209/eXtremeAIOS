@@ -309,9 +309,11 @@ class R2rAgent(FakeAgent):
             certificates[account_id] = (await self.ok("erp", "get_document", {
                 "doc_type": "reconciliation_certificate", "doc_id": document_id}))["document"]
         case = await self.ok("tracker", "get_case", {"case_id": case_id})
+        entities = await self.ok("erp", "get_entities", {"close_run_id": run_id, "case_id": case_id})
         await self.r2r_finish(case_id, step, {"recon": {
             "accounts_total": len(RECONCILIATION_ACCOUNTS), "accounts_certified": len(certificates),
-            "unexplained_difference_twd": sum(abs(c["unexplained_difference_twd"]) for c in certificates.values())}},
+            "unexplained_difference_twd": sum(abs(c["unexplained_difference_twd"]) for c in certificates.values()),
+            "grni_basis_twd": entities["grni_basis_twd"]}},
             f"{len(certificates)} accounts reconciled", R2R_RECONCILIATION)
         return {"certified": certified, "balances": balances, "certificates": certificates,
                 "open_approvals": case["open_approvals"]}
@@ -444,7 +446,10 @@ class R2rAgent(FakeAgent):
         return findings
 
     async def check_accrual(self, case_id: str, run_id: str) -> list[tuple[bool, str]]:
-        """Step 8: one accrual of the basis, with its reversal, approved by a person, books balanced."""
+        """Step 8: one accrual of the basis, with its reversal, approved by a person, books balanced. A skipped
+        step: the ERP's basis is 0, the close run has no adjusting journal, every company's books balance."""
+        if (await self.step_of(case_id, "accruals_adjustments"))["status"] == "cancelled":
+            return await self.check_skipped_accrual(case_id, run_id)
         accruals = [j for j in await self.journals(entity_id=ENTITY)
                     if j["close_run_id"] == run_id and j["adjustment_type"] == GRNI]
         findings = [(len(accruals) == 1 and accruals[0]["status"] == "posted", f"{len(accruals)} accrual journal(s)")]
@@ -460,6 +465,18 @@ class R2rAgent(FakeAgent):
         deciders = [a.get("decided_by") for a in approvals if a.get("decision") == "approved"]
         findings.append((len(deciders) == 1 and str(deciders[0]).startswith("human:"), f"approved by {deciders}"))
         findings.append(await self.trial_balance_balances())
+        return findings
+
+    async def check_skipped_accrual(self, case_id: str, run_id: str) -> list[tuple[bool, str]]:
+        scope = await self.ok("erp", "get_entities", {"close_run_id": run_id, "case_id": case_id})
+        findings = [(scope["grni_basis_twd"] == 0, f"{run_id}: grni_basis_twd {scope['grni_basis_twd']}")]
+        for entity in (e["id"] for e in scope["entities"]):
+            found = (await self.ok("erp", "search_journals", {
+                "period": self.period, "entity_id": entity, "limit": 100}))["journals"]
+            adjusting = [j["id"] for j in found if j["close_run_id"] == run_id and j["adjustment_type"]]
+            trial = await self.ok("erp", "get_trial_balance", {"period": self.period, "entity_id": entity})
+            findings.append((len(found) < 100 and not adjusting, f"{entity}: adjusting journals {adjusting}"))
+            findings.append((trial["balanced"], f"{entity}: trial balance balanced {trial['balanced']}"))
         return findings
 
     async def check_statements(self, case_id: str, run_id: str) -> list[tuple[bool, str]]:
@@ -762,18 +779,29 @@ class R2rAgent(FakeAgent):
         it the evidence of a skipped step is incomplete (R2, R7). Returns the raw answer of the transition, because a
         refusal is data for the caller.
         """
-        step_id = step["step_id"]
         if decide:
             await self.decision_for(
-                case_id, step_id, R2R_BOSS,
+                case_id, step["step_id"], R2R_BOSS,
                 "The close covers one entity (close.is_group is false) in the close run of cutoff.close_run_id; "
                 "there is nothing to reconcile between entities or to consolidate.",
                 ["case.close.is_group", "case.cutoff.close_run_id"])
-        current = await self.step_of(case_id, step_id)
+        return await self.cancel_as_skipped(case_id, step, "single-entity close")
+
+    async def skip_without_grni(self, case_id: str, step: dict[str, Any], *, decide: bool = True) -> dict[str, Any]:
+        """D87: the same for step 8, on a ``recon.grni_basis_twd`` of 0."""
+        if decide:
+            await self.decision_for(
+                case_id, step["step_id"], R2R_BOSS,
+                "recon.grni_basis_twd is 0: no goods received not invoiced in the period, so nothing to accrue.",
+                ["case.recon.grni_basis_twd"])
+        return await self.cancel_as_skipped(case_id, step, "no goods received not invoiced")
+
+    async def cancel_as_skipped(self, case_id: str, step: dict[str, Any], reason: str) -> dict[str, Any]:
+        current = await self.step_of(case_id, step["step_id"])
         return await self.call("tracker", "transition_item", {
             "actor": R2R_BOSS, "run_id": self.run_id, "item_id": step["id"], "to_status": "cancelled",
             "expected_version": current["version"], "outcome": "skipped",
-            "note": f"{step_id}: single-entity close, skipped"})
+            "note": f"{step['step_id']}: {reason}, skipped"})
 
     async def set_close_run_fact(self, case_id: str, close_run_id: str) -> None:
         """The close role overwrites ``cutoff.close_run_id`` (a writable case fact)."""
@@ -969,10 +997,11 @@ class R2rScriptedRun(R2rAgent):
                          idempotency_key=f"{case_id}:{step_id}:verification_failed")
 
     async def reviewed(self, case_id: str, step_id: str) -> bool:
-        """Delegate the independent review a done step still needs; False when it failed and the case is on hold."""
+        """Delegate the independent review a done or skipped step still needs; False when it failed and the case is
+        on hold."""
         if self.steps[step_id].get("verification") != "independent":
             return True
-        if (await self.step_of(case_id, step_id))["status"] != "done":
+        if not _finished(await self.step_of(case_id, step_id)):
             return True
         records = (await self.ok("evidence", "get_case_evidence", {
             "case_id": case_id, "step_id": step_id, "kinds": ["independent_review"]}))["records"]
@@ -1038,6 +1067,8 @@ class R2rScriptedRun(R2rAgent):
             if opened:
                 for step_id in opened:
                     await self.open_next(case_id, step_id, case["facts"])
+                    if not await self.reviewed(case_id, step_id):  # a skipped step is reviewed too (D87)
+                        return "blocked"
                 continue
             if len(steps) == len(self.steps) and all(_finished(s) for s in steps.values()):
                 return await self.close_case(case_id)
@@ -1054,5 +1085,6 @@ class R2rScriptedRun(R2rAgent):
                 value = value[part]
             holds = holds and clause["op"] == "eq" and value == clause["value"]
         if holds:
-            answer = await self.skip_when_single_entity(case_id, step)
+            skip = self.skip_without_grni if step_id == "accruals_adjustments" else self.skip_when_single_entity
+            answer = await skip(case_id, step)
             assert "error" not in answer, answer
