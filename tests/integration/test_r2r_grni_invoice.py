@@ -115,10 +115,10 @@ def run(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Any]:
         await a.journal_preparation(case_id, run_id)
         validation = await a.accounting_rule_validation(case_id, run_id)
         subledgers = await a.subledger_processing(case_id, run_id)
-        await a.gl_posting(case_id, run_id, validation["report_id"])
+        posting = await a.gl_posting(case_id, run_id, validation["report_id"])
         reconciliation = await a.account_reconciliation(case_id, run_id)
         return {"run_id": run_id, "reversal_id": reversal["id"], "subledgers": subledgers,
-                "reconciliation": reconciliation}
+                "batch_id": posting["posted"]["executed"]["erp_refs"]["document_id"], "reconciliation": reconciliation}
 
     return {"agent": agent, "case_id": case_id, "note_id": note_id, **agent.run(to_step_8)}
 
@@ -157,7 +157,8 @@ def test_ac2_after_receipt_and_invoice_inventory_equals_its_subledger(run: dict[
 
     done = run["agent"].run(ledger)
 
-    assert run["reversal_id"] in {journal["id"] for journal in done["posted"]}
+    (reversal,) = [journal for journal in done["posted"] if journal["id"] == run["reversal_id"]]
+    assert reversal["batch_id"] == run["batch_id"], reversal  # posted by the batch of the 2026-11 close
     summary = run["subledgers"]["summaries"]["inventory"]
     certificate = run["reconciliation"]["certificates"]["1210"]
     assert (done["balances"]["1210"], summary["total_twd"]) == (674000, 674000), summary  # 632,000 + 42,000
