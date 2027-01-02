@@ -8,8 +8,15 @@ declarations:
 
 - :class:`Wait`: "the gateway sent an action to a person; this approval item decides whether I go on".
 - :class:`Done`: "the case reached its end".
+- :class:`Next`: "go on with the next stage" (a boundary before a stage that moves the clock or posts a payable).
 
 (A rejection hook may also end with :class:`Rejected`.)
+
+Cases share one ERP (XAIOS-354). One stage runs at a time (waiting for a person is not running). A :class:`Wait` with
+``protects`` holds a *protected approval*: from then until the stage after the decision has finished, no other case
+begins a stage that declares (:func:`declares`) that it moves the clock or posts a payable. Such a case is ``queued``
+and goes on by itself. A stage that follows a protected approval must declare neither, so that holders never wait for
+each other.
 
 The runner owns the stopping and the resuming. After a stage returns :class:`Wait` the runner does nothing to the case:
 it reads the approval item through the tracker rules layer (``get_item``: a decision that does not come from a holder of
@@ -33,6 +40,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -40,13 +48,13 @@ import anyio
 
 from aios.console.mcp_agent import TENANT, McpAgent
 
-__all__ = ["HANDLER_SCRIPT", "POLL_SECONDS", "CaseContext", "CaseStatus", "Done", "Rejected", "Rejection", "Script",
-           "ScriptRunner", "Wait"]
+__all__ = ["HANDLER_SCRIPT", "POLL_SECONDS", "CaseContext", "CaseStatus", "Done", "Next", "Rejected", "Rejection",
+           "Script", "ScriptRunner", "Wait", "declares"]
 
 HANDLER_SCRIPT = "script"
 POLL_SECONDS = 0.5
-RUNNING, WAITING, DONE, REJECTED, EXPIRED, FAILED, STOPPED = (
-    "running", "waiting", "done", "rejected", "expired", "failed", "stopped")
+RUNNING, QUEUED, WAITING, DONE, REJECTED, EXPIRED, FAILED, STOPPED = (
+    "running", "queued", "waiting", "done", "rejected", "expired", "failed", "stopped")
 TERMINAL = frozenset({DONE, REJECTED, EXPIRED, FAILED, STOPPED})
 
 
@@ -77,6 +85,12 @@ class Wait:
     approval_id: str
     note: str  # what the demo person sees: who is asked for what (Traditional Chinese)
     on_rejected: Callable[[CaseContext, Rejection], Awaitable[Outcome]] | None = None
+    protects: str | None = None  # the name of a protected approval (what a queued case says it waits for)
+
+
+@dataclass(frozen=True)
+class Next:
+    """The stage ended; the next stage of the script follows without an approval."""
 
 
 @dataclass(frozen=True)
@@ -93,8 +107,18 @@ class Rejected:
     note: str
 
 
-Outcome = Wait | Done | Rejected
+Outcome = Wait | Next | Done | Rejected
 Stage = Callable[["CaseContext"], Awaitable[Outcome]]
+
+
+def declares(*, moves_clock: bool = False, posts_payable: bool = False) -> Callable[[Stage], Stage]:
+    """A stage says what it does to values that another case's protected approval stands on."""
+
+    def mark(stage: Stage) -> Stage:
+        stage.disturbs = moves_clock or posts_payable  # type: ignore[attr-defined]
+        return stage
+
+    return mark
 
 
 @dataclass(frozen=True)
@@ -132,7 +156,7 @@ class CaseContext:
 class CaseStatus:
     case_id: str
     script_key: str
-    state: str  # running | waiting | done | rejected | expired | failed
+    state: str  # running | queued | waiting | done | rejected | expired | failed | stopped
     stage: int  # index of the stage that runs or ran last
     approval_id: str | None = None
     note: str | None = None
@@ -143,7 +167,9 @@ class CaseStatus:
 class ScriptRunner:
     """Runs case scripts against one data directory; each case in its own thread with its own four MCP servers."""
 
-    def __init__(self, data_root: Path, work: Path, scripts: Mapping[str, Script], poll_seconds: float = POLL_SECONDS) -> None:
+    def __init__(self, data_root: Path, work: Path, scripts: Mapping[str, Script], poll_seconds: float = POLL_SECONDS,
+                 names: Mapping[str, str] | None = None) -> None:
+        self.names = dict(names or {})  # script key -> the case name a queued case shows
         self.data_root = data_root
         self.work = work  # server logs of the cases
         self.scripts = dict(scripts)
@@ -151,7 +177,9 @@ class ScriptRunner:
         self._wake = threading.Event()
         self._closing = threading.Event()
         self._paused = threading.Event()
-        self._parked: set[str] = set()  # cases that stand still at an approval point because the runner is paused
+        self._parked: set[str] = set()  # cases that stand still (no stage running) because the runner is paused
+        self._running: str | None = None  # the case whose stage runs: one at a time
+        self._protected: dict[str, str] = {}  # case id -> the protected approval it holds
         self._lock = threading.Lock()
         self._status: dict[str, CaseStatus] = {}
         self._threads: dict[str, threading.Thread] = {}
@@ -192,7 +220,8 @@ class ScriptRunner:
         self._wake.set()
 
     def pause(self, deadline: float) -> list[str]:
-        """Let running stages finish and park at their approval point; nothing is lost, :meth:`resume` goes on.
+        """Let running stages finish and park (at an approval point or before the next stage, also a queued case);
+        nothing is lost, :meth:`resume` goes on.
 
         Returns the cases whose stage is still running at ``deadline`` (``time.monotonic``).
         """
@@ -259,11 +288,53 @@ class ScriptRunner:
                 self._update(case_id, state=STOPPED)
             else:
                 self._update(case_id, state=FAILED, error="; ".join(f"{type(e).__name__}: {e}" for e in leaves)[:2000])
+        finally:  # a case that ended in any way holds nothing back
+            with self._lock:
+                self._protected.pop(case_id, None)
+            self._wake.set()
+
+    async def _turn(self, case_id: str, disturbs: bool) -> None:
+        """Wait until this case may run a stage, and take the turn."""
+        while True:
+            with self._lock:  # closing is read under the lock: a case that stopped frees others only after it was set
+                if self._closing.is_set():
+                    raise Stopped
+                if self._paused.is_set():
+                    self._parked.add(case_id)
+                else:
+                    holder = next((c for c in self._protected if c != case_id), None) if disturbs else None
+                    status = self._status[case_id]
+                    if holder is None:
+                        self._status[case_id] = replace(status, state=RUNNING)
+                        if self._running is None:
+                            self._running = case_id
+                            return
+                    else:
+                        key = self._status[holder].script_key
+                        note = f"等「{self.names.get(key, key)}」（案件 {holder}）的{self._protected[holder]}核准"
+                        self._status[case_id] = replace(status, state=QUEUED, note=note)
+            await anyio.to_thread.run_sync(self._sleep)
+
+    async def _execute(self, ctx: CaseContext, run: Callable[[], Awaitable[Outcome]], disturbs: bool = False) -> Outcome:
+        """Run one stage (or rejection hook) in its turn; what it ends with decides what the case holds."""
+        await self._turn(ctx.case_id, disturbs)
+        outcome = None
+        try:
+            outcome = await run()
+            return outcome
+        finally:
+            with self._lock:
+                self._running = None
+                if isinstance(outcome, Wait) and outcome.protects:
+                    self._protected[ctx.case_id] = outcome.protects
+                else:
+                    self._protected.pop(ctx.case_id, None)
+            self._wake.set()
 
     async def _stages(self, ctx: CaseContext) -> None:
         for index, stage in enumerate(ctx.script.stages):
             self._update(ctx.case_id, state=RUNNING, stage=index, approval_id=None)
-            outcome = await stage(ctx)
+            outcome = await self._execute(ctx, partial(stage, ctx), getattr(stage, "disturbs", False))
             while isinstance(outcome, Wait):
                 self._update(ctx.case_id, state=WAITING, approval_id=outcome.approval_id, note=outcome.note)
                 item = await self._until_decided(ctx, outcome.approval_id)
@@ -275,7 +346,7 @@ class ScriptRunner:
                         self._update(ctx.case_id, state=REJECTED, reason=rejection.reason)
                         return
                     self._update(ctx.case_id, state=RUNNING, reason=rejection.reason)
-                    outcome = await outcome.on_rejected(ctx, rejection)
+                    outcome = await self._execute(ctx, partial(outcome.on_rejected, ctx, rejection))
                     continue
                 self._update(ctx.case_id, state=EXPIRED)
                 return

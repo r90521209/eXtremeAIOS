@@ -19,6 +19,7 @@ button:focus-visible{outline:3px solid #e29a00;outline-offset:2px}
 .note{font-weight:700}
 .run{margin-bottom:10px;border-left:6px solid #2f6fb3}
 .run.waiting{border-left-color:#6a4fb0;background:#f6f2fd}
+.run.queued{border-left-color:#b07a1f}
 .run.done{border-left-color:#2e7d4f}
 .run.rejected,.run.failed,.run.expired{border-left-color:#b8392b}
 .run.stopped{border-left-color:#8a96a6}

@@ -80,7 +80,8 @@ class DemoSession:
         self._closed = False
 
     def _new_runner(self) -> ScriptRunner:
-        return ScriptRunner(self.data_dir.parent, self.data_dir / "demo" / "logs", SCRIPTS)
+        return ScriptRunner(self.data_dir.parent, self.data_dir / "demo" / "logs", SCRIPTS,
+                            names={key: case.name for key, case in CATALOG.items()})
 
     def close(self) -> None:
         with self._lock:  # a case that is being started is there when the runner stops

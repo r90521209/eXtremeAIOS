@@ -4,7 +4,7 @@
 const REFRESH_MS=2000;
 const PROCESSES=[['o2c','訂單到收款'],['p2p','採購到付款']];
 const MODES={script:['啟動（腳本）','啟動腳本'],agent:['真實 Agent','啟動真實 Agent']};
-const STATES={running:'進行中',waiting:'等待核准',done:'已完成',rejected:'已退回',expired:'核准逾期',failed:'執行失敗',stopped:'已停止'};
+const STATES={running:'進行中',queued:'排隊中',waiting:'等待核准',done:'已完成',rejected:'已退回',expired:'核准逾期',failed:'執行失敗',stopped:'已停止'};
 const $=id=>document.getElementById(id);
 const el=(tag,cls,...kids)=>{const e=document.createElement(tag);if(cls)e.className=cls;for(const k of kids){if(k==null||k===false)continue;e.append(k.nodeType?k:document.createTextNode(String(k)))}return e};
 let shown='',state=null,busy=null,message=null,denied=false;
