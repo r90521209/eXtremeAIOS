@@ -7,8 +7,8 @@ A round is one data directory ``<data root>/<tenant>``. The demo creates it itse
 ``<data root>/previous/<time>/<tenant>/`` (so ``AIOS_DATA_DIR=<data root>/previous/<time>`` reads it with the usual
 tools). A directory without the marker is never written into by this module, never moved and never marked.
 
-Everything that works on the round's data beside the request threads is a :class:`RoundComponent`: the script runner
-now, the dispatcher with XAIOS-345. The reset stops them all before it touches the directory.
+Everything that works on the round's data beside the request threads is a :class:`RoundComponent`: the demo session
+(the script runner, the outside answers and the dispatcher). The reset stops them all before it touches the directory.
 """
 
 from __future__ import annotations
@@ -110,6 +110,10 @@ class RequestGate:
         with self._condition:
             self._shut = False
 
+    def is_shut(self) -> bool:
+        """A reset is waiting or running: a request that only waits should end now."""
+        return self._shut
+
 
 def _seed(data_dir: Path, tenant: str) -> None:
     """New data with the existing commands: ERP seed, simulated clock at today, seed dates aligned; empty stores."""
@@ -143,6 +147,8 @@ class DemoRounds:
         self._replaced = False  # the old data is no longer in place
         self._stranded: Path | None = None  # where the old data is when it could be neither replaced nor put back
         self.components: list[RoundComponent] = []
+        # Called at start-up before the demo's own earlier directory is moved; raising RoundError refuses the start.
+        self.before_move: Callable[[], None] = lambda: None
         self.problem: str | None = None  # why the current round is incomplete; cases and approvals are refused then
         self.stop_timeout = 90.0  # seconds for requests and components to stop before the reset is given up
         self._lock = threading.Lock()
@@ -160,6 +166,8 @@ class DemoRounds:
         if self.tenant != TENANT or ((self.data_dir.exists() or self.data_dir.is_symlink()) and not self.owned()):
             return False
         with self._lock:
+            if self.data_dir.exists():
+                self.before_move()
             self._replace(keep_ledger=False)  # the spending of a start begins at zero
         return True
 
