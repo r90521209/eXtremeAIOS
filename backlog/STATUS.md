@@ -396,7 +396,7 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
 
 ## 唯讀讀取遇到別的程序回復交易時重試（XAIOS-357）
 
-- 完成內容：新模組 `services/aios/common/sqlite_ro.py`，ERP、閘道、主控台所有唯讀連線都改用它；只對 `SQLITE_READONLY_ROLLBACK` 重試，最多 5 秒。ERP 的唯讀連線等待鎖定的時間同時由 5 秒改為 30 秒。原因與限制見 `docs/specs/mock-erp.md` 第 2 節。
+- 完成內容：新模組 `services/aios/common/sqlite_ro.py`，ERP、閘道、主控台所有唯讀連線都改用它；只對 `SQLITE_READONLY_ROLLBACK` 重試，最多 5 秒。等待鎖定的時間不變。原因與限制見 `docs/specs/mock-erp.md` 第 2 節。
 - 測試：`tests/unit/test_sqlite_ro.py` 一個。另以 2 個寫入程序、4 個讀取程序實跑 20 秒：修正前約 82 萬次讀取失敗 100 次，修正後約 77 萬次失敗 0 次（Linux）。
 
 ## D4-5e 同時開多個腳本案件：互相影響的步驟排隊（XAIOS-354）
