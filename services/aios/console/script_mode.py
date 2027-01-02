@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import math
 import threading
+import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field, replace
@@ -149,6 +150,8 @@ class ScriptRunner:
         self.poll_seconds = poll_seconds
         self._wake = threading.Event()
         self._closing = threading.Event()
+        self._paused = threading.Event()
+        self._parked: set[str] = set()  # cases that stand still at an approval point because the runner is paused
         self._lock = threading.Lock()
         self._status: dict[str, CaseStatus] = {}
         self._threads: dict[str, threading.Thread] = {}
@@ -188,12 +191,40 @@ class ScriptRunner:
         """Check the approval items now instead of at the next poll. Only shortens the wait; never decides anything."""
         self._wake.set()
 
-    def close(self, timeout: float = 60) -> None:
-        """Stop every case that waits (its servers are shut down); cases that wait for a person stay as they are."""
+    def pause(self, deadline: float) -> list[str]:
+        """Let running stages finish and park at their approval point; nothing is lost, :meth:`resume` goes on.
+
+        Returns the cases whose stage is still running at ``deadline`` (``time.monotonic``).
+        """
+        self._paused.set()
+        self._wake.set()
+        while True:
+            with self._lock:
+                busy = [case_id for case_id, thread in self._threads.items()
+                        if thread.is_alive() and case_id not in self._parked]
+            if not busy or time.monotonic() >= deadline:
+                return busy
+            time.sleep(0.05)
+
+    def resume(self) -> None:
+        """Undo :meth:`pause` or :meth:`close`: parked cases poll again, new cases can start."""
+        with self._lock:
+            self._paused.clear()
+            self._closing.clear()
+            self._parked.clear()
+        self._wake.set()
+
+    def close(self, timeout: float = 60) -> list[str]:
+        """Stop every case that waits (its servers are shut down); cases that wait for a person stay as they are.
+
+        Returns the cases whose thread, and with it its server processes, is still running after ``timeout`` seconds.
+        """
         self._closing.set()
         self._wake.set()
-        for thread in self._threads.values():
-            thread.join(timeout)
+        deadline = time.monotonic() + timeout
+        for thread in list(self._threads.values()):
+            thread.join(max(0.0, deadline - time.monotonic()))
+        return [case_id for case_id, thread in self._threads.items() if thread.is_alive()]
 
     def join(self, case_id: str, timeout: float | None = None) -> bool:
         """Wait for the case's thread to end; True when it ended."""
@@ -261,6 +292,13 @@ class ScriptRunner:
         while True:
             if self._closing.is_set():
                 raise Stopped
+            with self._lock:
+                paused = self._paused.is_set()
+                if paused:
+                    self._parked.add(ctx.case_id)
+            if paused:
+                await anyio.to_thread.run_sync(self._sleep)
+                continue
             item = (await ctx.agent.ok("tracker", "get_item", {"item_id": approval_id}))["item"]
             if item["status"] != "pending":
                 return item
