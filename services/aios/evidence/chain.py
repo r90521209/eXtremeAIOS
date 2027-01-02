@@ -351,16 +351,17 @@ def _chain_writer(path: Path, *, restamp: bool) -> Iterator[Callable[[dict[str, 
     and the caller is about to report those records as being on the chain.
     """
     handle: BinaryIO | None = None
-    existed = True
     prev_hash = _ZERO_HASH
 
     def write(record: dict[str, Any]) -> None:
-        nonlocal handle, existed, prev_hash
+        nonlocal handle, prev_hash
         if handle is None:
             existed = path.exists()
             if existed:
                 prev_hash = _tail_hash(path)
             handle = open(path, "ab")  # noqa: SIM115 - closed when the block ends
+            if not existed:
+                _fsync_dir(path.parent)  # now, not at the end: a rerun cannot tell that it is missing
         record["prev_hash"] = prev_hash
         record["record_id"] = new_ulid()
         if restamp:
@@ -378,8 +379,6 @@ def _chain_writer(path: Path, *, restamp: bool) -> Iterator[Callable[[dict[str, 
         if handle is not None:
             with handle:
                 os.fsync(handle.fileno())
-                if not existed:
-                    _fsync_dir(path.parent)
 
 
 def append(
