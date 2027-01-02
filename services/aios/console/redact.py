@@ -8,6 +8,9 @@
   for this text alone a digit rule applies: every run of nine or more digits (hyphens or spaces between them, ISO
   dates apart) is masked in every ``note``, and where another string repeats one of the first notes' runs.
   Over-masking a phone number is accepted.
+- The account on a supplier's invoice is the supplier's free text too (XAIOS-356): the field is masked by name, but
+  only its first such digit run is looked for elsewhere. Otherwise an invoice that says ``case_id`` or the number of
+  the purchase order as its account would mask that key or number in every response.
 - Accounts are replaced in strings and dictionary keys only, never in the serialized text: outside parties write
   account numbers and notes, and a run such as 100000000 must not turn an amount into invalid JSON.
 - No value of an environment variable whose name contains TOKEN, KEY, SECRET, PASSWORD or CREDENTIAL, and no
@@ -38,6 +41,7 @@ KEEP_LAST = 4
 _MIN_SECRET_LENGTH = 6  # shorter values would blank out ordinary words
 REDACTED = "[redacted]"
 _NOTE_TABLES = ("supplier_quotes", "inbound_invoices")  # their ``note`` is the supplier's free text
+_INVOICE_TABLE = "inbound_invoices"  # its ``bank_account`` too; every other account column copies the vendor master
 _ISO_DATE = re.compile(r"(?<!\d)(?:19|20)\d\d-\d\d-\d\d(?![-\d])")
 _NOTE_ACCOUNT = re.compile(r"(?<!\d)\d(?:[ \u00a0\u3000\-‐-―－]?\d){8,}")
 _MAX_NOTE_ACCOUNTS = 100  # looked for outside the notes: a note full of numbers must not slow every response down
@@ -88,13 +92,29 @@ def note_accounts(database: Path | None) -> set[str]:
     return found
 
 
+def invoice_accounts(database: Path | None) -> set[str]:
+    """The first digit run of the account on each supplier's invoice; an account without one names nothing."""
+    if database is None or not database.exists():
+        return set()
+    db = sqlite_ro.connect_readonly(database)
+    try:
+        if "bank_account" not in [c[1] for c in db.execute(f'PRAGMA table_info("{_INVOICE_TABLE}")')]:
+            return set()  # an ERP database without this table
+        rows = db.execute(f'SELECT bank_account FROM "{_INVOICE_TABLE}"').fetchall()
+    finally:
+        db.close()
+    return {run for (account,) in rows for run in _note_accounts(str(account))[:1]}
+
+
 def known_accounts(database: Path | None, seed: Path | None) -> set[str]:
-    """Every full account number in the ERP database (read-only) and the seed file."""
+    """Every full account number in the ERP database (read-only) and the seed file, without those on invoices."""
     found: set[str] = set()
     if database is not None and database.exists():
         db = sqlite_ro.connect_readonly(database)
         try:
             for (table,) in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall():
+                if table == _INVOICE_TABLE:
+                    continue
                 columns = [c[1] for c in db.execute(f'PRAGMA table_info("{table}")') if _is_account_key(c[1])]
                 for column in columns:
                     rows = db.execute(f'SELECT "{column}" FROM "{table}"').fetchall()
