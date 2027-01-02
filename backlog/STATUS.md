@@ -954,6 +954,13 @@ python tests/integration/run_r2r_demo.py --keep <新的或空的目錄>   # 保�
 - `payment.apply` 拒絕已鎖帳的期間已由 XAIOS-337 補上。
 - 未做：銷貨成本與製成品存貨分錄；預收款、合約負債、部分收款的帳務；營業稅申報。
 
+## O2C 營收與對帳寫入的補償（XAIOS-232）
+
+- 交付：`cancel_quotation` 接上閘道；新增 `reverse_revenue_journal`、`withdraw_revenue_report`、`reopen_reconciliation`。`reconciliations`、`revenue_reports` 增加狀態 reopened、withdrawn（`demo reset` 重建）。規則見 `docs/specs/mock-erp.md` 第 3 節。
+- 驗收測試：`tests/unit/test_o2c_revenue_compensations.py`（一項）。
+- 已知限制：同一步驟、同一內容再次模擬仍回傳已補償的舊請求（D39），重做要另一個步驟或不同內容。
+- 未做：S2 的補償（XAIOS-243）、P2P 的補償、補償失敗後重試。
+
 ## 垂直切片的順序
 
 需求方 2026-12-05 決定：垂直切片先做 O2C。出處：Jira XAIOS-14；`docs/decisions.md` 的 Q7 已同步改為已決定。
