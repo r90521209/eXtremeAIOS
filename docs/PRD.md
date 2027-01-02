@@ -5730,7 +5730,7 @@ R-A（XAIOS-202）、XAIOS-232、XAIOS-243 完成後開發；XAIOS-220 已合併
 ### 依賴
 R-A、XAIOS-232、XAIOS-243、XAIOS-233 完成後開發；XAIOS-220 已合併。
 
-## XAIOS-243 模擬 ERP：O2C 單據狀態類補償（S2） (G1 approved 2026-12-29; blocked until R-A XAIOS-202 and XAIOS-232 are done)
+## XAIOS-243 模擬 ERP：O2C 單據狀態類補償（S2） (implemented)
 
 ### 來源
 由 XAIOS-232 拆出的 S2；XAIOS-221 Q6 A；m1 精煉。
@@ -8474,7 +8474,7 @@ AC1 日誌檔 0.5 秒後消失時，ERP、閘道、操控台的唯讀路徑都�
 - AC1：步驟 7 認證 8 個科目，未解釋差額都是 0 且自動通過；步驟 8 之後 1215 為 41,000，等於計算基礎。
 - AC2：1215 與計算基礎不符時，模擬簽核被拒，沒有核准單，ERP 沒有簽核紀錄。
 
-## XAIOS-275 Goods booked by a receipt cannot be accrued again (approved, not yet merged)
+## XAIOS-275 Goods booked by a receipt cannot be accrued again (implemented)
 
 ### 使用者故事
 身為會計主管，我要暫估過的貨在下期收貨、開票、比對後，只由採購流程認列一次存貨，讓總帳與存貨子帳一致。
