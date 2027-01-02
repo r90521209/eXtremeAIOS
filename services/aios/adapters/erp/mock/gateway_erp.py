@@ -12,8 +12,9 @@ becomes :class:`~aios.gateway.simulate.PreviewRejected`; a database that cannot 
 
 The wired compensations (XAIOS-220 and XAIOS-205: the eight R2R ones; XAIOS-266: ``cancel_contract`` and
 ``cancel_production_order``; XAIOS-269: ``cancel_purchase_contract``; XAIOS-232: ``cancel_quotation``,
-``reverse_revenue_journal``, ``withdraw_revenue_report`` and ``reopen_reconciliation``; all in
-:meth:`MockGatewayErp._write`) get the
+``reverse_revenue_journal``, ``withdraw_revenue_report`` and ``reopen_reconciliation``; XAIOS-243:
+``cancel_sales_order``, ``set_order_credit_status_hold``, ``release_reservation``, ``issue_credit_note`` and
+``reverse_payment_application``; all in :meth:`MockGatewayErp._write`) get the
 references of the original write as their payload; its ``document_id`` is the id each of them undoes.
 Any other declared compensation has no function here and is a fault like any unknown ``erp_op``.
 """
@@ -575,6 +576,26 @@ class MockGatewayErp:
         if erp_op == "reopen_reconciliation":  # compensation of close_reconciliation
             return self._writer.reopen_reconciliation(
                 key, case_id=case_id, reconciliation_id=payload.get("document_id"), **extra  # type: ignore[arg-type]
+            )
+        if erp_op == "cancel_sales_order":  # compensation of create_sales_order
+            return self._writer.cancel_sales_order(
+                key, case_id=case_id, order_id=payload.get("document_id"), **extra  # type: ignore[arg-type]
+            )
+        if erp_op == "set_order_credit_status_hold":  # compensation of set_order_credit_status
+            return self._writer.set_order_credit_status_hold(
+                key, case_id=case_id, order_id=payload.get("document_id"), **extra  # type: ignore[arg-type]
+            )
+        if erp_op == "release_reservation":  # compensation of reserve_stock
+            return self._writer.release_reservation(
+                key, case_id=case_id, order_id=payload.get("document_id"), **extra  # type: ignore[arg-type]
+            )
+        if erp_op == "issue_credit_note":  # compensation of issue_invoice
+            return self._writer.issue_credit_note(
+                key, case_id=case_id, invoice_id=payload.get("document_id"), **extra  # type: ignore[arg-type]
+            )
+        if erp_op == "reverse_payment_application":  # compensation of apply_payment
+            return self._writer.reverse_payment_application(
+                key, case_id=case_id, invoice_id=payload.get("document_id"), **extra  # type: ignore[arg-type]
             )
         if erp_op == "cancel_contract":  # compensation of create_contract
             return self._writer.cancel_contract(key, contract_id=payload.get("document_id"), **extra)  # type: ignore[arg-type]

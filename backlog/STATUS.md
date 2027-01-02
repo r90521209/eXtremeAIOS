@@ -981,7 +981,14 @@ python tests/integration/run_r2r_demo.py --keep <新的或空的目錄>   # 保�
 - 交付：`cancel_quotation` 接上閘道；新增 `reverse_revenue_journal`、`withdraw_revenue_report`、`reopen_reconciliation`。`reconciliations`、`revenue_reports` 增加狀態 reopened、withdrawn（`demo reset` 重建）。規則見 `docs/specs/mock-erp.md` 第 3 節。
 - 驗收測試：`tests/unit/test_o2c_revenue_compensations.py`（一項）。
 - 已知限制：同一步驟、同一內容再次模擬仍回傳已補償的舊請求（D39），重做要另一個步驟或不同內容。
-- 未做：S2 的補償（XAIOS-243）、P2P 的補償、補償失敗後重試。
+- 未做：P2P 的補償、補償失敗後重試。
+
+## O2C 單據狀態寫入的補償（XAIOS-243）
+
+- 交付：`cancel_sales_order`、`set_order_credit_status_hold`、`release_reservation`、`issue_credit_note`、`reverse_payment_application`；O2C 宣告的補償至此全部有實作。`invoices` 增加狀態 credited（`demo reset` 重建）。規則見 `docs/specs/mock-erp.md` 第 3 節。
+- 驗收測試：`tests/unit/test_o2c_document_compensations.py`（一項）。
+- 已知限制：發票折讓後，同一出貨單不能再開發票；同一發票有多筆收款沖銷時拒絕補償；庫存保留以整張訂單釋放。
+- 未做：代理可申請的折讓與退貨、部分金額折讓、折讓的稅務申報。
 
 ## 垂直切片的順序
 

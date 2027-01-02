@@ -18,7 +18,7 @@ SQLite `var/<tenant>/erp.sqlite`。
 | `sales_orders` | id、客戶、來源單據、明細、付款條件、要求交期（`requested_date`，可為空）、信用狀態（credit_hold、released）、狀態（open、cancelled） |
 | `production_orders` | id、訂單、明細、到期日、狀態（released、completed、cancelled） |
 | `shipments` | id、訂單、明細、收貨地址、狀態（released、delivered）、時間 |
-| `invoices` | id、發票號碼、訂單、出貨單、未稅金額、稅額、到期日、狀態 |
+| `invoices` | id、發票號碼、訂單、出貨單、未稅金額、稅額、到期日、狀態（issued、credited 已折讓） |
 | `ar_items` | 發票、原始金額、未收金額 |
 | `bank_receipts` | id、付款人、金額、參考號、未沖銷金額、入帳時間 |
 | `payment_applications` | 收款、發票、金額 |
@@ -269,6 +269,20 @@ P2P 的連帶效果：
 
 - 「發票已認列」＝以該發票為參照的分錄還有任一科目淨額不為 0（沖銷後淨額為 0，可再認列）。認列寫入、`not_already_recognized`、`close.initiate` 與應收子帳的未過帳單據數都用這個定義。
 - 期間營收＝4101 的貸方減借方（營收報告的寫入與 `ties_to_gl` 都用淨額）。
+
+**O2C 單據狀態的補償（XAIOS-243）。** 五個補償都以原寫入回傳的 `document_id`（訂單或發票）為對象，核對單據屬於本案件。狀態不符就以 `state` 拒絕、不寫入，動作停在 `failed`，由人處理：補償可能在中斷續跑後才發生，不能撤掉後面已合法完成的工作。
+
+| 補償（原寫入） | 可以補償的狀態 | 復原 |
+|---|---|---|
+| `cancel_sales_order`（`create_sales_order`） | 訂單 open、credit_hold，沒有保留、未取消的生產工單、出貨單 | 訂單改為 cancelled |
+| `set_order_credit_status_hold`（`set_order_credit_status`） | 訂單 open、released，沒有保留、未取消的生產工單、出貨單 | 信用狀態改回 credit_hold |
+| `release_reservation`（`reserve_stock`） | 訂單 open、有保留，沒有出貨單與已完工的生產工單（完工的成品也保留在同一列，D66） | 刪除該訂單的全部保留，庫存的保留量扣回同量 |
+| `issue_credit_note`（`issue_invoice`） | 發票 issued、未收任何款項、營收未認列 | 發票改為 credited，未收金額改為 0（開票沒有分錄，所以不寫分錄） |
+| `reverse_payment_application`（`apply_payment`） | 發票恰好一筆收款沖銷，訂單沒有已結的對帳 | 刪除該筆沖銷，金額加回未收金額與收款未沖銷金額，並以 `REV-<原分錄編號>`、同期間、同參照寫入借貸相反的收款分錄；期間不收分錄時拒絕（D82） |
+
+- 前兩個與折讓：已經在復原後的狀態時成功且不變。另外兩個會刪除資料列，沒有東西可復原時拒絕。同一冪等鍵重送一律回傳第一次的結果。
+- 已折讓的發票不能認列營收、不能收款，同一出貨單也不能再開發票。它不算未過帳單據（`close.initiate`、應收子帳），否則該月子帳永遠無法關閉。
+- 限制：原寫入只回傳發票或訂單編號，所以同一發票有多筆沖銷時拒絕補償；庫存保留以整張訂單釋放。
 
 ## 4. 外部世界模擬
 
