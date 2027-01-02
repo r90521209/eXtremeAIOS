@@ -65,7 +65,16 @@ agent.customer, agent.qty, agent.terms = "C-1001", 1000, "eom30"
 
 
 async def act(a):
-    if reason == "new_case":
+    if os.environ.get("FAKE_MODE") == "resume" and reason != "new_case":  # leave the quote waiting for the customer
+        if reason == "case_resumed":
+            await a.open_step(case, "quote")
+        step = await a.step_of(case, "quote")
+        if step["status"] == "blocked":
+            await a.write("tracker", "transition_item", BOSS, item_id=step["id"], to_status="ready",
+                          expected_version=step["version"], note="the exception is resolved")
+        await a.claim(step)
+        await a.finish(step, "waiting", "waiting for the customer's answer", wake_on=["customer.accepted_quote"])
+    elif reason == "new_case":
         await a.inquiry(case)
     elif reason == "approval_decided" and os.environ.get("FAKE_MODE") != "idle":  # idle: ends without a move
         step = await a.step_of(case, "quote")
@@ -489,6 +498,49 @@ def test_an_answer_in_time_is_no_timeout_and_the_service_can_do_nothing_else(
                                       wake_on=["customer.accepted_quote"], note="still no answer")["item"]  # fmt: skip
         rules.time_out_wait("service:dispatcher", "test", again["id"], again["version"], "no answer")
         assert sorted(e["status"] for e in adapter.search(type="exception", case_id=silent)) == ["open", "resolved"]
+
+
+def test_a_resumed_case_wakes_exactly_one_run(tmp_path: Path) -> None:
+    """XAIOS-370 AC3: blocked, empty and finished-steps-only cases each wake once after a person resumed them."""
+    agent, script = _setup(tmp_path)
+    blocked, empty, finished = (agent.create_case(title) for title in ("blocked step", "no step", "finished steps"))
+
+    async def hold(a: FakeAgent) -> list[str]:
+        await a.inquiry(blocked)
+        quote = await a.claim(await a.open_step(blocked, "quote"))
+        await a.inquiry(finished)
+        exceptions = []
+        for case_id, step_id in ((blocked, "quote"), (empty, None), (finished, "inquiry")):
+            fields = {"exception_type": "other", "title": "held", "summary_md": "a person has to look"}
+            out = await a.write("tracker", "create_item", BOSS, type="exception", case_id=case_id,
+                                fields=fields | ({"step_id": step_id} if step_id else {}),
+                                idempotency_key=f"{case_id}:held")
+            exceptions.append(out["item"]["id"])
+        await a.finish({**quote, "case_id": blocked, "step_id": "quote"}, "blocked", "a person has to look")
+        for case_id in (blocked, empty, finished):
+            case = (await a.ok("tracker", "get_case", {"case_id": case_id}))["case"]
+            await a.write("tracker", "set_case_status", BOSS, case_id=case_id, to_status="on_hold",
+                          expected_version=case["version"], note="held for a person")
+        return exceptions
+
+    for item_id in agent.run(hold):
+        resolved = tool(agent.env, "case", "resolve-exception", item_id, "--as", "human:ops.duty",
+                        "--resolution", "handled")  # fmt: skip
+        assert resolved.returncode == 0, resolved.stderr
+    _pass(tmp_path, script, agent)
+    assert not _records(tmp_path)  # on hold: nothing wakes
+
+    for case_id in (blocked, empty, finished):
+        resumed = tool(agent.env, "case", "resume", case_id, "--as", "human:ops.duty", "--reason", "go on")
+        assert resumed.returncode == 0, resumed.stderr
+    for _ in range(2):  # the second start finds nothing: one run for each resume
+        done = _run_until_idle(tmp_path, script, FAKE_MODE="resume")
+        assert done.returncode == 0, done.stderr
+    assert sorted((r["case_id"], r["wake_reason"], r["is_error"]) for r in _records(tmp_path)) == sorted([
+        (blocked, "exception_resolved", False), (empty, "new_case", False), (finished, "case_resumed", False)])
+    assert not [e for case_id in (blocked, empty, finished) for e in _exceptions(agent, case_id)]
+    state = json.loads((tmp_path / "data" / TENANT / "dispatcher" / "state.json").read_text(encoding="utf-8"))
+    assert state["held_cases"] == []
 
 
 def _step_item(adapter: Any, case_id: str) -> dict[str, Any]:

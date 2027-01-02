@@ -989,6 +989,16 @@ class R2rScriptedRun(R2rAgent):
             await self.write("tracker", "transition_item", actor, item_id=step["id"], to_status="blocked",
                              expected_version=step["version"], note=stop.detail[:300] or stop.exception_type)
 
+    async def verify_step(self, case_id: str, step_id: str) -> str:
+        """A test makes the next review of a step fail by creating ``fail_review_<step_id>`` (XAIOS-370)."""
+        marker = self.tmp_path / f"fail_review_{step_id}"
+        if not marker.exists():
+            return await super().verify_step(case_id, step_id)
+        marker.unlink()
+        await self.write("evidence", "append_review", VERIFIER, case_id=case_id, step_id=step_id, verdict="fail",
+                         findings=["DIFFERS: made to fail by the test"])
+        return "fail"
+
     # --- the orchestrator --------------------------------------------------------------------------------------
 
     async def open_failure(self, case_id: str, step_id: str) -> None:
