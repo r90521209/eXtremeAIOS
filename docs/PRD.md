@@ -9397,7 +9397,7 @@ python3 scripts/check_test_cap.py
 
 約一個開發日，不拆票。測試加 4 個，384 變 388（上限 400）。
 
-## XAIOS-371 The tracker refuses an agent that tries to reopen a held case (approved, not yet merged)
+## XAIOS-371 The tracker refuses an agent that tries to reopen a held case (implemented)
 
 （m1/orch-20261212-ce4z 精煉，2027-01-02，依 XAIOS-370 分支 cdec1c7f 讀程式，尚未執行。原始內容見本票歷程。）
 
