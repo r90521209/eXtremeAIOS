@@ -146,6 +146,7 @@ def test_ac1_goods_with_a_posted_receipt_cannot_be_accrued(run: dict[str, Any]) 
     assert done["simulated"]["state"] == "rejected", done["simulated"]
     (failed,) = [r for r in done["simulated"]["invariant_results"] if not r["passed"]]
     assert failed["id"] == "amount_from_basis" and run["note_id"] in failed["detail"], failed
+    assert "has a goods receipt booked" in failed["detail"], failed
     assert done["after"] == done["before"]
     assert done["balances"].get("1215", 0) == 0
 
