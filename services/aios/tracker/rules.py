@@ -25,6 +25,9 @@ keep getting ``FORBIDDEN_TYPE`` for approvals. They refuse with ``SCHEMA_VIOLATI
 ``INVALID_STATUS`` or ``CONFLICT`` and write no ``guard_denial`` (the gateway records its own
 refusals); their evidence names the ``gateway`` service actor.
 
+``time_out_wait`` is not a tool either: it takes only the dispatcher's service identity (D85), and its
+refusals are recorded like those of the write tools.
+
 The read tools ``get_case``, ``get_item`` and ``search_items`` (section 4, D41) write no work
 item and take no actor. Text from outside the company is returned as ``{"untrusted": <value>}``
 and nowhere else: ``case.facts.inquiry.raw_text`` always, and a comment body unless its author is
@@ -123,10 +126,12 @@ _EXCEPTION_VIEW = ("id", "exception_type", "owner_role", "step_id", "status")
 _APPROVAL_VIEW = ("id", "action_id", "status", "approver_role")
 _TRACKER_ACTOR = {"type": "service", "id": "tracker"}
 # Service identities (D50): in-process callers that are not roster agents. The only one is the dispatcher, and
-# it may do exactly one thing: open an exception item (create_item, type exception). The tracker MCP server
-# refuses every actor that starts with SERVICE_PREFIX, so no agent can use this identity.
+# it may do exactly two things: open an exception item (create_item, type exception), and block a step whose wait
+# for an outside answer is over its time limit (time_out_wait, D85). The tracker MCP server refuses every actor
+# that starts with SERVICE_PREFIX, so no agent can use this identity.
 SERVICE_PREFIX = "service:"
 SERVICE_IDENTITIES = ("service:dispatcher",)
+_WAIT_TIMEOUT = "wait_timeout"  # the exception type of an outside answer that never came; declared by the processes
 
 
 class Denied(ToolError):
@@ -731,7 +736,7 @@ class TrackerRules:
                         raise
                     continue
             try:
-                after_version = self._last_move_version(step)
+                after_version = self.last_move_version(step)
             except Exception as exc:  # the move is stored; only its record is missing
                 print(f"evidence not written (await_approval, item {step['id']}): {exc}", file=sys.stderr, flush=True)
                 raise ToolError(
@@ -752,8 +757,91 @@ class TrackerRules:
             return {"item": self._adapter.get(step["id"])}
         _deny("optimistic_lock", "CONFLICT", "the step keeps changing; read it again.")
 
+    def time_out_wait(
+        self, actor: str, run_id: str, step_item_id: str, expected_version: int, summary_md: str
+    ) -> dict[str, Any]:
+        """Dispatcher-only (D85): open a ``wait_timeout`` exception for a waiting step, then block the step.
+
+        Not a tool. It takes only a service identity and only a step that is ``waiting`` at ``expected_version`` and
+        whose process definition declares ``waits_for`` with ``on_timeout: exception``; the exception goes to the role
+        the process declares. Whether the time limit has passed is the caller's to know: no time is checked here.
+        The exception comes first and is idempotent per wait, so a call that failed before the step was blocked can be
+        repeated; if the step changed or the case closed in between, the exception stays open for a person. As with the
+        write tools, evidence that cannot be written for a stored change fails the call and is not written later.
+        Returns ``{"item", "exception", "created"}``.
+
+        The evidence is at case level (no ``step_id``; ``data.step_id`` names the step), like every record of a service
+        identity: no agent tool call caused it, so it is not part of the step's own evidence (rule R5).
+        """
+        target = self._peek(step_item_id)
+        chain_case = (target or {}).get("case_id") or PLATFORM_CASE
+        try:
+            if not isinstance(actor, str) or actor not in SERVICE_IDENTITIES:
+                _deny("identity", "NOT_IN_ROSTER", "only the dispatcher's service identity may time out a wait.")
+            _text("run_id", run_id)
+            _text("summary_md", summary_md)
+            if type(expected_version) is not int:
+                _deny("input", "SCHEMA_VIOLATION", "expected_version must be an integer.")
+            step = self._step_of(step_item_id)
+            case, process = self._case_and_process(step["case_id"])
+            self._check_case_open(case["id"])
+            if step["status"] != "waiting":
+                _deny("transition", "INVALID_STATUS", f"a step in status {step['status']} is not waiting.")
+            stale = "the step has changed since it was read; read it again."
+            if step["version"] != expected_version:
+                _deny("version", "CONFLICT", stale)
+            definition = self._definition_of(step) or {}
+            owners = {kind["id"]: kind["default_owner_role"] for kind in process["proc"]["exception_types"]}
+            if (definition.get("waits_for") or {}).get("on_timeout") != "exception" or _WAIT_TIMEOUT not in owners:
+                _deny("transition", "INVALID_STATUS", "the process declares no time limit for this wait.")
+            stored = {
+                "case_id": case["id"],
+                "process_id": case["process_id"],
+                "exception_type": _WAIT_TIMEOUT,
+                "step_id": step["step_id"],
+                "owner_role": owners[_WAIT_TIMEOUT],
+                "title": "等待外部回應逾時",
+                "summary_md": summary_md,
+                "status": _INITIAL_STATUS["exception"],
+            }
+            key = f"wait-timeout:{step['id']}:{self.last_move_version(step)}"
+            opened = self._adapter.create(
+                "exception", stored, content_key("tracker.exception", {"case_id": case["id"], "key": key})
+            )
+            self._write_evidence(
+                "create_item",
+                {**opened.item, "status": _INITIAL_STATUS["exception"], "outcome": None, "step_id": None},
+                actor,
+                run_id,
+                recovered=not opened.created,
+                data_extra={"step_id": step["step_id"]},
+            )
+            fields = {"lease": None, "wake_on": None, "wake_at": None}
+            try:
+                moved = self._adapter.transition(
+                    step["id"], "blocked", expected_version, fields, require_open_case=True
+                )
+            except CaseNotOpen:
+                _deny("case_status", "INVALID_STATUS", _CASE_NOT_OPEN)
+            except ToolError as exc:
+                if exc.code != "CONFLICT":
+                    raise
+                _deny("version", "CONFLICT", stale)
+            self._write_evidence(
+                "time_out_wait",
+                {**moved, "step_id": None},
+                actor,
+                run_id,
+                ref_extra={"version": moved["version"]},
+                data_extra={"step_id": step["step_id"], "exception_id": opened.item["id"]},
+            )
+            return {"item": moved, "exception": opened.item, "created": opened.created}
+        except Denied as denied:
+            self._record_denial("time_out_wait", denied, actor, run_id, chain_case)
+            raise
+
     @staticmethod
-    def _last_move_version(step: Mapping[str, Any]) -> int:
+    def last_move_version(step: Mapping[str, Any]) -> int:
         """Version of the step's latest recorded claim or transition (0 if none).
 
         It is the same for every retry of one wait (comments change the step's version, not this
