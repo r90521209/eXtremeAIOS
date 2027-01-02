@@ -83,7 +83,7 @@ actions:
     risk: high
     external_effect: false
     erp_op: post_journal_batch
-    separation_of_duties: [journal.park]
+    separation_of_duties: [journal.park, adjusting_journal.post]
     payload: [close_run_id, validation_report_id]
     derived: [batch_amount_twd, journal_count, contains_manual, touches_sensitive_account]
     invariants:
