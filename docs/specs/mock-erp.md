@@ -303,6 +303,17 @@ P2P 的連帶效果：
 - 鏡像分錄：只新增借貸相反的分錄（`REV-<原分錄編號>`、同期間、同參照），原分錄不改不刪；同一參照先前已沖銷過的不重複沖銷。期間不收分錄時拒絕（D82）。
 - 已補償過：資料列仍在的，再呼叫成功且不變；資料列已刪除的，同一冪等鍵回傳先前結果，其他鍵以 `reference` 拒絕。
 
+**付款的補償（XAIOS-246）。** 規則同上（只收 `document_id`、核對本案件、其他狀態拒絕且不寫入）。
+
+| 補償 | 只在此狀態 | 復原 |
+|---|---|---|
+| `cancel_payment_proposal` | 付款提案 proposed | 改 cancelled（同一應付可再提案） |
+| `revoke_payment_authorization` | 提案 authorized 且沒有任何銀行付款 | 回到 proposed，清掉 `authorized_by`、`authorized_role`、`authorized_at` |
+| `reopen_payment_reconciliation` | 對帳紀錄存在 | 刪除該筆 closed 紀錄；應付、銀行明細、總帳不動 |
+
+- 已送出付款（executed）的提案一律拒絕：復原會隱藏一筆付款，並可能重複付款。
+- `revoke_payment_authorization` 先查銀行付款，再判斷「已是 proposed」：只有沒有銀行付款且三個授權欄位皆空，才視為已撤銷而成功；否則拒絕。
+
 ## 4. 外部世界模擬
 
 `world.py` 依 `erp.mock.yaml` 的 `world_simulation.auto_events`，在特定寫入發生後排定未來的事件：
