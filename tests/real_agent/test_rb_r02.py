@@ -85,6 +85,14 @@ def test_ac1_only_the_request_and_five_approvals_by_the_right_roles(runset: dict
     assert [i["status"] for i in items] == ["approved"] * len(APPROVALS), items
     assert _items(runset, tmp_path, type="exception") == []  # resolving one would be another human input
     assert [c["id"] for c in _items(runset, tmp_path, type="case")] == [runset["case_id"]]
+    # No other input in the stored data: agents wrote every comment, and no evidence comes from a person or
+    # from a run the dispatcher did not record.
+    assert [c for i in _items(runset, tmp_path) for c in i["comments"]
+            if not c["author"].startswith(("r2r-", "assurance-"))] == []  # fmt: skip
+    evidence = Path(runset["data_dir"]) / TENANT / "evidence" / f"{runset['case_id']}.jsonl"
+    rows = [json.loads(x) for x in evidence.read_text(encoding="utf-8").splitlines()]
+    assert {r["actor"]["type"] for r in rows} <= {"agent", "service"}
+    assert {r["run_id"] for r in rows} == {r["run_id"] for r in records}
 
 
 def test_ac2_closed_and_locked_with_the_expected_figures(runset: dict[str, Any], tmp_path: Path) -> None:
