@@ -2,12 +2,14 @@
 
 One test per acceptance criterion (D45). Real MCP server subprocesses, temporary data directories, no fixed ports.
 Steps 1 to 13 run through the real path (9 and 10 skipped); every call leaves its spool line as the runtime hooks
-do, and nothing ingests the run before the first simulation of the package.
+do, and nothing ingests the run before the first simulation of the package. XAIOS-323 adds that the sign-off row
+needs the gateway action that wrote it.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import sqlite3
 from contextlib import closing
 from decimal import Decimal
@@ -17,6 +19,7 @@ from typing import Any
 import pytest
 from aios.common.ids import canonical_json
 from aios.evidence import chain
+from aios.gateway.store import DB_NAME
 from fake_agent import TENANT
 from r2r_agent import ENTITY, PERIOD, VERIFIER, R2rAgent
 
@@ -57,6 +60,27 @@ async def _documents(a: R2rAgent, doc_type: str) -> list[dict[str, Any]]:
 
 def _checks(simulated: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {entry["id"]: entry for entry in simulated["invariant_results"]}
+
+
+def _failed(simulated: dict[str, Any]) -> list[str]:
+    return [entry["id"] for entry in simulated["invariant_results"] if not entry["passed"]]
+
+
+def _move_signoff_action(agent: R2rAgent, case_id: str, other_case_id: str) -> None:
+    """Make the verified sign-off action one of another case: its stored record and a copy of its evidence."""
+    with closing(sqlite3.connect(agent.data_root / TENANT / "gateway" / DB_NAME)) as con, con:
+        (record,) = [
+            record for (text,) in con.execute("SELECT record FROM action_requests WHERE state = 'verified'")
+            if (record := json.loads(text))["action_type"] == "financial_statements.sign_off"
+        ]
+        con.execute("UPDATE action_requests SET record = ? WHERE action_id = ?",
+                    (canonical_json({**record, "case_id": other_case_id}), record["action_id"]))
+    with agent.in_context():
+        for entry in chain.read(case_id):
+            if entry.get("action_id") == record["action_id"]:
+                chain.append(other_case_id, entry["kind"], entry["actor"], entry["summary"], chain.full_data(entry),
+                             entry.get("step_id"), record["action_id"])
+        assert chain.verify(other_case_id).ok
 
 
 def test_audit_package_indexes_the_evidence_of_steps_1_to_13(tmp_path: Path) -> None:
@@ -149,3 +173,38 @@ def test_audit_package_exposes_untraced_journals_and_steps_without_actions(tmp_p
     assert trail["passed"] is False and "JV-UNTRACED" in trail["detail"]
     assert second["derived"]["journals_without_trail"] == 1
     assert seen["open_approvals"] == [] and seen["packages"] == []
+
+
+def test_audit_package_needs_the_signoff_action_behind_the_signoff_row(tmp_path: Path) -> None:
+    agent, case_id, done = _closed(tmp_path, certify_data=True)
+    run_id, signoff_id = done["run_id"], done["signoff_id"]
+    status = "UPDATE statements_signoffs SET status = ? WHERE id = ?"
+
+    def sign_directly() -> None:
+        """An active row of this case that no action wrote: a copy of the real one under another id."""
+        with closing(sqlite3.connect(agent.data_root / TENANT / "erp.sqlite")) as con, con:
+            con.execute(status, ("revoked", signoff_id))
+            con.execute("CREATE TEMP TABLE copied AS SELECT * FROM statements_signoffs WHERE id = ?", (signoff_id,))
+            con.execute("UPDATE copied SET id = 'SIGN-DIRECT', status = 'active'")
+            con.execute("INSERT INTO statements_signoffs SELECT * FROM copied")
+
+    async def body(a: R2rAgent) -> dict[str, Any]:
+        step = await a.r2r_step(case_id, "audit_evidence")
+        sign_directly()
+        direct = await a.simulate_audit_package(case_id, step, run_id)
+        _sql(a, status, "revoked", "SIGN-DIRECT")
+        _sql(a, status, "active", signoff_id)
+        written = await a.simulate_audit_package(case_id, step, run_id)
+        _move_signoff_action(a, case_id, "CASE-OTHER")
+        borrowed = await a.simulate_audit_package(case_id, step, run_id)
+        return {"direct": direct, "written": written, "borrowed": borrowed,
+                "packages": await _documents(a, "audit_package")}
+
+    seen = agent.run(body)
+
+    assert seen["direct"]["state"] == "rejected" and _failed(seen["direct"]) == ["signed_off"], seen["direct"]
+    assert "SIGN-DIRECT" in _checks(seen["direct"])["signed_off"]["detail"]
+    assert seen["written"]["state"] == "simulated" and _checks(seen["written"])["signed_off"]["passed"], seen["written"]
+    # The row of this case, written by a verified action of another case with its evidence on that case's chain.
+    assert seen["borrowed"]["state"] == "rejected" and _failed(seen["borrowed"]) == ["signed_off"], seen["borrowed"]
+    assert seen["packages"] == []
