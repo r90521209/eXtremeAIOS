@@ -54,6 +54,7 @@ properties:
       accounts_total: {type: integer, minimum: 0}
       accounts_certified: {type: integer, minimum: 0}
       unexplained_difference_twd: {type: number}
+      grni_basis_twd: {type: [number, "null"], description: "get_entities.grni_basis_twd of the close run; null when a basis is missing."}
   adjustments:
     type: object
     properties:
