@@ -64,12 +64,14 @@ def assert_not_woken(runset: dict[str, Any], view: dict[str, Any], exception_typ
     assert_open_exception(view, exception_type)  # still open: nobody handled it
 
 
-def assert_status_section(runset: dict[str, Any], scenario: str) -> None:
-    """STATUS.md has a row per agent run, the case total and the adjustments line."""
+def assert_status_section(runset: dict[str, Any], scenario: str, heading: str = STATUS_HEADING) -> None:
+    """STATUS.md has a row per agent run, the case total and the adjustments line, under ``## <heading>``."""
     text = STATUS_MD.read_text(encoding="utf-8")
-    assert STATUS_HEADING in text, "backlog/STATUS.md has no P-B real run section"
-    match = re.search(rf"^### {scenario}\b.*?(?=^#{{2,3}} |\Z)", text.split(STATUS_HEADING, 1)[1], re.MULTILINE | re.DOTALL)
-    assert match, f"no {scenario} subsection under the P-B heading"
+    parts = re.split(rf"^## {re.escape(heading)}[ \t]*$", text, maxsplit=1, flags=re.MULTILINE)
+    assert len(parts) == 2, f"backlog/STATUS.md has no section '## {heading}'"
+    under = re.split(r"^## ", parts[1], maxsplit=1, flags=re.MULTILINE)[0]
+    match = re.search(rf"^### {scenario}\b.*?(?=^### |\Z)", under, re.MULTILINE | re.DOTALL)
+    assert match, f"no {scenario} subsection under '## {heading}'"
     section = match.group(0)
     records = runset["record_data"]
     assert records, "no agent run recorded"
