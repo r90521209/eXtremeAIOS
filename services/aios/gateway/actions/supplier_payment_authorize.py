@@ -50,13 +50,16 @@ def _review_problem(proposal: Mapping[str, Any]) -> str:
     """Why this proposal, as the ERP holds it now, has no passing independent review (``""`` when it has one).
 
     Only the newest review of the step that is not about other proposals counts. A review that names no proposal, or an
-    id no execution of the case wrote (a slip), is not skipped, so a fail without a clear subject still stops the payment.
+    id that is no payment proposal an execution of the case wrote (a slip, or the id of its AP item or invoice), is not
+    skipped, so a fail without a clear subject still stops the payment.
     """
-    executed: dict[Any, int] = {}  # document id -> position of its last execution
+    executed: dict[Any, int] = {}  # payment proposal id -> position of its last execution
     reviews: list[tuple[int, Mapping[str, Any]]] = []
     for index, record in enumerate(chain.read(proposal["case_id"], kinds=["execution", "independent_review"])):
         if record["kind"] == "execution":
-            executed[(chain.full_data(record).get("erp_refs") or {}).get("document_id")] = index
+            refs = chain.full_data(record).get("erp_refs") or {}
+            if refs.get("document_type") == _REVIEWED_DOCUMENT:
+                executed[refs.get("document_id")] = index
         elif record.get("step_id") == _REVIEWED_STEP:
             reviews.append((index, chain.full_data(record)))  # a long review is stored as a blob
     created = executed.pop(proposal["id"], None)

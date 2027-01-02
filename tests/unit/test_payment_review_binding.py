@@ -91,15 +91,17 @@ def test_ac1_the_review_must_list_the_proposal_with_its_current_content(world: _
 
 
 def test_ac2_the_review_of_another_proposal_says_nothing_about_this_one(world: _World) -> None:  # noqa: F811
-    first = _propose(world, world.post("ap", "post_supplier_invoice")["document_id"])
+    payable = world.post("ap", "post_supplier_invoice")["document_id"]
+    _executed(world, {"document_type": "ap_item", "document_id": payable})
+    first = _propose(world, payable)
     second = _propose(world, _second_payable(world))
     _review(world, "fail", _named(world, first))
     _review(world, "pass", _named(world, second))
     assert (_passed(world, first), _passed(world, second)) == (False, True)
     _review(world, "pass", _named(world, first))  # the second keeps its own review although this one is newer
     assert (_passed(world, first), _passed(world, second)) == (True, True)
-    # Without a clear subject (no proposal, or an id that never existed) a fail stands against each of them.
-    for unclear in ([], [_named(world, first, document_id="PP-TYPO")]):
+    # Without a clear subject (no proposal, an id that never existed, or the executed AP item's) a fail stands against both.
+    for unclear in ([], [_named(world, first, document_id="PP-TYPO")], [_named(world, first, document_id=payable)]):
         _review(world, "fail", *unclear)
         assert (_passed(world, first), _passed(world, second)) == (False, False)
         _review(world, "pass", _named(world, first))
