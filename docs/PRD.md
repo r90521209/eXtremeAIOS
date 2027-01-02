@@ -7904,7 +7904,7 @@ Scenario: AC2 查不到產生者就不過帳
 ```
 測試：兩個，一條驗收一個。前置：XAIOS-256。
 
-## XAIOS-336 step-protocol section 6: an approved but not yet executed action must not be read as still pending (approved, not yet merged)
+## XAIOS-336 step-protocol section 6: an approved but not yet executed action must not be read as still pending (implemented)
 
 ### 使用者故事
 身為需求方，我要代理在人核准後被喚醒時，能照說明直接執行已核准的動作，這樣案件不會因為說明寫錯而停住、多花一次執行的錢。
@@ -8114,7 +8114,7 @@ Scenario: AC4 送不成功時顯示中文，畫面照實（測試 test_failed_de
 ```
 測試：tests/integration/test_console_approvals.py，四個測試。前置：XAIOS-325、XAIOS-328（XAIOS-317 不是前置，只共用 `demo-session.js`）。測試數 +4。
 
-## XAIOS-345 [D4] D4-5b Operator console: real agent cases, confirmed cost, 20 USD cap (approved, not yet merged)
+## XAIOS-345 [D4] D4-5b Operator console: real agent cases, confirmed cost, 20 USD cap (implemented)
 
 ### 使用者故事
 身為示範人員，我要選真實 Agent 處理案件，先看到要花多少錢、確認後才開始，而且系統自己守住上限。
@@ -8159,7 +8159,7 @@ Scenario: AC3 腳本與真實 Agent 混合執行，互不干擾且都到終點
 ```
 測試：三個，一條驗收一個。前置：XAIOS-317（操控台與示範工作階段）、XAIOS-321。測試數 +3。
 
-## XAIOS-346 [D4] D4-5c Reset: start a clean demo round, clock and dates aligned, script rationales in Chinese (approved, not yet merged)
+## XAIOS-346 [D4] D4-5c Reset: start a clean demo round, clock and dates aligned, script rationales in Chinese (implemented)
 
 ### 使用者故事
 身為示範人員，我要按一個鍵就回到乾淨的狀態，可以對下一位客戶重新示範。
@@ -8351,3 +8351,38 @@ Scenario: AC1 分份後不會漏跑任何整合測試
   And CI 設定中每個系統實際執行的份數與編號，和分配用的份數一致
 ```
 測試：一個。
+
+## XAIOS-354 [D4] Scripted demo cases running at the same time each reach their end (approved, not yet merged)
+
+### 使用者故事
+身為示範人員，我要一次開多個腳本案件，每個案件都走到自己的終點，核准次數不變，畫面不可像壞掉。
+
+### 範圍
+- 同一時間只執行一個腳本階段；等人核准不算執行。
+- 訂單案件的開立發票與 P02 的預算兩個核准點受保護：別的案件暫不推動模擬時鐘，也不過帳採購應付，在操控台顯示「排隊中」並寫明在等哪一張核准單；決定後自動繼續。
+- 開票前推進時鐘至少 26 天，且落在最新一張發票之後的月份（ERP 每月只能發布一份營收報告）。
+
+### 不在範圍
+不改閘道、ERP、政策與開案前檢查；不做失效後重試；不含真實 Agent 案件的保護。
+
+### 驗收條件（D45；tests/integration/test_demo_cases_together.py）
+```gherkin
+Scenario: AC1 一次開多案，每案都到終點（測試 test_seven_cases_started_together_reach_their_ends）
+  Given 新的示範資料目錄，模擬日期為種子起始日後 21 天
+  When 七個腳本案件不等前一件結束就陸續啟動（採購案件依既有規則，前一件過了預算步驟就開下一件），出現的核准單一律核准
+  Then 七件都到規格第 5.6 節的終點
+  And 核准次數為 S01 3、S01 含合約 4、S03 3、S04 1、P01 1、P02 4、P12 0
+  And 沒有任何動作為 expired
+
+Scenario: AC2 受保護的核准點讓別的案件排隊，決定後自動繼續（測試 test_a_protected_approval_queues_the_other_case）
+  Given 模擬日期同 AC1，P02 停在預算核准
+  When 啟動 S01
+  Then S01 顯示「排隊中」，說明含 P02 與預算核准，模擬日期不變，沒有 S01 的開票核准單
+  When 退回 P02 的預算
+  Then S01 自動走到開票核准
+  When 啟動 S01 含合約並核准其合約
+  Then 它顯示「排隊中」，說明含 S01 與開立發票
+  When 核准 S01 的發票與兩案之後的全部核准單
+  Then 兩案都結案，兩張發票在不同月份
+```
+測試：兩個，一條驗收一個。前置：XAIOS-346、345。XAIOS-318 等本票。
