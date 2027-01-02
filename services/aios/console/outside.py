@@ -20,7 +20,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import closing
+from contextlib import AbstractContextManager, closing, nullcontext
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
@@ -41,6 +41,7 @@ _HALTED = "halted: the command was not run"
 _SETTLED = ("resolved", "closed", "cancelled")  # exception statuses that no longer stop a case
 
 Runner = Callable[..., "subprocess.CompletedProcess[str]"]  # runner(data_root, module, *args)
+ClockTurn = Callable[[], AbstractContextManager[tuple[bool, str | None]]]  # (free, what it waits for)
 
 
 class HumanStop(Exception):
@@ -110,8 +111,8 @@ def customer_inputs(data_root: Path, case_id: str, done: set[str], runner: Runne
 # --- the simulated clock -------------------------------------------------------------------------
 
 
-def clock_step(data_root: Path, steps: Sequence[Mapping[str, Any]], runner: Runner = run_tool) -> list[dict[str, Any]]:
-    """Advance the simulated clock to the nearest future ``wake_at`` of a waiting step (simulation, not a person)."""
+def clock_due(data_root: Path, steps: Sequence[Mapping[str, Any]]) -> tuple[datetime, datetime, str] | None:
+    """``(now, wake time, step id)`` of the nearest future ``wake_at`` of a waiting step; ``None`` when there is none."""
     now = sim_now(data_root)
     due = []
     for step in steps:
@@ -119,9 +120,15 @@ def clock_step(data_root: Path, steps: Sequence[Mapping[str, Any]], runner: Runn
             at = datetime.fromisoformat(str(step["wake_at"])).astimezone(UTC)
             if at > now:
                 due.append((at, step["step_id"]))
-    if not due:
+    return (now, *min(due)) if due else None
+
+
+def clock_step(data_root: Path, steps: Sequence[Mapping[str, Any]], runner: Runner = run_tool) -> list[dict[str, Any]]:
+    """Advance the simulated clock to the nearest future ``wake_at`` of a waiting step (simulation, not a person)."""
+    due = clock_due(data_root, steps)
+    if due is None:
         return []
-    at, step_id = min(due)
+    now, at, step_id = due
     hours = max(1.0, math.ceil((at - now).total_seconds() / 3600))
     run = runner(data_root, "demo", "advance", "--hours", str(hours))
     return [action_entry("clock", step_id, run, hours=hours)]
@@ -212,6 +219,7 @@ class OutsideCase:
     park_after: str | None = None  # the step after which the case is parked (S04 ends at the shipment)
     done: set[str] = field(default_factory=set)  # items already answered
     parked: bool = False
+    queued: str | None = None  # the approval of a script case the clock step waits for (XAIOS-354)
     failed: str | None = None
 
 
@@ -221,8 +229,10 @@ class Outside:
     The process must already run on ``data_root`` (the ERP and the tracker are read through its context).
     """
 
-    def __init__(self, data_root: Path, poll_seconds: float = POLL_SECONDS) -> None:
+    def __init__(self, data_root: Path, poll_seconds: float = POLL_SECONDS,
+                 clock_turn: ClockTurn = lambda: nullcontext((True, None))) -> None:
         self.data_root = data_root
+        self.clock_turn = clock_turn  # asked before every clock step: script cases share the clock
         self.base = data_root / TENANT
         self.poll_seconds = poll_seconds
         self.cases: dict[str, OutsideCase] = {}
@@ -285,7 +295,7 @@ class Outside:
                     try:
                         self._park_due()  # also while paused: parking only makes the dispatcher wake less
                         if not self._paused.is_set():
-                            self._step(case)
+                            case.queued = self._step(case)
                     except HumanStop as exc:
                         print(f"console: {exc}", file=sys.stderr, flush=True)
                         case.failed = "出現示範資料沒有準備回應的供應商"
@@ -294,18 +304,20 @@ class Outside:
                     except Exception as exc:  # noqa: BLE001 - class only; a read that failed is tried again
                         print(f"console: {type(exc).__name__} answering an agent case", file=sys.stderr, flush=True)
 
-    def _step(self, case: OutsideCase) -> None:
+    def _step(self, case: OutsideCase) -> str | None:
+        """Give what is due; returns what a due clock step waits for, else ``None``."""
         tracker = ReadOnlyTracker()
         if tracker.get(case.case_id)["status"] != "open":
-            return
+            return None
         if any(e["status"] not in _SETTLED for e in tracker.search(type="exception", case_id=case.case_id)):
-            return
+            return None
         steps = tracker.search(type="step", case_id=case.case_id)
         status = {s["step_id"]: s["status"] for s in steps}
         if case.park_after and status.get(case.park_after) == "done":  # ended: parked by _park_due, no more answers
-            return
+            return None
         if self._run_of(case.case_id):
-            return
+            return None
+        queued: str | None = None
         if case.process == "p2p":
             taken = supplier_inputs(self.data_root, case.case_id, status, case.prices, case.quote_notes,
                                     case.invoice_args, self._command, OPERATOR)
@@ -315,7 +327,10 @@ class Outside:
                                     waiting)  # fmt: skip
         if not taken and not self._any_run() and not self._event_pending(case.case_id, steps):
             timed = steps if case.process == "o2c" else [s for s in steps if s["step_id"] == "payment_proposal"]
-            taken = clock_step(self.data_root, timed, self._command)
+            if clock_due(self.data_root, timed):
+                with self.clock_turn() as (free, queued):
+                    if free:
+                        taken = clock_step(self.data_root, timed, self._command)
         for entry in taken:
             if entry["output"] == _HALTED:  # not run: neither given nor failed
                 continue
@@ -324,6 +339,7 @@ class Outside:
                 print(f"console: {entry['kind']} for an agent case failed", file=sys.stderr, flush=True)
             elif entry["kind"] != "clock":
                 case.done.add(entry["item"])
+        return queued
 
     def _run_of(self, case_id: str) -> bool:
         """An agent run of this case is in progress (its lock is held, or the running marker names it)."""
