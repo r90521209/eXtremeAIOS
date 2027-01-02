@@ -138,6 +138,7 @@ def test_second_submit_of_a_pending_action_puts_the_step_back_to_awaiting_approv
     assert out["executed"]["state"] == "verified"
     assert out["held"]["status"] == "in_progress" and out["held"]["lease"]["holder"] == SALES
     assert out["again"]["state"] == "pending_approval"
+    assert out["again"]["approval_item_id"] == out["submitted"]["approval_item_id"] == out["item"]["id"]
     assert out["item"]["id"] != out["first_id"] and out["item"]["id"] in out["before"]
     assert out["after"] == {out["first_id"]: "approved", out["item"]["id"]: "pending"}  # no second approval item
     assert out["step"]["status"] == "awaiting_approval" and not out["step"]["lease"]
