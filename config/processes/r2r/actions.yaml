@@ -163,7 +163,7 @@ actions:
       - {id: source_is_ledger, rule: every statement line is computed by the ERP from the trial balance through the account mapping}
       - {id: no_unmapped_accounts, rule: every account with a balance is mapped to a statement line}
       - {id: tie_outs_pass, rule: assets equal liabilities plus equity and net income agrees with the equity movement and cash flow agrees with the change in cash}
-      - {id: explanations_cite_evidence, rule: each variance explanation cites journals documents or operational cases and contains no typed figures}
+      - {id: explanations_cite_evidence, rule: each variance explanation cites existing evidence including a ledger entry or its source document on an account of the line in the periods that make the difference and contains no typed figures}
     compensation: discard_statements_version
     verify: {read: get_financial_statements, expect: a statements version exists with all tie-out checks passed}
 

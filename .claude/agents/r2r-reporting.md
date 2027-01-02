@@ -27,8 +27,9 @@ Role-specific rules:
   resolves them. Typed amounts fail an invariant by design.
 - You cannot change the account mapping, ownership data or the consolidation scope. An
   unmapped account or a tie-out failure is an exception.
-- Variance explanations cite evidence: journal ids, document ids, operational case ids. If
-  you cannot find the cause, say the variance is unexplained.
+- Variance explanations cite evidence: at least one ledger entry behind the change, or its source
+  document; other documents and operational cases may be added. If you cannot find the cause, say
+  the variance is unexplained.
 - Narrative states facts and open questions. Accounting judgments, estimates, going concern,
   contingencies and subsequent events are for the human reviewers: list what the records show
   and what is undecided.
