@@ -8271,7 +8271,7 @@ Scenario: AC2 中途的核准被退回（測試 test_rejected_budget_opens_an_ex
 O2C 授信退回不另加測試：更正 XAIOS-325 的 `test_screen_reject_reason_is_readable_by_the_agent` 中的例外類型（approval_rejected 改為 credit_rejected），並加上案件為 on_hold 的斷言。依據是流程設定與情境 S05，要求變嚴，不是放寬。
 測試：兩個，一條驗收一個。前置：XAIOS-324、XAIOS-325。測試數 +2。
 
-## XAIOS-349 [D4] D4-3b Product pages: evidence trace with chain check, assurance, autonomy, agent roster (approved, not yet merged)
+## XAIOS-349 [D4] D4-3b Product pages: evidence trace with chain check, assurance, autonomy, agent roster (implemented)
 
 ### 使用者故事
 身為客戶，我要看到一筆交易從頭到尾的證據沒有被改過，也看到每個 Agent 能做什麼、自主到哪一級、用什麼標準確信。
