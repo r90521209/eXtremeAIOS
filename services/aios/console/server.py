@@ -274,12 +274,18 @@ class ConsoleService:
     def redactor(self, accounts: bool = True) -> redact.Redactor:
         """``accounts=False`` opens no database: for the fixed texts answered outside the request gate."""
         found: set[str] = set()
+        noted: set[str] = set()
         if accounts:
-            try:
-                found = redact.known_accounts(erp_db.database_path(), erp_db.seed_path())
-            except Exception as exc:  # noqa: BLE001 - an unreadable ERP must not stop the other sources
-                print(f"console: accounts not loaded ({type(exc).__name__})", file=sys.stderr, flush=True)
-        return redact.Redactor(found, redact.secret_values([self._token] if self._token else []))
+            # One by one: when the ERP cannot be read, the accounts of the seed are still masked.
+            for known, load in ((found, lambda: redact.known_accounts(None, erp_db.seed_path())),
+                                (found, lambda: redact.known_accounts(erp_db.database_path(), None)),
+                                (noted, lambda: redact.invoice_accounts(erp_db.database_path())),
+                                (noted, lambda: redact.note_accounts(erp_db.database_path()))):  # fmt: skip
+                try:
+                    known |= load()
+                except Exception as exc:  # noqa: BLE001 - an unreadable ERP must not stop the other sources
+                    print(f"console: accounts not loaded ({type(exc).__name__})", file=sys.stderr, flush=True)
+        return redact.Redactor(found, redact.secret_values([self._token] if self._token else []), noted)
 
 
 class _ConsoleServer(ThreadingHTTPServer):
@@ -291,6 +297,7 @@ class _ConsoleServer(ThreadingHTTPServer):
     """
 
     daemon_threads = True
+    request_queue_size = 128  # the default of 5 is too short for two screens: Windows refuses the connections beyond it
 
     def server_bind(self) -> None:
         exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)  # exists on Windows only
@@ -298,6 +305,11 @@ class _ConsoleServer(ThreadingHTTPServer):
             self.allow_reuse_address = False
             self.socket.setsockopt(socket.SOL_SOCKET, exclusive, 1)
         super().server_bind()
+
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        """A window that was closed while its request was answered is normal: no traceback on the launcher's screen."""
+        if not isinstance(sys.exc_info()[1], ConnectionError):
+            super().handle_error(request, client_address)
 
 
 def _make_handler(service: ConsoleService) -> type[BaseHTTPRequestHandler]:

@@ -245,3 +245,52 @@ def test_overview_steps_carry_policy_gates(tmp_path: Path, monkeypatch: pytest.M
                          for a in step.get("actions") or []]
             for step in steps
         }
+
+
+def test_normal_mode_refuses_a_writable_data_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """XAIOS-318 AC5: the start-up self-check (spec section 6), with the check on. The temporary directory is writable
+    on every platform the tests run on, by an ordinary user and by root."""
+    monkeypatch.setenv("AIOS_TENANT", TENANT)
+    monkeypatch.setenv("AIOS_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("AIOS_MODE", "build")
+    context._reset_for_tests()
+    data = context.get_context().data_dir
+    data.mkdir()
+    with pytest.raises(ConsoleStartError) as refused:
+        ConsoleService("normal", port=0)
+    assert str(data) in str(refused.value), refused.value
+    assert list(tmp_path.rglob("*")) == [data]  # the probe file is gone
+    with ConsoleService("demo", port=0).start() as demo:  # demo mode writes its data: no such check
+        assert _request(demo, "GET", "/api/overview")[0] == 200
+    context._reset_for_tests()
+
+
+def test_an_invoice_account_masks_no_key_and_no_document_number(world: World) -> None:
+    """XAIOS-356 AC1: whatever a supplier writes as its account is masked there; only a real number is masked elsewhere.
+
+    The last test of this module that uses ``world``: it adds three invoices to the P2P case, with what the invoice
+    input writes (the inbound document, the event, the evidence).
+    """
+    order, number = "PO-01KE8ZQ4T0", "5555-6666-7788"
+    accounts = ("case_id", order, number)
+    with closing(sqlite3.connect(world.data / "erp.sqlite")) as db, db:
+        for n, account in enumerate(accounts):
+            db.execute("INSERT INTO inbound_invoices VALUES (?, ?, 'S-3001', ?, ?, '[]', 117143, 5857, 123000, '2026-12-20', "
+                       "?, '12345678', NULL, 0)", (f"INV-{n}", world.p2p, f"SI-{n}", order, account))  # fmt: skip
+            content = {"case_id": world.p2p, "po_id": order, "gross_twd": 123000, "bank_account": account}
+            db.execute("INSERT INTO events (type, case_id, related_document_id, content) VALUES "
+                       "('supplier.invoice_received', ?, ?, ?)", (world.p2p, f"INV-{n}", json.dumps(content)))  # fmt: skip
+            chain.append(world.p2p, "external_input", {"type": "human", "id": "demo"}, "an invoice", data=content)
+    LocalTrackerAdapter().comment(world.p2p, f"{order}: the invoice says {number}", author="human:ops.duty")
+    with _normal().start() as service:
+        overview = _get(service, "/api/overview")
+        case = _get(service, f"/api/cases/{world.p2p}")
+        evidence = _get(service, f"/api/cases/{world.p2p}/evidence?kinds=external_input")
+    assert world.p2p in [c["case_id"] for p in overview["processes"] for c in p["cases"]] and case["case"]["id"] == world.p2p
+    shown = ("***e_id", "*********Q4T0", "**********7788")
+    received = [e["content"] for e in case["erp_events"] if e["type"] == "supplier.invoice_received"]
+    recorded = [r["data"] for r in reversed(evidence["records"]) if "bank_account" in r["data"]]  # newest first
+    for entries in (received, recorded):
+        assert entries == [{"case_id": world.p2p, "po_id": order, "gross_twd": 123000, "bank_account": s} for s in shown]
+    assert case["recent_human_comments"][-1]["body"] == f"{order}: the invoice says **********7788"
+    assert number not in json.dumps([overview, case, evidence])

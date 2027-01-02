@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from aios.adapters.erp.mock import read_tools
+from aios.common import sqlite_ro
 from aios.console.mcp_agent import TENANT, server_env, tool
 from aios.console.sources import ReadOnlyTracker
 from aios.dispatcher.launch import running_path
@@ -56,7 +57,7 @@ def run_tool(data_root: Path, module: str, *args: str) -> subprocess.CompletedPr
 def erp_query(data_root: Path, sql: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
     """Rows of a read-only query on the ERP database of ``data_root``."""
     database = Path(data_root) / TENANT / "erp.sqlite"
-    with closing(sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True)) as con:
+    with closing(sqlite_ro.connect_readonly(database)) as con:
         con.row_factory = sqlite3.Row
         return [dict(r) for r in con.execute(sql, params).fetchall()]
 

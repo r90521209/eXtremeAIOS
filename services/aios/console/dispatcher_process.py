@@ -80,7 +80,7 @@ class DemoDispatcher:
                 if self._proc.poll() is None:
                     return
                 self._reap()
-            (self.base / "dispatcher" / "preflight.json").unlink(missing_ok=True)  # only this start's result counts
+            launch.remove_file(self.base / "dispatcher" / "preflight.json")  # only this start's result counts
             self.runs_dir.mkdir(parents=True, exist_ok=True)
             env = dict(os.environ)
             services = str(launch.REPO_ROOT / "services")
@@ -127,7 +127,7 @@ class DemoDispatcher:
         for lock in (self.base / "locks").glob("*.lock"):
             try:
                 if json.loads(lock.read_text(encoding="utf-8"))["pid"] == proc.pid:
-                    lock.unlink(missing_ok=True)
+                    launch.remove_file(lock)
             except (OSError, ValueError, KeyError, TypeError):
                 continue
         config = yaml.safe_load(launch.DISPATCHER_YAML.read_text(encoding="utf-8"))["budget"]

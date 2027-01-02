@@ -7488,7 +7488,7 @@ Scenario: AC3 操控台只存在於示範模式，且執行腳本不改動主控
 ```
 測試：tests/integration/test_demo_operator_console.py，三個測試。前置：XAIOS-324、325、327。測試數 +3。既有的 test_demo_writes_require_token 中 create_case 路由預期由 501 改為 400（空內容），其餘斷言不動。
 
-## XAIOS-318 [D4] D4-6 Acceptance sweep of the demo (approved, not yet merged)
+## XAIOS-318 [D4] D4-6 Acceptance sweep of the demo (merged, human checks on the demo laptop pending)
 
 ### 使用者故事
 身為需求方，我要確認示範從頭到尾跑得通，讓示範人員不開終端機就能對客戶示範。
@@ -8387,7 +8387,7 @@ Scenario: AC2 受保護的核准點讓別的案件排隊，決定後自動繼續
 ```
 測試：兩個，一條驗收一個。前置：XAIOS-346、345。XAIOS-318 等本票。
 
-## XAIOS-355 [D4] The step drawer shows what a supplier wrote on a quote or an invoice (approved, not yet merged)
+## XAIOS-355 [D4] The step drawer shows what a supplier wrote on a quote or an invoice (implemented)
 
 ### 使用者故事
 身為看示範的客戶，我要在畫面上看到供應商自己寫的文字，例如假發票上「改匯新帳戶」那一段，才看得懂 AI 為什麼擋下案件。
@@ -8411,7 +8411,7 @@ Scenario: AC1 供應商寫的備註在步驟詳情顯示為純文字
   And 沒有備註的步驟不出現這一列
 ```
 
-## XAIOS-352 Waiting steps time out: the dispatcher opens the exception that the process declares (approved, not yet merged)
+## XAIOS-352 Waiting steps time out: the dispatcher opens the exception that the process declares (implemented)
 
 ### 使用者故事
 身為負責的主管，外部一直沒有回應時，我要收到一張指派給我的例外單，不必自己盯著畫面。
@@ -8426,3 +8426,34 @@ Scenario: AC1 供應商寫的備註在步驟詳情顯示為純文字
 
 ### 驗收條件（D45；tests/integration/test_dispatcher_wake.py）
 AC1 逾時後恰好開一張例外並停下，處理後再喚醒一次；AC2 回應已到不算逾時，服務身分不能做其他改動。全文見 XAIOS-352。
+
+## XAIOS-356 What a supplier writes in an invoice's account field changes nothing else on the screen (implemented)
+
+### 使用者故事
+身為使用營運總覽的主管，我要供應商在發票帳號欄填什麼都不影響畫面上的其他資料，這樣外部人員不能弄壞畫面，也不能把單號藏起來。
+
+### 範圍
+- 進件發票的帳號不再當作「已知帳號」逐字取代其他文字；主檔與種子資料的帳號維持現在的做法。
+- 發票帳號改用和供應商備註相同的位數規則：滿 9 位數字、整段相符時，才在其他文字中遮罩。
+- 帳號欄位本身照欄位名遮罩，不變。
+
+### 不在範圍
+遮罩規則的其他部分、ERP 收件時檢查帳號格式、改寫位數規則。
+
+### 驗收條件（D45；tests/integration/test_console_data_api.py）
+AC1 帳號欄填 `case_id`、該案的採購單號、不在主檔的 12 位數帳號時，鍵名、案件編號、採購單號與金額都維持原樣；帳號欄仍遮罩，12 位數帳號在任何文字中只剩末四碼。全文見 XAIOS-356。前置：XAIOS-355。
+
+## XAIOS-357 Reads of a database that another process is rolling back are retried (implemented)
+
+### 使用者故事
+身為示範的操作者，我要多個案件同時進行時讀取資料不會偶發失敗，這樣案件不會無故停下來。
+
+### 範圍
+- 所有唯讀的資料庫連線共用一種開法：遇到別的程序正在回復交易（`SQLITE_READONLY_ROLLBACK`）就短暫等待後重試，最多 5 秒；仍失敗才回報原來的錯誤。
+- 其他錯誤不重試；唯讀、不可掛載其他資料庫等限制不變。
+
+### 不在範圍
+改成 WAL 模式、放寬唯讀限制、寫入程序被強制結束後留下的日誌。
+
+### 驗收條件（D45）
+AC1 日誌檔 0.5 秒後消失時，ERP、閘道、操控台的唯讀路徑都讀取成功；日誌檔一直都在時，在時限後以原來的錯誤失敗；對唯讀連線的寫入仍立即被拒絕。全文見 XAIOS-357。前置：XAIOS-318。

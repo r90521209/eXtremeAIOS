@@ -394,12 +394,35 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
 - 測試：`tests/integration/test_demo_start.py` 三個測試，每個驗收條件一個，以假的瀏覽器與假的 `claude` 執行。
 - 未做：雙擊捷徑、兩個螢幕、瀏覽器自行重新啟動的情形需在示範筆電確認（XAIOS-318）。
 
+## 唯讀讀取遇到別的程序回復交易時重試（XAIOS-357）
+
+- 完成內容：新模組 `services/aios/common/sqlite_ro.py`，ERP、閘道、主控台所有唯讀連線都改用它；只對 `SQLITE_READONLY_ROLLBACK` 重試，最多 5 秒。等待鎖定的時間不變。原因與限制見 `docs/specs/mock-erp.md` 第 2 節。
+- 測試：`tests/unit/test_sqlite_ro.py` 一個。另以 2 個寫入程序、4 個讀取程序實跑 20 秒：修正前約 82 萬次讀取失敗 100 次，修正後約 77 萬次失敗 0 次（Linux）。
+
 ## D4-5e 同時開多個腳本案件：互相影響的步驟排隊（XAIOS-354）
 
 - 完成內容：腳本執行器一次只執行一個階段；訂單的開立發票與 P02 的預算是受保護的核准點，受保護期間別的案件不推時鐘、不過帳應付，操控台顯示「排隊中」與在等哪一件的哪一個核准。開票前的推進天數改為至少 26 天且落在最新發票之後的月份。細節見 `docs/specs/ops-console.md` 第 5.6、5.9 節。
 - 階段數改變（操控台顯示「共 M 階段」）：S01、S03 由 4 改 5，S01 含合約由 5 改 6，P01 由 2 改 3，P02 由 5 改 6；S04、P12 不變。既有測試不需修改。
 - 測試：`tests/integration/test_demo_cases_together.py` 兩個測試，每個驗收條件一個。三個刻意破壞（拿掉 P02 預算的保護、拿掉開票的保護、推進天數改回固定 26 天）都讓第二個測試失敗，已還原。
 - 已知限制：沒有人決定受保護的核准單時，排隊的案件會一直等；真實 Agent 案件推時鐘時會讓受保護的腳本核准先決定，但它自己等待中的核准不受保護，它過帳的應付也可能改變 P02 的剩餘預算；請購原文裡的到廠日在開案時寫定，開案後排隊期間時鐘若被推進，原文日期會早於請購單的需求日。
+
+## D4 示範驗收總掃（XAIOS-318）
+
+- 完成內容：AC1 的自動測試 `tests/integration/test_demo_acceptance_sweep.py`（操控台依案件表順序啟動 7 個腳本案件、同時在跑，核准只按產品畫面按鈕；沒有動作失效，各案核准次數與測試中的表一致（S01 3、S01 含合約 4、S03 3、S04 1、P01 1、P02 4、P12 0））；AC5 的測試 `test_console_data_api.py::test_normal_mode_refuses_a_writable_data_directory`；`docs/10-operations-runbook.md` 的「營運總覽頁」照實作改寫；`docs/specs/ops-console.md` 第 9 節逐項對到測試或人工檢查；`scripts/ci_shard.py` 時間表更新。
+- 測試時間：總掃在 Linux 約 145 秒。
+- 原先發現的缺陷（腳本案件同時執行時，停在核准點的案件失效）已由 XAIOS-354 修正，總掃改為七案同時跑。
+- 總掃時產品畫面沒有顯示 P12 假發票的備註（本票沒有改產品程式）；已由 XAIOS-355 補上。
+- 尚待：AC2、AC3、AC4 的人工檢查（含 S08 詢問原文的顯示）。真實 Agent 案件停在核准點時，先決定它的核准單再推進腳本案件（手冊已寫明）。
+
+## D4 供應商備註顯示在步驟詳情（XAIOS-355）
+
+- 完成內容：步驟詳情顯示供應商在報價單（詢價及比價）與發票（發票登錄及驗證）上寫的備註，一律為純文字；案件詳情回應新增唯讀欄位 `supplier_notes`。既有遮罩只認得 ERP 帳號欄位與種子資料中的帳號，只寫在備註裡的帳號原本會完整送出；`redact.py` 現在把備註中 9 位以上的數字串也視為帳號（細節與限制見 `docs/specs/ops-console.md` 第 5.4 節）。
+- 測試：`test_console_portal.py::test_supplier_notes_are_shown_as_text`；總掃加一項 P12 備註的檢查。三個刻意破壞（改用 `innerHTML`、拿掉遮罩、沒有備註時顯示空列）都讓測試失敗，已還原。
+
+## 發票帳號欄不能遮掉其他資料（XAIOS-356）
+
+- 完成內容：供應商在發票帳號欄填採購單號或 `case_id` 之類的文字時，營運總覽其他地方的單號與鍵名不再被遮掉；帳號欄本身照舊遮罩，只有其中 9 位以上的數字會拿去比對其他文字。限制見 `docs/specs/ops-console.md` 第 5.7 節。
+- 測試：`test_console_data_api.py::test_an_invoice_account_masks_no_key_and_no_document_number`。兩個刻意破壞（仍收發票帳號整串比對、完全不比對）都讓測試失敗。
 
 ## O2C 腳本化 S01（含合約）與 S03（含生產）跑到結案（XAIOS-271）
 
@@ -863,6 +886,13 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - 驗收測試：`tests/integration/test_dispatcher_wake.py`（新增兩項）。
 - 升級影響：舊的 `state.json` 沒有新欄位，升級前已處理、步驟仍在 `awaiting_approval` 的決定會再喚醒一次。
 - 未做：處理者標記（D77，XAIOS-317）；步驟停在 `awaiting_approval` 而核准單全部撤回（`expired`）、沒有任何決定、且不是由核准決定喚醒的執行造成時，仍沒有規則會喚醒（原有行為）。一次執行正常結束卻沒有處理某個決定、同一步驟另有待決的核准單時，要等那一張決定後才再喚醒。
+
+### 外部逾時沒有回應時開例外單並停住步驟（XAIOS-352，D85）
+
+- 交付：派工程式讀流程定義的 `waits_for.timeout_days` 與 `on_timeout`；沒有任何喚醒規則成立、且隔一次輪詢再看仍超過期限時，開 `wait_timeout` 例外單並把步驟改為 `blocked`，不啟動代理。規則層新增內部函式 `time_out_wait()`，只接受 `service:dispatcher`。`state.json` 新增 `waits`。規則見 `docs/specs/dispatcher.md` 第 2 節。
+- 驗收測試：`tests/integration/test_dispatcher_wake.py`（新增兩項）。
+- 已知限制：派工程式停機期間才開始的等待，計時會晚於實際。等人核准的期限不在範圍內。
+- 升級影響：升級時已在等待的步驟，從升級後第一次看到起重新計時。
 
 ### 步驟協定：已核准未執行的動作不再誤讀為待決（XAIOS-336）
 
