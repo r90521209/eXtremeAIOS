@@ -82,7 +82,7 @@ def test_operator_page_lists_nine_cases_and_starts_one(data_dir: Path) -> None:
 
         def body(operator: Page) -> None:
             product = operator.context.new_page()
-            problems = _watch(operator) + _watch(product)
+            problems = [_watch(operator), _watch(product)]  # each list is filled by its page's listeners
             operator.goto(f"{base}/console#demo={token}")
             product.goto(f"{base}/#demo={token}")
 
@@ -110,7 +110,7 @@ def test_operator_page_lists_nine_cases_and_starts_one(data_dir: Path) -> None:
             for page in (operator, product):
                 assert token not in page.url and "demo=" not in page.url
             assert "操控台" not in product.content() and product.locator("a[href*=console]").count() == 0
-            assert not problems, problems
+            assert not any(problems), problems
 
         _in_browser(body)
 
