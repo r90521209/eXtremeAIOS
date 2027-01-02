@@ -26,9 +26,9 @@ Waits without an answer (D85): when no wake rule matches, a step that has been `
 blocked. No run is started. The same check must hold in two passes with a pause between them, so an answer that is
 given right after the simulated clock jumped is read first.
 
-Resumed cases (D89): ``held_cases`` remembers the cases seen ``on_hold``. When such a case is ``open`` again and no
-other wake rule matches, the last rule ``case_resumed`` wakes it. A run that ended normally removes the case from the
-list, whatever woke it, unless it is on hold again.
+Resumed cases (D89): ``held_cases`` remembers the cases seen ``on_hold``. When such a case is ``open`` again, has
+no open exception and no other wake rule matches, the last rule ``case_resumed`` wakes it. A run that ended normally
+removes the case from the list, whatever woke it, unless it is on hold again.
 
 State under ``<data-dir>/<tenant>/``: ``dispatcher/state.json`` (consumed events and approvals, blocked cases,
 error counts, waits seen, held cases),
