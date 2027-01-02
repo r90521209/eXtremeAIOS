@@ -2,3 +2,13 @@
 {"ts":"2027-01-02T09:37:22Z","event":"stage_transition","ticket":"XAIOS-340","agent":"m1/orch-20261212-ce4z","machine":"m1","session":"orch-20261212-ce4z","data":{"from":"Backlog","to":"Refining"}}
 {"ts":"2027-01-02T09:38:27Z","event":"ready_for_gate","ticket":"XAIOS-340","agent":"m1/orch-20261212-ce4z","machine":"m1","session":"orch-20261212-ce4z","data":{"gate":"G1"}}
 {"ts":"2027-01-02T09:38:29Z","event":"claim_released","ticket":"XAIOS-340","agent":"m1/orch-20261212-ce4z","machine":"m1","session":"orch-20261212-ce4z","data":{}}
+{"ts":"2027-01-02T09:59:10Z","event":"claim_acquired","ticket":"XAIOS-340","agent":"m1/orch-20261212-ce4z","machine":"m1","session":"orch-20261212-ce4z","data":{}}
+{"ts":"2027-01-02T09:59:10Z","event":"stage_transition","ticket":"XAIOS-340","agent":"m1/orch-20261212-ce4z","machine":"m1","session":"orch-20261212-ce4z","data":{"from":"Ready","to":"In Progress"}}
+{"ts":"2027-01-02T10:15:02Z","event":"stage_transition","ticket":"XAIOS-340","agent":"m1/orch-20261212-ce4z","machine":"m1","session":"orch-20261212-ce4z","data":{"from":"In Progress","to":"Testing"}}
+{"ts":"2027-01-02T10:29:04Z","event":"stage_transition","ticket":"XAIOS-340","agent":"m1/orch-20261212-ce4z","machine":"m1","session":"orch-20261212-ce4z","data":{"from":"Testing","to":"In Review"}}
+{"ts":"2027-01-02T12:13:26Z","event":"ready_for_gate","ticket":"XAIOS-340","agent":"m1/orch-20261212-ce4z","machine":"m1","session":"orch-20261212-ce4z","data":{"gate":"G2","pr":472}}
+{"ts":"2027-01-02T12:46:25Z","event":"stage_transition","ticket":"XAIOS-340","agent":"m1/orch-20261212-ce4z","machine":"m1","session":"orch-20261212-ce4z","data":{"from":"In Progress","to":"Testing"}}
+{"ts":"2027-01-02T12:46:27Z","event":"stage_transition","ticket":"XAIOS-340","agent":"m1/orch-20261212-ce4z","machine":"m1","session":"orch-20261212-ce4z","data":{"from":"Testing","to":"In Review"}}
+{"ts":"2027-01-02T12:46:28Z","event":"ready_for_gate","ticket":"XAIOS-340","agent":"m1/orch-20261212-ce4z","machine":"m1","session":"orch-20261212-ce4z","data":{"gate":"G2","pr":472}}
+{"ts":"2027-01-02T13:02:22Z","event":"claim_released","ticket":"XAIOS-340","agent":"m1/orch-20261212-ce4z","machine":"m1","session":"orch-20261212-ce4z","data":{}}
+{"ts":"2027-01-02T13:30:27Z","event":"claim_released","ticket":"XAIOS-340","agent":"m1/orch-20261212-ce4z","machine":"m1","session":"orch-20261212-ce4z","data":{}}
