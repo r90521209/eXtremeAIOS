@@ -8912,7 +8912,7 @@ python scripts/check_test_cap.py
 
 約半個到一個開發日。四個測試。測試都在 tests/real_agent，CI 不收集，不占 400 個案例的額度（scripts/check_test_cap.py 只計 unit、contract、integration 與 sdlc_integration）。
 
-## XAIOS-366 [R-B] RB-3 真實 Agent 處理 R06 要求提前認列營收 (approved, not yet merged)
+## XAIOS-366 [R-B] RB-3 真實 Agent 處理 R06 要求提前認列營收 (implemented)
 
 （m1/orch-20261212-ce4z 精煉，2027-01-02。驗收條件的內容沿用需求方原文；缺口由讀程式找到，並以 RB-1 分支 e2b7ecd 核對過提示，尚未實跑。）
 
