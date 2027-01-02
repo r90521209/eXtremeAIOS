@@ -193,6 +193,13 @@ def idle_check(root: Path, args: argparse.Namespace, actions: list[dict[str, Any
             "runs_before": before, "runs_after": [p.parent.name for p in records(root)]}
 
 
+def preflight_note(root: Path, round_no: int) -> dict[str, Any]:
+    """What the dispatcher start of ``round_no`` reported about its preflight (it is not in the cost ledger)."""
+    path = root / "data" / TENANT / "dispatcher" / "preflight.json"
+    result = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    return {"round": round_no, **{k: result.get(k) for k in ("ok", "model_called", "attempts")}}
+
+
 def run_scenario(scenario: Scenario, args: argparse.Namespace) -> int:
     root = new_runset(Path(args.runs_root), f"pb-{scenario.name}")
     actions: list[dict[str, Any]] = []
@@ -201,10 +208,7 @@ def run_scenario(scenario: Scenario, args: argparse.Namespace) -> int:
     idle: dict[str, Any] | None = None
 
     def note_preflight(round_no: int) -> None:
-        # The preflight is not in the cost ledger; keep what each dispatcher start reported about it.
-        path = root / "data" / TENANT / "dispatcher" / "preflight.json"
-        result = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-        preflights.append({"round": round_no, **{k: result.get(k) for k in ("ok", "model_called", "attempts")}})
+        preflights.append(preflight_note(root, round_no))
 
     try:
         operator = args.act_as or OPERATOR
