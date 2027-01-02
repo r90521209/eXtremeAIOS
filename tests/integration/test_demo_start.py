@@ -233,7 +233,10 @@ def test_closing_the_windows_stops_everything(tmp_path: Path) -> None:
         assert claude in ours and len(ours) >= 6  # browser, dispatcher, claude, the case's MCP servers
         assert launcher.close_windows() == 0, launcher.text()
 
-        _wait("no process left", lambda: not ours & set(_processes()))
+        # At once: the launcher stopped them itself and the run is paid for. An orphaned dispatcher would also end and
+        # charge the run (--stop-with-parent), but only some time after the launcher is gone.
+        assert not ours & set(_processes())
+        assert list(root.glob("demo-ledger-*.jsonl"))
         with socket.socket() as probe:
             probe.settimeout(5)
             assert probe.connect_ex(("127.0.0.1", port)) != 0  # nothing listens any more
