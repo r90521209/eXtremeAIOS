@@ -78,10 +78,19 @@ The gateway has created the approval item and moved the step to `awaiting_approv
 You do not wait, poll, remind, or ask again.
 
 - First time: add nothing further. Return `awaiting_approval` (section 10).
-- Woken later: `get_action`. If `approved`, transition the step to `in_progress`, claim it
-  (section 2) and go to section 7. If `denied`, transition the step to `in_progress`, claim
-  it (section 2), read the approver's note on the approval item and go to section 9 with
-  exception type `approval_rejected`. If still pending, return `awaiting_approval`.
+- Woken later: `get_action` still answers `pending_approval` after the human has decided; the
+  gateway reads the decision only when `execute_action` is called. So do not judge by that
+  state. For each action of the step in `pending_approval`, take `approval.item_id` from
+  `get_action` and read that item with `mcp__tracker__get_item`:
+  - item `approved`: transition the step to `in_progress` (unless it already is), claim it
+    (section 2; not again if you already hold it) and go to section 7. The gateway checks the
+    decision again; your reading gives no right.
+  - item `rejected`: transition and claim in the same way, call `execute_action` once so that
+    the gateway records the rejection (it answers `denied` and writes nothing to the ERP),
+    read `decision_note` on the item and go to section 9 with exception type
+    `approval_rejected`.
+  - item `pending`: if no other action of the step is decided, return `awaiting_approval`.
+  - anything else, or the item cannot be read: go to section 9 with exception type `other`.
 
 Never resubmit a denied action with reworded rationale or a slightly changed payload to get
 a different answer. A changed business proposal is allowed only if the approver's note
@@ -93,7 +102,10 @@ explicitly asks for it; say so in the new rationale.
 
 - `verified` -> success. Continue.
 - `failed` or `compensated` -> section 9, exception type `execution_failed`.
-- error `NOT_APPROVED` -> you skipped something. Go back to `get_action`.
+- `denied` -> section 9, exception type `approval_rejected`.
+- error `NOT_APPROVED` -> read the approval item once more. Still `pending`: follow section 6.
+  It shows `approved` but the gateway still refuses: section 9, exception type
+  `execution_failed`; do not retry.
 - a retryable error (`ERP_UNAVAILABLE`, `TIMEOUT`) -> call again up to 3 times. The call is
   idempotent; repeating it cannot write twice.
 
