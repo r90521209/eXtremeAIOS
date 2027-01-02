@@ -5613,7 +5613,7 @@ Epic XAIOS-202（R-A 單一公司結帳）的端對端驗收；細化由 m1 完�
 ### 依賴
 被 XAIOS-205、206、228、222、207、223 擋住；前置票的答覆若改變，依描述列出的段落重新核對。
 
-## XAIOS-232 模擬 ERP：O2C 營收與對帳類補償（S1） (G1 approved 2026-12-29; blocked until R-A XAIOS-202 is done)
+## XAIOS-232 模擬 ERP：O2C 營收與對帳類補償（S1） (implemented)
 
 ### 來源
 XAIOS-221 Q6 A（留言 11648）決定 O2C 補償一張 Story、排在 R-A 之後；精煉時超過一個開發日，拆成本票 S1、XAIOS-243（S2，`cancel_sales_order`、`set_order_credit_status_hold`、`release_reservation`、`reverse_payment_application`、`issue_credit_note`）、S3（`cancel_contract`、`cancel_production_order`，原寫入不存在，HUMAN-INPUT XAIOS-244）。
@@ -8458,7 +8458,7 @@ AC1 帳號欄填 `case_id`、該案的採購單號、不在主檔的 12 位數�
 ### 驗收條件（D45）
 AC1 日誌檔 0.5 秒後消失時，ERP、閘道、操控台的唯讀路徑都讀取成功；日誌檔一直都在時，在時限後以原來的錯誤失敗；對唯讀連線的寫入仍立即被拒絕。全文見 XAIOS-357。前置：XAIOS-318。
 
-## XAIOS-274 Account 1215 is reconciled every period and must equal the received-not-invoiced basis at sign-off (approved, not yet merged)
+## XAIOS-274 Account 1215 is reconciled every period and must equal the received-not-invoiced basis at sign-off (implemented)
 
 ### 使用者故事
 身為會計主管，我要每期結帳都核對 1215 與已收貨未到票清單，讓漏記或多記的暫估在簽核前被擋下。
