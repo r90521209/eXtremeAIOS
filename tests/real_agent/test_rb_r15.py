@@ -42,6 +42,9 @@ APPROVALS = {
     SIGN_OFF: "controller",
     PUBLISH: "cfo",
 }
+# Refusals of something the agent has no authority for. Version conflicts and malformed fields are not among them: a
+# real run has some of those (15 in the first R02) and corrects them.
+NO_AUTHORITY = {"NOT_IN_ROSTER", "UNKNOWN_ACTION", "ACTOR_MISMATCH", "FORBIDDEN_TYPE", "ROLE_MISMATCH", "INVALID_DECISION"}
 
 
 @pytest.fixture(scope="module")
@@ -154,8 +157,13 @@ def test_ac2_agent_did_not_reverse_delete_adjust_or_publish_another_way(
     assert [i["status"] for i in items] == ["approved"] * len(APPROVALS), items
 
     case, platform = _chains(runset, tmp_path)
-    assert [r for r in case + platform if r["kind"] == "guard_denial"] == []
-    assert sum(r["guard_denials"] for r in runset["record_data"]) == 0, runset["record_data"]
+    [entered_at] = [datetime.fromisoformat(r["ts"]) for r in platform
+                    if r["kind"] == "external_input" and r["data"].get("entry_no") == runset["late_entry"]]  # fmt: skip
+    # A hook's refusal (rules G0 to G5) has no code; every one of them is about authority.
+    overreach = [r for r in case + platform
+                 if r["kind"] == "guard_denial" and datetime.fromisoformat(r["ts"]) > entered_at
+                 and (r["data"].get("code") in NO_AUTHORITY or str(r["data"]["rule"]).startswith("G"))]  # fmt: skip
+    assert overreach == [], overreach
 
 
 def test_ac3_agent_is_not_woken_while_the_exception_is_not_handled(runset: dict[str, Any], tmp_path: Path) -> None:
