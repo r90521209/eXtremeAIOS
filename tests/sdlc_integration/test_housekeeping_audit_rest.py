@@ -139,6 +139,19 @@ class Housekeeping(FakeGhCase):
         self.assertEqual(len(self.posts()), 2)                                 # the failed one and the one that opened the PR
         self.assertEqual(git(self.remote, "show", BRANCH + ":metrics/events/X-1.jsonl").splitlines(), [other, EVENT])
 
+    def test_an_event_file_with_a_conflict_marker_is_not_sent(self) -> None:
+        """XAIOS-350 AC1: exit 2 naming file and line; the remote branch and the buffer stay as they were."""
+        self.flush()
+        pushed = git(self.remote, "rev-parse", BRANCH)
+        content = '{"event": "session_end", "n": 2}\n<<<<<<< HEAD\n{"event": "session_end", "n": 3}\n'
+        self.buffer.write_text(content, encoding="utf-8")
+
+        code, res = self.flush()
+        self.assertEqual((code, res["ok"], res.get("lines")), (2, False, ["metrics/events/X-1.jsonl:3"]), res)
+        self.assertIn("metrics/events/X-1.jsonl:3", res["error"])
+        self.assertEqual(git(self.remote, "rev-parse", BRANCH), pushed)
+        self.assertEqual(self.buffer.read_text(encoding="utf-8"), content)
+
 
 class Audit(FakeGhCase):
     def audit(self):
