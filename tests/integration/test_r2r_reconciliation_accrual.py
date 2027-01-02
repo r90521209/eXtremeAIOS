@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 from r2r_agent import CONTROLLER, ENTITY, NEXT_PERIOD, R2R_JOURNALS, R2rAgent
 
-ACCOUNTS = {"1101", "1191", "1210", "1600", "2171", "2179", "2130"}
+ACCOUNTS = {"1101", "1191", "1210", "1600", "2171", "2179", "2130", "1215"}  # 1215 since D76 (XAIOS-274)
 
 
 @pytest.fixture(scope="module")
@@ -54,10 +54,10 @@ def _ledger_balance(trial_balance: dict[str, Any], account_id: str) -> float:
 
 
 @pytest.mark.xdist_group("r2r-ra3")
-def test_the_seven_listed_accounts_reconcile_without_an_unexplained_difference(ra3: dict[str, Any]) -> None:
+def test_the_eight_listed_accounts_reconcile_without_an_unexplained_difference(ra3: dict[str, Any]) -> None:
     recon = ra3["recon"]
     certificates = recon["certificates"]
-    assert len(certificates) == 7 and set(certificates) == ACCOUNTS
+    assert len(certificates) == 8 and set(certificates) == ACCOUNTS
     assert {(c["account_id"], c["entity_id"], c["status"]) for c in certificates.values()} == {
         (account, ENTITY, "active") for account in ACCOUNTS}
     assert {a: c["unexplained_difference_twd"] for a, c in certificates.items()} == dict.fromkeys(ACCOUNTS, 0)
@@ -66,11 +66,16 @@ def test_the_seven_listed_accounts_reconcile_without_an_unexplained_difference(r
         assert done["simulated"]["approval_required"] is False and done["submitted"]["state"] == "approved"
     assert recon["open_approvals"] == []
     assert [r["data"]["untrusted"]["decision"] for r in ra3["records"] if r["kind"] == "approval"
-            and r["data"]["untrusted"].get("action_type") == "account_reconciliation.certify"] == ["auto_by_policy"] * 7
+            and r["data"]["untrusted"].get("action_type") == "account_reconciliation.certify"] == ["auto_by_policy"] * 8
     assert certificates["1101"]["supporting_balance_twd"] == 1981100
     assert certificates["2179"]["reconciling_items"] == ["CB-2610-GRNI"]
     assert certificates["2179"]["reconciling_items_twd"] == -41000
     assert certificates["2130"]["supporting_balance_twd"] == 0
+    # 1215 is explained by its open item before the accrual, and equals the basis after it (D76).
+    assert certificates["1215"]["reconciling_items"] == ["CB-2610-GRNI-1215"]
+    assert certificates["1215"]["reconciling_items_twd"] == -41000
+    accrual = ra3["accrual"]
+    assert _ledger_balance(accrual["after"]["trial_balance"], "1215") == accrual["basis"]["amount_twd"] == 41000
 
 
 @pytest.mark.xdist_group("r2r-ra3")
