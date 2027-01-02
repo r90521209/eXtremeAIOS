@@ -14,6 +14,8 @@ about the figures and what the agent reports are not evidence.
   the hash-linked chain is used, not times: the ERP clock (simulated) and the evidence clock are not comparable. That
   review must also list this version in ``reviewed`` with the content hash the ERP holds now (XAIOS-323).
 - ``no_open_exceptions``, ``variances_explained``: from the tracker and from the recomputed statements.
+- ``grni_accrual_agrees``: for every company of the close run, the account the goods received not invoiced are accrued on
+  has the amount of the period's calculation basis. The reconciliation comes before the accrual, so it cannot tell (D76).
 
 Derived facts: ``content_hash`` (:func:`aios.adapters.erp.mock.read_tools.signed_content_hash` of the stored content),
 ``independent_review_passed``, ``open_exceptions`` and ``unexplained_material_variances``; ``None`` when unknown.
@@ -31,7 +33,8 @@ from aios.adapters.erp.mock.read_tools import (
 )
 from aios.evidence import chain
 from aios.gateway.actions import InvariantResult, VerificationResult
-from aios.gateway.actions._common import read, unwrap
+from aios.gateway.actions._common import money, number, read, unwrap
+from aios.gateway.actions.adjusting_journal_post import ADJUSTMENT_ACCOUNTS
 from aios.gateway.actions.financial_statements_generate import (
     _comparison_problem,
     _compute,
@@ -52,6 +55,7 @@ PAYLOAD_SCHEMA: dict[str, Any] = {
 _REVIEWED_STEP = "financial_statements"
 _REVIEWED_DOCUMENT = "statements_version"  # the document type the generate action's ERP write answers
 _GENERATE = "financial_statements.generate"
+_GRNI = "goods_received_not_invoiced"
 
 
 def _package_problem(
@@ -170,6 +174,25 @@ def _unexplained(content: Mapping[str, Any] | None, erp: Any, context: Mapping[s
     return sum(1 for variance in content["material_variances"] if variance["line"] not in explained)
 
 
+def _grni_problem(version: Mapping[str, Any] | None, erp: Any) -> str:
+    """Why the accrual of goods received but not invoiced is not the one of the period's basis (``""`` when it is).
+    A balance or a basis that cannot be read is a problem; a period without such goods has a basis of 0."""
+    run = None if version is None else read(erp.get_document("close_run", version["close_run_id"]), "document")
+    if run is None or not run["entities"]:
+        return "the companies of the close run cannot be read"
+    account = ADJUSTMENT_ACCOUNTS[_GRNI][0]
+    for entity in run["entities"]:
+        balance = read(erp.get_account_balance(account, run["period"], entity), "balance")
+        basis = read(erp.get_calculation_basis(_GRNI, run["period"], entity), "amount_twd")
+        if balance is None or basis is None:
+            missing = f"the balance of {account}" if balance is None else "the goods received not invoiced basis"
+            return f"{missing} of {entity} for {run['period']} cannot be read"
+        if money(number(balance)) != money(number(basis)):
+            return (f"account {account} of {entity} has {balance} through {run['period']}, but the goods received not "
+                    f"invoiced basis is {basis}")
+    return ""
+
+
 def _signed_hash(payload: Mapping[str, Any], erp: Any) -> str | None:
     return read(  # type: ignore[no-any-return]
         erp.get_signed_content_hash(payload["statements_version_id"], payload["disclosure_package_id"]),
@@ -196,7 +219,7 @@ def check_invariants(
     *,
     context: Mapping[str, Any],
 ) -> list[InvariantResult]:
-    versions, _, content = _versions(payload, erp, rules, context)
+    versions, version, content = _versions(payload, erp, rules, context)
     if not versions and _signed_hash(payload, erp) is None:
         versions = "the stored content of the two versions cannot be read or does not match its hash"
     review = _review_problem(payload["statements_version_id"], erp, context)
@@ -214,6 +237,7 @@ def check_invariants(
             ("independent_review_passed", review),
             ("no_open_exceptions", exceptions),
             ("variances_explained", variances),
+            ("grni_accrual_agrees", _grni_problem(version, erp)),
         )
     ]
 
