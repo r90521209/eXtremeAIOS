@@ -12,11 +12,20 @@ from aios.gateway.actions import VerificationResult, ap_post
 from test_locked_period import _dump, _sql, _World, world  # noqa: F401 - world is a fixture
 
 ACTOR = "p2p-payables"
-COMPENSATIONS = (
-    "cancel_purchase_requisition", "release_budget_commitment", "cancel_sourcing_event", "cancel_rfq",
-    "revoke_award", "cancel_purchase_order", "reverse_goods_receipt", "reverse_inspection_result",
-    "cancel_supplier_invoice", "reblock_invoice_match", "reverse_supplier_invoice",
-)
+# Each compensation and the argument its own writer function takes the document id as.
+COMPENSATIONS = {
+    "cancel_purchase_requisition": "requisition_id",
+    "release_budget_commitment": "commitment_id",
+    "cancel_sourcing_event": "sourcing_event_id",
+    "cancel_rfq": "rfq_id",
+    "revoke_award": "rfq_id",
+    "cancel_purchase_order": "po_id",
+    "reverse_goods_receipt": "receipt_id",
+    "reverse_inspection_result": "inspection_report_id",
+    "cancel_supplier_invoice": "invoice_id",
+    "reblock_invoice_match": "invoice_id",
+    "reverse_supplier_invoice": "ap_item_id",
+}
 STATE = (
     "SELECT s.status, b.status, c.committed_twd, c.spent_twd, (SELECT COUNT(*) FROM ap_items WHERE invoice_id = s.id) "
     "FROM supplier_invoices s, budget_commitments b, cost_centers c "
@@ -55,7 +64,23 @@ def test_ac1_a_payables_posting_whose_read_back_fails_is_compensated(
     assert again == refs and _dump() == before
 
     # All 11 reach their own function: each one, asked for a document that does not exist, answers about its table.
-    for operation in COMPENSATIONS:
+    # Two pairs share a table, so the function that was called and the id it got are recorded too.
+    writer, called = gateway.erp._writer, []
+
+    def record(name: str) -> None:
+        real = getattr(writer, name)
+
+        def spy(key: str, **arguments: object) -> object:
+            called.append((name, arguments))
+            return real(key, **arguments)
+
+        monkeypatch.setattr(writer, name, spy)
+
+    for name in COMPENSATIONS:
+        record(name)
+    for operation, argument in COMPENSATIONS.items():
+        called.clear()
         with pytest.raises(IntegrityRejected, match="'NONE' does not exist in "):
             gateway.erp.execute(operation, {"document_id": "NONE"}, {}, case_id=case_id, idempotency_key=operation)
+        assert called == [(operation, {"case_id": case_id, argument: "NONE"})]
     assert _dump() == before
