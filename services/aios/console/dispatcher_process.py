@@ -62,6 +62,7 @@ class DemoDispatcher:
         self.poll_seconds = poll_seconds
         self._proc: subprocess.Popen[str] | None = None
         self._ended: DispatcherStatus | None = None
+        self._closed = False
         self._lock = threading.RLock()
 
     @property
@@ -71,8 +72,10 @@ class DemoDispatcher:
                 "--poll-seconds", f"{self.poll_seconds:g}", "--stop-with-parent"]  # fmt: skip
 
     def start(self) -> None:
-        """Start it when it is not running."""
+        """Start it when it is not running; after :meth:`close` never again."""
         with self._lock:
+            if self._closed:
+                return
             if self._proc is not None:
                 if self._proc.poll() is None:
                     return
@@ -106,6 +109,12 @@ class DemoDispatcher:
                     pass
             self._reap()
             self._ended = DispatcherStatus(STOPPED, "派工程式已停止", self._ended.servers if self._ended else None)
+
+    def close(self) -> None:
+        """:meth:`stop` for good: a start that is on its way in another thread does nothing."""
+        with self._lock:
+            self._closed = True
+            self.stop()
 
     def _reap(self) -> None:
         """Kill what is left of the process, release its locks, settle its run and keep why it ended."""

@@ -7999,7 +7999,7 @@ Scenario: AC1 步驟附上政策的核准設定
 ```
 測試：tests/integration/test_console_data_api.py，一個測試。前置：無。本票擋住 XAIOS-327 的合併。
 
-## XAIOS-342 housekeeping.py and audit.py still use gh pr (GraphQL), which cloud sessions refuse (approved, not yet merged)
+## XAIOS-342 housekeeping.py and audit.py still use gh pr (GraphQL), which cloud sessions refuse (implemented)
 
 ### 使用者故事
 身為雲端的 lead 或 worker，我要收尾用的兩支腳本在雲端也能完整執行，而且做不到時清楚說沒做到，這樣統計資料不會漏開 PR，稽核也不會漏查卻看起來正常。
@@ -8198,7 +8198,7 @@ Scenario: AC3 示範腳本寫下的說明都是繁體中文
 ```
 測試：三個，一條驗收一個。前置：XAIOS-317；與 XAIOS-345 先後皆可，後做的一張負責把派工程式接進「開始新一輪」。測試數 +3。
 
-## XAIOS-347 [D4] D4-5d Double-click launcher: two windows, token hand-over, stop when closed (approved, not yet merged)
+## XAIOS-347 [D4] D4-5d Double-click launcher: two windows, token hand-over, stop when closed (implemented)
 
 ### 使用者故事
 身為示範人員，我要雙擊一個捷徑就開始示範，不開終端機；關掉視窗就全部停止。
