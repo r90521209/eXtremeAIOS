@@ -7649,7 +7649,7 @@ Scenario: AC2 已開票、未收款時，應收與子帳相符
 - XAIOS-232 reverse_revenue_journal：對沖要包含 2204，「1191 與 4101 淨額為 0」要加上 2204。
 - XAIOS-243 reverse_payment_application：還要對沖收款分錄。
 
-## XAIOS-323 Sign-off: bind independent verification to the statements version; recheck comparison policy at sign-off (approved, not yet merged)
+## XAIOS-323 Sign-off: bind independent verification to the statements version; recheck comparison policy at sign-off (implemented)
 
 ### 使用者故事
 身為會計主管，我要簽核時能確定獨立驗證看的就是我要簽的那一版報表，而且報表仍符合現行政策，這樣不會簽到沒有驗過或已不合規定的報表。

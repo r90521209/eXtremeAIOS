@@ -2,3 +2,6 @@
 {"ts":"2026-12-31T20:20:04Z","event":"lead_miss","ticket":"XAIOS-275","agent":"m2/orch-20261229-pley","machine":"m2","session":"orch-20261229-pley","data":{"kind":"worker_request","minutes_late":997.9,"item":"XAIOS-275:12311:worker_request","comment_id":12311}}
 {"ts":"2027-01-01T16:34:22Z","event":"lead_miss","ticket":"XAIOS-275","agent":"m2/unknown","machine":"m2","session":"unknown","data":{"kind":"ready_for_gate","minutes_late":2204.2,"item":"XAIOS-275:12317:ready_for_gate","comment_id":12317}}
 {"ts":"2027-01-01T16:34:22Z","event":"lead_miss","ticket":"XAIOS-275","agent":"m2/unknown","machine":"m2","session":"unknown","data":{"kind":"worker_request","minutes_late":2212.3,"item":"XAIOS-275:12311:worker_request","comment_id":12311}}
+{"ts":"2027-01-02T07:45:28Z","event":"unblocked","ticket":"XAIOS-275","agent":"m2/orch-20270101-hauf","machine":"m2","session":"orch-20270101-hauf","data":{}}
+{"ts":"2027-01-02T07:54:45Z","event":"claim_acquired","ticket":"XAIOS-275","agent":"m2/orch-20270101-hauf","machine":"m2","session":"orch-20270101-hauf","data":{}}
+{"ts":"2027-01-02T07:54:45Z","event":"stage_transition","ticket":"XAIOS-275","agent":"m2/orch-20270101-hauf","machine":"m2","session":"orch-20270101-hauf","data":{"from":"Ready","to":"In Progress"}}
