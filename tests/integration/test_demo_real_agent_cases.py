@@ -324,6 +324,17 @@ def test_demo_cost_cap_stops_agent_runs_and_cannot_be_raised(
         assert state["cases"] == [] and _invoked(tmp_path) == []
 
 
+def _why(service: ConsoleService, data_dir: Path, views: dict[str, Any]) -> str:  # noqa: F811
+    """Everything that says why the cases do not go on: their states and steps, the dispatcher and the claude runs."""
+    steps = [{k: s.get(k) for k in ("case_id", "step_id", "status", "lease", "wake_on", "wake_at")}
+             for s in LocalTrackerAdapter().search(type="step") if s["case_id"] in views and s["status"] != "done"]
+    runs = service._demo_session.dispatcher.runs_dir
+    texts = [runs / "dispatcher.out", *sorted(runs.rglob("claude.stderr.txt"))]
+    return "\n".join([
+        *(json.dumps(x, ensure_ascii=False, default=str) for x in (*views.values(), *steps, *_dispatcher_log(data_dir)[-8:])),
+        *(f"--- {p.parent.name}/{p.name}\n{text[-1500:]}" for p in texts if (text := p.read_text("utf-8", "replace").strip()))])
+
+
 def test_mixed_cases_reach_their_ends_and_script_cases_are_never_woken(
     data_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch  # noqa: F811
 ) -> None:
@@ -348,8 +359,8 @@ def test_mixed_cases_reach_their_ends_and_script_cases_are_never_woken(
             views = {case_id: _case_of(service, case_id) for case_id in cases.values()}
             if all(view["state"] == "done" for view in views.values()):
                 break
-            assert time.monotonic() < deadline, views
-            assert not any(v["state"] in ("stopped", "rejected", "expired") for v in views.values()), views
+            if time.monotonic() >= deadline or any(v["state"] in ("stopped", "rejected", "expired") for v in views.values()):
+                pytest.fail(_why(service, data_dir, views))
             for case_id, view in views.items():
                 approval = view["approval_id"]
                 if view["state"] != "waiting" or approval in decided:

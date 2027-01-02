@@ -9,7 +9,9 @@ branch that happens to be on (this removes the v2 failure class "metrics commit 
      (conflicts in metrics/events/*.jsonl keep the lines of both sides; any other conflict: exit 1, nothing pushed);
   2. append buffered lines  .tmp/events/*.jsonl  to  metrics/events/<name>.jsonl  (skips lines already present);
      copy any --add files (paths relative to the repo root) from the shared checkout;
-  3. GUARD: every file changed vs origin/main must match the housekeeping allowlist, otherwise nothing is pushed;
+  3. GUARD: every file changed vs origin/main must match the housekeeping allowlist, every line of a changed
+     metrics/events/*.jsonl must be a JSON object, and no other changed file may hold a conflict marker;
+     otherwise nothing is committed or pushed and the buffer is kept;
   4. commit; if the branch then has the same content as origin/main, stop here (already in main, no PR);
   5. push (plain push, never force), open a PR if none is open for the branch (skip with --no-pr);
   6. empty the buffer only once a PR is known to exist (or the content is already in main, or --no-pr after the push).
@@ -20,12 +22,14 @@ Merging such a PR is the lead's job and is allowed without a human gate only und
 GitHub is reached through the REST API only (`gh api`): Claude Code cloud sessions refuse GraphQL, which `gh pr` uses.
 Override for tests: $SDLC_GH_CMD.
 
-Exit: 0 ok / nothing to do, 1 error, 2 guard refused (a path outside the allowlist), 3 push rejected,
+Exit: 0 ok / nothing to do, 1 error, 2 guard refused (a path outside the allowlist, or a bad line), 3 push rejected,
       4 branch pushed but no PR.
 """
 import argparse, json, os, re, shlex, shutil, subprocess, sys
 
 ALLOW = [r"^metrics/", r"^docs/PRD\.md$", r"^docs/design/[^/]+\.(md|html)$", r"^docs/session-report-[^/]+\.md$"]
+EVENT_LOG = re.compile(r"metrics/events/[^/]+\.jsonl")
+MARKER = re.compile(r"<{7}|={7}|>{7}|\|{7}")    # no JSON line starts like this
 
 
 def die(msg, code=1, **kw):
@@ -47,10 +51,35 @@ def identity(repo, machine):
 
 
 def blob_lines(wt, stage, path):
-    """(bytes, lines) of one side of an unmerged file; empty when that side does not have the file."""
+    """(bytes, lines) of one side of an unmerged event log; empty when that side does not have the file.
+
+    Conflict markers committed earlier are left out of the lines: keeping both sides must not bring them back.
+    """
     r = subprocess.run(["git", "-C", wt, "show", ":%d:%s" % (stage, path)], capture_output=True)
     raw = r.stdout if r.returncode == 0 else b""
-    return raw, [ln.rstrip("\r") for ln in raw.decode("utf-8").split("\n") if ln.strip()]
+    return raw, [ln.rstrip("\r") for ln in raw.decode("utf-8").split("\n") if ln.strip() and not MARKER.match(ln)]
+
+
+def bad_lines(wt, files):
+    """["file:line: text", ...] that must not be sent: not a JSON object in an event log, a conflict marker in any other file."""
+    found = []
+    for path in files:
+        full = os.path.join(wt, path)
+        if not os.path.isfile(full):    # deleted
+            continue
+        with open(full, "rb") as f:
+            lines = f.read().split(b"\n")
+        for n, ln in enumerate(lines, 1):
+            if EVENT_LOG.fullmatch(path):
+                try:
+                    ok = not ln.strip() or isinstance(json.loads(ln.decode("utf-8")), dict)
+                except ValueError:
+                    ok = False
+            else:
+                ok = not ln.startswith((b"<<<<<<< ", b">>>>>>> "))    # "=======" alone is a heading underline in Markdown
+            if not ok:
+                found.append("%s:%d: %s" % (path, n, ln.decode("utf-8", "replace").strip()[:60]))
+    return found
 
 
 def merge_base(wt, base, branch, ident):
@@ -59,7 +88,7 @@ def merge_base(wt, base, branch, ident):
     if m.returncode == 0:
         return
     unmerged = git(wt, "diff", "--name-only", "--diff-filter=U").stdout.splitlines()
-    others = [f for f in unmerged if not re.fullmatch(r"metrics/events/[^/]+\.jsonl", f)]
+    others = [f for f in unmerged if not EVENT_LOG.fullmatch(f)]
     if not unmerged or others:
         git(wt, "merge", "--abort", check=False)
         die("cannot merge %s into %s: %s. Nothing was pushed and the buffer is kept. Merge %s into %s by hand, push it, then rerun."
@@ -160,10 +189,11 @@ def main():
     for name in bufs:
         dst = os.path.join(wt, "metrics", "events", name)
         os.makedirs(os.path.dirname(dst), exist_ok=True)
-        have = set(open(dst, encoding="utf-8").read().splitlines()) if os.path.exists(dst) else set()
+        # split("\n"), not splitlines(): an event may hold U+2028 or U+0085 inside a value
+        have = set(open(dst, encoding="utf-8").read().split("\n")) if os.path.exists(dst) else set()
         with open(os.path.join(buf, name), encoding="utf-8") as f:
             copied[name] = f.read()
-        new = [ln for ln in copied[name].splitlines() if ln.strip() and ln not in have]
+        new = [ln for ln in copied[name].split("\n") if ln.strip() and ln not in have]
         if new:
             with open(dst, "a", encoding="utf-8", newline="\n") as f:
                 if os.path.exists(dst) and os.path.getsize(dst) > 0 and not open(dst, encoding="utf-8").read().endswith("\n"):
@@ -180,10 +210,17 @@ def main():
     git(wt, "add", "-A")
     changed = [x for x in git(wt, "diff", "--cached", "--name-only").stdout.splitlines() if x]
     since_base = [x for x in git(wt, "diff", "--name-only", base + "...HEAD").stdout.splitlines() if x]
-    bad = [f for f in sorted(set(changed + since_base)) if not any(rx.search(f) for rx in allow)]
+    sent = sorted(set(changed + since_base))
+    bad = [f for f in sent if not any(rx.search(f) for rx in allow)]
     if bad:
         git(wt, "reset", "-q", "--hard", "HEAD", check=False)
         die("housekeeping guard refused: files outside the allowlist: %s" % ", ".join(bad), 2, files=bad)
+    bad = bad_lines(wt, sent)
+    if bad:
+        git(wt, "reset", "-q", "--hard", "HEAD", check=False)
+        die("housekeeping guard refused: conflict markers or lines that are not JSON events: %s. Nothing was pushed and the buffer "
+            "is kept. Correct them where they come from (.tmp/events, the --add file, the branch %s or %s), then rerun."
+            % ("; ".join(bad[:20]), branch, a.base), 2, lines=bad)
     if changed:
         git(wt, *ident, "commit", "-q", "-m", a.message or "chore(metrics): events from %s/%s" % (a.machine, a.session))
     if git(wt, "diff", "--quiet", base, "HEAD", check=False).returncode == 0:    # e.g. our PR was already merged
