@@ -869,6 +869,12 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - 驗收測試：`tests/integration/test_step_protocol_approval.py`（兩項）。
 - 未做：閘道、tracker、派工程式與主代理說明未改；真實代理的驗證在 R-B 執行中進行。
 
+### 步驟協定：核准與執行的每一種結果都有說明（XAIOS-343）
+
+- 交付：`.claude/skills/step-protocol/SKILL.md` 第 3、6、7 節補上：同一步驟只決定了一張核准、動作失效（`expired`、`EXPIRED`，例如等核准時模擬時鐘被推動）、只模擬沒送出、仍待決、案件已取消（`INVALID_STATUS`，不開例外單）、其他錯誤。可重試的錯誤補上合約已列的 `TRACKER_UNAVAILABLE`。流程手冊另有寫明時以流程手冊為準。
+- 驗收測試：`tests/integration/test_step_protocol_approval.py` 新增兩項，每個驗收條件一個。
+- 未做：閘道、tracker、派工程式與三份流程手冊未改；真實代理是否照做，由 XAIOS-318 的重跑與 R-B 確認。
+
 ## R-A 驗收示範（XAIOS-209）
 
 在專案根目錄執行（不呼叫模型、不花費用，使用暫存資料目錄、不寫 `var/`；需要 `requirements.txt` 的套件）：

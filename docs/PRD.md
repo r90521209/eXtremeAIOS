@@ -8033,7 +8033,7 @@ Scenario: AC3 稽核只用 REST，讀不到時明說沒有檢查
 ```
 測試：三個，一條驗收一個，放在 tests/sdlc_integration/；用暫存目錄與假 gh，不連網路（源文件未列測試名稱）。前置：無。估計半個開發日以內。
 
-## XAIOS-343 step-protocol sections 6 and 7: mixed decided and pending approvals, unsent action, missing outcomes (approved, not yet merged)
+## XAIOS-343 step-protocol sections 6 and 7: mixed decided and pending approvals, unsent action, missing outcomes (implemented)
 
 ### 使用者故事
 身為需求方，我要步驟協定把代理可能遇到的每一種核准與執行結果都寫清楚，這樣代理不會因為沒有說明而停住、重複執行或多開例外單。
