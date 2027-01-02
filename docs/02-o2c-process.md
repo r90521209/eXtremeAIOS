@@ -56,7 +56,7 @@ flowchart LR
 | `verification` | `gateway` 或 `independent` | 主代理 |
 | `produces_facts` | 這一步要寫回案件事實的欄位 | 角色代理 |
 | `exit_criteria` | 完成條件 | 角色代理、驗證代理 |
-| `on_outcome` | 特定結果對案件的影響（例如報價被拒則取消案件） | 主代理 |
+| `on_outcome` | 特定結果對案件的影響（例如報價被拒則取消案件）。代理取消案件時，tracker 會檢查這一欄（XAIOS-372） | 主代理、tracker（取消時） |
 
 各步驟的業務作法（讀什麼、怎麼判斷、常見問題）在 `.claude/skills/o2c-playbook/SKILL.md`，那是給代理讀的。
 

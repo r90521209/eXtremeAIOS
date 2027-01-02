@@ -39,6 +39,7 @@ rules:
   - Agents cannot transition approval or exception items and cannot create approval items (only the gateway creates approvals).
   - A step can be claimed only by an agent whose roster role equals the step role.
   - Agents cannot move a case that is on_hold (to open or to cancelled); only a person resumes or cancels it.
+  - Agents cancel an open case only when a done step had an outcome whose on_outcome in the process definition cancels the case; otherwise FORBIDDEN_TYPE.
   - All writes are mirrored to evidence (kind work_item_change).
 
 tools:
@@ -93,4 +94,4 @@ tools:
     input: {actor: string, run_id: string, case_id: string, to_status: string, expected_version: integer, note: string}
     output: {case: object}
     errors: [NOT_IN_ROSTER, FORBIDDEN_TYPE, INVALID_TRANSITION, OPEN_ITEMS_REMAIN, CONFLICT, SCHEMA_VIOLATION, CHAIN_BROKEN, TRACKER_UNAVAILABLE, TIMEOUT, INTERNAL_ERROR]
-    notes: Orchestrator of the case's process only. Moving a case that is on_hold to open or cancelled is refused with FORBIDDEN_TYPE; only a person resumes or cancels it. Closing requires every process step to have a work item that is done or cancelled with outcome skipped, and no pending approval or open exception. Then every step, skipped ones included, must pass the evidence completeness check (chain and rules R1-R7, D64); the current run's spool is folded in first, and a missing rule, an unreadable source or a broken chain refuses with OPEN_ITEMS_REMAIN naming the step and rule. The note is added as a comment after the change is recorded.
+    notes: Orchestrator of the case's process only. Moving a case that is on_hold to open or cancelled is refused with FORBIDDEN_TYPE; only a person resumes or cancels it. Moving an open case to cancelled is refused with FORBIDDEN_TYPE unless a done step of the case has an outcome whose on_outcome in the process definition is case cancelled. Closing requires every process step to have a work item that is done or cancelled with outcome skipped, and no pending approval or open exception. Then every step, skipped ones included, must pass the evidence completeness check (chain and rules R1-R7, D64); the current run's spool is folded in first, and a missing rule, an unreadable source or a broken chain refuses with OPEN_ITEMS_REMAIN naming the step and rule. The note is added as a comment after the change is recorded.
