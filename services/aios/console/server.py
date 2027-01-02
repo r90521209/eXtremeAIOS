@@ -276,11 +276,14 @@ class ConsoleService:
         found: set[str] = set()
         noted: set[str] = set()
         if accounts:
-            try:
-                found = redact.known_accounts(erp_db.database_path(), erp_db.seed_path())
-                noted = redact.note_accounts(erp_db.database_path())
-            except Exception as exc:  # noqa: BLE001 - an unreadable ERP must not stop the other sources
-                print(f"console: accounts not loaded ({type(exc).__name__})", file=sys.stderr, flush=True)
+            # One by one: when the ERP cannot be read, the accounts of the seed are still masked.
+            for known, load in ((found, lambda: redact.known_accounts(None, erp_db.seed_path())),
+                                (found, lambda: redact.known_accounts(erp_db.database_path(), None)),
+                                (noted, lambda: redact.note_accounts(erp_db.database_path()))):  # fmt: skip
+                try:
+                    known |= load()
+                except Exception as exc:  # noqa: BLE001 - an unreadable ERP must not stop the other sources
+                    print(f"console: accounts not loaded ({type(exc).__name__})", file=sys.stderr, flush=True)
         return redact.Redactor(found, redact.secret_values([self._token] if self._token else []), noted)
 
 

@@ -19,6 +19,8 @@ from __future__ import annotations
 import json
 import math
 import secrets
+import sqlite3
+import subprocess
 import sys
 import threading
 import time
@@ -295,9 +297,18 @@ class DemoSession:
     def _start_script(self, case: DemoCase) -> str:
         with self._lock:
             self._check_open()
-            self.runner.prepare()  # seeds the ERP of a new data directory, so that the check has something to read
-            self._check_can_finish(case)
-            case_id = self.runner.start(case.key)
+            try:
+                self.runner.prepare()  # seeds the ERP of a new data directory, so that the check has something to read
+                self._check_can_finish(case)
+                case_id = self.runner.start(case.key)
+            except (AssertionError, sqlite3.Error, subprocess.TimeoutExpired) as exc:  # a demo command or the ERP failed
+                # More than the class: the command's own error line says why, and only this window shows it (masked).
+                print(f"console: opening {case.key}: {self._service.redactor().scrub(str(exc))[-500:]}",
+                      file=sys.stderr, flush=True)  # fmt: skip
+                # A purchase whose ERP half failed is left without a requisition and would refuse every later purchase.
+                left = case.process == "p2p" and self._unfinished_purchase() is not None
+                raise DemoError(409, "開案只完成一半，請按重來" if left
+                                else "開案沒有成功，請再按一次；還是不行就按重來") from exc  # fmt: skip
             self._cases.append((case_id, case.key, MODE_SCRIPT))
         return case_id
 
