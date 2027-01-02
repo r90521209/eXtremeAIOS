@@ -403,10 +403,11 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
 
 ## D4 示範驗收總掃（XAIOS-318）
 
-- 完成內容：AC1 的自動測試 `tests/integration/test_demo_acceptance_sweep.py`（操控台依序啟動 7 個腳本案件，核准只按產品畫面按鈕）；`docs/10-operations-runbook.md` 的「營運總覽頁」照實作改寫；`docs/specs/ops-console.md` 第 9 節逐項對到測試或人工檢查；`scripts/ci_shard.py` 時間表補齊。
-- 測試時間：Linux 4 核心約 266 秒。
-- 已知缺陷（未修）：腳本案件同時執行時共用模擬時鐘。一案推進時鐘後，另一案停在核准點的開發票動作在核准後失效（`invoice.issue` 變 `expired`），或 P01 決標因 `meets_needed_by` 為否改需人核准；兩者都使案件顯示「執行失敗」。操控台仍允許同時啟動。測試因此一次只跑一案。
-- 尚待：AC2、AC3、AC4 的人工檢查。
+- 完成內容：AC1 的自動測試 `tests/integration/test_demo_acceptance_sweep.py`（操控台依案件表順序啟動 7 個腳本案件、同時在跑，核准只按產品畫面按鈕；沒有動作失效，各案核准次數如案件表）；AC5 的測試 `test_console_data_api.py::test_normal_mode_refuses_a_writable_data_directory`；`docs/10-operations-runbook.md` 的「營運總覽頁」照實作改寫；`docs/specs/ops-console.md` 第 9 節逐項對到測試或人工檢查；`scripts/ci_shard.py` 時間表更新。
+- 測試時間：總掃在 Linux 約 145 秒。
+- 原先發現的缺陷（腳本案件同時執行時，停在核准點的案件失效）已由 XAIOS-354 修正，總掃改為七案同時跑。
+- 尚未達成：產品畫面沒有任何地方顯示 P12 假發票的備註，第 9 節「顯示為純文字」的這一半沒有可驗證的東西；沒有改產品程式。
+- 尚待：AC2、AC3、AC4 的人工檢查（含 S08 詢問原文的顯示）。XAIOS-343 未合併前，真實 Agent 案件停在核准點時不要推進腳本案件。
 
 ## O2C 腳本化 S01（含合約）與 S03（含生產）跑到結案（XAIOS-271）
 
