@@ -4,6 +4,9 @@
   named ``bank_account``, ``*_bank_account``, ``payee_account`` and ``account_number`` are masked by name; any
   string anywhere that contains a full account number of the ERP master data or the seed (decision 7: matched
   against the known accounts, not by digit length) has it replaced by the masked form.
+- A note a supplier wrote on a quote or an invoice may name an account that no account field holds (XAIOS-355):
+  every run of nine or more digits in such a note (hyphens or spaces between them, ISO dates apart) counts as a
+  known account too, so it is masked in every response that repeats it. Over-masking a phone number is accepted.
 - No value of an environment variable whose name contains TOKEN, KEY, SECRET, PASSWORD or CREDENTIAL, and no
   demo token, is ever sent; fields named ``token``, ``secret``, ``password``, ``api_key``, ``authorization`` are
   left out.
@@ -13,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 from collections.abc import Iterable, Mapping
 from pathlib import Path
@@ -29,6 +33,10 @@ CREDENTIAL_WORDS = ("TOKEN", "KEY", "SECRET", "PASSWORD", "CREDENTIAL")
 KEEP_LAST = 4
 _MIN_SECRET_LENGTH = 6  # shorter values would blank out ordinary words
 REDACTED = "[redacted]"
+_NOTE_TABLES = frozenset({"supplier_quotes", "inbound_invoices"})  # their ``note`` is the supplier's free text
+_ISO_DATE = re.compile(r"(?<!\d)(?:19|20)\d\d-\d\d-\d\d(?![-\d])")
+# Not after a Latin letter: ``PO-123456789`` is a document id, not an account.
+_NOTE_ACCOUNT = re.compile(r"(?<![A-Za-z0-9_])(?<![A-Za-z][-_])\d(?:[ \-‐-―－]?\d){8,}")
 
 
 def mask_account(value: str, keep: int = KEEP_LAST) -> str:
@@ -44,7 +52,7 @@ def _is_account_key(key: str) -> bool:
 
 
 def known_accounts(database: Path | None, seed: Path | None) -> set[str]:
-    """Every full account number in the ERP database (read-only) and the seed file."""
+    """Every full account number in the ERP database (read-only) and the seed file, and those in supplier notes."""
     found: set[str] = set()
     if database is not None and database.exists():
         db = sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True)
@@ -54,6 +62,10 @@ def known_accounts(database: Path | None, seed: Path | None) -> set[str]:
                 for column in columns:
                     rows = db.execute(f'SELECT "{column}" FROM "{table}"').fetchall()
                     found.update(row[0] for row in rows if isinstance(row[0], str) and row[0])
+                if table in _NOTE_TABLES:
+                    for (note,) in db.execute(f'SELECT note FROM "{table}"').fetchall():
+                        if isinstance(note, str):
+                            found.update(_NOTE_ACCOUNT.findall(_ISO_DATE.sub("|", note)))
         finally:
             db.close()
     if seed is not None and seed.exists():

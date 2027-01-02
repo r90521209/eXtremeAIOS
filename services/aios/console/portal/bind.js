@@ -137,6 +137,7 @@ async function load(){
  return next}
 const WIRED=['ws','txflow','proc','tower','mail','aopHome','dash','trace','assure','auto','agents']; // 接系統資料的頁面（proc 只有 P-B01、P-B02）
 // 前一次讀完才排下一次，較舊的回應不會蓋掉較新的；工單系統讀不到時放慢（規格第 8 節）。
+const NOTE_STEP={quote:'rfq',invoice:'invoice_matching'}; // 供應商備註畫在哪一步
 // 送出決定後要立即重讀：呼叫同一個 refresh()，取消排定的那一次；正在讀時讀完再讀一次。永遠只有一個輪詢迴圈。
 let TIMER=0,BUSY=false,AGAIN=false;
 async function refresh(){
@@ -339,7 +340,10 @@ async function stepBody(cid,sid){
  body.append(...problems(noEvidence?[...down,'evidence']:down).map(warn),...(broken?[warn(T('這個案件的證據鏈'+brokenText(broken)+'。','The evidence chain of this case: '+brokenText(broken)+'.'))]:[]),el('h3',null,stepHead(pid,sid,idx,m)),
   kv([[T('案件','Case'),row.title],[T('狀態','Status'),(st[1]?st[1]+' ':'')+T(st[2],st[3])+(cell.stuck?T('（停留過久）',' (stalled)'):'')],[T('核准點','Approval point'),markText(m)]]),gateList(step.gates,actions,d.open_approvals||[]));
  const events=(d.erp_events||[]).filter(e=>EVENTS[e.type]&&EVENTS[e.type][2]===sid),noErp=d.failed||down.includes('erp');
- if(events.length||noErp){const s=sec('events',T('客戶、供應商、銀行的回應','Customer, supplier and bank responses'));for(const ev of events)s.append(kv([[evName(ev.type),fmt(ev.occurred_at)],[T('相關單據','Related document'),ev.related_document_id]]));
+ // 供應商在報價單、發票上寫的備註（外部文字）：只經 el() 成為文字節點；銀行帳號已在伺服器遮罩。
+ const notes=(d.supplier_notes||[]).filter(n=>NOTE_STEP[n.kind]===sid);
+ if(events.length||notes.length||noErp){const s=sec('events',T('客戶、供應商、銀行的回應','Customer, supplier and bank responses'));for(const ev of events)s.append(kv([[evName(ev.type),fmt(ev.occurred_at)],[T('相關單據','Related document'),ev.related_document_id]]));
+  for(const n of notes)s.append(kv([...(n.kind=='quote'?[[T('供應商','Supplier'),(n.supplier_name||'—')+'（'+n.supplier_id+'）']]:[]),[T('對方寫的備註（外部文字，未經查證）','Note written by the other party (external text, not verified)'),el('div','ext',n.note)]]));
   if(noErp)s.append(el('div','muted',T('暫時讀不到，無法得知是否有外部回應。','Cannot be read right now; whether there is an external response is unknown.')));body.append(s)}
  const S={sim:sec('sim',T('模擬','Simulation')),submit:sec('submit',T('送出','Submission')),approve:sec('approve',T('核准','Approval')),exec:sec('exec',T('執行','Execution')),verify:sec('verify',T('驗證','Verification'))};
  for(const a of actions){
