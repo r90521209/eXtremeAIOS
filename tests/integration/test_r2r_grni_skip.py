@@ -108,8 +108,8 @@ def test_ac2_step_8_is_not_skipped_when_the_erp_has_grni_or_no_basis(tmp_path: P
                 "without_row": await attempt()}
 
     done = agent.run(scenario)
-    assert done["recorded"] == 41000
     for attempted, erp in ((done["with_basis"], 41000), (done["without_row"], None)):
-        assert attempted["erp"] == erp
         assert attempted["answer"].get("error", {}).get("code") == "INVALID_TRANSITION", attempted["answer"]
         assert attempted["status"] == "ready"
+        assert attempted["erp"] == erp
+    assert done["recorded"] == 41000  # what step 7 recorded before it was overwritten
