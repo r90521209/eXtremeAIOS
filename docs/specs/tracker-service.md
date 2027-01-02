@@ -35,7 +35,7 @@ MCP 工具 ──> rules.py（規則層，與產品無關） ──> 轉接器�
 | 事實結構 | 合併後的案件事實符合流程的事實結構 | `SCHEMA_VIOLATION` |
 | 結案 | 所有步驟為完成或略過，且沒有待決的核准與未解決的例外；每個步驟（含略過的步驟）都通過證據完整度檢查（`check_step`：CHAIN、R1 至 R7，見 evidence-service.md）。檢查前先併入目前 `run_id` 的暫存（`final=False`）。缺項時訊息列出步驟與規則；檢查無法執行（來源未接上、讀不到、證據鏈斷裂）一律拒絕（D64） | `OPEN_ITEMS_REMAIN` |
 
-步驟離開 `in_progress` 時清除租約。恢復為 `in_progress` 後沒有租約，須以 `claim_item` 取得（D35）。`patch_case_facts` 是 JSON merge patch，但有一項不同：事實結構允許 `null` 的欄位，patch 給 `null` 時存成 `null` 值而不是刪除；其他欄位的 `null` 仍代表刪除（D35）。開案固定事實的拒絕寫一筆 `guard_denial` 證據（規則名 `fixed_facts`），案件事實與版本都不變（D54）。
+步驟的 `outcome` 只屬於這一次轉移：`transition_item` 沒有給 `outcome` 就清除先前的值，所以先前被駁回留下的結果不會算進之後的完成（XAIOS-372）。步驟離開 `in_progress` 時清除租約。恢復為 `in_progress` 後沒有租約，須以 `claim_item` 取得（D35）。`patch_case_facts` 是 JSON merge patch，但有一項不同：事實結構允許 `null` 的欄位，patch 給 `null` 時存成 `null` 值而不是刪除；其他欄位的 `null` 仍代表刪除（D35）。開案固定事實的拒絕寫一筆 `guard_denial` 證據（規則名 `fixed_facts`），案件事實與版本都不變（D54）。
 
 完成核對（`complete_check`）與略過核對（`erp_check`，D51）共用 tracker 伺服器的唯讀 ERP 讀取；只有該伺服器接上，其他程序內建立的規則層沒有 ERP，凡宣告 `complete_check` 的步驟都不能轉為 `done`（拒絕，D70）。
 

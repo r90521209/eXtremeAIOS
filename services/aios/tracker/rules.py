@@ -1156,7 +1156,10 @@ class TrackerRules:
         wake_at: str | None = None,
         note: str | None = None,
     ) -> dict[str, Any]:
-        """Move a step to ``to_status``; return ``{"item"}``. ``note`` is required."""
+        """Move a step to ``to_status``; return ``{"item"}``. ``note`` is required.
+
+        ``outcome`` is stored as given; a move without it clears the outcome of an earlier move.
+        """
         target = self._peek(item_id)
         chain_case = (target or {}).get("case_id") or PLATFORM_CASE
         step_id = (target or {}).get("step_id")
@@ -1195,9 +1198,9 @@ class TrackerRules:
                 self._check_wake_events(item, wake_on)
             if to_status == "done":
                 self._check_completion(item)
-            fields = {"lease": None, "wake_on": wake_on, "wake_at": wake_at}
-            if outcome is not None:
-                fields["outcome"] = outcome
+            # The outcome belongs to this move only: one left from an earlier round (a rejected approval, say) must
+            # not count when the step is done later (XAIOS-372, _check_cancellable).
+            fields = {"lease": None, "outcome": outcome, "wake_on": wake_on, "wake_at": wake_at}
             try:
                 moved = self._adapter.transition(item_id, to_status, expected_version, fields)
             except ToolError as exc:

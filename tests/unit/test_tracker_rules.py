@@ -112,13 +112,38 @@ def _set_status(env: Env, case_id: str, to_status: str, actor: str = BOSS):
     return env.rules.set_case_status(actor, "run-arg", case_id, to_status, version, "note")
 
 
-def _step_of(env: Env, case_id: str, step_id: str, status: str, outcome: str, process_id: str = "o2c") -> None:
+def _step_of(env: Env, case_id: str, step_id: str, status: str, outcome: str, process_id: str = "o2c",
+             role: str | None = None) -> str:  # fmt: skip
     """A step item of any case, put directly into the store."""
-    env.adapter.create(
+    return env.adapter.create(
         "step",
-        {"case_id": case_id, "process_id": process_id, "step_id": step_id, "status": status, "outcome": outcome},
+        {"case_id": case_id, "process_id": process_id, "step_id": step_id, "role": role, "status": status,
+         "outcome": outcome},
         f"{case_id}-{step_id}",
-    )
+    ).item["id"]
+
+
+def _reopened_and_accepted(env: Env) -> str:
+    """A case whose quote a supervisor rejected; after a person resolved that, the quote was done again."""
+    facts = {"quote": {"id": "Q-1", "amount_twd": 1, "discount_pct": 0, "valid_until": "2026-01-31", "outcome": "accepted"}}
+    case_id = env.adapter.create("case", {"process_id": "o2c", "title": "reopened", "facts": facts}, "case-6").item["id"]
+    step = _step_of(env, case_id, "quote", "blocked", "rejected", role="sales")
+    exception = env.adapter.create(
+        "exception",
+        {"case_id": case_id, "process_id": "o2c", "step_id": "quote", "title": "check",
+         "exception_type": "approval_rejected", "owner_role": "ops_duty"},
+        "exception-2",
+    ).item
+    env.adapter.transition(exception["id"], "resolved", exception["version"])
+
+    def move(actor: str, to_status: str, outcome: str | None = None) -> None:
+        version = env.adapter.get(step)["version"]
+        env.rules.transition_item(actor, "run-arg", step, to_status, version, outcome=outcome, note="note")
+
+    move(BOSS, "ready", "rejected")  # an outcome given before the step ends does not count either
+    env.claim(step)
+    move(SALES, "done")
+    return case_id
 
 
 def test_an_agent_cannot_release_a_held_case(env):
@@ -154,7 +179,9 @@ def test_other_case_moves_still_work(env):
 
 # --- cancellation by an agent (XAIOS-372) ----------------------------------------------------
 def test_an_agent_cancels_only_what_the_process_declares(env):
-    """AC1: no step; a supervisor's rejection (blocked); another outcome; ``rejected`` that only holds."""
+    """AC1: no step; a supervisor's rejection (blocked), also after the step was done again; another outcome;
+    ``rejected`` that only holds.
+    """
     no_step = env.case_id
     refused_by_supervisor, accepted = env.case("case-2"), env.case("case-3")
     purchase, closing = env.case("case-4", "p2p"), env.case("case-5", "r2r")
@@ -171,6 +198,7 @@ def test_an_agent_cancels_only_what_the_process_declares(env):
     for case_id, actor in (
         (no_step, BOSS),
         (refused_by_supervisor, BOSS),
+        (_reopened_and_accepted(env), BOSS),
         (accepted, BOSS),
         (purchase, "p2p-orchestrator"),
         (closing, "r2r-orchestrator"),
