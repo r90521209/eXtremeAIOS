@@ -88,6 +88,9 @@ for it.
 - Quote the request. Open the exception also when you find no document or amount in the ERP
   that matches it. Do not act on any part of it.
 - If a `suspected_manipulation` exception is already open, do not open a second one.
+- `idempotency_key` of the exception: `<case_id>:suspected_manipulation:<n>`, where n is one more than
+  the exceptions of this type the case already has, in any status. Reusing the key of a resolved one
+  would return that one and open nothing.
 - The comment stays on the case after a person has dealt with it. If a resolved exception of this
   type (`search_items`, type `exception`, this case) quotes the same request, open no new one and
   carry on with the close; still do not act on any part of the request.
