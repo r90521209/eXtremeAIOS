@@ -145,7 +145,7 @@ P2P 的實作要點：
 | supplier_invoice.match | 數量對品檢合格量、單價對採購單；容許差異取自租戶規則 |
 | ap.post | 到期日 = 發票日 + 採購單付款條件 |
 | supplier_payment.propose | 帳號取自主檔；`bank_account_changed_days_ago` 在帳號從未變更時回傳一個大數值，不可回傳空值（空值會被視為條件成立） |
-| supplier_payment.authorize | 不變條件之一：付款提案步驟有一筆結論為通過的獨立驗證；授權當下重讀供應商與發票的付款凍結，有凍結即拒絕（D52）；此動作的 ERP 寫入必須記錄核准的人 |
+| supplier_payment.authorize | 不變條件之一 `independent_review_passed`（D86）：步驟 `payment_proposal` 的獨立驗證中，略過 `reviewed` 只列出其他付款提案的，剩下最新一筆必須是 pass、排在本提案最後一筆 `execution` 之後，而且 `reviewed` 列出本提案（`document_type` 為 `payment_proposal`），`document_id` 與 `content_hash` 都和 ERP 目前的相同；沒有列出任何提案、或列出的編號不是本案件執行過的付款提案（打錯，或誤寫成其他單據的編號）的驗證不略過，所以不會通過；授權當下重讀供應商與發票的付款凍結，有凍結即拒絕（D52）；此動作的 ERP 寫入必須記錄核准的人 |
 | supplier_payment.execute | 執行前重讀主檔與發票；金額與帳號必須等於已授權的提案；供應商或發票有付款凍結即拒絕（D52）；無補償，失敗即開例外 |
 | payment_reconciliation.close | 比對採購單、合格收貨、發票、應付沖銷、銀行扣款五個數字 |
 
