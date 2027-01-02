@@ -145,7 +145,8 @@ def real_runs(name: str, args: argparse.Namespace,
     return root
 
 
-def verdict(name: str, demo: Path, checks: Mapping[str, Check], show: Show, problems: Sequence[str] = ()) -> int:
+def verdict(name: str, demo: Path, checks: Mapping[str, Check], show: Show, problems: Sequence[str] = (),
+            after_totals: Callable[[], None] | None = None) -> int:
     """Print every case and the totals, run the acceptance tests, print the verdict line; returns the exit code.
 
     ``problems`` is what ``show`` found wrong by itself (it may add to it while the cases are printed).
@@ -161,6 +162,8 @@ def verdict(name: str, demo: Path, checks: Mapping[str, Check], show: Show, prob
         for i, value in enumerate(show(key, sets[key], scratch)):
             totals[i] += value
     print(f"\ndemo total: {totals[0]} turns, US${totals[1]:.4f}, {totals[2]:.0f} s")
+    if after_totals:
+        after_totals()
     failed = list(problems)
     for key, check in checks.items():
         result = run_check(key, check, sets[key])
@@ -168,7 +171,7 @@ def verdict(name: str, demo: Path, checks: Mapping[str, Check], show: Show, prob
         failed += result
     print()
     if failed:
-        print("RESULT: FAIL " + "; ".join(failed))
+        print("RESULT: FAIL " + " ".join("; ".join(failed).split()))  # one line: it is the last one
         return 1
     print("RESULT: OK")
     return 0

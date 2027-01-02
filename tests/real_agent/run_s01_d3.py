@@ -174,6 +174,14 @@ def add_human_args(parser: argparse.ArgumentParser) -> None:
                         help="print the command of each human step and wait until it has been done")
 
 
+class StopAfterSteps(HumanStop):
+    """A stop in a round in which human steps were done: ``taken`` holds their entries for ``human_actions``."""
+
+    def __init__(self, reason: str, taken: list[dict[str, Any]]) -> None:
+        super().__init__(reason)
+        self.taken = taken
+
+
 def drive(root: Path, case_id: str, args: argparse.Namespace, finished: Callable[[dict[str, Any]], str | None],
           actions: list[dict[str, Any]], before_approval: Callable[[dict[str, Any]], None] | None = None,
           next_actions: Callable[..., list[dict[str, Any]]] | None = None, waiting: Waiting = _waiting_for,
@@ -204,14 +212,14 @@ def drive(root: Path, case_id: str, args: argparse.Namespace, finished: Callable
         if reached:
             stop = reached
             break
+        stopped = None
         try:
             if next_actions:
                 taken = next_actions(root, case_id, view, done, runner, operator)
             else:
                 taken = human_step(root, case_id, view, done, before_approval, runner, operator) or clock_step(root, view)
         except HumanStop as exc:
-            stop = str(exc)
-            break
+            stopped, taken = str(exc), getattr(exc, "taken", [])
         for entry in taken:
             if act_as and entry["kind"] != "clock":
                 entry["act_as"] = act_as  # the operator who delegated; approvals keep their human:<role holder> identity
@@ -219,6 +227,9 @@ def drive(root: Path, case_id: str, args: argparse.Namespace, finished: Callable
             if entry["kind"] != "clock":
                 done.add(entry["item"])
         actions += taken
+        if stopped is not None:
+            stop = stopped
+            break
         if not taken or not all(e["ok"] for e in taken):
             stop = "stuck" if not taken else "action_failed"
             break
