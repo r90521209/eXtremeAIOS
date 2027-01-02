@@ -20,6 +20,8 @@ from typing import Any
 
 import yaml
 
+from aios.adapters.erp.mock.db import BUSY_TIMEOUT_SECONDS
+
 __all__ = ["Redactor", "mask_account"]
 
 ACCOUNT_KEYS = frozenset({"bank_account", "payee_account", "account_number"})
@@ -47,7 +49,7 @@ def known_accounts(database: Path | None, seed: Path | None) -> set[str]:
     """Every full account number in the ERP database (read-only) and the seed file."""
     found: set[str] = set()
     if database is not None and database.exists():
-        db = sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True)
+        db = sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True, timeout=BUSY_TIMEOUT_SECONDS)
         try:
             for (table,) in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall():
                 columns = [c[1] for c in db.execute(f'PRAGMA table_info("{table}")') if _is_account_key(c[1])]
