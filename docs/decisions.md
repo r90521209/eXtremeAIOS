@@ -773,6 +773,15 @@
 - **放棄**：金額 0 的暫估分錄；列為已知限制；讓略過的步驟免除 R6。
 - **來源**：XAIOS-359，Boris Lin 回覆（留言 12991），選項 A。
 
+## D88 R-B 真實代理的費用記在自己的帳本，上限沿用 P-B
+
+- **決定**（XAIOS-364）：`config/runtime/dispatcher.yaml` 的 `budget.ledger` 改為 `experiments/r_b/ledger.jsonl`。上限每次 US$3、每案 US$8、里程碑 US$40（累計達 80% 即 US$32 停止）。帳本第一次執行時建立，沒有檔案或空檔案都算累計 0；帳本要提交。
+- **影響**：D3 的執行程式仍記在 `experiments/d3/ledger.jsonl`，P-B（P2P）的執行程式仍記在 `experiments/p_b/ledger.jsonl`，示範模式仍用自己的帳本，三者都自帶 `--ledger`，各自照 `budget` 的上限計算，不受本決定影響。只有不帶 `--ledger` 手動啟動的派工程式（含它對遺留執行的補記帳）改記到 R-B 帳本。
+- **原因**：原值指向 P-B 帳本，其中已有 US$22.28，會算進 R-B 的里程碑上限。
+- **代價**：之後手動跑 O2C 或 P2P 而沒帶 `--ledger`，費用會記進 R-B 帳本。
+- **放棄**：沿用 P-B 帳本並提高上限；只靠執行程式帶 `--ledger`、不改設定（手動啟動仍會記到 P-B）。
+- **來源**：Epic XAIOS-363，Boris Lin 2027-01-02。
+
 ---
 
 ## 待需求方決定的事項
