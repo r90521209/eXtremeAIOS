@@ -536,23 +536,44 @@ P01、P02、P12 在 `services/aios/console/scripts/p2p.py`，沿用上述執行�
 
 D4 的驗收（R2R 與第 5.5 節不在 D4 範圍）：
 
-- [ ] `python3 scripts/validate_config.py` 回傳 0
-- [ ] O2C、P2P 案件跑完一步後，資料介面的案件、步驟狀態、核准單、例外單、寄件匣與系統紀錄一致
-- [ ] 對資料介面的每個端點送出 POST、PUT、PATCH、DELETE，皆回傳 405；一般模式下示範端點不存在
+打勾的項目由所列的指令或自動測試證明（檔案在 `tests/integration/`）。未打勾的項目寫明還缺什麼。「人工」指 XAIOS-318 的 HUMAN-INPUT 工單。
+
+- [x] `python3 scripts/validate_config.py` 回傳 0
+  - 證明：本指令；CI 的 `checks` 每次執行。
+- [x] O2C、P2P 案件跑完一步後，資料介面的案件、步驟狀態、核准單、例外單、寄件匣與系統紀錄一致
+  - 證明：`test_console_data_api.py::test_data_api_matches_system_records`。
+- [x] 對資料介面的每個端點送出 POST、PUT、PATCH、DELETE，皆回傳 405；一般模式下示範端點不存在
+  - 證明：`test_console_data_api.py::test_data_api_rejects_state_changing_requests`、`::test_demo_writes_require_token`；`test_demo_operator_console.py::test_operator_console_exists_only_in_demo_mode`。
 - [ ] 啟動自我檢查：一般模式給予寫入權限時拒絕啟動
-- [ ] 回應中不含任何憑證值；銀行帳號只有末四碼
-- [ ] 非本機連線一律被拒；示範端點沒有帶本次啟動的通行碼時被拒，資料不變
-- [ ] 原型左側選單的每個頁面，在每個角色下都可以開啟；沒接系統的頁面內容與原型相同
-- [ ] 產品畫面上沒有示範控制用的按鈕與字樣（第 5.4 節顯示規則）
+  - 未證明：沒有測試。現有測試都以 `readonly_selfcheck=False` 關掉這個檢查。
+- [x] 回應中不含任何憑證值；銀行帳號只有末四碼
+  - 證明：`test_console_data_api.py::test_responses_mask_accounts_and_exclude_credentials`。
+- [x] 非本機連線一律被拒；示範端點沒有帶本次啟動的通行碼時被拒，資料不變
+  - 證明：`test_console_data_api.py::test_non_local_peer_rejected`、`::test_demo_writes_require_token`；`test_console_demo_approval.py::test_outside_local_demo_the_screen_approval_does_nothing`。
+- [x] 原型左側選單的每個頁面，在每個角色下都可以開啟；沒接系統的頁面內容與原型相同
+  - 證明：`test_console_portal.py::test_every_menu_page_opens_under_every_role`；接系統頁面上保留的原型內容另由 `test_portal_evidence_and_governance.py` 比對。
+- [x] 產品畫面上沒有示範控制用的按鈕與字樣（第 5.4 節顯示規則）
+  - 證明：`test_console_portal.py::test_no_demo_controls_on_customer_facing_screen`（檢查 `ws`、`txflow`、`dash`、`mon`，沒有真實案件時）；其他沒接系統的頁面由上一項與原型比對。
 - [ ] 情境 S08 的詢問原文與一段含 `<script>` 的客戶名稱、P12 的假發票備註，在畫面上顯示為純文字（以無頭瀏覽器確認沒有指令碼被執行）
-- [ ] 第 5.4 節的每一頁都顯示對應的系統資料；控制塔「擋下」與營運總覽「今日完成」在事件發生後比起點加一
-- [ ] 腳本模式：7 個腳本案件都在每個需要人核准的步驟停下；在畫面上核准後繼續，到達各自的終點；退回時 Agent 讀得到原因
-- [ ] 畫面上的核准與終端機的核准指令拒絕相同的情況，被拒時資料不變；決定者為角色持有人，並記錄代按者
+  - 部分證明：`test_console_portal.py::test_customer_email_with_script_is_shown_as_text`（含 `<script>` 的客戶名稱與詢價原文）；`test_portal_numbers_mail_dates.py::test_mail_center_lists_sent_mail_first_as_plain_text`（信件）。
+  - 未證明：沒有測試用 S08 情境的原文，也沒有測試看 P12 的假發票備註。
+- [x] 第 5.4 節的每一頁都顯示對應的系統資料；控制塔「擋下」與營運總覽「今日完成」在事件發生後比起點加一
+  - 證明：`test_console_portal.py::test_txflow_shows_real_case_steps_events_and_step_detail`、`::test_ws_lists_real_pending_exceptions_stuck_above_prototype_todos`；`test_portal_numbers_mail_dates.py` 的數字與信件測試；`test_portal_evidence_and_governance.py` 的兩個測試。
+- [x] 腳本模式：7 個腳本案件都在每個需要人核准的步驟停下；在畫面上核准後繼續，到達各自的終點；退回時 Agent 讀得到原因
+  - 證明：`test_demo_script_mode.py` 的兩個測試（停下）；`test_demo_acceptance_sweep.py::test_seven_script_cases_through_console_and_product_screen`（畫面核准到終點，一次一案）；`test_console_demo_approval.py::test_screen_reject_reason_is_readable_by_the_agent`、`test_console_p2p_rejection.py`（退回）。
+- [x] 畫面上的核准與終端機的核准指令拒絕相同的情況，被拒時資料不變；決定者為角色持有人，並記錄代按者
+  - 證明：`test_console_demo_approval.py::test_screen_refusals_equal_the_cli_and_leave_data_unchanged`、`::test_screen_approve_continues_the_case_and_records_holder_and_presser`。
 - [ ] 腳本與真實 Agent 案件混跑時，派工程式不喚醒腳本案件；先跑的案件仍在畫面上；不論順序，每個案件都到達終點
+  - 部分證明：XAIOS-345 的 `test_demo_real_agent_cases.py::test_mixed_cases_reach_their_ends_and_script_cases_are_never_woken`（假 claude，一種順序）。
+  - 未達成：「不論順序」。腳本案件同時跑時共用模擬時鐘，停在核准點的案件會失敗（XAIOS-318 發現的缺陷）。
 - [ ] 真實 Agent：S08、P14 在畫面上各跑一次並到達終點；本次啟動累計達 20 美元後不再啟動真實 Agent
+  - 人工：S08、P14。20 美元上限由 XAIOS-345 的 `test_demo_real_agent_cases.py::test_demo_cost_cap_stops_agent_runs_and_cannot_be_raised` 證明。
 - [ ] 中文介面下，9 個案件的核准單與步驟說明中 AI 寫的理由為繁體中文
+  - 7 個腳本案件：`test_demo_acceptance_sweep.py` 證明。S08、P14：人工。
 - [ ] 9 個案件的證據鏈驗證通過
+  - 7 個腳本案件：`test_demo_acceptance_sweep.py` 證明。S08、P14：人工。
 - [ ] 需重跑的保證情境：S08、P14（真實 Agent 的指示加了語言要求，確認行為不變）
+  - 人工。
 
 之後（R2R 接上或擴充第 5.5 節時）另訂的驗收：換成 Jira 轉接器後的工單連結、第 5.5 節的流程專屬內容（P2P 指標磚與面板、R2R 面板與簽核就緒檢查、O2C 金額對照）、R2R 的 R06 與 R20。
 
