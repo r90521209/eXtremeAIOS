@@ -1,0 +1,2 @@
+{"ts":"2027-01-02T14:10:33Z","event":"lead_miss","ticket":"XAIOS-368","agent":"m2/orch-20270101-hauf","machine":"m2","session":"orch-20270101-hauf","data":{"kind":"ready_for_gate","minutes_late":40.0,"item":"XAIOS-368:13035:ready_for_gate","comment_id":13035}}
+{"ts":"2027-01-02T14:12:11Z","event":"stage_transition","ticket":"XAIOS-368","agent":"m2/orch-20270101-hauf","machine":"m2","session":"orch-20270101-hauf","data":{"from":"Refining","to":"Awaiting Gate"}}
