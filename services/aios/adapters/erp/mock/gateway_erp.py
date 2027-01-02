@@ -11,7 +11,9 @@ becomes :class:`~aios.gateway.simulate.PreviewRejected`; a database that cannot 
 ``ERP_UNAVAILABLE``.
 
 The wired compensations (XAIOS-220 and XAIOS-205: the eight R2R ones; XAIOS-266: ``cancel_contract`` and
-``cancel_production_order``; XAIOS-269: ``cancel_purchase_contract``; all in :meth:`MockGatewayErp._write`) get the
+``cancel_production_order``; XAIOS-269: ``cancel_purchase_contract``; XAIOS-232: ``cancel_quotation``,
+``reverse_revenue_journal``, ``withdraw_revenue_report`` and ``reopen_reconciliation``; all in
+:meth:`MockGatewayErp._write`) get the
 references of the original write as their payload; its ``document_id`` is the id each of them undoes.
 Any other declared compensation has no function here and is a fault like any unknown ``erp_op``.
 """
@@ -559,6 +561,20 @@ class MockGatewayErp:
         if erp_op == "cancel_purchase_contract":  # compensation of create_purchase_contract
             return self._writer.cancel_purchase_contract(  # type: ignore[attr-defined]
                 key, contract_id=payload.get("document_id"), **extra
+            )
+        if erp_op == "cancel_quotation":  # compensation of create_quotation
+            return self._writer.cancel_quotation(key, quotation_id=payload.get("document_id"), **extra)  # type: ignore[arg-type]
+        if erp_op == "reverse_revenue_journal":  # compensation of post_revenue_journal
+            return self._writer.reverse_revenue_journal(
+                key, case_id=case_id, entry_no=payload.get("document_id"), **extra  # type: ignore[arg-type]
+            )
+        if erp_op == "withdraw_revenue_report":  # compensation of publish_revenue_report
+            return self._writer.withdraw_revenue_report(
+                key, case_id=case_id, report_id=payload.get("document_id"), **extra  # type: ignore[arg-type]
+            )
+        if erp_op == "reopen_reconciliation":  # compensation of close_reconciliation
+            return self._writer.reopen_reconciliation(
+                key, case_id=case_id, reconciliation_id=payload.get("document_id"), **extra  # type: ignore[arg-type]
             )
         if erp_op == "cancel_contract":  # compensation of create_contract
             return self._writer.cancel_contract(key, contract_id=payload.get("document_id"), **extra)  # type: ignore[arg-type]

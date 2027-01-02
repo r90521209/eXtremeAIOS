@@ -8,7 +8,7 @@ from typing import Any
 
 from aios.common.errors import ToolError
 
-__all__ = ["money", "number", "period_open", "read", "shipped_quantities", "unwrap"]
+__all__ = ["money", "number", "period_open", "posting_stands", "read", "shipped_quantities", "unwrap"]
 
 _TWO_PLACES = Decimal("0.01")
 SHIPMENT_READ_LIMIT = 100  # the ERP read tool's MAX_LIMIT for search_documents
@@ -54,6 +54,16 @@ def period_open(erp: Any, period: str | None = None, without_clock: str | None =
     if status.get("open") is True:
         return True, ""
     return False, str(status.get("reason") or "the status of the accounting period cannot be read")
+
+
+def posting_stands(entries: list[Mapping[str, Any]] | None) -> bool:
+    """Whether the ledger lines of one reference still hold a posting: some account has a net balance (XAIOS-232;
+    the ERP side is ``aios.adapters.erp.mock.standing``). A journal and its mirrored reversal leave none."""
+    nets: dict[str, Decimal] = {}
+    for entry in entries or []:
+        account = entry["account_id"]
+        nets[account] = nets.get(account, Decimal(0)) + number(entry["debit"]) - number(entry["credit"])
+    return any(money(net) != 0 for net in nets.values())
 
 
 def shipped_quantities(erp: Any, order_id: str) -> dict[str, Decimal] | None:

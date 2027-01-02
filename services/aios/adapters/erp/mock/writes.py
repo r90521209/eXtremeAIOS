@@ -2,8 +2,9 @@
 
 One method per ``erp_op`` and ``compensation`` of config/processes/o2c/actions.yaml; so far those
 of ``quote.issue``: :meth:`MockErpWriter.create_quotation` and
-:meth:`MockErpWriter.cancel_quotation`, plus the compensations :meth:`MockErpWriter.cancel_contract` and
-:meth:`MockErpWriter.cancel_production_order`, and the writes :meth:`MockErpWriter.create_sales_order`
+:meth:`MockErpWriter.cancel_quotation`, plus the compensations :meth:`MockErpWriter.cancel_contract`,
+:meth:`MockErpWriter.cancel_production_order`, :meth:`MockErpWriter.reverse_revenue_journal`,
+:meth:`MockErpWriter.withdraw_revenue_report` and :meth:`MockErpWriter.reopen_reconciliation`, and the writes :meth:`MockErpWriter.create_sales_order`
 (``sales_order.create``), :meth:`MockErpWriter.set_order_credit_status` (``credit.decide``), :meth:`MockErpWriter.reserve_stock` (``stock.reserve``), :meth:`MockErpWriter.release_shipment` (``shipment.release``), :meth:`MockErpWriter.issue_invoice` (``invoice.issue``), :meth:`MockErpWriter.apply_payment` (``payment.apply``), :meth:`MockErpWriter.close_reconciliation` (``reconciliation.close``), :meth:`MockErpWriter.create_contract` (``contract.finalize``), :meth:`MockErpWriter.create_production_order` (``production_order.create``) and :meth:`MockErpWriter.outbox_send` (``message.send``; it only writes an
 outbox row, the recipient comes from the customer master, nothing is sent). Every method takes an idempotency key and ``preview``, and
 runs through :func:`aios.adapters.erp.mock.write_framework.execute` (see there for guarantees).
@@ -33,6 +34,7 @@ from aios.adapters.erp.mock.shipped import (
     reserved_for_order,
     shipped_by_product,
 )
+from aios.adapters.erp.mock.standing import standing_posting
 from aios.adapters.erp.mock.write_framework import (
     DatabaseFailure,
     ErpWriteError,
@@ -58,7 +60,7 @@ __all__ = [
     "MockErpWriter",
 ]
 
-OPERATIONS = ("create_quotation", "cancel_quotation", "create_sales_order", "set_order_credit_status", "reserve_stock", "release_shipment", "issue_invoice", "apply_payment", "close_reconciliation", "post_revenue_journal", "publish_revenue_report", "create_contract", "cancel_contract", "create_production_order", "cancel_production_order", "outbox_send")
+OPERATIONS = ("create_quotation", "cancel_quotation", "create_sales_order", "set_order_credit_status", "reserve_stock", "release_shipment", "issue_invoice", "apply_payment", "close_reconciliation", "post_revenue_journal", "publish_revenue_report", "reverse_revenue_journal", "withdraw_revenue_report", "reopen_reconciliation","create_contract", "cancel_contract", "create_production_order", "cancel_production_order", "outbox_send")
 PREVIEW_ID = "PREVIEW"
 
 
@@ -644,7 +646,7 @@ class MockErpWriter:
         preview: bool = False,
     ) -> dict[str, Any]:
         """Close the reconciliation of an order: one transaction inserts one ``closed`` reconciliation row
-        (the difference is the gateway's derived value). One per order; a second one is rejected."""
+        (the difference is the gateway's derived value). One closed row per order; a second one is rejected."""
         request = {"case_id": case_id, "order_id": order_id, "difference_twd": str(difference_twd)}
 
         def apply(connection: sqlite3.Connection) -> dict[str, Any]:
@@ -654,7 +656,9 @@ class MockErpWriter:
             if connection.execute("SELECT 1 FROM sales_orders WHERE id = ?", (order_id,)).fetchone() is None:
                 raise IntegrityRejected("reference", f"order {order_id!r} does not exist")
             _check_case(connection, "sales_orders", order_id, case_id)
-            if connection.execute("SELECT 1 FROM reconciliations WHERE order_id = ?", (order_id,)).fetchone() is not None:
+            if connection.execute(
+                "SELECT 1 FROM reconciliations WHERE order_id = ? AND status = 'closed'", (order_id,)
+            ).fetchone() is not None:
                 raise IntegrityRejected("state", f"order {order_id!r} is reconciled already")
             clock = connection.execute("SELECT sim_time FROM clock WHERE id = 1").fetchone()
             closed_at = clock[0] if clock is not None else connection.execute(
@@ -688,7 +692,8 @@ class MockErpWriter:
         """Post the revenue of an invoice: one transaction inserts one balanced journal (one ``entry_no``): debit 1191
         accounts receivable with the total including VAT, credit 4101 sales revenue with the amount excluding VAT and
         credit 2204 output VAT with the tax (no 2204 line when the tax is 0). The three amounts are read from the
-        invoice; ``amount_twd`` must equal the amount excluding VAT. One journal per invoice; a second is rejected."""
+        invoice; ``amount_twd`` must equal the amount excluding VAT. One standing journal per invoice; a second is
+        rejected (a reversed one does not stand)."""
         request = {"case_id": case_id, "invoice_id": invoice_id, "period": period, "amount_twd": str(amount_twd)}
 
         def apply(connection: sqlite3.Connection) -> dict[str, Any]:
@@ -707,7 +712,7 @@ class MockErpWriter:
                 raise IntegrityRejected("input", "amount_twd must equal the invoice amount excluding VAT")
             if gross != net + tax:
                 raise IntegrityRejected("state", f"invoice {invoice_id!r}: total is not the net amount plus tax")
-            if connection.execute("SELECT 1 FROM gl_entries WHERE reference_id = ?", (invoice_id,)).fetchone() is not None:
+            if connection.execute(standing_posting("?"), (invoice_id,)).fetchone() is not None:
                 raise IntegrityRejected("state", f"invoice {invoice_id!r} is recognised already")
             _require_open_period(connection, period)
             entry_no = PREVIEW_ID if preview else f"JE-{new_ulid()}"
@@ -731,17 +736,21 @@ class MockErpWriter:
         preview: bool = False,
     ) -> dict[str, Any]:
         """Publish the revenue report of a period: one transaction inserts one ``published`` report whose total
-        (the gateway's derived value) must equal the period's 4101 credit total. One per period; a second is rejected."""
+        (the gateway's derived value) must equal the period's 4101 revenue, credits less debits (a reversal debits it).
+        One published report per period; a second is rejected."""
         request = {"case_id": case_id, "period": period, "total_twd": str(total_twd)}
 
         def apply(connection: sqlite3.Connection) -> dict[str, Any]:
             _text("case_id", case_id)
             _text("period", period)
             total = Decimal(str(total_twd))
-            if connection.execute("SELECT 1 FROM revenue_reports WHERE period = ?", (period,)).fetchone() is not None:
+            if connection.execute(
+                "SELECT 1 FROM revenue_reports WHERE period = ? AND status = 'published'", (period,)
+            ).fetchone() is not None:
                 raise IntegrityRejected("state", f"period {period!r} has a published report already")
             booked = connection.execute(
-                "SELECT COALESCE(SUM(credit), 0) FROM gl_entries WHERE period = ? AND account_id = '4101'", (period,)
+                "SELECT COALESCE(SUM(credit - debit), 0) FROM gl_entries WHERE period = ? AND account_id = '4101'",
+                (period,),
             ).fetchone()[0]
             if total != Decimal(str(booked)).quantize(Decimal("0.01")):
                 raise IntegrityRejected("input", "total_twd must equal the period's revenue in the general ledger")
@@ -763,6 +772,86 @@ class MockErpWriter:
             }
 
         return execute("publish_revenue_report", idempotency_key, request, apply, preview=preview, faults=self._faults)
+
+    def reverse_revenue_journal(
+        self, idempotency_key: str, *, case_id: str, entry_no: str, preview: bool = False
+    ) -> dict[str, Any]:
+        """Compensation of ``post_revenue_journal``: the journal's lines again with debit and credit swapped, under
+        ``REV-<entry_no>``, in the same period and under the period rule of any posting. An already reversed journal
+        succeeds without a change; a journal that is not an invoice's is refused.
+        """
+        request = {"case_id": case_id, "entry_no": entry_no}
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            _text("case_id", case_id)
+            _text("entry_no", entry_no)
+            lines = connection.execute(
+                "SELECT case_id, period, reference_id, account_id, debit, credit FROM gl_entries "
+                "WHERE entry_no = ? ORDER BY rowid", (entry_no,)
+            ).fetchall()
+            if not lines:
+                raise IntegrityRejected("reference", f"journal {entry_no!r} does not exist")
+            journal_case, period, invoice_id = lines[0][:3]
+            if journal_case != case_id:
+                raise IntegrityRejected("reference", f"{entry_no!r} belongs to another case")
+            if connection.execute("SELECT 1 FROM invoices WHERE id = ?", (invoice_id,)).fetchone() is None:
+                raise IntegrityRejected("reference", f"journal {entry_no!r} is not the revenue journal of an invoice")
+            result = {"document_type": "journal", "document_id": entry_no}
+            reversal = f"REV-{entry_no}"
+            if connection.execute("SELECT 1 FROM gl_entries WHERE entry_no = ?", (reversal,)).fetchone() is not None:
+                return {**result, "changes": []}
+            _require_open_period(connection, period)
+            changes = _post_journal(
+                connection, reversal, case_id=case_id, period=period, reference_id=invoice_id,
+                lines=[(line[3], Decimal(str(line[5])), Decimal(str(line[4]))) for line in lines],
+            )
+            return {**result, "changes": changes}
+
+        return execute("reverse_revenue_journal", idempotency_key, request, apply, preview=preview, faults=self._faults)
+
+    def withdraw_revenue_report(
+        self, idempotency_key: str, *, case_id: str, report_id: str, preview: bool = False
+    ) -> dict[str, Any]:
+        """Compensation of ``publish_revenue_report``: a published report becomes withdrawn (the row stays)."""
+        return self._undo_status(
+            "withdraw_revenue_report", idempotency_key, case_id, report_id, preview,
+            table="revenue_reports", document_type="revenue_report", before="published", after="withdrawn",
+        )
+
+    def reopen_reconciliation(
+        self, idempotency_key: str, *, case_id: str, reconciliation_id: str, preview: bool = False
+    ) -> dict[str, Any]:
+        """Compensation of ``close_reconciliation``: a closed reconciliation becomes reopened (the row stays)."""
+        return self._undo_status(
+            "reopen_reconciliation", idempotency_key, case_id, reconciliation_id, preview,
+            table="reconciliations", document_type="reconciliation", before="closed", after="reopened",
+        )
+
+    def _undo_status(
+        self, operation: str, idempotency_key: str, case_id: str, document_id: str, preview: bool,
+        *, table: str, document_type: str, before: str, after: str,
+    ) -> dict[str, Any]:
+        """One transaction moves the document of the case from ``before`` to ``after``; ``after`` already is a no-op.
+        ``table`` is a name written in this module, never a caller's value."""
+        request = {"case_id": case_id, "document_id": document_id}
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            _text("case_id", case_id)
+            _text("document_id", document_id)
+            row = connection.execute(f"SELECT status FROM {table} WHERE id = ?", (document_id,)).fetchone()
+            if row is None:
+                raise IntegrityRejected("reference", f"{document_type} {document_id!r} does not exist")
+            _check_case(connection, table, document_id, case_id)
+            result = {"document_type": document_type, "document_id": document_id}
+            if row[0] == after:
+                return {**result, "changes": []}
+            if row[0] != before:
+                raise IntegrityRejected("state", f"{document_type} {document_id!r} is {row[0]!r}, not {before}")
+            connection.execute(f"UPDATE {table} SET status = ? WHERE id = ?", (after, document_id))
+            row_after = _document(connection, table, document_id)
+            return {**result, "changes": [{"table": table, "action": "update", "row": row_after}]}
+
+        return execute(operation, idempotency_key, request, apply, preview=preview, faults=self._faults)
 
     def create_contract(
         self, idempotency_key: str, *, case_id: str, quote_id: str, customer_id: str, preview: bool = False

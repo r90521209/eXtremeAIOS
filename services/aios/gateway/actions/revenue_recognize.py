@@ -15,7 +15,13 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from aios.gateway.actions import InvariantResult, VerificationResult
-from aios.gateway.actions._common import money, number, period_open, read
+from aios.gateway.actions._common import (
+    money,
+    number,
+    period_open,
+    posting_stands,
+    read,
+)
 
 __all__ = ["PAYLOAD_SCHEMA", "check_invariants", "derive", "verify"]
 
@@ -84,8 +90,9 @@ def check_invariants(
     met = bool(derived.get("trigger_met"))
     trigger = InvariantResult("trigger_met", met, None if met else "the tenant's recognition trigger has not occurred")
     entries = read(erp.get_gl_entries(reference_id=payload["invoice_id"]), "entries")
+    stands = posting_stands(entries)
     fresh = InvariantResult(
-        "not_already_recognized", not entries, None if not entries else "a revenue journal exists for the invoice already"
+        "not_already_recognized", not stands, "a revenue journal exists for the invoice already" if stands else None
     )
     try:
         total, tax = money(number(invoice["total_twd"])), money(number(invoice["tax_twd"]))

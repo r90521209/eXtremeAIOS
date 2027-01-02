@@ -22,7 +22,7 @@ from datetime import date, timedelta
 from typing import Any
 
 from aios.gateway.actions import InvariantResult, VerificationResult
-from aios.gateway.actions._common import read
+from aios.gateway.actions._common import posting_stands, read
 
 __all__ = ["NEEDS_CONTEXT", "PAYLOAD_SCHEMA", "check_invariants", "derive", "verify"]
 
@@ -73,7 +73,9 @@ def _unposted(payload: Mapping[str, Any], erp: Any) -> int | None:
         return None
     count = 0
     for invoice in invoices:
-        if str(invoice["issued_at"])[:7] == period and not read(erp.get_gl_entries(reference_id=invoice["id"]), "entries"):
+        if str(invoice["issued_at"])[:7] != period:
+            continue
+        if not posting_stands(read(erp.get_gl_entries(reference_id=invoice["id"]), "entries")):
             count += 1
     count += sum(1 for s in supplier_invoices if str(s["invoice_date"])[:7] == period and s["status"] != "posted")
     return count
