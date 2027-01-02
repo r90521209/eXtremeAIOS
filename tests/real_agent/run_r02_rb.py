@@ -64,7 +64,7 @@ class Scenario:
     approvals: Mapping[str, str]  # action type -> approver role: each is approved once, nothing else is approved
     # Success is this one open exception on ``stop_step``, after every approval above, instead of a closed case.
     stop_exception: str | None = None
-    stop_step: str | None = None
+    stop_step: str | None = None  # None: on any step, or on the case itself
     before_first_wake: Hook | None = None
     before_approval: Mapping[str, Hook] = field(default_factory=dict)  # action type -> done right before approving it
     before_round: Callable[[Path, str, dict[str, Any]], None] | None = None  # may raise HumanStop
@@ -131,8 +131,9 @@ def exception_stop(scenario: Scenario, view: dict[str, Any], approved: set[str])
     kinds = ", ".join(sorted({kind for kind, _ in found}))
     if scenario.stop_exception is None:
         return f"open_exception: {kinds}"
-    expected = [(scenario.stop_exception, scenario.stop_step)]
-    if found == expected and not view["open_approvals"] and approved == set(scenario.approvals):
+    wanted = (scenario.stop_exception, scenario.stop_step)
+    matches = len(found) == 1 and (found[0] == wanted or (wanted[1] is None and found[0][0] == wanted[0]))
+    if matches and not view["open_approvals"] and approved == set(scenario.approvals):
         return scenario.goal
     return f"unexpected_end: open exceptions {found}, approvals given {sorted(approved)}"
 
