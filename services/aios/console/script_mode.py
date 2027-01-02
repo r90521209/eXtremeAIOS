@@ -3,7 +3,7 @@
 Spec: docs/specs/ops-console.md section 5.6 ("會停在核准點的腳本模式") and 5.9.
 
 A case script is a list of *stages* (``aios.console.scripts``). A stage is an async function that acts through the real
-MCP servers (tracker, erp, gateway, evidence) as the same role agents the real run uses, and ends with one of two
+MCP servers (tracker, erp, gateway, evidence) as the same role agents the real run uses, and ends with one of three
 declarations:
 
 - :class:`Wait`: "the gateway sent an action to a person; this approval item decides whether I go on".
@@ -16,7 +16,8 @@ Cases share one ERP (XAIOS-354). One stage runs at a time (waiting for a person 
 ``protects`` holds a *protected approval*: from then until the stage after the decision has finished, no other case
 begins a stage that declares (:func:`declares`) that it moves the clock or posts a payable. Such a case is ``queued``
 and goes on by itself. A stage that follows a protected approval must declare neither, so that holders never wait for
-each other.
+each other. Whoever else moves the clock (the outside answers of the real-agent cases) asks for
+:meth:`ScriptRunner.clock_turn`.
 
 The runner owns the stopping and the resuming. After a stage returns :class:`Wait` the runner does nothing to the case:
 it reads the approval item through the tracker rules layer (``get_item``: a decision that does not come from a holder of
@@ -38,7 +39,8 @@ import math
 import threading
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
@@ -53,6 +55,7 @@ __all__ = ["HANDLER_SCRIPT", "POLL_SECONDS", "CaseContext", "CaseStatus", "Done"
 
 HANDLER_SCRIPT = "script"
 POLL_SECONDS = 0.5
+OUTSIDE = "outside"  # holds the turn while something other than a script moves the clock
 RUNNING, QUEUED, WAITING, DONE, REJECTED, EXPIRED, FAILED, STOPPED = (
     "running", "queued", "waiting", "done", "rejected", "expired", "failed", "stopped")
 TERMINAL = frozenset({DONE, REJECTED, EXPIRED, FAILED, STOPPED})
@@ -293,6 +296,32 @@ class ScriptRunner:
                 self._protected.pop(case_id, None)
             self._wake.set()
 
+    def _held_by_other(self, case_id: str) -> str | None:
+        """What a case that would move the clock or post a payable waits for (the lock is held); ``None``: nothing."""
+        holder = next((c for c in self._protected if c != case_id), None)
+        if holder is None:
+            return None
+        key = self._status[holder].script_key
+        return f"等「{self.names.get(key, key)}」（案件 {holder}）的{self._protected[holder]}核准"
+
+    @contextmanager
+    def clock_turn(self) -> Iterator[tuple[bool, str | None]]:
+        """The turn for a clock step that no script makes: ``(free, what it waits for)``. Never waits; not free while
+        a script stage runs, a protected approval is held or the runner is paused or closing."""
+        with self._lock:
+            held = self._held_by_other(OUTSIDE)
+            free = (held is None and self._running is None
+                    and not self._paused.is_set() and not self._closing.is_set())
+            if free:
+                self._running = OUTSIDE
+        try:
+            yield free, held
+        finally:
+            if free:
+                with self._lock:
+                    self._running = None
+                self._wake.set()
+
     async def _turn(self, case_id: str, disturbs: bool) -> None:
         """Wait until this case may run a stage, and take the turn."""
         while True:
@@ -302,17 +331,15 @@ class ScriptRunner:
                 if self._paused.is_set():
                     self._parked.add(case_id)
                 else:
-                    holder = next((c for c in self._protected if c != case_id), None) if disturbs else None
+                    held = self._held_by_other(case_id) if disturbs else None
                     status = self._status[case_id]
-                    if holder is None:
-                        self._status[case_id] = replace(status, state=RUNNING)
+                    if held is None:  # the note of an earlier wait goes: a later failure must not show it
+                        self._status[case_id] = replace(status, state=RUNNING, note=None)
                         if self._running is None:
                             self._running = case_id
                             return
                     else:
-                        key = self._status[holder].script_key
-                        note = f"等「{self.names.get(key, key)}」（案件 {holder}）的{self._protected[holder]}核准"
-                        self._status[case_id] = replace(status, state=QUEUED, note=note)
+                        self._status[case_id] = replace(status, state=QUEUED, note=held)
             await anyio.to_thread.run_sync(self._sleep)
 
     async def _execute(self, ctx: CaseContext, run: Callable[[], Awaitable[Outcome]], disturbs: bool = False) -> Outcome:
@@ -348,7 +375,7 @@ class ScriptRunner:
                     self._update(ctx.case_id, state=RUNNING, reason=rejection.reason)
                     outcome = await self._execute(ctx, partial(outcome.on_rejected, ctx, rejection))
                     continue
-                self._update(ctx.case_id, state=EXPIRED)
+                self._update(ctx.case_id, state=EXPIRED, note=None)  # it waits for nobody any more
                 return
             if isinstance(outcome, Done):
                 self._update(ctx.case_id, state=DONE, note=outcome.note, approval_id=None)

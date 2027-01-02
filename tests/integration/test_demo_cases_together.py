@@ -153,6 +153,9 @@ def test_a_protected_approval_queues_the_other_case(later_data: Path) -> None:
         assert "P02" in queued["note"] and "預算核准" in queued["note"] and purchase in queued["note"], queued
         assert queued["approval_id"] is None and sim_clock.ErpClock().now() == before
         assert tracker.search(type="approval", case_id=order) == []
+        session = service._demo_session
+        with session.outside.clock_turn() as turn:  # the clock step of a real-agent case waits for the same approval
+            assert turn == (False, queued["note"])
 
         _decide(service, budget["approval_id"], "rejected")
         invoice = _until(service, "S01", lambda c: c["state"] == "waiting")
@@ -175,3 +178,5 @@ def test_a_protected_approval_queues_the_other_case(later_data: Path) -> None:
             [(issued_at,)] = _rows("SELECT issued_at FROM invoices WHERE case_id = ?", case_id)
             months.append(date.fromisoformat(issued_at[:10]).strftime("%Y-%m"))
         assert months[0] < months[1], months
+        with session.outside.clock_turn() as turn:
+            assert turn == (True, None)
