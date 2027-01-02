@@ -157,11 +157,13 @@ def _processes() -> dict[int, _Process]:
     """Every running process by id (ended ones that are not collected yet are left out)."""
     if os.name == "nt":
         line = '"$($_.ProcessId) $($_.ParentProcessId) $at R $($_.Name)"'
-        at = "$at = if ($_.CreationDate) { $_.CreationDate.Ticks } else { 0 }"
+        at = "$at = if ($_.CreationDate) { $_.CreationDate.ToUniversalTime().Ticks } else { 0 }"
         command = ["powershell", "-NoProfile", "-Command", f"Get-CimInstance Win32_Process | % {{ {at}; {line} }}"]
     else:
         command = ["ps", "-A", "-o", "pid=,ppid=,stat=,comm="]
-    listed = subprocess.run(command, capture_output=True, text=True, check=True, timeout=60).stdout.splitlines()
+    listed = subprocess.run(
+        command, capture_output=True, text=True, errors="replace", check=True, timeout=60
+    ).stdout.splitlines()
     found = {}
     for line in filter(str.strip, listed):
         if os.name == "nt":
