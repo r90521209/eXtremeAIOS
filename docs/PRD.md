@@ -8443,7 +8443,7 @@ AC1 逾時後恰好開一張例外並停下，處理後再喚醒一次；AC2 回
 ### 驗收條件（D45；tests/integration/test_console_data_api.py）
 AC1 帳號欄填 `case_id`、該案的採購單號、不在主檔的 12 位數帳號時，鍵名、案件編號、採購單號與金額都維持原樣；帳號欄仍遮罩，12 位數帳號在任何文字中只剩末四碼。全文見 XAIOS-356。前置：XAIOS-355。
 
-## XAIOS-357 Reads of a database that another process is rolling back are retried (approved, not yet merged)
+## XAIOS-357 Reads of a database that another process is rolling back are retried (implemented)
 
 ### 使用者故事
 身為示範的操作者，我要多個案件同時進行時讀取資料不會偶發失敗，這樣案件不會無故停下來。
