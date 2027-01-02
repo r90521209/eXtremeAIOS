@@ -49,6 +49,8 @@ tools:
       content_hash} with non-blank strings; the service checks the format only and stores it in the record data.
       financial_statements.sign_off requires the latest review of step financial_statements to list the signed
       statements version (document_type statements_version) with its current content hash.
+      supplier_payment.authorize requires the same of the latest review of its payment proposal (document_type
+      payment_proposal); a review that lists only other payment proposals executed in the case does not count for it.
   get_case_evidence:
     access: read
     input: {case_id: string, kinds: "array?", step_id: "string?", limit: "integer?"}
