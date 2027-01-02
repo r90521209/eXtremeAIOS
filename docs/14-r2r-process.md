@@ -47,7 +47,7 @@ flowchart LR
 | 5 | `subledger_processing` | r2r-ledger | subledger.close | — | — | 閘道 |
 | 6 | `gl_posting` | r2r-ledger | journal_batch.post | — | — | **獨立** |
 | 7 | `account_reconciliation` | r2r-reconciliation | account_reconciliation.certify | — | — | 閘道 |
-| 8 | `accruals_adjustments` | r2r-journals | adjusting_journal.post | — | — | **獨立** |
+| 8 | `accruals_adjustments` | r2r-journals | adjusting_journal.post | — | 本期沒有 GRNI | **獨立** |
 | 9 | `intercompany_reconciliation` | r2r-reconciliation | intercompany.certify | 對方公司的餘額確認 | 單一公司 | 閘道 |
 | 10 | `consolidation` | r2r-reporting | consolidation.run | — | 單一公司 | 閘道 |
 | 11 | `financial_statements` | r2r-reporting | financial_statements.generate | — | — | **獨立** |
@@ -57,6 +57,8 @@ flowchart LR
 | 15 | `financial_reporting` | r2r-signoff | financial_report.publish、period.lock | — | — | 閘道 |
 
 獨立驗證放在三處：總帳過帳（帳是否平、是否等於已驗證的批次）、應計與調整（判斷成分最高的分錄）、財務報表（勾稽與差異說明）。財務報表的獨立驗證通過，是簽核的不變條件之一。
+
+步驟 8 在範圍內各公司本期已收貨未到票（GRNI）計算基礎合計為 0 時略過（D87）：步驟 7 把 `get_entities` 的 `grni_basis_twd` 記為 `recon.grni_basis_twd`，tracker 向 ERP 核對；任一公司缺基礎列時值為 `null`，不得略過。略過後仍由 `assurance-verifier` 確認（合計為 0、本結帳執行沒有調整分錄、各公司試算表平衡）。需要更正分錄的差異與 GRNI 以外本期到期的暫估，在步驟 7 就開例外單。
 
 「會計規則驗證」與 O2C、P2P 的不變條件是同一件事的兩種呈現：每個動作本來就有不變條件，而 R2R 把「對整批分錄套用規則集」列為獨立的一步，由**不是編製者**的代理執行，並產出一份驗證報告作為過帳的前提。
 
@@ -145,7 +147,7 @@ R2R 的風險不在單筆交易，而在整體數字被做錯或被刻意做成�
 | financial_statements.generate | 高 | 是 | 有未能說明的重大差異 → 會計主管 |
 | disclosure_package.prepare | 高 | 是 | 必須人工 → 會計主管 |
 | financial_statements.sign_off | 高 | 是 | **必須人工，不可關閉** → 會計主管 |
-| audit_package.assemble | 中 | 是 | 證據不完整（步驟 1 至 13，含略過的 9、10；14、15 目前無結案檢查，已知限制，見 D55 補註）→ 會計主管 |
+| audit_package.assemble | 中 | 是 | 證據不完整（步驟 1 至 13，含略過的 8、9、10；14、15 目前無結案檢查，已知限制，見 D55 補註）→ 會計主管 |
 | financial_report.publish | 高 | **否** | **必須人工，不可關閉** → 財務長 |
 | period.lock | 高 | **否** | 必須人工 → 會計主管 |
 
@@ -204,7 +206,7 @@ O2C 與 P2P 的過帳（發票、收款、收入認列、收貨、應付、付�
 | 連接點 | 說明 |
 |---|---|
 | 截止時進行中的案件 | `close.initiate` 會列出截止時尚未結案的 O2C、P2P 案件，作為應計的候選 |
-| 暫估應付 | P2P 已收貨未到票的金額，是 R2R 調整分錄的計算基礎之一（情境 R09）。計算基礎只含還沒有收貨分錄的收貨；已由 `post_goods_receipt` 入帳（借 1210、貸 2179）的收貨不得再暫估。暫估分錄借 1215、貸 2179，下期首日自動迴轉（借 2179、貸 1215）。該收貨收到發票並完成三方匹配後，存貨以 P2P 收貨入帳認列，存貨子帳同步增加；不得以分錄把 1215 直接轉入 1210。每期結帳時，1215 的餘額必須等於該期已收貨未到票計算基礎的合計，不等即為對帳差額（D59）。步驟 7 時暫估尚未入帳，以 1215 的未結項目解釋差額；步驟 8 之後兩者必須相等，由簽核的不變條件 `grni_accrual_agrees` 把關（D76） |
+| 暫估應付 | P2P 已收貨未到票的金額，是 R2R 調整分錄的計算基礎之一（情境 R09）。計算基礎只含還沒有收貨分錄的收貨；已由 `post_goods_receipt` 入帳（借 1210、貸 2179）的收貨不得再暫估。暫估分錄借 1215、貸 2179，下期首日自動迴轉（借 2179、貸 1215）。該收貨收到發票並完成三方匹配後，存貨以 P2P 收貨入帳認列，存貨子帳同步增加；不得以分錄把 1215 直接轉入 1210。每期結帳時，1215 的餘額必須等於該期已收貨未到票計算基礎的合計，不等即為對帳差額（D59）。步驟 7 時暫估尚未入帳，以 1215 的未結項目解釋差額；步驟 8 已完成或已略過後兩者必須相等，由簽核的不變條件 `grni_accrual_agrees` 把關（D76） |
 | 未開票收入 | O2C 已交貨未開票的金額，同上 |
 
 只做 R2R 而沒有其他流程在跑時，模擬 ERP 以「期間資料產生器」產生一個月的交易（銷貨、採購、關係人交易、已收貨未到票、已交貨未開票），讓結帳有東西可結。
