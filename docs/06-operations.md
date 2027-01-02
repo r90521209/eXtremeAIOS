@@ -97,8 +97,7 @@ eXtremeAIOS 於 2026-12-08 依 D33 直接把 G2 改為 auto（hold 10 分鐘）�
 | PR 開了但 CI 沒跑 | GitHub Actions workflow 檔在 main 上嗎？有 PR 觸發設定嗎？（有 branch protection 時再核對 status check 名稱） |
 | `merge_pr.py` 退出碼 6／7／8／9 | 6 CI 還沒完成或沒有 CI；7 CI 失敗；8 分支不是 CLEAN（落後先 `gh pr update-branch`）；9 G2 還沒核准。**不要繞過**，等待或處理原因 |
 | 想知道有沒有人違規 | `python scripts/audit.py --since <日期>`（唯讀）；看 high／medium 的發現，`write-without-claim` 請對照工單留言再判斷 |
-| `housekeeping.py` 退出碼 2 | 變更含白名單外的檔案（只允許 metrics/、docs/PRD.md、docs/design/*.{md,html}、docs/session-report-*.md）——檢查是不是誤把產品碼放進 housekeeping |
-| `housekeeping.py` 退出碼 2 | 沒有推送，緩衝檔還在。原因寫在 `error`：有白名單以外的檔案，或列出的「檔名:行號」是衝突標記或不是合法的 JSON 事件。行號是要送出的檔案的行號；到內容的來源（`.tmp/events/`、`--add` 的檔案或 `hk/` 分支）改正後重跑 |
+| `housekeeping.py` 退出碼 2 | 沒有推送，緩衝檔還在；原因寫在 `error`。(1) 變更含白名單外的檔案（只允許 metrics/、docs/PRD.md、docs/design/*.{md,html}、docs/session-report-*.md）——檢查是不是誤把產品碼放進 housekeeping。(2) 列出的「檔名:行號: 內容」是衝突標記，或不是合法的 JSON 事件。行號屬於原本要送出的檔案；用內容去找來源（`.tmp/events/`、`--add` 的檔案、`hk/` 分支或 main），改正後重跑 |
 | `housekeeping.py` 退出碼 4 | 分支已推送，但查不到或開不了 PR（原因寫在 `error`）。緩衝檔還在，排除原因後重跑同一個指令就會補開 |
 | 事件沒進 metrics/ | 看 `.tmp/events/` 是否還有緩衝檔，以及 `hk/` 分支的 PR 是否合併了。`housekeeping.py flush` 要確認 PR 已存在（或內容已在 main；加 `--no-pr` 時是推送成功）才清掉緩衝（退出碼 3＝push 被拒，4＝沒開成 PR） |
 | `audit.py` 的 `checked.github` 有內容 | GitHub 沒有查完整：寫「NOT checked」是已合併的 PR 清單讀不到（這次沒有檢查任何 PR）；寫 only 100 是只查了 100 筆。「cannot be verified」的發現是某個 PR 讀不到，不代表它違規 |

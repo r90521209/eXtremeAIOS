@@ -141,14 +141,16 @@ class Housekeeping(FakeGhCase):
 
     def test_an_event_file_with_a_conflict_marker_is_not_sent(self) -> None:
         """XAIOS-350 AC1: exit 2 naming file and line; the remote branch and the buffer stay as they were."""
-        self.flush()
+        self.buffer.write_text('{"event": "blocked", "reason": "a\u2028b"}\n', encoding="utf-8")    # one valid line
+        code, res = self.flush()
+        self.assertEqual(code, 0, res)
         pushed = git(self.remote, "rev-parse", BRANCH)
         content = '{"event": "session_end", "n": 2}\n<<<<<<< HEAD\n{"event": "session_end", "n": 3}\n'
         self.buffer.write_text(content, encoding="utf-8")
 
         code, res = self.flush()
-        self.assertEqual((code, res["ok"], res.get("lines")), (2, False, ["metrics/events/X-1.jsonl:3"]), res)
-        self.assertIn("metrics/events/X-1.jsonl:3", res["error"])
+        self.assertEqual((code, res["ok"], res.get("lines")), (2, False, ["metrics/events/X-1.jsonl:3: <<<<<<< HEAD"]), res)
+        self.assertIn("metrics/events/X-1.jsonl:3:", res["error"])
         self.assertEqual(git(self.remote, "rev-parse", BRANCH), pushed)
         self.assertEqual(self.buffer.read_text(encoding="utf-8"), content)
 

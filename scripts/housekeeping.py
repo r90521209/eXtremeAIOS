@@ -61,7 +61,7 @@ def blob_lines(wt, stage, path):
 
 
 def bad_lines(wt, files):
-    """["file:line", ...] that must not be sent: not a JSON object in an event log, a conflict marker in any other file."""
+    """["file:line: text", ...] that must not be sent: not a JSON object in an event log, a conflict marker in any other file."""
     found = []
     for path in files:
         full = os.path.join(wt, path)
@@ -78,7 +78,7 @@ def bad_lines(wt, files):
             else:
                 ok = not ln.startswith((b"<<<<<<< ", b">>>>>>> "))    # "=======" alone is a heading underline in Markdown
             if not ok:
-                found.append("%s:%d" % (path, n))
+                found.append("%s:%d: %s" % (path, n, ln.decode("utf-8", "replace").strip()[:60]))
     return found
 
 
@@ -189,10 +189,11 @@ def main():
     for name in bufs:
         dst = os.path.join(wt, "metrics", "events", name)
         os.makedirs(os.path.dirname(dst), exist_ok=True)
-        have = set(open(dst, encoding="utf-8").read().splitlines()) if os.path.exists(dst) else set()
+        # split("\n"), not splitlines(): an event may hold U+2028 or U+0085 inside a value
+        have = set(open(dst, encoding="utf-8").read().split("\n")) if os.path.exists(dst) else set()
         with open(os.path.join(buf, name), encoding="utf-8") as f:
             copied[name] = f.read()
-        new = [ln for ln in copied[name].splitlines() if ln.strip() and ln not in have]
+        new = [ln for ln in copied[name].split("\n") if ln.strip() and ln not in have]
         if new:
             with open(dst, "a", encoding="utf-8", newline="\n") as f:
                 if os.path.exists(dst) and os.path.getsize(dst) > 0 and not open(dst, encoding="utf-8").read().endswith("\n"):
@@ -218,8 +219,8 @@ def main():
     if bad:
         git(wt, "reset", "-q", "--hard", "HEAD", check=False)
         die("housekeeping guard refused: conflict markers or lines that are not JSON events: %s. Nothing was pushed and the buffer "
-            "is kept. Correct them where they come from (.tmp/events, the --add file or the branch %s), then rerun."
-            % (", ".join(bad[:20]), branch), 2, lines=bad)
+            "is kept. Correct them where they come from (.tmp/events, the --add file, the branch %s or %s), then rerun."
+            % ("; ".join(bad[:20]), branch, a.base), 2, lines=bad)
     if changed:
         git(wt, *ident, "commit", "-q", "-m", a.message or "chore(metrics): events from %s/%s" % (a.machine, a.session))
     if git(wt, "diff", "--quiet", base, "HEAD", check=False).returncode == 0:    # e.g. our PR was already merged
