@@ -424,6 +424,16 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
 - 完成內容：供應商在發票帳號欄填採購單號或 `case_id` 之類的文字時，營運總覽其他地方的單號與鍵名不再被遮掉；帳號欄本身照舊遮罩，只有其中 9 位以上的數字會拿去比對其他文字。限制見 `docs/specs/ops-console.md` 第 5.7 節。
 - 測試：`test_console_data_api.py::test_an_invoice_account_masks_no_key_and_no_document_number`。兩個刻意破壞（仍收發票帳號整串比對、完全不比對）都讓測試失敗。
 
+## 已收貨的貨物不得再暫估（XAIOS-275）
+
+- 完成內容：計算基礎明細可帶 `delivery_note_id`；該送貨單在結帳期間或更早已有收貨分錄時，`adjusting_journal.post` 的 `amount_from_basis` 不通過，讀不到或不明時一律不通過（見 `docs/specs/gateway.md` XAIOS-205 實作說明）。
+- 測試：`tests/integration/test_r2r_grni_invoice.py` 兩個測試（共用一次執行）：以單價 420（等於標準成本，XAIOS-277 A）在下期收貨、驗收、收票、三方匹配、過帳應付後，1210 與存貨子帳同為 674,000、2179 為 0。
+- 已知限制：
+  - 沒有帶 `delivery_note_id` 的明細無法檢查（示範種子資料的暫估明細都沒有）。
+  - 採購價與標準成本的差異未處理：1210 按採購價、存貨子帳按標準成本，兩者不同時子帳關帳出現差異。
+  - 期末已收貨但發票未到時，2179 會有未解釋差額，需人工核准（D59 的佐證排除這類收貨）。
+  - 只擋「先入帳、後暫估」。同一個結帳期間內先暫估、之後才把同一批貨收貨入帳（結帳在該月最後一天開始時才可能），收貨寫入不檢查暫估，該月的 1215 與 1210 會都有這批貨。
+
 ## O2C 腳本化 S01（含合約）與 S03（含生產）跑到結案（XAIOS-271）
 
 `tests/integration/test_fake_agent_s01_s03.py` 兩個測試（假代理，不花模型費用）：
@@ -962,7 +972,14 @@ python tests/integration/run_r2r_demo.py --keep <新的或空的目錄>   # 保�
 - 交付：`cancel_quotation` 接上閘道；新增 `reverse_revenue_journal`、`withdraw_revenue_report`、`reopen_reconciliation`。`reconciliations`、`revenue_reports` 增加狀態 reopened、withdrawn（`demo reset` 重建）。規則見 `docs/specs/mock-erp.md` 第 3 節。
 - 驗收測試：`tests/unit/test_o2c_revenue_compensations.py`（一項）。
 - 已知限制：同一步驟、同一內容再次模擬仍回傳已補償的舊請求（D39），重做要另一個步驟或不同內容。
-- 未做：S2 的補償（XAIOS-243）、P2P 的補償、補償失敗後重試。
+- 未做：P2P 的補償、補償失敗後重試。
+
+## O2C 單據狀態寫入的補償（XAIOS-243）
+
+- 交付：`cancel_sales_order`、`set_order_credit_status_hold`、`release_reservation`、`issue_credit_note`、`reverse_payment_application`；O2C 宣告的補償至此全部有實作。`invoices` 增加狀態 credited（`demo reset` 重建）。規則見 `docs/specs/mock-erp.md` 第 3 節。
+- 驗收測試：`tests/unit/test_o2c_document_compensations.py`（一項）。
+- 已知限制：發票折讓後，同一出貨單不能再開發票；同一發票有多筆收款沖銷時拒絕補償；庫存保留以整張訂單釋放。
+- 未做：代理可申請的折讓與退貨、部分金額折讓、折讓的稅務申報。
 
 ## P2P 請購到應付寫入的補償（XAIOS-233）
 

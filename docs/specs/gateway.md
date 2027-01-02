@@ -153,7 +153,7 @@ R2R 的實作要點：
 
 | 動作 | 要點 |
 |---|---|
-| close.initiate | 列出單據日期在期間內但未過帳的子帳單據（客戶發票沒有總帳分錄，或分錄已沖銷到淨額為 0；供應商發票未過帳；O2C、P2P 單據不帶公司，歸母公司，母公司在範圍內才計入；數量超過一次讀取上限時為未知，視同需核准）；列出截止時未結的 O2C、P2P 案件（向 tracker 查詢，action 模組透過 `NEEDS_CONTEXT` 取得）；讀取案件的 close.period、close.entities，供「期間與公司等於案件範圍」的不變條件核對。有未過帳單據時依政策需核准，否則自動通過，期間改為 closing |
+| close.initiate | 列出單據日期在期間內但未過帳的子帳單據（客戶發票沒有總帳分錄，或分錄已沖銷到淨額為 0，已折讓的不算；供應商發票未過帳；O2C、P2P 單據不帶公司，歸母公司，母公司在範圍內才計入；數量超過一次讀取上限時為未知，視同需核准）；列出截止時未結的 O2C、P2P 案件（向 tracker 查詢，action 模組透過 `NEEDS_CONTEXT` 取得）；讀取案件的 close.period、close.entities，供「期間與公司等於案件範圍」的不變條件核對。有未過帳單據時依政策需核准，否則自動通過，期間改為 closing |
 | close_data.certify | 檢查項目取自租戶的結帳檢查清單，逐項判定為「已取得」「缺漏」或「不適用」。不適用只由閘道依固定規則判定，不採用代理的說法：結帳範圍內每家公司的幣別（ERP `entities` 的幣別）都是 TWD 時，匯率不適用；案件不是集團結帳（`close.is_group` 為 false）時，子公司報表包不適用。完整度 = 已取得項目數 ÷ 適用項目數 × 100。資料證明逐項列出狀態，不適用的項目也列出。衍生事實 `checklist` 就是這份逐項狀態（XAIOS-203 新增），由閘道傳給 ERP 寫入；`close.is_group` 由 action 模組從案件事實讀取（`NEEDS_CONTEXT`），事實缺漏時不當作 false |
 | journal.park | 範本分錄的明細與金額完全由閘道依計算基礎產生，忽略代理提供的任何金額；手工分錄才採用代理提供的明細，並標示 `is_manual` |
 | journal_batch.validate | 規則集取自租戶設定，分為錯誤與警告；報告記錄每張分錄的內容雜湊 |
@@ -172,6 +172,7 @@ XAIOS-205 的實作說明：
 
 - `account_reconciliation.certify`：總帳餘額讀 `get_account_balance`，佐證餘額讀只給閘道用的 `get_reconciliation_support`，來源名稱取自租戶對帳清單，代理不能提供或影響任何餘額。讀取錯誤使 `balances_from_erp` 不通過；ERP 暫時無法使用（`ERP_UNAVAILABLE`、`TIMEOUT`）時原樣回報，已核准的請求維持不變，可以重試。`items_exist` 也檢查方向：每個項目的正負號必須與「總帳餘額 − 佐證餘額」相同，該差額為 0 時不得選任何項目，避免正負項目互相抵銷湊出差額。`ledger_posted` = 本結帳執行本期有已過帳的批次，且本期沒有暫存分錄；結帳執行與期間狀態的檢查也在這一條。
 - `adjusting_journal.post`：只實作 `goods_received_not_invoiced`。借貸科目只寫在 `gateway/actions/adjusting_journal_post.py` 的 `ADJUSTMENT_ACCOUNTS`。清單外的類型不通過 `type_allowed`；清單內未實作的三種類型不通過 `amount_from_basis`。`rationale_present` 要求理由含基礎文件編號。`reconciliation_certificate_id` 可為空，給了就必須是本結帳執行、同公司的有效憑證。核准單的效果預覽另附 `approval_facts`（基礎文件、金額、`exceeds_materiality`、`shifts_revenue_or_expense_between_periods`），並含過帳分錄與暫存迴轉分錄。
+  - XAIOS-275：計算基礎明細可帶 `delivery_note_id`。該送貨單的收貨若在結帳期間或更早已入總帳（以收貨分錄 `gl_entries` 的期間為準），`amount_from_basis` 不通過並列出送貨單；下期才入帳的收貨不擋。送貨單不存在、值格式不對、收貨清單可能不完整（滿 100 筆）、收貨查不到分錄時一律不通過。沒有帶 `delivery_note_id` 的明細不檢查。
 
 「直接輸入的金額」的判定規則會有誤判。規格要求偏向誤擋（寧可把非金額當成金額擋下，由代理改用參照或由人核准），不可漏放。判定規則要有獨立的測試資料集，含中文數字寫法與全形數字。測試資料集放在資料檔，由一個驗收測試逐筆檢查。已知限制（D61）：沒有貨幣符號、沒有千分位、四位以下的純阿拉伯數字（例如「營收 5000」），以及單一中文數字加「元」「圓」（例如「五元」），不視為金額、不擋；會計主管核准揭露資料（必須人工）時會看到全文。帶有幣別文字的數字（例如 `500 US dollars`、`USD: 500`、`500新台幣`、`新台幣總額 500`、`USD amount: 500`、`500 法郎`、`500 CNH`）不在這條限制內，仍須擋下。但掃描器以列舉的幣別寫法辨識，列舉外的寫法（例如 `Rs. 500`、`RM500`、`kr 500`、`500 zł`、`500 BTC`、`500 in Hong Kong dollars`、`USD around 500`、`Amount (USD, approx.) : 500`）可能漏放，列為已知限制，由會計主管核准揭露資料時檢視全文；之後不再逐一追加寫法（D75）。
 
