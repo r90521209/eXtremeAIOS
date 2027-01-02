@@ -7531,7 +7531,7 @@ Scenario: AC4 營運手冊與實際一致（人工檢查，記在工單）
 ```
 測試：一個。前置：XAIOS-315、317、344、345、346、347、348、349。
 
-## XAIOS-319 Variance explanations must cite evidence related to the statement line, not the close itself (D78) (approved, not yet merged)
+## XAIOS-319 Variance explanations must cite evidence related to the statement line, not the close itself (D78) (implemented)
 
 ### 使用者故事
 身為會計主管，我要報表差異說明必須引用與該報表行有關的實際分錄或單據，讓代理不能用空泛說明避開重大差異的核准。
