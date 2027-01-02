@@ -1,8 +1,9 @@
 """RA-5 (XAIOS-207, Epic XAIOS-202): the controller signs the statements and disclosure, and the ERP records what
-was signed and the ledger position it was signed at.
+was signed and the ledger position it was signed at. XAIOS-323 adds that the independent review names the signed
+version and that the version still follows the comparison policy.
 
-One test for the one acceptance criterion (D45). Real MCP server subprocesses, temporary data directories, no fixed
-ports. Steps 1 to 12 run through the real path (9 and 10 skipped).
+One test per acceptance criterion (D45). Real MCP server subprocesses, temporary data directories, no fixed ports.
+Steps 1 to 12 run through the real path (9 and 10 skipped).
 """
 
 from __future__ import annotations
@@ -16,7 +17,8 @@ from typing import Any
 import pytest
 from aios.adapters.erp.mock.read_tools import signed_content_hash
 from fake_agent import TENANT
-from r2r_agent import ENTITY, PERIOD, R2R_SIGNOFF, R2rAgent
+from r2r_agent import ENTITY, PERIOD, R2R_SIGNOFF, VERIFIER, R2rAgent
+from test_r2r_statements import _prior_period_policy
 
 pytestmark = pytest.mark.xdist_group("r2r_signoff")
 
@@ -120,3 +122,87 @@ def test_signoff_requires_the_controller_and_records_what_was_signed(tmp_path: P
     assert recorded == _ledger_position(agent)
     assert recorded["period"][0] > 0 and recorded["earlier"][0] > 0
     assert done["step"]["status"] == "done" and done["evidence"]["complete"] is True, done["evidence"]
+
+
+def _ready_to_sign(tmp_path: Path) -> tuple[R2rAgent, str, dict[str, Any]]:
+    """A case at the start of step 13: the statements are reviewed and the disclosure package is prepared."""
+    agent = R2rAgent(tmp_path)
+    agent.trace_tools = True
+    agent.reset_erp()
+    agent.seed_period()
+    case_id = agent.open_close_command()
+
+    async def body(a: R2rAgent) -> dict[str, Any]:
+        _, version_id = await a.close_through_statements(case_id)
+        package = await a.disclosure_finish(case_id, await a.disclosure_submit(case_id, version_id))
+        step = await a.r2r_step(case_id, "review_approval", R2R_SIGNOFF)
+        return {"version_id": version_id, "package_id": package["package"]["id"], "step": step}
+
+    return agent, case_id, agent.run(body)
+
+
+async def _simulate_signoff(a: R2rAgent, case_id: str, ready: dict[str, Any]) -> dict[str, Any]:
+    return await a.write(
+        "gateway", "simulate_action", R2R_SIGNOFF, case_id=case_id, step_item_id=ready["step"]["id"],
+        action_type="financial_statements.sign_off",
+        payload={"statements_version_id": ready["version_id"], "disclosure_package_id": ready["package_id"]})
+
+
+def _failures(simulated: dict[str, Any]) -> dict[str, str]:
+    return {r["id"]: r["detail"] for r in simulated["invariant_results"] if not r["passed"]}
+
+
+def test_signoff_requires_a_review_that_lists_the_signed_statements_version(tmp_path: Path) -> None:
+    agent, case_id, ready = _ready_to_sign(tmp_path)
+
+    async def body(a: R2rAgent) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+        right = await a.statements_reviewed(case_id)
+        assert right["document_id"] == ready["version_id"]
+        listed: list[dict[str, Any]] = [
+            {},
+            {"reviewed": [{**right, "document_id": "SV-OTHER"}]},
+            {"reviewed": [{**right, "content_hash": "0" * 64}]},
+            {"reviewed": [right]},
+        ]
+        simulated = []
+        for extra in listed:  # each becomes the latest review of the step
+            await a.write("evidence", "append_review", VERIFIER, case_id=case_id, step_id="financial_statements",
+                          verdict="pass", findings=[], **extra)
+            simulated.append(await _simulate_signoff(a, case_id, ready))
+        return simulated, await _signoffs(a)
+
+    (unlisted, other_version, other_hash, listed), signoffs = agent.run(body)
+
+    for refused in (unlisted, other_version, other_hash):
+        assert refused["state"] == "rejected" and list(_failures(refused)) == ["independent_review_passed"], refused
+        assert refused["derived"]["independent_review_passed"] is False
+    assert listed["state"] == "simulated" and listed["derived"]["independent_review_passed"] is True, listed
+    assert signoffs == []
+
+
+def test_signoff_refuses_a_version_that_no_longer_follows_the_comparison_policy(tmp_path: Path) -> None:
+    (tmp_path / "main").mkdir()
+    agent, case_id, ready = _ready_to_sign(tmp_path / "main")
+    # The same books for the changed policy.
+    (tmp_path / "policy").mkdir()
+    other = R2rAgent(tmp_path / "policy")
+    other.trace_tools = True
+    shutil.copytree(agent.data_root, other.data_root, dirs_exist_ok=True)
+    other.gateway_command = _prior_period_policy(tmp_path / "policy")
+
+    unchanged = agent.run(lambda a: _simulate_signoff(a, case_id, ready))
+
+    async def refuse(a: R2rAgent) -> dict[str, Any]:
+        query = {"version_id": ready["version_id"]}
+        version = (await a.ok("erp", "get_financial_statements", query))["statements"]
+        return {"version": version, "answer": await _simulate_signoff(a, case_id, ready),
+                "signoffs": await _signoffs(a)}
+
+    seen = other.run(refuse)
+    changed = seen["answer"]
+
+    assert seen["version"]["comparison_period"] is None  # generated under close.comparison: none
+    assert seen["signoffs"] == []
+    assert unchanged["state"] == "simulated" and _failures(unchanged) == {}, unchanged
+    assert changed["state"] == "rejected" and list(_failures(changed)) == ["versions_current"], changed
+    assert "close.comparison is prior_period" in _failures(changed)["versions_current"]

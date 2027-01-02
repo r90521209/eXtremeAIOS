@@ -198,8 +198,8 @@ XAIOS-222 的實作說明（`disclosure_package.prepare`）：
 XAIOS-207 的實作說明（`financial_statements.sign_off`）：
 
 - payload：`statements_version_id`、`disclosure_package_id`，不接受其他欄位。簽核者與角色在執行時取自閘道自己的核准紀錄（與付款授權同一做法）。
-- `versions_current`：兩者是本案、本次結帳最新的 active；由閘道自己的讀取重算報表與附表，內容相同；範圍內總帳位置與報表版本產生時記錄的相同（所以不改任何數字的分錄也算，D60）。
-- `independent_review_passed`：證據鏈可驗證；步驟 `financial_statements` 最新的 `independent_review` 是名冊中 verifier 寫的 `pass`，而且在鏈上排在產生該報表版本的 `execution` 紀錄之後。以鏈的順序比較，不比時間（ERP 模擬時間與證據時間不可比）。
+- `versions_current`：兩者是本案、本次結帳最新的 active；由閘道自己的讀取重算報表與附表，內容相同；範圍內總帳位置與報表版本產生時記錄的相同（所以不改任何數字的分錄也算，D60）。版本的 `comparison_period` 另以現行租戶政策重查，沿用 `financial_statements.generate` 的 `comparison_matches_policy` 判斷（XAIOS-323）；政策改變後步驟 11 已完成、無法重新產生（D57），由人處理。
+- `independent_review_passed`：證據鏈可驗證；步驟 `financial_statements` 最新的 `independent_review` 是名冊中 verifier 寫的 `pass`，而且在鏈上排在產生該報表版本的 `execution` 紀錄之後。以鏈的順序比較，不比時間（ERP 模擬時間與證據時間不可比）。該紀錄的 `reviewed` 還必須列出本報表版本（`document_type` 為 `statements_version`），`document_id` 與 `content_hash` 都和 ERP 目前的版本相同；沒有列出即不通過（XAIOS-323）。`reviewed` 由驗證者填寫，閘道只比對內容，不證明驗證者確實讀過。
 - `no_open_exceptions`：tracker 中本案沒有 `open` 的例外。`variances_explained`：由重算的內容判定，差異說明以 `financial_statements.generate` 的同一套規則再查一次。
 - 衍生事實 `content_hash` 是 `signed_content_hash`；讀不到時為空值且 `versions_current` 不通過。
 - 本版沒有 `grni_accrual_agrees`（D76，XAIOS-274）。
@@ -213,6 +213,7 @@ XAIOS-253 的實作說明（`audit_package.assemble`）：
   - 調整分錄：公司、類型、金額、結帳執行與計算基礎要等於動作紀錄的 `payload` 與 `derived`，分錄期間的下月首日要等於動作記錄的迴轉日（XAIOS-256），借貸明細要是該類型科目與該金額。
   - 迴轉分錄另須是原分錄（由 ERP 讀回，且通過上一點）的鏡像：同公司、同金額、借貸逐行對調、期間為原分錄的下一個月。
   任一項讀不到或不知道，就視為沒有軌跡。暫存的迴轉分錄由下期結帳的批次過帳（XAIOS-256）。
+- `signed_off`（XAIOS-323）：ERP 的簽核列本身不是證據。除本案、本次結帳有 active 的 `statements_signoff` 外，還要有本案 `verified` 的 `financial_statements.sign_off` 動作，其 `erp_refs` 就是該簽核列、五種 R3 紀錄齊全、所在證據鏈驗證通過（與分錄軌跡同一套核對）。
 - 規則以外多一個衍生事實 `index_hash`：核准到執行之間步驟 1 至 13 的證據、分錄、試算表、對帳或簽核有改變，動作轉 EXPIRED。索引不含步驟 14 的紀錄與沒有 `step_id` 的 `tool_call`。
 - 動作模組可提供 `erp_facts`，只在預覽與執行時交給 ERP，不存入動作紀錄、不回給代理。
 - 上表第 `audit_package.assemble` 列中「目前結案時沒有任何檢查強制」一句已被 D64 取代：tracker 結案時對每個步驟（含 14、15）執行 `check_step`。

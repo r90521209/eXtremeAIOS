@@ -15,6 +15,8 @@ The agent names only the close run. Everything else is read by the gateway: this
 - The index holds the evidence of those steps only, so this action's own records do not change it. Its hash is a
   derived fact (a change after the approval expires the request); the index itself goes to the ERP write through
   :func:`erp_facts` and never through the agent.
+- Sign-off (XAIOS-323): the ERP row is not evidence by itself. A verified ``financial_statements.sign_off`` action of
+  this case must have written exactly that row, with every R3 kind of evidence on a chain that verifies.
 
 A read or ingest that fails is raised, so nothing is simulated or written.
 """
@@ -47,6 +49,7 @@ PAYLOAD_SCHEMA: dict[str, Any] = {
 _THIS_ACTION = "audit_package.assemble"
 _PARK, _POST, _ADJUST = "journal.park", "journal_batch.post", "adjusting_journal.post"
 _VALIDATE = "journal_batch.validate"
+_SIGN_OFF = "financial_statements.sign_off"
 _VERIFIED = "verified"
 _PAGE = 100  # search_documents returns at most this many; a full page may hide more, so it counts as unreadable
 _MESSAGES_PER_STEP = 3
@@ -128,7 +131,7 @@ def _is_mirror(journal: Mapping[str, Any], original: Mapping[str, Any]) -> bool:
 
 
 class _Trails:
-    """Which journals the gateway's own records and the evidence chains can account for."""
+    """Which journals and sign-offs the gateway's own records and the evidence chains can account for."""
 
     def __init__(self, context: Mapping[str, Any], erp: Any) -> None:
         self._erp = erp
@@ -163,6 +166,10 @@ class _Trails:
             ):
                 return str(record["action_id"])
         return None
+
+    def signed_by(self, signoff_id: str, case_id: str) -> str | None:
+        """The verified sign-off action of the case that wrote this sign-off; ``None`` is a missing trail."""
+        return self._evidenced(_SIGN_OFF, signoff_id, lambda record: record["case_id"] == case_id)
 
     def _batch_held(self, journal: Mapping[str, Any], post: Mapping[str, Any]) -> bool:
         """Whether the batch of the post action held this journal as it is now.
@@ -241,6 +248,9 @@ def _examine(payload: Mapping[str, Any], erp: Any, context: Mapping[str, Any]) -
     signoffs = _documents(erp, "statements_signoff", {"case_id": case_id, "close_run_id": run["id"], "status": "active"})
     if not signoffs:
         found["signoff_problem"] = "the ERP holds no active sign-off of the statements for this close run"
+    elif trails.signed_by(signoffs[0]["id"], case_id) is None:
+        found["signoff_problem"] = (
+            f"no verified {_SIGN_OFF} action of this case with complete evidence wrote the sign-off {signoffs[0]['id']}")
     reconciliations = _documents(erp, "reconciliation_certificate", {"close_run_id": run["id"], "status": "active"})
     if reconciliations is None:
         found["index_problem"] = "the reconciliations of the close run cannot all be read"
