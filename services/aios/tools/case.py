@@ -1,16 +1,19 @@
-"""Human case tool (XAIOS-300, D73).
+"""Human case tool (XAIOS-300, D73; resume: XAIOS-370, D89).
 
 ``python -m aios.tools.case resolve-exception <item_id> --as human:<id> --resolution "..."`` moves an ``open``
 exception item to ``resolved`` and stores the resolution text; ``python -m aios.tools.case cancel <case_id> --as
-human:<id> --reason "..."`` moves an ``open`` or ``on_hold`` case to ``cancelled``. Neither is an MCP tool, so
-agents cannot call them. Neither checks roles (as ``approve``), and neither touches the ERP, gateway actions or
+human:<id> --reason "..."`` moves an ``open`` or ``on_hold`` case to ``cancelled``; ``python -m aios.tools.case
+resume <case_id> --as human:<id> --reason "..."`` moves an ``on_hold`` case back to ``open``. None is an MCP tool,
+so agents cannot call them. None checks roles (as ``approve``), and none touches the ERP, gateway actions or
 approvals.
 
 Each refuses, changing nothing and writing no evidence, when the item does not exist, has the wrong type or
-status, the text is blank, or the actor is not ``human:<id>`` or is a roster agent. On success it first appends
-one ``work_item_change`` (actor the human, ``data.operation`` ``resolve_exception`` or ``cancel_case``, with the
-text, no top-level ``step_id``; the step of an exception item is in ``data.step_id``) to the case chain, and only
-when that succeeded changes the tracker. If the evidence cannot be written the tracker stays unchanged.
+status, the text is blank, or the actor is not ``human:<id>`` or is a roster agent. ``resume`` also refuses while
+the case has an open exception, and for a case handled by a script (``facts.handler``). On success each first appends
+one ``work_item_change`` (actor the human, ``data.operation`` ``resolve_exception``, ``cancel_case`` or
+``resume_case``, with the text, no top-level ``step_id``; the step of an exception item is in ``data.step_id``) to
+the case chain, and only when that succeeded changes the tracker. If the evidence cannot be written the tracker
+stays unchanged.
 
 Exit codes: 0 done, 1 refused (nothing changed), 2 usage error, 4 invalid run context, evidence or storage.
 Errors are one line on stderr.
@@ -28,9 +31,10 @@ from aios.adapters.tracker.local import LocalTrackerAdapter
 from aios.common.config import ConfigInvalid, load_for_service
 from aios.common.context import ContextError
 from aios.common.errors import ToolError
+from aios.dispatcher.run import HANDLER_SCRIPT
 from aios.evidence import chain
 
-__all__ = ["Refused", "cancel_case", "main", "resolve_exception"]
+__all__ = ["Refused", "cancel_case", "main", "resolve_exception", "resume_case"]
 
 EXIT_OK = 0
 EXIT_FAILED = 1
@@ -121,6 +125,25 @@ def cancel_case(
     return _apply(adapter, item, actor, "cancel_case", "cancelled", {}, "reason", reason)
 
 
+def resume_case(
+    adapter: TrackerAdapter, case_id: str, actor: str, reason: str, *, roster: Collection[str] = ()
+) -> dict[str, Any]:
+    """Reopen an on-hold case with no open exception; raises :class:`Refused` (nothing written) or an environment
+    error. The dispatcher wakes the case afterwards; a resume approves nothing."""
+    _check_actor(actor, reason, "reason", roster)
+    item = _load(adapter, case_id, "case", ("on_hold",))
+    if (item.get("facts") or {}).get("handler") == HANDLER_SCRIPT:
+        raise Refused(
+            f"case {case_id!r} is handled by a script (facts.handler); the dispatcher never wakes it, "
+            "so a resumed case would stay open with nobody working on it"
+        )
+    unresolved = adapter.search(type="exception", case_id=case_id, status=["open"])
+    if unresolved:
+        ids = ", ".join(sorted(e["id"] for e in unresolved))
+        raise Refused(f"case {case_id!r} has open exceptions, resolve them first: {ids}")
+    return _apply(adapter, item, actor, "resume_case", "open", {}, "reason", reason)
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m aios.tools.case", description="Human control of cases and exceptions.")
     commands = parser.add_subparsers(dest="command", required=True)
@@ -132,6 +155,10 @@ def _parser() -> argparse.ArgumentParser:
     cancel.add_argument("case_id")
     cancel.add_argument("--as", dest="actor", required=True, metavar="human:<id>")
     cancel.add_argument("--reason", required=True)
+    resume = commands.add_parser("resume", help="reopen an on-hold case whose exceptions are resolved")
+    resume.add_argument("case_id")
+    resume.add_argument("--as", dest="actor", required=True, metavar="human:<id>")
+    resume.add_argument("--reason", required=True)
     return parser
 
 
@@ -142,8 +169,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         adapter = LocalTrackerAdapter()
         if args.command == "resolve-exception":
             item = resolve_exception(adapter, args.item_id, args.actor, args.resolution, roster=roster)
-        else:
+        elif args.command == "cancel":
             item = cancel_case(adapter, args.case_id, args.actor, args.reason, roster=roster)
+        else:
+            item = resume_case(adapter, args.case_id, args.actor, args.reason, roster=roster)
     except Refused as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_FAILED
