@@ -348,6 +348,25 @@ def test_decision_without_progress_opens_an_exception(tmp_path: Path) -> None:
     assert found["records"][0]["actor"] == {"type": "service", "id": "dispatcher"}
 
 
+def test_invalid_decision_wakes_no_run(tmp_path: Path) -> None:
+    """XAIOS-321 AC3: a decision by someone without the role wakes nothing; the right approver's decision wakes once."""
+    agent, script = _setup(tmp_path)
+    case_id = agent.create_case("invalid decision")
+    approval_id = agent.run(lambda a: a.pending_quote(case_id, 10.2))["approval"]["id"]
+    with _running(tmp_path, script):
+        _wait("first iteration", lambda: bool(_log(tmp_path)))
+        decided = tool(agent.env, "approve", approval_id, "--as", "human:fin.mgr", "--decision", "approved")
+        assert decided.returncode == 0, decided.stderr
+        _wait_iterations(tmp_path, 5)
+        assert _records(tmp_path) == []
+        assert not _exceptions(agent, case_id)
+        _decide(agent, approval_id)
+        _wait_runs(tmp_path, 1)
+        _wait_iterations(tmp_path, 5)
+    assert [(r["wake_reason"], r["is_error"]) for r in _records(tmp_path)] == [("approval_decided", False)]
+    assert not _exceptions(agent, case_id)
+
+
 def _quote_waiting(agent: FakeAgent, title: str) -> str:
     """A case whose quote is sent and waits for the customer (time limit in the O2C process: 30 days)."""
     case_id = agent.create_case(title)
