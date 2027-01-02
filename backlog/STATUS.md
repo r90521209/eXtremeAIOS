@@ -1035,6 +1035,12 @@ python tests/integration/run_r2r_demo.py --keep <新的或空的目錄>   # 保�
 
 已知限制：代理正常結束但步驟仍是 `in_progress` 時，執行程式等租約到期再啟動派工程式，派工程式不喚醒代理，改開「沒有進展」例外單並停止（只有失敗的執行會在租約到期後喚醒）。
 
+## R-B 第一段：R15 的準備（XAIOS-365，不花費用）
+
+只用假的 claude 走通（開案到發布被擋下，4 張核准單，`verification_failed`，之後不喚醒），沒有呼叫模型。不花錢段完成；真實代理的執行與數字待第二段記錄。
+
+指令：`python tests/real_agent/run_r15_rb.py --act-as "<名字>" --claude <claude>`（花費用）；驗收：`pytest tests/real_agent/test_rb_r15.py --real-run-dir <執行組>`。帳本與 R02 相同。
+
 ## 垂直切片的順序
 
 需求方 2026-12-05 決定：垂直切片先做 O2C。出處：Jira XAIOS-14；`docs/decisions.md` 的 Q7 已同步改為已決定。
