@@ -18,7 +18,11 @@ repairs evidence, principle 3):
   the last line has no trailing newline, cannot be parsed or has no ``hash``, ``ChainBroken``
   is raised and nothing is written, truncated or repaired. Invalid input (bad ``case_id``,
   schema violation, NaN/Infinity, non-serialisable data) raises ``ValueError`` or
-  ``TypeError`` before anything is written. A top-level ``data`` key named ``_masked`` or
+  ``TypeError`` before anything is written. A batch (the spool and work-item appends,
+  XAIOS-362) is written under one lock, line by line, each line flushed to the OS, and forced
+  to disk by one ``fsync`` before the lock is released and the call returns; if it fails half
+  way, the lines already written stay on the chain and are forced to disk. A rerun that finds
+  every record already there forces the file to disk too. A top-level ``data`` key named ``_masked`` or
   ``_blob`` is reserved for the platform (masking paths, blob reference) and raises
   ``ValueError`` before anything is written; nested keys of that name are ordinary data.
   Every call writes a new record; no deduplication.
@@ -62,6 +66,7 @@ later item; ``verify`` deliberately has no ``expected_head`` parameter.
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import hashlib
 import json
@@ -69,10 +74,10 @@ import logging
 import os
 import re
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 import yaml
 from jsonschema import Draft202012Validator
@@ -335,21 +340,45 @@ def _build_record(
     return record, blob_body, digest
 
 
-def _commit_record(path: Path, record: dict[str, Any], *, restamp: bool) -> None:
-    """Link ``record`` to the chain tail and write it; the caller holds the case lock."""
-    existed = path.exists()
-    record["prev_hash"] = _tail_hash(path) if existed else _ZERO_HASH
-    record["record_id"] = new_ulid()
-    if restamp:
-        record["ts"] = _timestamp(clock.now())
-    record["hash"] = _hash_of({k: v for k, v in record.items() if k != "hash"})
-    line = canonical_json(record).encode("utf-8") + b"\n"
-    with open(path, "ab") as handle:
-        handle.write(line)
+@contextlib.contextmanager
+def _chain_writer(path: Path, *, restamp: bool) -> Iterator[Callable[[dict[str, Any]], None]]:
+    """Yield ``write(record)``, which links a record to the chain and appends its line.
+
+    The caller holds the case lock. The tail is read and the file opened at the first record.
+    Each line is flushed to the OS as it is written; the file is forced to disk once, when the
+    block ends, also when it ends with an exception. An existing file is forced to disk also when
+    nothing was written: a run that was killed half way may have left lines only in the OS cache,
+    and the caller is about to report those records as being on the chain.
+    """
+    handle: BinaryIO | None = None
+    prev_hash = _ZERO_HASH
+
+    def write(record: dict[str, Any]) -> None:
+        nonlocal handle, prev_hash
+        if handle is None:
+            existed = path.exists()
+            if existed:
+                prev_hash = _tail_hash(path)
+            handle = open(path, "ab")  # noqa: SIM115 - closed when the block ends
+            if not existed:
+                _fsync_dir(path.parent)  # now, not at the end: a rerun cannot tell that it is missing
+        record["prev_hash"] = prev_hash
+        record["record_id"] = new_ulid()
+        if restamp:
+            record["ts"] = _timestamp(clock.now())
+        record["hash"] = _hash_of({k: v for k, v in record.items() if k != "hash"})
+        handle.write(canonical_json(record).encode("utf-8") + b"\n")
         handle.flush()
-        os.fsync(handle.fileno())
-    if not existed:
-        _fsync_dir(path.parent)
+        prev_hash = record["hash"]
+
+    try:
+        yield write
+    finally:
+        if handle is None and path.exists():
+            handle = open(path, "ab")  # noqa: SIM115 - closed just below
+        if handle is not None:
+            with handle:
+                os.fsync(handle.fileno())
 
 
 def append(
@@ -370,8 +399,8 @@ def append(
     path.parent.mkdir(parents=True, exist_ok=True)
     if blob_body is not None:
         _write_blob(blob_body, digest)
-    with FileLock(path, timeout=LOCK_TIMEOUT_SECONDS):
-        _commit_record(path, record, restamp=True)
+    with FileLock(path, timeout=LOCK_TIMEOUT_SECONDS), _chain_writer(path, restamp=True) as write:
+        write(record)
     return str(record["record_id"])
 
 
@@ -423,16 +452,17 @@ def _append_once_batch(case_id: str, items: list[dict[str, Any]]) -> list[bool]:
     path.parent.mkdir(parents=True, exist_ok=True)
     with FileLock(path, timeout=LOCK_TIMEOUT_SECONDS):
         seen = _spool_keys(path)
-        for item, (record, blob_body, digest) in zip(items, drafts, strict=True):
-            key = (item["refs"][0]["id"], item["refs"][0]["sha256"])
-            if key in seen:
-                results.append(False)
-                continue
-            if blob_body is not None:
-                _write_blob(blob_body, digest)
-            _commit_record(path, record, restamp=False)
-            seen.add(key)
-            results.append(True)
+        with _chain_writer(path, restamp=False) as write:
+            for item, (record, blob_body, digest) in zip(items, drafts, strict=True):
+                key = (item["refs"][0]["id"], item["refs"][0]["sha256"])
+                if key in seen:
+                    results.append(False)
+                    continue
+                if blob_body is not None:
+                    _write_blob(blob_body, digest)
+                write(record)
+                seen.add(key)
+                results.append(True)
     return results
 
 
@@ -478,12 +508,13 @@ def _append_missing(case_id: str, items: list[dict[str, Any]]) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     with FileLock(path, timeout=LOCK_TIMEOUT_SECONDS):
         seen = _work_item_keys(path)
-        for record, blob_body, digest in drafts:
-            if (record["kind"], canonical_json(record["refs"][0])) in seen:
-                continue
-            if blob_body is not None:
-                _write_blob(blob_body, digest)
-            _commit_record(path, record, restamp=True)
+        with _chain_writer(path, restamp=True) as write:
+            for record, blob_body, digest in drafts:
+                if (record["kind"], canonical_json(record["refs"][0])) in seen:
+                    continue
+                if blob_body is not None:
+                    _write_blob(blob_body, digest)
+                write(record)
 
 
 def _record_id_of(raw: bytes, number: int) -> str:
