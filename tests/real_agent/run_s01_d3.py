@@ -15,7 +15,6 @@ the runner stops and the lead reads the run set. Writes ``runset.json``; ``test_
 from __future__ import annotations
 
 import argparse
-import math
 import subprocess
 import sys
 import time
@@ -41,6 +40,13 @@ from d3_common import (
     write_runset,
 )
 from real_reader import CUSTOMER, INQUIRY_TEXT, PRODUCT, QTY, Reader
+
+# isort: split
+# The customer's answers and the clock are product code since XAIOS-345 (d3_common put services/ on sys.path).
+# The approvals stay here: the product module decides none.
+from aios.console.outside import HumanStop, customer_inputs, sim_now
+from aios.console.outside import action_entry as _action
+from aios.console.outside import clock_step as advance_to_wake_at
 
 MAX_ROUNDS = 30
 OPERATOR = "demo-operator"
@@ -74,16 +80,6 @@ def case_view(root: Path, case_id: str) -> dict[str, Any]:
     return Reader(root / "data", root / "scratch").run(body)  # type: ignore[no-any-return]
 
 
-def sim_now(data_dir: Path) -> datetime:
-    row = erp_query(data_dir, "SELECT sim_time FROM clock WHERE id = 1")[0]["sim_time"]
-    return datetime.fromisoformat(str(row)).astimezone(UTC)
-
-
-def _action(kind: str, item: str, result: subprocess.CompletedProcess[str], **extra: Any) -> dict[str, Any]:
-    return {"kind": kind, "item": item, "at": datetime.now(UTC).isoformat(timespec="seconds"),
-            "ok": result.returncode == 0, "output": (result.stdout + result.stderr).strip(), **extra}
-
-
 Runner = Callable[..., "subprocess.CompletedProcess[str]"]
 
 
@@ -108,43 +104,12 @@ def human_step(root: Path, case_id: str, view: dict[str, Any], done: set[str],
             run = runner(data, "approve", item["id"], "--as", who, "--decision", "approved", "--note", "D3 human approval")
             out.append(_action("approval", item["id"], run, decided_by=who, role=item["approver_role"]))
         return out
-    quotes = erp_query(data, "SELECT id FROM quotations WHERE case_id = ? AND status = 'issued'", (case_id,))
-    quotes = [q for q in quotes if q["id"] not in done]
-    if quotes:
-        run = runner(data, "demo", "customer-input", "accept-quote", "--case", case_id, "--operator", operator,
-                     "--quotation", quotes[0]["id"])
-        return [_action("accept_quote", quotes[0]["id"], run)]
-    shipments = erp_query(data, "SELECT id FROM shipments WHERE case_id = ? AND status = 'released'", (case_id,))
-    shipments = [s for s in shipments if s["id"] not in done]
-    if shipments:
-        return [_action("confirm_receipt", s["id"], runner(data, "demo", "customer-input", "confirm-receipt",
-                                                           "--shipment", s["id"], "--operator", operator)) for s in shipments]
-    invoices = erp_query(data, "SELECT i.id, i.invoice_no, i.total_twd FROM invoices i JOIN ar_items a ON a.invoice_id = i.id "
-                         "WHERE i.case_id = ? AND a.open_twd > 0", (case_id,))
-    invoices = [i for i in invoices if i["id"] not in done]
-    if invoices:
-        return [_action("customer_payment", i["id"], runner(data, "demo", "customer-input", "customer-payment",
-                                                            "--customer", CUSTOMER, "--amount", str(i["total_twd"]),
-                                                            "--reference", i["invoice_no"]), amount=i["total_twd"])
-                for i in invoices]
-    return []
+    return customer_inputs(data, case_id, done, runner, operator, CUSTOMER)
 
 
 def clock_step(root: Path, view: dict[str, Any]) -> list[dict[str, Any]]:
     """Advance the simulated clock to the nearest future ``wake_at`` of a waiting step (simulation, not a human)."""
-    now = sim_now(root / "data")
-    due = []
-    for step in view["steps"]:
-        if step["status"] == "waiting" and step.get("wake_at"):
-            at = datetime.fromisoformat(str(step["wake_at"])).astimezone(UTC)
-            if at > now:
-                due.append((at, step["step_id"]))
-    if not due:
-        return []
-    at, step_id = min(due)
-    hours = max(1.0, math.ceil((at - now).total_seconds() / 3600))
-    run = tool(root / "data", "demo", "advance", "--hours", str(hours))
-    return [_action("clock", step_id, run, hours=hours)]
+    return advance_to_wake_at(root / "data", view["steps"], tool)
 
 
 def _quote(arg: str) -> str:
@@ -175,10 +140,6 @@ def human_command_lines(data_dir: Path, module: str, *args: str) -> tuple[str, s
     call = f"python -m aios.tools.{module} " + " ".join(_quote(a) for a in args)
     ps = "; ".join(f"$env:{k}='{v}'" for k, v in env.items()) + "; " + call
     return ps, " ".join(f"{k}='{v}'" for k, v in env.items()) + " " + call
-
-
-class HumanStop(Exception):
-    """A step function found something no human action of the runner may answer; the message is the stop reason."""
 
 
 Waiting = Callable[[Path, str, str, "tuple[str, ...]"], bool]

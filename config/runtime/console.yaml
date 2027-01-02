@@ -7,6 +7,13 @@ server:
   access_token_env: AIOS_CONSOLE_TOKEN   # required when bind is not a loopback address
   refresh_seconds: 10
 
+demo:
+  # Estimated model cost of one real-agent demo case, shown before it is started (XAIOS-345). Rounded up from the
+  # measured runs in the real-run cost ledgers (experiments/d1, d3, p_b), USD: S01 3.83 and 3.85; S04 1.97 and 2.01;
+  # S08 0.10 to 0.14; P01 5.07 and 5.17; P12 2.99 and 3.08; P14 1.03 and 1.06. Estimates only: the limits that
+  # stop spending are the 20 USD cap of a demo start and dispatcher.yaml `budget`.
+  agent_estimates_usd: {S01: 4, S04: 2.5, S08: 0.2, P01: 5.5, P12: 3.5, P14: 1.5}
+
 cache:
   tracker_ttl_seconds: 15                # protects the work tracker's API quota
 
