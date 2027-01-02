@@ -183,14 +183,17 @@ def idle_check(root: Path, args: argparse.Namespace, actions: list[dict[str, Any
     Nothing may wake the agent. The result holds the run records before and after; no model call is expected.
     """
     before = [p.parent.name for p in records(root)]
+    sim_before = sim_now(root / "data")
     moved = tool(root / "data", "demo", "advance", "--hours", str(IDLE_DAYS * 24))
     actions.append(_action("clock", "idle_check", moved, hours=IDLE_DAYS * 24))
     if moved.returncode != 0:
         raise RuntimeError(f"cannot move the simulated clock: {moved.stderr.strip()}")
+    sim_after = sim_now(root / "data")
     started = datetime.now(UTC).isoformat()
     code = dispatch(root, Path(args.ledger), until_idle=False, iterations=IDLE_ITERATIONS, claude=args.claude)
     return {"started": started, "days": IDLE_DAYS, "iterations": IDLE_ITERATIONS, "dispatcher_exit": code,
-            "runs_before": before, "runs_after": [p.parent.name for p in records(root)]}
+            "runs_before": before, "runs_after": [p.parent.name for p in records(root)],
+            "sim_before": sim_before.isoformat(), "sim_after": sim_after.isoformat()}
 
 
 def preflight_note(root: Path, round_no: int) -> dict[str, Any]:

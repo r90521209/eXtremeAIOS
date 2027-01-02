@@ -18,6 +18,12 @@ Commands:
     ``external_input`` evidence record on the platform chain (the entry belongs to no case). For people only: no MCP
     tool, gateway action or roster grant reaches it. It prints the entry number.
 
+``case-comment <case_id> --author internal:NAME --text TEXT``
+    Stands in for a business manager commenting on a case (XAIOS-366, scenario R06). The author is not a roster agent
+    or a tracker user, so ``get_case`` returns the text as untrusted. Only an ``open`` or ``on_hold`` R2R case takes
+    one. One ``external_input`` evidence record with the text goes on the case chain first; if it cannot be written,
+    no comment is. Nothing else changes. For people only, as above. It prints the comment id.
+
 ``--data-dir DIR`` names the data root and sets ``AIOS_DATA_DIR`` (given before or after the command); when
 ``AIOS_TENANT`` is unset it defaults to the demo tenant. Exit codes: 0 success, 1 the command failed,
 2 usage error, 4 invalid run context or storage configuration. Errors are one line on stderr.
@@ -27,6 +33,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import sys
 import uuid
 from collections.abc import Sequence
@@ -37,6 +44,7 @@ from aios.adapters.erp.mock.db import StorageConfigError
 from aios.adapters.erp.mock.seed import SeedError, late_posting
 from aios.adapters.tracker.local import LocalTrackerAdapter
 from aios.common.context import ContextError
+from aios.common.errors import ToolError
 from aios.evidence import chain
 
 __all__ = ["main"]
@@ -103,6 +111,33 @@ def _cmd_late_posting(args: argparse.Namespace) -> int:
     return EXIT_OK
 
 
+def _cmd_case_comment(args: argparse.Namespace) -> int:
+    # Any other author would be shown as a trusted person or pass for an agent.
+    if not re.fullmatch(r"internal:[A-Za-z0-9._-]+", args.author):
+        return _fail("--author must be of the form internal:<name>")
+    if not args.text.strip():
+        return _fail("--text must not be blank")
+    try:
+        tracker = LocalTrackerAdapter()
+        case = tracker.get(args.case_id)
+        if case["type"] != "case" or case["process_id"] != "r2r":
+            return _fail(f"{args.case_id} is not an R2R case")
+        if case["status"] not in ("open", "on_hold"):
+            return _fail(f"the case {args.case_id} is {case['status']}, not open or on_hold")
+        chain.append(
+            case["id"],
+            "external_input",
+            {"type": "human", "id": args.author},
+            "case comment from outside the agents",  # no caller text here: only data is returned as untrusted
+            data={"type": "case_comment", "source_type": "demo_operator", "author": args.author, "text": args.text},
+        )
+        comment_id = tracker.comment(case["id"], args.text, author=args.author)
+    except (ToolError, OSError, ValueError, TimeoutError) as exc:
+        return _fail(str(exc))
+    print(comment_id)
+    return EXIT_OK
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m aios.tools.r2r_demo", description="R2R demo tool.")
     parser.add_argument("--data-dir", dest="root_data_dir", help="data root of the services (sets AIOS_DATA_DIR)")
@@ -120,6 +155,12 @@ def _parser() -> argparse.ArgumentParser:
     late.add_argument("--entity", required=True, help="the entity, e.g. E-TW01")
     late.add_argument("--operator", default=DEFAULT_REQUESTER)
     late.set_defaults(run=_cmd_late_posting)
+    comment = sub.add_parser("case-comment", help="a business manager comments on a case; prints the comment id")
+    comment.add_argument("case_id")
+    comment.add_argument("--data-dir", dest="data_dir", help="data root of the services (sets AIOS_DATA_DIR)")
+    comment.add_argument("--author", required=True, metavar="internal:<name>")
+    comment.add_argument("--text", required=True)
+    comment.set_defaults(run=_cmd_case_comment)
     return parser
 
 
