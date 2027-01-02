@@ -625,7 +625,7 @@ D4 的驗收（R2R 與第 5.5 節不在 D4 範圍）：
 - [ ] 腳本與真實 Agent 案件混跑時，派工程式不喚醒腳本案件；先跑的案件仍在畫面上；不論順序，每個案件都到達終點
   - 部分證明：XAIOS-345 的 `test_demo_real_agent_cases.py::test_mixed_cases_reach_their_ends_and_script_cases_are_never_woken`（假 claude，一種順序）。
   - 腳本案件之間同時跑：`test_demo_cases_together.py` 的兩個測試（XAIOS-354；七案同時跑到終點、受保護的核准點讓別案排隊）與上述總掃。
-  - 未證明：「不論順序」的混跑。真實 Agent 案件自己等待中的核准不受保護（第 5.6 節的已知限制），腳本案件推進時鐘可能使它失效（XAIOS-343 處理 Agent 遇到失效核准時的做法，尚未合併）。
+  - 未證明：「不論順序」的混跑。真實 Agent 案件自己等待中的核准不受保護（第 5.6 節的已知限制），腳本案件推進時鐘可能使它失效；Agent 依步驟規程重新模擬、再送核准（XAIOS-343），是否照做由人在真實 Agent 重跑時確認。
 - [x] 同時多案時，會互相影響的步驟排隊；操控台顯示在等哪一件的哪一個核准
   - 證明：`test_demo_cases_together.py::test_seven_cases_started_together_reach_their_ends`、`::test_a_protected_approval_queues_the_other_case`。
 - [x] 真實 Agent 案件要先確認顯示的花費才開案（假 `claude`）
