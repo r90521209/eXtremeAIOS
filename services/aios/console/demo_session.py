@@ -297,7 +297,12 @@ class DemoSession:
             self._check_open()
             self.runner.prepare()  # seeds the ERP of a new data directory, so that the check has something to read
             self._check_can_finish(case)
-            case_id = self.runner.start(case.key)
+            try:
+                case_id = self.runner.start(case.key)
+            except AssertionError as exc:  # a demo command failed; its error line says why (the masked text only)
+                print(f"console: opening {case.key}: {self._service.redactor().scrub(str(exc))[-500:]}",
+                      file=sys.stderr, flush=True)  # fmt: skip
+                raise DemoError(409, "開案沒有成功，請再按一次；還是不行就按重來") from exc
             self._cases.append((case_id, case.key, MODE_SCRIPT))
         return case_id
 
