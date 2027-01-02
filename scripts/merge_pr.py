@@ -140,7 +140,8 @@ def main():
         break
 
     if v.get("mergeStateStatus") != "CLEAN":
-        refuse("PR is not CLEAN (mergeStateStatus=%s). BEHIND: gh pr update-branch, wait for CI again; DIRTY: conflicts" % v.get("mergeStateStatus"), 8)
+        refuse("PR is not CLEAN (mergeStateStatus=%s). BEHIND: gh pr update-branch (REST: gh api -X PUT repos/{owner}/{repo}/pulls/%d/update-branch), wait for CI again; DIRTY: conflicts"
+               % (v.get("mergeStateStatus"), a.pr), 8)
 
     files = [f["path"] for f in v.get("files", [])]
     if a.kind == "housekeeping":

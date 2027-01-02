@@ -317,6 +317,90 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
   - 步驟中文名稱同時寫在 `bind.js`（第 5.4 節的名稱表）與 `config/runtime/console.yaml` 的 `step_labels`（較短的欄位標籤），改名要兩邊看。
   - 讀不到來源、開著說明時斷線、保留捲動位置只做過手動檢查，沒有自動測試（本票只一個測試，D45）。
 
+## D4-4c 畫面上的核准與退回（XAIOS-325）
+
+- 完成內容：`services/aios/console/demo_actions.py`（示範模式啟動時註冊 `POST /demo/approvals/{item_id}/decision`，經 `approve.record_decision`）；O2C 腳本的退回處理；主控台程序內跑腳本時不改環境與快取的執行脈絡；示範模式拒絕以儲存庫 `var/` 內的目錄啟動。細節見 `docs/specs/ops-console.md` 第 5.12 節。
+- 測試：`tests/integration/test_console_demo_approval.py` 四個測試，每個驗收條件一個。
+- 已知限制：
+  - 畫面按鈕屬 XAIOS-344，本票只有端點。
+  - `pressed.jsonl` 不是證據，也不在雜湊鏈中。
+  - 同一角色有多個持有人時取 `human_users` 中第一個。
+
+## D4-4d 退回核准後案件依流程停下（XAIOS-348）
+
+- 完成內容：O2C 與 P2P 腳本共用退回處理（`services/aios/console/scripts/rejection.py`），例外類型與案件狀態讀流程定義的 `on_outcome.rejected`；P2P 四個核准點掛上；步驟記 `outcome: rejected`；退回原因寫一筆 `decision` 證據；付款授權模擬前的理由改為繁體中文。更正 XAIOS-325：O2C 授信退回改開 `credit_rejected`、案件 `on_hold`（情境 S05）。細節見 `docs/specs/ops-console.md` 第 5.9、5.12 節。政策、角色、流程設定、種子與情境預期都沒有改。
+- 測試：`tests/integration/test_console_p2p_rejection.py` 兩個測試（共用一個暫存資料目錄）；`test_console_demo_approval.py` 的退回測試改斷言 `credit_rejected` 與 `on_hold`。
+- 已知限制：
+  - 採購單與合約兩個核准點共用同一掛鉤，沒有各自的測試。
+  - 退回後沒有重送或復原；畫面按鈕屬 XAIOS-344。
+
+## D4-2c 待辦與核准頁接真實案件，外部文字只當文字（XAIOS-328）
+
+- 完成內容：待辦與核准頁在原型假待辦之前列出真實案件的待核准、例外、停留過久（沒有按鈕）；交易執行中心顯示客戶詢價原文；外部文字一律經 `bind.js` 的 `el()` 寫成文字節點。細節見 `docs/specs/ops-console.md` 第 5.11 節。
+- 測試：`tests/integration/test_console_portal.py` 增兩個測試（共用一份三個案件的暫存資料）。刻意破壞（寫入函式改用 `innerHTML`、真實區塊移到假待辦之後、`attention` 漏掉例外）都會讓測試失敗，已還原。
+- 已知限制：
+  - 信件中心尚未接系統資料（XAIOS-315），AC4 在該頁只確認沒有執行指令碼、沒有由這段文字產生的元素。
+  - 夾帶指令碼的客戶名稱放在案件名稱（系統畫面上唯一會出現客戶名稱的地方）；客戶主檔名稱沒有送到畫面。
+
+## D4-4e 產品畫面的核准與退回按鈕（XAIOS-344）
+
+- 完成內容：待辦與核准頁與交易執行中心依原型角色顯示「核准」「退回」與確認視窗；`demo-session.js` 讀取啟動通行碼；開票、收入認列、營收報告三個決策摘要改中文。細節見 `docs/specs/ops-console.md` 第 5.13 節。
+- 測試：`tests/integration/test_console_approvals.py` 四個測試，每個驗收條件一個；XAIOS-328 的一條斷言改為只斷言沒有 `button`。規格列的刻意破壞都讓測試失敗，已還原。P01、P02 的確認視窗只做過一次手動檢查。
+- 已知限制：
+  - 通行碼可能留在瀏覽器歷史或啟動命令列；只限本機、每次啟動更換。
+  - P2P 案件在決標前（例如保留預算）沒有供應商，確認視窗顯示「—」；決標後顯示得標供應商。案件金額在開立採購單前顯示「—」，要核准的金額看「系統查核資料」。
+
+## D4-5a 操控台與腳本案件（XAIOS-317）
+
+- 完成內容：示範模式的操控台（`/console`）列出 9 個案件並啟動腳本案件；`POST /demo/cases`、`GET /demo/state`；開案前檢查庫存、預算與未承諾預算的 P2P 案件；腳本案件改用像一般訂單與請購的名稱。細節見 `docs/specs/ops-console.md` 第 5.14 節。
+- 測試：`tests/integration/test_demo_operator_console.py` 三個測試，每個驗收條件一個；`test_demo_writes_require_token` 的 `create_case` 預期由 501 改為 400。
+- 已知限制：真實 Agent 屬 XAIOS-345；重來與時鐘屬 XAIOS-346；啟動捷徑屬 XAIOS-347。
+
+## D4-3a 產品畫面的數字、信件中心與日期（XAIOS-315）
+
+- 完成內容：控制塔、營運總覽、職務儀表板的數字為原型起點加本次啟動後的真實增量；信件中心最上面列寄件匣的信；原型的固定日期改由啟動當天推算（`/portal/today.js`）。細節見 `docs/specs/ops-console.md` 第 5.15 節。
+- 測試：`tests/integration/test_portal_numbers_mail_dates.py` 三個測試，每個驗收條件一個；`test_console_portal.py` 的逐頁比對改在原型的「今天」啟動主控台。規格列的刻意破壞都讓測試失敗，已還原。
+- 已知限制：
+  - 寄件匣沒有時間欄，資料目錄沿用舊資料時，先前寄的信也標「本次寄出」。
+  - 客戶接受報價等部分 ERP 事件取系統時間、其他取模擬時鐘；兩者對齊屬 XAIOS-346。
+
+## D4-5b 操控台的真實 Agent 案件（XAIOS-345）
+
+- 完成內容：先確認預估與已花金額才開真實 Agent 案件；示範模式 20 美元上限（`--cap-usd`，只能調低）；派工程式被結束時以 `running.json` 補記花費；腳本案件與暫停清單不喚醒；外部回應自動給（`outside.py`，不決定核准）；提示範本要求繁體中文。細節見 `docs/specs/ops-console.md` 第 5.18 節與 `docs/specs/dispatcher.md` 第 2 節。
+- 測試：`tests/integration/test_demo_real_agent_cases.py` 三個測試，每個驗收條件一個，以假的 `claude` 執行；`test_demo_operator_console.py` 的「真實 Agent 尚未提供」預期隨功能改掉。
+- 重來：接上 XAIOS-346 的掛鉤。`halt` 停腳本與外部回應，`discard` 才停派工程式並全額記帳；新一輪完整才重新啟動派工程式。上一次被強制終止留下的執行，在搬舊目錄前記回它自己的帳本。見第 5.17、5.18 節。
+- 未做：沒有以真實 Agent 執行過；改了提示範本，S08、P14 需由人重跑（XAIOS-318）。
+- 已知限制：啟動捷徑屬 XAIOS-347。
+
+## D4-3b 產品畫面的資料串連、確信、自主管理、Agent 名冊（XAIOS-349）
+
+- 完成內容：資料串連列出交易案件的證據與整條鏈的驗證結果；確信、自主管理、Agent 名冊的 O2C、P2P 列改為系統的情境、認證標準、租戶自主政策與名冊。`/api/cases/{case_id}/evidence` 加 `chain`。細節見 `docs/specs/ops-console.md` 第 5.16 節。
+- 測試：`tests/integration/test_portal_evidence_and_governance.py` 兩個測試，每個驗收條件一個。
+- 已知限制：
+  - 沒有認證執行結果的來源，確信頁固定寫「尚無認證結果」；保證執行器實作後要接上。
+  - 自主管理顯示政策設定的等級，不反映閘道的自動降級。
+  - 原型的確信與自主流程方框維持原樣（仍畫成已執行）。
+  - 證據的內容摘要照紀錄原文顯示，多為英文；翻譯會和雜湊保護的紀錄不一致。
+
+## D4-5c 重來：開始乾淨的新一輪（XAIOS-346）
+
+- 完成內容：示範啟動與操控台「重來」共用同一段程式：舊資料改名到 `previous/`（只動帶標記檔的示範目錄，不刪除）、以既有指令建新資料、時鐘與預算期間對齊今天；產品畫面自動回到起點；共用腳本輔助方法寫入的摘要、理由、審查意見與步驟說明改為繁體中文。細節與中途失敗的狀態見 `docs/specs/ops-console.md` 第 5.17 節。
+- 測試：`tests/integration/test_demo_reset.py` 三個測試；`test_demo_writes_require_token` 的 `reset` 預期由 501 改為 400；`test_operator_console_exists_only_in_demo_mode` 原本斷言示範啟動後資料目錄不存在，改為啟動建立的資料在未授權要求後不變。
+- 已知限制：派工程式已由 XAIOS-345 接上掛鉤；同一資料根目錄用不同連接埠的兩個示範主控台沒有完整的互鎖（見第 5.17 節）。
+
+## D4-5d 啟動程式與捷徑（XAIOS-347）
+
+- 完成內容：`demo/start-demo.cmd` 與 `python -m aios.console.demo_start`：先檢查（套件、資料目錄、瀏覽器、重複啟動、連接埠），以示範模式啟動主控台與派工程式，開產品畫面與操控台兩個視窗，兩個視窗都關掉就全部停止；操控台可重新開啟產品畫面。細節見 `docs/specs/ops-console.md` 第 5.19 節，操作見 `docs/demo-laptop.md`。
+- 測試：`tests/integration/test_demo_start.py` 三個測試，每個驗收條件一個，以假的瀏覽器與假的 `claude` 執行。
+- 未做：雙擊捷徑、兩個螢幕、瀏覽器自行重新啟動的情形需在示範筆電確認（XAIOS-318）。
+
+## D4-5e 同時開多個腳本案件：互相影響的步驟排隊（XAIOS-354）
+
+- 完成內容：腳本執行器一次只執行一個階段；訂單的開立發票與 P02 的預算是受保護的核准點，受保護期間別的案件不推時鐘、不過帳應付，操控台顯示「排隊中」與在等哪一件的哪一個核准。開票前的推進天數改為至少 26 天且落在最新發票之後的月份。細節見 `docs/specs/ops-console.md` 第 5.6、5.9 節。
+- 階段數改變（操控台顯示「共 M 階段」）：S01、S03 由 4 改 5，S01 含合約由 5 改 6，P01 由 2 改 3，P02 由 5 改 6；S04、P12 不變。既有測試不需修改。
+- 測試：`tests/integration/test_demo_cases_together.py` 兩個測試，每個驗收條件一個。三個刻意破壞（拿掉 P02 預算的保護、拿掉開票的保護、推進天數改回固定 26 天）都讓第二個測試失敗，已還原。
+- 已知限制：沒有人決定受保護的核准單時，排隊的案件會一直等；真實 Agent 案件推時鐘時會讓受保護的腳本核准先決定，但它自己等待中的核准不受保護，它過帳的應付也可能改變 P02 的剩餘預算；請購原文裡的到廠日在開案時寫定，開案後排隊期間時鐘若被推進，原文日期會早於請購單的需求日。
+
 ## O2C 腳本化 S01（含合約）與 S03（含生產）跑到結案（XAIOS-271）
 
 `tests/integration/test_fake_agent_s01_s03.py` 兩個測試（假代理，不花模型費用）：
@@ -779,6 +863,18 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - 驗收測試：`tests/integration/test_dispatcher_wake.py`（新增兩項）。
 - 升級影響：舊的 `state.json` 沒有新欄位，升級前已處理、步驟仍在 `awaiting_approval` 的決定會再喚醒一次。
 - 未做：處理者標記（D77，XAIOS-317）；步驟停在 `awaiting_approval` 而核准單全部撤回（`expired`）、沒有任何決定、且不是由核准決定喚醒的執行造成時，仍沒有規則會喚醒（原有行為）。一次執行正常結束卻沒有處理某個決定、同一步驟另有待決的核准單時，要等那一張決定後才再喚醒。
+
+### 步驟協定：已核准未執行的動作不再誤讀為待決（XAIOS-336）
+
+- 交付：`.claude/skills/step-protocol/SKILL.md` 第 6 節改為讀核准單（`approval.item_id` 加 `get_item`），不看 `get_action` 的狀態（人決定後、呼叫 `execute_action` 前仍是 `pending_approval`）；第 7 節補 `denied` 與 `NOT_APPROVED` 的處理；`contracts/gateway.tools.yaml` 的 `get_action` 備註補一句。
+- 驗收測試：`tests/integration/test_step_protocol_approval.py`（兩項）。
+- 未做：閘道、tracker、派工程式與主代理說明未改；真實代理的驗證在 R-B 執行中進行。
+
+### 步驟協定：核准與執行的每一種結果都有說明（XAIOS-343）
+
+- 交付：`.claude/skills/step-protocol/SKILL.md` 第 3、6、7 節補上：同一步驟只決定了一張核准、動作失效（`expired`、`EXPIRED`，例如等核准時模擬時鐘被推動）、只模擬沒送出、仍待決、案件已取消（`INVALID_STATUS`，不開例外單）、其他錯誤。可重試的錯誤補上合約已列的 `TRACKER_UNAVAILABLE`。流程手冊另有寫明時以流程手冊為準。
+- 驗收測試：`tests/integration/test_step_protocol_approval.py` 新增兩項，每個驗收條件一個。
+- 未做：閘道、tracker、派工程式與三份流程手冊未改；真實代理是否照做，由 XAIOS-318 的重跑與 R-B 確認。
 
 ## R-A 驗收示範（XAIOS-209）
 

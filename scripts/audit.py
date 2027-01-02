@@ -19,6 +19,10 @@ Checks
   lead-miss               a `lead_miss` event (scripts/lead_inbox.py, XAIOS-132): the lead left a worker comment / human reply unanswered for
                           more than 20 minutes (medium; one finding per item, with minutes_late). `checked.lead_miss` is ALWAYS present
                           (count, by_session, items), also with count 0: a session report that lacks it is an audit failure. `--session <id>` limits it.
+GitHub is read through the REST API only (`gh api`): Claude Code cloud sessions refuse GraphQL. At most the 100 merged PRs into main
+found first (by last update) are audited. `checked.github` is present when the audit of GitHub is incomplete: the PR list could not
+be read (medium finding, no `merged_prs`), or more merged PRs may exist. Check runs or a merge commit that cannot be read are
+reported as "cannot be verified" (medium).
 Overrides for tests: $SDLC_JIRA_CMD, $SDLC_GH_CMD, $SDLC_NOW (epoch).
 """
 import argparse, glob, json, os, re, shlex, subprocess, sys
@@ -139,24 +143,53 @@ def audit_jira(a, repo, profile, agents, findings, checked):
                                      detail="decision comment by a non-approver (ignored by gate_decision)"))
 
 
+API = "repos/{owner}/{repo}"    # gh api fills owner/repo from the git remote of cwd
+MAX_PRS = 100
+
+
+def list_merged_prs(a, repo, since):
+    """-> (PRs into main merged on/after `since`, newest first, at most MAX_PRS; whether more may exist). Raises when unreadable."""
+    prs, page = [], 1
+    while True:
+        r = run(gh_cmd(a), "api", "%s/pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100&page=%d" % (API, page), cwd=repo)
+        if r.returncode != 0:
+            raise RuntimeError((r.stderr or r.stdout).strip() or "gh exited %d" % r.returncode)
+        items = json.loads(r.stdout)
+        if not isinstance(items, list):
+            raise RuntimeError("unexpected answer from gh api")
+        prs += [p for p in items if p.get("merged_at") and p["merged_at"] >= since]
+        # sorted by updated_at and updated_at >= merged_at: nothing after an older page can be merged since `since`
+        last = not items or (items[-1].get("updated_at") or "") < since
+        if last or len(prs) >= MAX_PRS:
+            more = len(prs) > MAX_PRS or (not last and len(items) == 100)
+            return sorted(prs, key=lambda p: p["merged_at"], reverse=True)[:MAX_PRS], more
+        page += 1
+
+
 def audit_github(a, repo, findings, checked, since):
-    r = run(gh_cmd(a), "repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner", cwd=repo)
-    slug = r.stdout.strip()
-    if r.returncode != 0 or not slug:
-        findings.append(dict(check="github", severity="medium", ref="repo", detail="cannot determine the repository: " + (r.stderr or "").strip()[:150]))
+    try:
+        prs, more = list_merged_prs(a, repo, since)
+    except (OSError, RuntimeError, ValueError) as e:
+        checked["github"] = "NOT checked: cannot list merged PRs: " + str(e)[:150]
+        findings.append(dict(check="github", severity="medium", ref="repo", detail="cannot list PRs: " + str(e)[:150]))
         return
-    r = run(gh_cmd(a), "pr", "list", "--state", "merged", "--limit", "100", "--json", "number,title,mergedAt,headRefName,headRefOid,mergeCommit", cwd=repo)
-    if r.returncode != 0:
-        findings.append(dict(check="github", severity="medium", ref=slug, detail="cannot list PRs: " + (r.stderr or "").strip()[:150]))
-        return
-    prs = [p for p in json.loads(r.stdout) if (p.get("mergedAt") or "") >= since]
     checked["merged_prs"] = len(prs)
+    if more:
+        checked["github"] = "only %d merged PRs checked; more may exist" % len(prs)
     for p in prs:
-        merged = jtime(p["mergedAt"].replace("Z", "+0000"))
-        cr = run(gh_cmd(a), "api", "repos/%s/commits/%s/check-runs" % (slug, p["headRefOid"]), cwd=repo)
-        runs = (json.loads(cr.stdout).get("check_runs") if cr.returncode == 0 and cr.stdout.strip() else None) or []
+        ref, head = "PR #%s" % p["number"], p.get("head") or {}
+        merged = jtime(p["merged_at"].replace("Z", "+0000"))
+        cr = run(gh_cmd(a), "api", "%s/commits/%s/check-runs" % (API, head.get("sha")), cwd=repo)
+        try:
+            runs = json.loads(cr.stdout)["check_runs"] if cr.returncode == 0 else None
+        except (ValueError, KeyError, TypeError):
+            runs = None
         problems = []
-        if not runs:
+        if runs is None:
+            findings.append(dict(check="merged-before-ci-green", severity="medium", ref=ref, at=p["merged_at"],
+                                 detail="cannot be verified: cannot read the check runs: " + (cr.stderr or cr.stdout).strip()[:150]))
+            runs = []
+        elif not runs:
             problems.append("no check ran on the head commit")
         for c in runs:
             done = jtime((c.get("completed_at") or "").replace("Z", "+0000"))
@@ -165,12 +198,16 @@ def audit_github(a, repo, findings, checked, since):
             elif done and merged and done > merged:
                 problems.append("%s finished %ds AFTER the merge" % (c.get("name"), int((done - merged).total_seconds())))
         if problems:
-            findings.append(dict(check="merged-before-ci-green", severity="high", ref="PR #%s" % p["number"], at=p["mergedAt"], detail="; ".join(problems)))
-        if re.match(r"(story|hk)/", p.get("headRefName") or "") and (p.get("mergeCommit") or {}).get("oid"):
-            cm = run(gh_cmd(a), "api", "repos/%s/commits/%s" % (slug, p["mergeCommit"]["oid"]), "--jq", ".commit.message", cwd=repo)
-            if "Agent-Id:" not in cm.stdout:
-                findings.append(dict(check="merge-without-agent-id", severity="low", ref="PR #%s" % p["number"], at=p["mergedAt"],
-                                     detail="merge commit %s has no Agent-Id trailer" % p["mergeCommit"]["oid"][:7]))
+            findings.append(dict(check="merged-before-ci-green", severity="high", ref=ref, at=p["merged_at"], detail="; ".join(problems)))
+        oid = p.get("merge_commit_sha")
+        if re.match(r"(story|hk)/", head.get("ref") or "") and oid:
+            cm = run(gh_cmd(a), "api", "%s/commits/%s" % (API, oid), "--jq", ".commit.message", cwd=repo)
+            if cm.returncode != 0:
+                findings.append(dict(check="merge-without-agent-id", severity="medium", ref=ref, at=p["merged_at"],
+                                     detail="cannot be verified: cannot read merge commit %s: %s" % (oid[:7], (cm.stderr or cm.stdout).strip()[:150])))
+            elif "Agent-Id:" not in cm.stdout:
+                findings.append(dict(check="merge-without-agent-id", severity="low", ref=ref, at=p["merged_at"],
+                                     detail="merge commit %s has no Agent-Id trailer" % oid[:7]))
 
 
 def audit_artifacts(repo, findings):
