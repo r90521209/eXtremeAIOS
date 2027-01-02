@@ -87,17 +87,18 @@ def test_xaios362_a_batch_is_forced_to_disk_once_and_does_not_block_a_reader(evi
         assert synced == [301]  # once, with the last line written, before ingest returned
 
     again = ingest("run-1")
-    assert (again.appended, again.duplicates, synced) == (0, 300, [301])
+    assert (again.appended, again.duplicates) == (0, 300)
+    assert synced == [301, 301]  # a killed run may have left these lines in the OS cache only
 
     _spool(evidence_env, "run-2", 5, big=2)  # the third record needs a blob, and writing it fails
     with monkeypatch.context() as broken:
         broken.setattr(chain, "_write_blob", Mock(side_effect=OSError("disk full")))
         with pytest.raises(OSError, match="disk full"):
             ingest("run-2")
-    assert synced == [301, 303]
+    assert synced == [301, 301, 303]
     assert verify("C-1") == ChainResult(True, 303, None, None, None)
     assert ingest("run-2").appended == 3
-    assert synced == [301, 303, 306]
+    assert synced == [301, 301, 303, 306]
     assert verify("C-1") == ChainResult(True, 306, None, None, None)
     assert [r["summary"] for r in chain.read("C-1")] == [
         "first", *(f"run-1:{i}" for i in range(300)), *(f"run-2:{i}" for i in range(5))]

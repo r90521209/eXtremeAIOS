@@ -21,7 +21,8 @@ repairs evidence, principle 3):
   ``TypeError`` before anything is written. A batch (the spool and work-item appends,
   XAIOS-362) is written under one lock, line by line, each line flushed to the OS, and forced
   to disk by one ``fsync`` before the lock is released and the call returns; if it fails half
-  way, the lines already written stay on the chain and are forced to disk. A top-level ``data`` key named ``_masked`` or
+  way, the lines already written stay on the chain and are forced to disk. A rerun that finds
+  every record already there forces the file to disk too. A top-level ``data`` key named ``_masked`` or
   ``_blob`` is reserved for the platform (masking paths, blob reference) and raises
   ``ValueError`` before anything is written; nested keys of that name are ordinary data.
   Every call writes a new record; no deduplication.
@@ -345,7 +346,9 @@ def _chain_writer(path: Path, *, restamp: bool) -> Iterator[Callable[[dict[str, 
 
     The caller holds the case lock. The tail is read and the file opened at the first record.
     Each line is flushed to the OS as it is written; the file is forced to disk once, when the
-    block ends, also when it ends with an exception. Nothing written means no ``fsync``.
+    block ends, also when it ends with an exception. An existing file is forced to disk also when
+    nothing was written: a run that was killed half way may have left lines only in the OS cache,
+    and the caller is about to report those records as being on the chain.
     """
     handle: BinaryIO | None = None
     existed = True
@@ -370,6 +373,8 @@ def _chain_writer(path: Path, *, restamp: bool) -> Iterator[Callable[[dict[str, 
     try:
         yield write
     finally:
+        if handle is None and path.exists():
+            handle = open(path, "ab")  # noqa: SIM115 - closed just below
         if handle is not None:
             with handle:
                 os.fsync(handle.fileno())
