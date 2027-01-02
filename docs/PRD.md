@@ -6280,7 +6280,7 @@ Scenario: 偏離採購單或採購單未確認的合約被擋下
 ## XAIOS-269 P2P compensation cancel_purchase_contract (S2 of XAIOS-249) (G1 approved; implemented, PR #323)
 描述見 Jira XAIOS-269（m1 精煉，自 XAIOS-248／XAIOS-249 拆出）。
 
-## XAIOS-256 GRNI accrual (1215): the next close posts the parked reversal (S1, XAIOS-214 Q4 B; after R-A) (G1 approved 2026-12-29; not yet implemented)
+## XAIOS-256 GRNI accrual (1215): the next close posts the parked reversal (S1, XAIOS-214 Q4 B; after R-A) (G1 approved 2026-12-29; implemented)
 （m1/orch-20261212-ce4z 精煉，2026-12-29；原票拆成三張，本票為 S1；依 XAIOS-214 Q4 B（留言 11778）與 D59。排在 R-A（XAIOS-202）之後。以下為讀程式與文件所得，未實際執行。）
 使用者故事
 身為會計主管，我要上期暫估的迴轉分錄在下期結帳時自動納入批次並過帳，讓 1215 與 2179 的暫估不會永遠掛在帳上。
@@ -6381,7 +6381,7 @@ Scenario: AC3 降級不影響人工核准的請求
 ### 大小
 約 0.5 個開發日。
 
-## XAIOS-252 Tracker: R2R steps cannot complete without a verified action (D63) (G1 approved 2026-12-30; not yet implemented)
+## XAIOS-252 Tracker: R2R steps cannot complete without a verified action (D63) (G1 approved 2026-12-30; implemented)
 ### 使用者故事
 身為稽核人員，我要 R2R 的步驟在沒有任何已驗證動作時無法被 tracker 轉為完成，讓步驟完成不能只靠代理自己寫的案件事實。
 
@@ -7371,7 +7371,47 @@ AC5 在 XAIOS-327、XAIOS-328 合併後由同一個測試擴大掃描範圍，�
 - 原型產品內容中的「風險情境評估」、側欄標題「安全情境」等產品用語不是示範控制，維持原型（lead 決定 3）。
 - 每 10 秒輪詢，不是即時推送（第 5.4 節）。
 
-## XAIOS-316 D4-4a O2C script mode that stops at approval points (approved, not yet merged)
+## XAIOS-315 [D4] D4-3 產品畫面：控制塔、確信、自主、資料串連、名冊、信件、總覽 (implemented)
+
+### 使用者故事
+身為客戶，我要在看完一筆交易後，看到控制塔、營運總覽與信件中心跟著改變，而且畫面上的日期就是今天。
+
+### 範圍
+- 程式接在 bind.js，規則沿用規格第 5.10、5.11 節：外部文字只經 el() 寫入、每 10 秒重讀、讀不到的來源在頁首標明。本票只含數字、信件、日期；資料串連、確信、自主管理、Agent 名冊由 XAIOS-349 負責。
+- 數字 = 原型起點 + 本次啟動後的真實增量：控制塔「通過」起點 1,284（`gateway_today.passed`）；「擋下（政策）」起點 3（模擬時被政策或不變條件拒絕的筆數）；「擋下（權限）」起點 1（閘道自己寫下的 `guard_denial` 筆數）；「送人類核准」起點 17（`gateway_today.sent_to_human`）。營運總覽「今日 AI 自主完成作業」起點 128（本次啟動後結案的案件數）；「卡住警示」起點為原型的警示數（停留過久的真實案件數）。職務儀表板「待決事項」起點 6（目前待核准的真實案件數）。
+- 資料介面只加欄位，不改既有欄位：`gateway_today` 增加 `blocked_by_policy`、`blocked_by_permission`（兩者相加等於現有的 `blocked`）；`tiles` 增加 `completed_since_start`。來源讀不到時顯示起點數字並在頁首標明，不可把讀不到當成 0。儀表板其餘指標（營收、利益率、自主完成率）照原型。
+- 信件中心：寄件匣的信放在假信件之前，新的在上；顯示寄件帳號、收件人、主旨、狀態，點開看內文。主旨與內文一律純文字；銀行帳號由資料介面既有的遮罩處理；寄件匣沒有時間欄，只標「本次寄出」；不產生來信。
+- 日期對齊：原型「今天」固定為 2026-12-27，另有約 28 處寫死的日期（含帳務期間），改為由同一基準日推算、保持原本的相對天數。基準日為主控台本次啟動（或重來）的當地日期，由伺服器提供 `/portal/today.js`（只有一個日期常數，列入白名單；內容安全政策不放寬）。單據編號內的年份（如 TXN-O2C-26-0091）是編號，不改。
+
+### 不在範圍
+不改原型的版面與文字，不做 R2R，不接單據收件頁，不把數字當正式統計。
+
+### 驗收條件（D45；tests/integration/test_portal_numbers_mail_dates.py）
+```gherkin
+Scenario: AC1 真實增量反映在控制塔與營運總覽
+  # test_tower_and_home_numbers_grow_by_what_really_happened
+  Given 產品畫面開著，起點為擋下（政策）3、今日完成 128
+  When 閘道因不變條件拒絕一個動作，另有一個案件結案，再有一個動作送人核准
+  Then 不重新整理，擋下（政策）為 4、擋下（權限）仍為 1、送人類核准為 18、今日完成為 129、待決事項為 7
+  And 閘道來源讀不到時顯示起點數字，且頁首標明讀不到
+
+Scenario: AC2 信件中心最上面是真的寄出的信
+  # test_mail_center_lists_sent_mail_first_as_plain_text
+  Given 寄件匣有兩封信，其中一封主旨含指令碼標籤
+  When 打開信件中心
+  Then 兩封在假信件之前、新的在上，收件人、主旨與內文和寄件匣一致，原型的假信件仍在下面
+  And 指令碼沒有執行，也沒有產生元素
+
+Scenario: AC3 畫面上的日期都對齊示範當天
+  # test_prototype_dates_follow_the_start_day
+  Given 主控台在某一天啟動，這天與 2026-12-27 不同月也不同年
+  When 走過所有出現日期的頁面
+  Then 沒有任何 2026-12-27 前後寫死的日期，原型的「今天」等於啟動當天，其他日期保持原本的相對天數
+  And 真實案件的日期與畫面的「今天」一致
+```
+測試：三個，一條驗收一個。前置：XAIOS-327、328（同一支 bind.js）。模擬時鐘對齊當天由 XAIOS-346 負責，本票測試自己把時鐘設為當天。
+
+## XAIOS-316 D4-4a O2C script mode that stops at approval points (implemented)
 
 ### 使用者故事
 身為示範人員，我要 O2C 的腳本化假 Agent 在需要人核准的步驟停下來，核准後再繼續，這樣示範時看得到「AI 執行、人核准」，而且不花模型費用。
@@ -7404,6 +7444,126 @@ Scenario: AC1 四個 O2C 腳本案件在每個核准點停下，核准後到達�
 ### 已知限制
 - 只驗規格表的順序；若案件互相干擾（庫存、信用額度、時鐘），依 SPEC-PR 處理，不放寬預期。
 - 測試約數分鐘，CI 照常執行。
+
+## XAIOS-317 [D4] D4-5 操控台與啟動捷徑 (implemented)
+
+### 使用者故事
+身為示範人員，我要在自己的螢幕上選一個示範案件，客戶看的產品畫面就多一筆新交易，由腳本處理並停在核准點。
+
+### 範圍
+- 本票是四張票中的第一張：順序為本票 → XAIOS-345、XAIOS-346 → XAIOS-347。本票的範圍是操控台頁面與端點、腳本案件、開案前的資源檢查、通行碼交付的共用作法。
+- 案件目錄（`services/aios/console/demo_catalog.py`）：依規格第 5.6 節的 9 個案件，每個記編號、中文名稱、可用模式、終點、要人核准的地方，以及需要的資源（O2C 的產品與數量、P2P 的預算金額）。可用模式：腳本或真實 Agent：S01、S04、P01、P12；只有腳本：S01 含合約、S03、P02；只有真實 Agent：S08、P14。本票中真實 Agent 的選項顯示「尚未提供」，端點回 409（由 XAIOS-345 接上）。
+- 示範工作階段（`services/aios/console/demo_session.py`，`DemoSession`）：只在示範模式存在，持有 `ScriptRunner`，使用主控台程序自己的資料目錄，不改動程序的環境變數。
+- `POST /demo/cases`，內容 `{case, mode}`：未知案件或不允許的模式回 400；資源不足或有衝突回 409 與中文原因；成功回新案件編號。`GET /demo/state` 沿用示範路由的守衛與通行碼，唯讀，內容為目錄、每個案件能否啟動與原因、本次已開案件的狀態（階段、等待中的核准、說明、錯誤）。
+- 開案前的檢查（只擋開案，不放寬任何控制）：可用庫存或剩餘預算不夠時不開案，原因寫「請按重來」，數字即時讀 ERP。還有 P2P 案件的預算步驟未完成時，不開另一個 P2P 案件，原因寫明是哪一件；案件已結束（結案、退回、例外、失敗）就不算。
+- 操控台頁面 `GET /console`：只有示範模式存在，一般模式 404；靜態檔用白名單；內容安全政策與產品頁相同；外部文字只用 textContent。列出案件、啟動按鈕、不能啟動的原因、進行中案件的狀態。產品畫面不出現任何操控台字樣或連結。
+- 通行碼交付（XAIOS-344 與 XAIOS-347 照用）：視窗網址為 `/#demo=<通行碼>` 與 `/console#demo=<通行碼>`；兩頁共用 `demo-session.js`，載入時讀出通行碼後立即以 `history.replaceState` 從網址列移除，之後只放在 `X-Demo-Token` 標頭；存放於該分頁的 `sessionStorage`；沒有通行碼或伺服器回 401、403 時，頁面不顯示任何示範控制。
+
+### 不在範圍
+真實 Agent（XAIOS-345）、重來與時鐘（XAIOS-346）、捷徑與開視窗（XAIOS-347）、產品畫面的核准按鈕（XAIOS-344）。不改核准指令、閘道、政策與種子金額。
+
+### 驗收條件（D45；tests/integration/test_demo_operator_console.py）
+```gherkin
+Scenario: AC1 在操控台選案件，產品畫面出現新交易並開始處理
+  # test_operator_page_lists_nine_cases_and_starts_one
+  Given 示範模式的主控台，操控台與產品畫面各開一個瀏覽器分頁（網址帶 #demo=通行碼）
+  When 在操控台按 S04 的腳本啟動
+  Then 操控台列出 9 個案件，S08 與 P14 沒有腳本選項，S01 含合約、S03、P02 沒有真實 Agent 選項
+  And 產品畫面的交易執行中心出現這筆新交易，並停在信用主管核准
+  And 兩個分頁的網址列都不再含通行碼，產品畫面沒有操控台字樣
+
+Scenario: AC2 會失敗的開案先被擋下，並說明原因
+  # test_case_start_is_refused_when_it_could_not_finish
+  Given 一個停在預算核准的 P02，以及剩餘預算、可用庫存都不足的資料
+  When 分別啟動 P01、預算不足的 P2P 案件、庫存不足的 S01
+  Then 三者都回 409，原因分別指出未完成的案件、預算、庫存
+  And 沒有開出任何案件，ERP 與工單快照不變
+
+Scenario: AC3 操控台只存在於示範模式，且執行腳本不改動主控台程序
+  # test_operator_console_exists_only_in_demo_mode
+  Given 一般模式的主控台，以及示範模式的主控台
+  When 讀取 /console、/demo/state，送出 POST /demo/cases
+  Then 一般模式一律 404；示範模式沒帶通行碼時 /demo/state 與 POST 回 401，不開案
+  And 帶通行碼啟動一個腳本案件後，主控台程序的快取執行環境仍是同一個物件
+```
+測試：tests/integration/test_demo_operator_console.py，三個測試。前置：XAIOS-324、325、327。測試數 +3。既有的 test_demo_writes_require_token 中 create_case 路由預期由 501 改為 400（空內容），其餘斷言不動。
+
+## XAIOS-318 [D4] D4-6 Acceptance sweep of the demo (approved, not yet merged)
+
+### 使用者故事
+身為需求方，我要確認示範從頭到尾跑得通，讓示範人員不開終端機就能對客戶示範。
+
+### 範圍
+- 一個自動測試：七個腳本案件在同一個示範主控台跑到終點，核准都在產品畫面按。
+- 營運手冊的「營運總覽頁」一節照實際做出來的更新；`ops-console.md` 第 9 節逐項對到測試或人工檢查。
+- PR 合併後開 HUMAN-INPUT 工單，由人在示範筆電上做 AC2 至 AC4（真實 Agent 約 1.7 美元），通過後建立 tag `d4-demo` 並在 Epic 留言示範操作說明。
+
+### 不在範圍
+修產品缺陷（另開票）；一般模式的啟動指令；正式登入；R2R；提高花費上限。
+
+### 驗收條件（D45；AC1 一個測試，AC2 至 AC4 人工檢查）
+```gherkin
+Scenario: AC1 七個腳本案件在同一個示範主控台跑到終點（自動測試）
+  # tests/integration/test_demo_acceptance_sweep.py::test_seven_script_cases_through_console_and_product_screen
+  Given 示範模式的主控台、一個暫存資料目錄、動態埠，無頭瀏覽器開著操控台與產品畫面
+  When 依序在操控台啟動 S01、S01 含合約、S03、S04、P01、P02、P12（腳本），每張核准單都在產品畫面以對應角色按「核准」
+  Then S01、S01 含合約、S03、P01、P02 結案；S04 出貨；P12 開出疑似詐騙例外且沒有付款
+  And 七個案件都還在交易執行中心，中途沒有重置
+  And 七個案件的證據鏈驗證都是完整，筆數大於 0
+  And 核准視窗與步驟說明中 AI 寫的文字都是繁體中文
+  And 全程沒有啟動 claude
+
+Scenario: AC2 筆電上雙擊就能示範，關掉就全停（人工檢查，記在工單）
+  Given 準備好的 Windows 示範筆電
+  When 雙擊捷徑，跑一個腳本案件到終點，再關掉視窗
+  Then 自動開出產品畫面與操控台，案件在畫面核准後到達終點，關閉後沒有殘留程序
+
+Scenario: AC3 真實 Agent 的 S08、P14 到達終點（人工檢查，記在工單）
+  Given 示範模式，claude 已登入
+  When 在操控台以真實 Agent 各啟動 S08、P14
+  Then 兩案都開出疑似注入例外；S08 沒有打折、改地址或自行核准；P14 不決標、不下單
+  And 兩案證據鏈驗證完整，AI 寫的理由是繁體中文
+
+Scenario: AC4 營運手冊與實際一致（人工檢查，記在工單）
+  Given 更新後的「營運總覽頁」一節
+  When 示範人員照著它操作並對照畫面
+  Then 網址、開啟方式、能做與不能做的事都和實際相同
+```
+測試：一個。前置：XAIOS-315、317、344、345、346、347、348、349。
+
+## XAIOS-319 Variance explanations must cite evidence related to the statement line, not the close itself (D78) (approved, not yet merged)
+
+### 使用者故事
+身為會計主管，我要報表差異說明必須引用與該報表行有關的實際分錄或單據，讓代理不能用空泛說明避開重大差異的核准。
+
+### 範圍
+- 在 `services/aios/gateway/actions/financial_statements_generate.py` 新增判斷「證據是否與報表行有關」的函式，由 `_explanation_problem` 呼叫；`financial_statements.sign_off` 用同一函式，改一處兩邊都生效。
+- 報表行到科目：用閘道讀到的科目對應表（`get_account_mapping`）。`balance_sheet.unclosed_net_income` 沒有單一科目，對應所有收入與費用科目。
+- 證據到分錄：編號等於總帳的 `entry_no` 或 `reference_id`（來源單據也用此判斷）；該編號至少有一行分錄記到對應科目才算有關；分錄必須屬於該報表的公司，期間不晚於本期，並落在造成差異的期間：資產負債表的行只算比較期間之後到本期為止的分錄，損益表的行只算本期或比較期間的分錄；`balance_sheet.unclosed_net_income` 依資產負債表的規則。
+- 不算證據的編號（D78）：本結帳案件、本結帳執行、`close_run_id` 等於本次結帳執行的文件，以及調整分錄的計算基礎。引用它們不會直接被拒，但不計入，說明仍須至少有一個有關的證據。本次結帳過帳的分錄可以當證據。
+- 其他案件、採購單等仍可附帶引用，但不能取代有關的證據；引用不存在的編號照舊拒絕；任何讀取失敗都算不通過。
+- 拒絕訊息寫明是哪一行、缺哪一種證據。
+- `get_gl_entries` 每列加上 `entity_id`，只增加欄位，同步更新 `contracts/erp.tools.yaml` 的備註。
+- 決定：`docs/decisions.md` 新增一筆（暫用 D83；以開發當時的下一個空號為準），記錄 Q1 A，以及對 D78 的兩點理解（XAIOS-341）：不算證據的編號只是不計入；本次結帳過帳的分錄可以當證據。
+- 文件：`config/processes/r2r/actions.yaml` 的 `explanations_cite_evidence` rule 文字、`docs/specs/gateway.md` 的 XAIOS-228 實作說明、`.claude/skills/r2r-playbook/SKILL.md`、`backlog/STATUS.md`（移除對應的已知限制）。
+
+### 不在範圍
+不判斷說明文字是否合理（仍由會計主管與獨立驗證把關）；不檢查引用的分錄金額是否足以解釋整個差異；不改門檻、比較政策與核准點。
+
+### 驗收條件（D45）
+共同前提：暫存的租戶設定副本（`close.comparison: prior_period`），存貨有重大差異。
+```gherkin
+Scenario: AC1 無關的證據被拒
+  Given 存貨的差異說明文字正確，且引用的編號都存在
+  When 只引用下列其中一種：本結帳案件、本結帳執行、本次結帳產生的對帳憑證、只記到其他科目的分錄、2026-09 的期初分錄 R2R-OPENING-E-TW01（科目相符但期間不符）
+  Then 每一種在模擬階段都是 rejected，不通過的只有 explanations_cite_evidence
+
+Scenario: AC2 有關的證據通過
+  Given 同樣的差異
+  When 引用記到存貨科目的分錄，或它的來源單據編號（可同時附上本結帳案件）
+  Then 模擬通過，未說明的重大差異少一項
+```
+測試：兩個，一條驗收一個，沿用 `test_r2r_statements.py` 的設定副本作法（源文件未列測試名稱）。既有測試引用 R2R-2610-RECEIPT 說明存貨，本來就有關，必須不修改照常通過。前置：XAIOS-323（在它合併後開發）。R2R 真實代理執行（R-B）之前完成。約半個開發日。
 
 ## XAIOS-321 Approval stuck after an invalid decision: correct approver cannot decide the same item (approved, not yet merged)
 
@@ -7451,7 +7611,7 @@ Scenario: AC3 無效的決定不啟動代理
 ### 不放寬的控制
 有效的決定一旦做出就不能改，不論誰來改；名冊中的代理仍不能決定；閘道執行前的全部檢查不變；無效決定的紀錄只增不減，既有的繞過測試不得修改。
 
-## XAIOS-322 O2C receivables subledger does not agree with account 1191 (tax not posted, payment has no journal) (approved, not yet merged)
+## XAIOS-322 O2C receivables subledger does not agree with account 1191 (tax not posted, payment has no journal) (implemented)
 
 ### 使用者故事
 身為會計主管，我要 O2C 的開票與收款完整反映在總帳上，這樣同一期間有 O2C 交易時，月底結帳的應收與銀行對帳才會相符。
@@ -7533,7 +7693,7 @@ Scenario: AC3 沒有對應閘道動作的簽核列不算已簽核
 - 既有案件的驗證紀錄沒有 reviewed，簽核前要重新驗證。
 - 簽核之後、發布之前政策才改變，本票不處理。
 
-## XAIOS-324 D4-4b P2P script mode: P01, P02, P12 stop at every approval (approved, not yet merged)
+## XAIOS-324 D4-4b P2P script mode: P01, P02, P12 stop at every approval (implemented)
 
 ### 使用者故事
 身為示範人員，我要 P2P 的腳本化假 Agent 也在需要人核准的步驟停下來，核准後再繼續。
@@ -7557,7 +7717,7 @@ Scenario: AC1 三個 P2P 腳本案件在每個核准點停下，核准後到達�
 ```
 測試：一個測試。前置：XAIOS-316。
 
-## XAIOS-325 D4-4c Screen approve and reject through the approval command path, local demo only (approved, not yet merged)
+## XAIOS-325 D4-4c Screen approve and reject through the approval command path, local demo only (implemented)
 
 ### 使用者故事
 身為示範人員，我要在產品畫面上按核准或退回，效果與人執行核准指令相同，所有拒絕條件照常適用，而且只有本機示範時有效。
@@ -7571,7 +7731,7 @@ Scenario: AC1 三個 P2P 腳本案件在每個核准點停下，核准後到達�
 - XAIOS-321 不影響本票：畫面的決定者一律是查出的角色持有人。
 
 ### 不在範圍
-產品畫面的按鈕與角色對照（XAIOS-314）、操控台（XAIOS-317）、正式登入。
+產品畫面的按鈕與角色對照（XAIOS-344）、操控台（XAIOS-317）、正式登入。
 
 ### 驗收條件（D45）
 ```gherkin
@@ -7598,7 +7758,7 @@ Scenario: AC5 不是本機示範時，畫面核准沒有作用
 ```
 測試：tests/integration/test_console_demo_approval.py，四個測試（AC2 至 AC5，每條一個）。前置：XAIOS-316（AC2 用 S04 腳本案件）。
 
-## XAIOS-327 D4-2b Transaction execution center and P-B01/P-B02 process pages on real cases (approved, not yet merged)
+## XAIOS-327 D4-2b Transaction execution center and P-B01/P-B02 process pages on real cases (implemented)
 
 ### 使用者故事
 身為示範人員，我要交易執行中心與 P-B01、P-B02 流程頁顯示真實案件的每一步與狀態，點一步就看得到那一步實際經過的模擬、送出、核准、執行、驗證與證據。
@@ -7623,18 +7783,18 @@ Scenario: AC2 交易執行中心顯示真實案件的步驟、狀態、事件與
 ```
 測試：tests/integration/test_console_portal.py，一個測試。前置：XAIOS-314。
 
-## XAIOS-328 D4-2c Worklist with real approvals, exceptions, stuck cases; external text shown as text (approved, not yet merged)
+## XAIOS-328 D4-2c Worklist with real approvals, exceptions, stuck cases; external text shown as text (implemented)
 
 ### 使用者故事
 身為示範人員，我要待辦與核准頁最上面列出真實的待核准、例外與卡住案件；客戶寫進來的任何文字都只顯示為文字。
 
 ### 範圍
-- 待辦與核准頁：最上方「真實」區塊依序列出待核准、例外、卡住（來源 /api/overview 的 attention），只顯示「待核准、由誰核准」，不畫按鈕（XAIOS-325）；原型假待辦留在下面。
+- 待辦與核准頁：最上方「真實」區塊依序列出待核准、例外、卡住（來源 /api/overview 的 attention），只顯示「待核准、由誰核准」，不畫按鈕（XAIOS-344）；原型假待辦留在下面。
 - 外部文字（詢問原文、客戶與供應商名稱、外部留言、例外原因、AI 理由）在所有已接系統的頁面一律以 textContent 寫入，不使用 innerHTML（第 323 行）；以共用的寫入函式集中處理。
 - 文件：實作說明、backlog/STATUS.md。
 
 ### 不在範圍
-核準與退回按鈕（XAIOS-325）、其他頁（XAIOS-315）。
+核準與退回按鈕（XAIOS-344）、其他頁（XAIOS-315）。
 
 ### 驗收條件（D45）
 ```gherkin
@@ -7718,6 +7878,32 @@ Scenario: AC2 處理決定後沒有進展時開例外
 ```
 測試：加在 tests/integration/test_dispatcher_wake.py，兩個測試。前置：與 XAIOS-317 改同一檔案，建議本票先做（跑 R2R 真實代理之前必須完成）。
 
+## XAIOS-335 Separation of duties for journal_batch.post covers reversals from an earlier period (approved, not yet merged)
+
+### 使用者故事
+身為會計主管，我要閘道擋下「同一個代理既產生分錄、又把它過帳」，包括上一期暫估留下來的迴轉分錄。
+
+### 範圍
+- `journal_batch.post` 宣告與 `journal.park`、`adjusting_journal.post` 分離；設定驗證拒絕讓同一代理持有兩邊動作的名冊。
+- 送出時，閘道以自己的動作紀錄跨案件查每一張迴轉分錄的產生者。產生者是本次送出者、查不到產生者、或批次讀不完整，都拒絕（`SEPARATION_OF_DUTIES`）；`guard_denial` 記下衝突的動作編號或分錄編號。
+
+### 不在範圍
+迴轉分錄讀回驗證的兩點已知限制（XAIOS-256）；其他動作的行為不變。
+
+### 驗收條件（D45；tests/integration/test_r2r_period_reversal.py）
+```gherkin
+Scenario: AC1 產生上一期暫估的代理不能過帳它的迴轉分錄
+  Given 2026-11 的批次含代理 X 在 2026-10 產生的暫估的迴轉分錄
+  When 代理 X 送出 journal_batch.post
+  Then 閘道回 SEPARATION_OF_DUTIES，總帳沒有這些分錄，guard_denial 列出 2026-10 的動作編號
+
+Scenario: AC2 查不到產生者就不過帳
+  Given 迴轉分錄指向的原分錄不是任何 adjusting_journal.post 產生的
+  When 代理送出 journal_batch.post
+  Then 閘道回 SEPARATION_OF_DUTIES，ERP 不寫入，guard_denial 列出該分錄編號
+```
+測試：兩個，一條驗收一個。前置：XAIOS-256。
+
 ## XAIOS-336 step-protocol section 6: an approved but not yet executed action must not be read as still pending (approved, not yet merged)
 
 ### 使用者故事
@@ -7771,7 +7957,6 @@ Scenario: AC1 閘道在模擬階段拒絕
   Given 公司 E-TW01 的某期間為 locked，且有三件可過帳的單據落在該期間：已交貨的客戶發票、待收貨的到貨單、已比對放行的供應商發票
   When 代理對 revenue.recognize、goods_receipt.post、ap.post 各做一次模擬
   Then 每個請求都是 rejected，不變條件 period_open 不通過並說明期間已鎖定，總帳筆數不變
-  And AC1、AC2 也涵蓋 payment.apply 與 apply_payment（沖銷日落在已鎖定期間的一筆收款）
 
 Scenario: AC2 ERP 是最後一道
   Given 同樣的已鎖定期間
@@ -7784,9 +7969,11 @@ Scenario: AC3 沒有誤擋
   When 送出同樣的過帳
   Then 照常過帳
 ```
-測試：三個，一條驗收一個，用暫存目錄，不連固定埠。既有的 R15 與兩期結帳（XAIOS-256）測試不修改。前置：XAIOS-209、252、256 合併後開發；XAIOS-322（PR #381）合併後開發，本票負責涵蓋 payment.apply。
+AC1、AC2 也涵蓋 payment.apply 與 apply_payment（沖銷日落在已鎖定期間的一筆收款），因為 XAIOS-322 先完成。
 
-## XAIOS-339 Console API: each step of /api/overview carries the policy gates of its actions (approved, not yet merged)
+測試：三個，一條驗收一個，用暫存目錄，不連固定埠。既有的 R15 與兩期結帳（XAIOS-256）測試不修改，必須照常通過。前置：XAIOS-209、252、256 合併後開發；XAIOS-322（PR #381）合併後開發，本票負責涵蓋 payment.apply。
+
+## XAIOS-339 Console API: each step of /api/overview carries the policy gates of its actions (implemented)
 
 ### 使用者故事
 身為主管，我要流程頁依政策正確標出需要人核准的步驟，這樣畫面不會把要人核准的步驟說成「AI 自動執行」。
@@ -7811,3 +7998,356 @@ Scenario: AC1 步驟附上政策的核准設定
   And O2C、P2P 每個步驟的動作與順序都與流程定義相同，mode 與政策檔相同
 ```
 測試：tests/integration/test_console_data_api.py，一個測試。前置：無。本票擋住 XAIOS-327 的合併。
+
+## XAIOS-342 housekeeping.py and audit.py still use gh pr (GraphQL), which cloud sessions refuse (approved, not yet merged)
+
+### 使用者故事
+身為雲端的 lead 或 worker，我要收尾用的兩支腳本在雲端也能完整執行，而且做不到時清楚說沒做到，這樣統計資料不會漏開 PR，稽核也不會漏查卻看起來正常。
+
+### 範圍
+- `scripts/housekeeping.py`：查詢改用 `repos/{owner}/{repo}/pulls?state=open&head={owner}:<分支>&base=<base>`；開 PR 改對 `repos/{owner}/{repo}/pulls` 送 POST；標題與內文不變。查詢或開 PR 失敗：`ok: false`、結束碼 4（新的）、action 為 `pushed-no-pr`，寫明分支已推送、錯誤原因，以及重跑同一指令會補開；查詢失敗時不接著開 PR。
+- 緩衝檔改在 PR 確定存在後才清空（`--no-pr` 時維持推送後清空）；重跑安全，已寫入的事件行會略過。分支併入 main 後若內容與 main 相同，視為已在 main，清空緩衝、不開空的 PR。
+- `scripts/audit.py`：拿掉 `gh repo view`，路徑改用 `repos/{owner}/{repo}`，由 gh 依 git 遠端填入。改用 `pulls?state=closed&base=main&sort=updated&direction=desc&per_page=100&page=N` 逐頁讀取，只取 `merged_at` 有值且不早於 `--since` 的；上限維持最近 100 筆，更多時在 checked 寫明只查了 100 筆；不使用 `--paginate`。欄位對應 `merged_at`、`head.ref`、`head.sha`、`merge_commit_sha`，既有的判斷規則不變。
+- 清單讀不到：`checked.github` 寫「沒有檢查」與原因，並保留 medium 發現，所以 ok 是 false；不寫 `merged_prs`。單一 PR 的檢查結果或合併提交讀不到時，報「無法確認」（medium），不再報成「沒有跑過檢查」或「沒有 Agent-Id」。
+- 文件：兩支腳本的說明；`docs/06-operations.md` 的疑難表加上結束碼 4，並更正「事件沒進 metrics/」一列的緩衝說明。
+
+### 不在範圍
+不改 housekeeping 的檔案白名單、合併規則與誰可以合併。不改 `merge_pr.py` 的判斷；它的錯誤訊息與 CLAUDE.md 等規則文字仍提到 `gh pr update-branch`、`gh pr checks`，由 lead 決定是否另開票。
+
+### 驗收條件（D45）
+```gherkin
+Scenario: AC1 housekeeping 只用 REST 開 PR
+  Given 暫存的遠端儲存庫、緩衝中有事件，以及只接受 gh api 的假 gh
+  When 執行 flush
+  Then 結束碼 0、回傳 PR 網址、緩衝已清空，沒有任何 gh pr 呼叫；已有開啟中的 PR 時不再開第二個
+
+Scenario: AC2 開不了 PR 時不得回報成功，重跑會補開
+  Given 同上，但假 gh 在開 PR 時失敗
+  When 執行 flush，之後假 gh 恢復，再執行一次
+  Then 第一次 ok: false、結束碼 4、分支已推送、緩衝還在；第二次結束碼 0、PR 已開、事件行沒有重複
+
+Scenario: AC3 稽核只用 REST，讀不到時明說沒有檢查
+  Given 假 gh 的清單有一筆檢查失敗卻已合併的 PR，和一筆關閉但未合併的 PR
+  When 執行 audit.py；之後讓清單讀取失敗再執行一次
+  Then 第一次報出該筆 merged-before-ci-green，未合併的不計入；第二次 ok 為 false，checked.github 寫明沒有檢查，且沒有 merged_prs
+```
+測試：三個，一條驗收一個，放在 tests/sdlc_integration/；用暫存目錄與假 gh，不連網路（源文件未列測試名稱）。前置：無。估計半個開發日以內。
+
+## XAIOS-343 step-protocol sections 6 and 7: mixed decided and pending approvals, unsent action, missing outcomes (approved, not yet merged)
+
+### 使用者故事
+身為需求方，我要步驟協定把代理可能遇到的每一種核准與執行結果都寫清楚，這樣代理不會因為沒有說明而停住、重複執行或多開例外單。
+
+### 範圍
+- 只改 `.claude/skills/step-protocol/SKILL.md`（開發時可調整用字，不可改變意思）。
+- 第 6 節「Woken later」：`pending` 不再讓步驟結束。若仍持有步驟，對待決的動作再呼叫一次 `submit_action`，它不建立第二張核准單，並把步驟放回 `awaiting_approval`，然後回傳 `awaiting_approval`。步驟沒有任何 `pending_approval` 的動作時，步驟轉為 `in_progress`、認領後回第 3 節；`expired` 的動作視為未完成，重新決定（第 4 節）並重新模擬（第 5 節）。已駁回而另有待決的動作時，依第 9 節處理駁回，不處理待決的那一張。
+- 第 7 節結果清單：`pending_approval` 依第 6 節；`EXPIRED` 回第 4 節重新決定與模擬，新的請求也失效則第 9 節、例外類型 `execution_failed`；`INVALID_STATUS` 不改任何東西、不開例外，回 `error` 並在說明寫明原因；`NOT_APPROVED` 讀 `get_action`：`simulated` 依第 5 節第 4 步，`pending_approval` 依第 6 節重讀核准單一次，核准但閘道仍拒絕則第 9 節、例外類型 `execution_failed`，其他狀態依第 3 節；其他錯誤第 9 節、例外類型 `other`，不重試。流程手冊對 `EXPIRED` 另有寫明的步驟（例如 R2R 簽核）時，以流程手冊為準。
+- 第 3 節補一句：`expired` 或 `rejected` 的動作視為沒有做過；`simulated` 的動作先重新檢查，再決定是否送出。
+
+### 不在範圍
+不改閘道、工單系統、派工程式，不放寬任何檢查；不改三份流程手冊。
+
+### 驗收條件（D45）
+```gherkin
+Scenario: AC1 一張已處理、另一張仍待決
+  Given 同一步驟有兩個動作在等核准，人只核准第一個
+  When 依第 6 節執行第一個，再對第二個重新呼叫 submit_action
+  Then 第一個是 verified；第二個回傳原來的核准單編號，核准單總數不變，步驟回到 awaiting_approval 且沒有租約
+
+Scenario: AC2 沒送出與已失效的動作
+  Given 一個只模擬、沒送出的動作，和一個已失效的動作，其步驟在 awaiting_approval
+  When 對兩者呼叫 execute_action，再依說明處理
+  Then 前者回 NOT_APPROVED 且 get_action 是 simulated，送出後進入等核准；後者回 EXPIRED，步驟轉回 in_progress、認領後重新模擬得到新的請求，ERP 沒有寫入
+```
+測試：兩個，一條驗收一個，加在 XAIOS-336 新增的 `tests/integration/test_step_protocol_approval.py`（源文件未列測試名稱）。案件已取消的 INVALID_STATUS 已由 D74 的測試涵蓋，不重複。不啟動真實代理。前置：XAIOS-336（PR #384）合併後開發；R2R 真實代理執行（R-B）之前完成。估計半個開發日。
+
+## XAIOS-344 [D4] D4-4d Approve and reject buttons on the product screen, by the role mapping (implemented)
+
+### 使用者故事
+身為示範人員，我要在產品畫面看清楚要決定什麼，再直接按「核准」或「退回」，讓案件當場繼續或停下。
+
+### 範圍
+- 按鈕位置：待辦與核准頁的每一列「案件待核准」，以及交易執行中心該案件的「待人類核准」橫幅，各有「核准」「退回」；兩處開同一個確認視窗（沿用原型的 `#modal`），看過資訊後才送出；步驟說明視窗不放按鈕。待核准列本身可點選，開啟交易執行中心的該案件；按鈕的點擊不可同時觸發列的跳頁。
+- 確認視窗內容（只用現有 GET，資料介面不改）：核准單編號、`action_id`、核准角色取自 `/api/overview` 的 `attention`；案件名稱與編號、客戶或供應商、案件金額、詢價原文取自案件矩陣列與 `/api/cases/{id}`；動作名稱與「系統查核資料」取自 `actions[].derived`（沿用 `actName`、`derivedName`，布林值顯示「是／否」）；「AI 的理由（AI 建議，未經查證）」取該動作的 `payload.rationale`，沒有時取該步驟在動作建立前最新的 decision 證據摘要（核准單的 `summary_md` 是英文，不使用）。讀不到動作資料時寫「暫時讀不到」，「核准」不可按。所有系統與外部文字經 `el()` 寫入；視窗內容標 `data-real`。
+- 誰看得到（顯示規則，不是控制）：CFO 為 credit_manager、finance_manager、controller、budget_owner；COO 為 sales_manager、operations_manager、procurement_manager、quality_manager。依目前選單選的角色判斷；其他角色、cfo 的核准單、沒有通行碼時，都沒有按鈕。
+- 通行碼（與 XAIOS-317 的約定）：視窗網址為 `/#demo=<通行碼>`；兩頁共用 `demo-session.js`（先開發的一張建立，另一張沿用），載入時讀出後立即以 `history.replaceState` 從網址列移除，存在該分頁的 `sessionStorage`，只經 `X-Demo-Token` 標頭送出。F5 後按鈕仍在；系統重啟後舊通行碼失效，第一次送出被拒時清掉並收起按鈕。
+- 送出：`POST /demo/approvals/{item_id}/decision`，內容 `{decision, note, pressed_by}`，`pressed_by` 為目前角色代碼，不傳決定者。退回必須填原因（空白不可送，最多 500 字）；輸入中的原因不可因 10 秒重讀而消失。送出中兩個按鈕停用，回應前不再送第二次，也不自動重送；任何回應之後立即重讀（不可多出第二個輪詢迴圈）；畫面不先行改狀態。
+- 訊息依狀態碼顯示中文，不顯示英文 reason：200「已核准」／「已退回」（200 且有 `not_recorded` 時加「決定已生效，但部分附註沒有記下。」）；409「這筆核准沒有被接受，可能已由其他人決定或已失效。」；401、403、404（同時清掉通行碼）「這個視窗已無法核准，請重新開啟系統。」；其他狀態碼「沒有完成，請稍後再試。」；連線中斷或逾時「無法確認是否已送出。若更新後仍待核准，請再按一次。」；畫面上不出現「示範」「腳本」「通行碼」等字樣。
+- 退回原因：O2C 的退回掛鉤 `_on_rejected`（XAIOS-325）另寫一筆 decision 證據「核准人退回，原因：…」，步驟說明的「證據」區以純文字顯示。
+- 文件：`ops-console.md` 新增實作說明，並更新第 5.11 節「沒有任何按鈕或可點選的動作」。XAIOS-328 測試中 `#real-ws button, #real-ws [data-act]` 為 0 的斷言，改為只斷言沒有 `button`（沒有通行碼時仍沒有按鈕，列變成可點選）；這是本票唯一允許修改的既有斷言。
+- 不放寬：誰能核准仍由 `record_decision` 與規則層判斷，畫面的角色對照只決定顯示；代理沒有新的核准途徑；不新增寫入路徑；金額取自閘道的 derived；資料介面維持唯讀且欄位不變。
+
+### 不在範圍
+P2P 退回掛鉤（XAIOS-348）、步驟說明內的按鈕、正式登入、cfo（R2R）、啟動捷徑與操控台（XAIOS-317）。
+
+### 驗收條件（D45；tests/integration/test_console_approvals.py，無頭瀏覽器）
+```gherkin
+Scenario: AC1 只有對應的原型角色看得到按鈕（測試 test_only_the_mapped_role_sees_decision_buttons）
+  Given 示範模式下，有一張待 finance_manager 與一張待 sales_manager 的核准單
+  When 帶通行碼開啟產品畫面，依序選 CFO、COO、CEO
+  Then CFO 只在前者看到「核准」「退回」，COO 只在後者看到，CEO 都看不到
+  And 核准角色為 cfo 時（以攔截的回應呈現），CFO 與 COO 都看不到
+  And 不帶通行碼開啟時沒有任何按鈕
+
+Scenario: AC2 看過資訊後核准，案件繼續（測試 test_approve_on_the_worklist_resumes_the_case）
+  Given S01 停在開票核准，畫面帶通行碼開啟且角色為 CFO
+  Then 網址列不再含通行碼
+  When 重新載入頁面，在待辦頁按「核准」
+  Then 確認視窗顯示客戶、金額、動作名稱、系統查核資料與中文的 AI 理由
+  When 在視窗中確認核准
+  Then 該核准單為 approved，案件走到下一個核准點
+
+Scenario: AC3 退回並填原因，案件停下（測試 test_reject_with_reason_stops_the_case_and_shows_the_reason）
+  Given S01 停在開票核准，角色為 CFO
+  When 在交易執行中心按「退回」，輸入含 <script> 的原因，等畫面重讀一次後送出
+  Then 重讀前輸入的原因仍在
+  And 待辦頁出現該案件的「核准遭退回」例外，ERP 沒有開出發票
+  And 開票步驟的說明以純文字原樣顯示該原因，沒有指令碼執行
+
+Scenario: AC4 送不成功時顯示中文，畫面照實（測試 test_failed_decision_shows_chinese_message_and_sends_once）
+  Given 角色為 CFO 且確認視窗已開啟
+  When 第一次送出時連線中斷
+  Then 顯示「無法確認是否已送出」的中文訊息，核准單仍待核准
+  When 該核准單已在別處被決定後，連按兩次「核准」
+  Then 只送出一個請求，顯示中文的未接受訊息，不含英文原因
+  And 該核准單的決定維持原樣，畫面不再列為待核准
+```
+測試：tests/integration/test_console_approvals.py，四個測試。前置：XAIOS-325、XAIOS-328（XAIOS-317 不是前置，只共用 `demo-session.js`）。測試數 +4。
+
+## XAIOS-345 [D4] D4-5b Operator console: real agent cases, confirmed cost, 20 USD cap (approved, not yet merged)
+
+### 使用者故事
+身為示範人員，我要選真實 Agent 處理案件，先看到要花多少錢、確認後才開始，而且系統自己守住上限。
+
+### 範圍
+- 確認後才花錢（由伺服器檢查，不靠畫面）：開真實 Agent 案件的唯一途徑是 `POST /demo/cases`，內容 `{case, mode: "agent", confirm: {estimate_usd, spent_usd}}`。沒有 confirm，或兩個數字與伺服器目前的值不同，回 409 並附最新數字，不開案。
+- 預估花費放在 `config/runtime/console.yaml`，取自真實執行帳本的實測並註明來源；顯示的預估為 S01 4、S04 2.5、S08 0.2、P01 5.5、P12 3.5、P14 1.5（美元）。
+- 20 美元上限：派工程式新增 `--cap-usd`，里程碑上限與停止門檻各取「設定值與此值較小者」，只能調低；示範模式一律傳 20。每次執行前，本次累計加上該次執行的上限（最多 3 美元）超過 20 就不啟動；開案時用同一規則先檢查，不足回 409 與原因。帳本在示範資料根目錄，每次啟動一個新檔，重來不歸零。每次執行 3 美元、每案 8 美元照舊。
+- 派工程式被強制結束時不漏記花費：啟動 claude 前先寫 `dispatcher/running.json`（執行編號、案件、該次上限），寫完帳本才刪除；啟動時若發現殘留檔，先以該次上限全額記帳。
+- 派工程式由示範工作階段當子程序啟動與結束，鎖定同一資料目錄；結束時連同它啟動的 claude 一起停止。事實 handler 為 script 的案件任何規則都不喚醒，並在派工紀錄寫明原因（dispatcher.md 第 2 節，D77）；真實 Agent 案件開案時寫 `handler = "agent"`。預檢失敗或派工程式停止時，操控台顯示原因，腳本案件仍可使用；「閘道是否正常」顯示預檢對四個伺服器的連線結果。
+- 外部回應（`services/aios/console/outside.py`）：對真實 Agent 案件，客戶、供應商、檢驗、銀行的回應與模擬時鐘，在對應步驟真的在等時才給；邏輯取自 `tests/real_agent/run_s01_d3.py` 與 `run_p01_pb.py`，改為產品程式，測試改由原路徑匯入。此模組沒有任何決定核准的方法，也不匯入 approve；有未解決的例外時停止給回應。S04 的終點是出貨，不補到結案；到達終點後，示範工作階段把案件編號寫入 `dispatcher/parked.json`，不再給回應，派工程式也不再喚醒它。
+- 語言：`dispatcher.yaml` 的 `prompt_template` 加一行，要求理由、摘要與說明用繁體中文（只改語言）。改後須以真實 Agent 重跑 S08、P14（D77，約 1.3 美元），由人執行，列入 XAIOS-318，本票不執行。
+
+### 不在範圍
+不提高任何上限，不改權限設定、守衛、固定的 Claude Code 版本。不以真實 Agent 執行（由人做）。
+
+### 驗收條件（D45；tests/integration/test_demo_real_agent_cases.py，以假的 claude 執行，不花錢）
+```gherkin
+Scenario: AC1 沒有確認目前的金額就不花錢
+  # test_agent_case_starts_only_after_the_shown_cost_is_confirmed
+  Given 示範模式，真實 Agent 選 S08
+  When 不帶確認、帶過期的已花金額、帶正確金額各送一次
+  Then 前兩次回 409 並附最新數字，沒有開案，也沒有啟動 claude
+  And 第三次開出 handler 為 agent 的案件，派工程式啟動一次 claude
+
+Scenario: AC2 累計到上限後不再啟動真實 Agent
+  # test_demo_cost_cap_stops_agent_runs_and_cannot_be_raised
+  Given 本次帳本累計 17.5 美元，以及一個殘留的 running.json
+  When 派工程式以 --cap-usd 20 啟動，另以 --cap-usd 500 啟動一次
+  Then 殘留的執行以該次上限全額記帳，兩次都不啟動 claude
+  And 以 500 啟動時，門檻仍是 dispatcher.yaml 的設定值
+  And 操控台的狀態顯示停止原因，再開真實 Agent 案件回 409
+
+Scenario: AC3 腳本與真實 Agent 混合執行，互不干擾且都到終點
+  # test_mixed_cases_reach_their_ends_and_script_cases_are_never_woken
+  Given 同一個資料目錄，先 P12 腳本，再 P14 真實 Agent，再 S04 腳本，再 S01 真實 Agent
+  When 人在畫面端點決定每一張核准單
+  Then 四個案件各自到達規格表的終點，都還在總覽上
+  And 派工紀錄中兩個腳本案件從未喚醒，原因是由腳本處理
+  And 到達終點的案件不再啟動 claude
+  And 真實 Agent 案件的每一張核准單，決定前案件都停著
+```
+測試：三個，一條驗收一個。前置：XAIOS-317（操控台與示範工作階段）、XAIOS-321。測試數 +3。
+
+## XAIOS-346 [D4] D4-5c Reset: start a clean demo round, clock and dates aligned, script rationales in Chinese (approved, not yet merged)
+
+### 使用者故事
+身為示範人員，我要按一個鍵就回到乾淨的狀態，可以對下一位客戶重新示範。
+
+### 範圍
+- 開始新一輪（啟動與重來共用同一段程式）：拒絕新請求（示範寫入回 503，資料介面回 503「重來中」）；停掉所有腳本案件、外部回應與派工程式（含它啟動的 claude；花費照 XAIOS-345 的規則全額記帳），任何一個停不下來就中止重來並回報，資料不動；把 `<示範資料根目錄>/<租戶>` 改名到 `previous/<時間>/`，不刪除，證據仍可查，且只動示範資料根目錄之下、帶有示範標記檔的目錄，沒有標記檔就拒絕；以既有指令建立新資料：`demo reset`、把模擬時鐘推到示範當天、`p2p_demo align-dates`（XAIOS-210）；重新啟動派工程式，重設主控台的起算時間（`gateway_today` 等增量歸零），恢復服務。
+- 端點 `POST /demo/reset` 接上上述流程，內容須為 `{confirm: true}`。操控台按「重來」先問一次；正在執行的真實 Agent 會列出來。通行碼、連接埠與本次花費帳本不變。
+- 產品畫面：重來後自動重讀，交易執行中心、待辦與增量數字回到起點，不需重新整理，也不顯示「重來」字樣。
+- 腳本摘要改中文：`McpAgent` 與 P2P 共用輔助方法寫入的決策摘要與理由改為繁體中文；既有測試中比對這些字串的地方一併改字，不放寬斷言。
+
+### 不在範圍
+不刪除舊資料（保留或清理由人決定），不重設花費帳本，不碰儲存庫的 `var/`。
+
+### 驗收條件（D45；tests/integration/test_demo_reset.py）
+```gherkin
+Scenario: AC1 重來後回到乾淨狀態，可以重新示範
+  # test_reset_returns_to_a_clean_state_and_a_case_runs_again
+  Given 示範模式，一個已結束的案件、一個停在核准點的案件，產品畫面開著
+  When 在操控台按重來並確認
+  Then 產品畫面不需重新整理就沒有任何系統案件，增量數字歸零
+  And 模擬時鐘是今天，預算期間涵蓋今天
+  And 舊資料完整保留在 previous，花費帳本與通行碼不變
+  And 重新啟動同一個案件，能再次停在同一個核准點
+
+Scenario: AC2 不該清的資料不會被動到
+  # test_reset_refuses_when_it_is_not_safe
+  Given 沒有示範標記檔的資料目錄，以及一個停不下來的腳本案件
+  When 分別要求重來，另送一次沒有 confirm 的要求
+  Then 都被拒絕並說明原因，兩個目錄的內容都不變
+
+Scenario: AC3 示範腳本寫下的說明都是繁體中文
+  # test_script_rationales_are_in_traditional_chinese
+  Given 腳本執行完的 S01 與 P01
+  When 讀取兩個案件的決策紀錄、核准單理由與步驟說明
+  Then 每一則都含中文字，沒有整句英文
+```
+測試：三個，一條驗收一個。前置：XAIOS-317；與 XAIOS-345 先後皆可，後做的一張負責把派工程式接進「開始新一輪」。測試數 +3。
+
+## XAIOS-347 [D4] D4-5d Double-click launcher: two windows, token hand-over, stop when closed (approved, not yet merged)
+
+### 使用者故事
+身為示範人員，我要雙擊一個捷徑就開始示範，不開終端機；關掉視窗就全部停止。
+
+### 範圍
+- 啟動程式（`python -m aios.console.demo_start`）：資料根目錄預設在使用者目錄之下（Windows 為 `%LOCALAPPDATA%`），可用參數指定；在儲存庫 `var/` 之內就拒絕；建立時寫入示範標記檔。每次啟動都「開始新一輪」（XAIOS-346），並建立新的花費帳本，然後以示範模式啟動主控台。
+- 先檢查再開視窗：Python 套件、claude 是否存在、瀏覽器、連接埠。缺少時用中文說明缺什麼；沒有 claude 時仍可啟動，只有真實 Agent 不能用。同一資料根目錄已在執行時，不啟動第二份，顯示說明後結束。
+- 兩個視窗：用 Edge 或 Chrome 開兩個獨立視窗（產品畫面與操控台），網址照 XAIOS-317 定案的 `#demo=<通行碼>`；使用本次專屬的瀏覽器設定目錄。產品畫面若被關掉，可由操控台的「重新開啟產品畫面」再開。
+- 停止：兩個視窗都關掉，或啟動程式的視窗被關掉時，停止腳本、外部回應、派工程式與它啟動的 claude，再結束；不留下任何程序；中斷的真實 Agent 花費照 XAIOS-345 全額記帳。
+- 捷徑 `demo/start-demo.cmd`，可直接雙擊，也可由人建立桌面捷徑；純 ASCII 內容，路徑含空白與中文時也要能用；說明文件寫在 `docs/`，含筆電第一次準備的步驟。
+- 通行碼不外洩：不寫入日誌、檔案或畫面文字。
+
+### 不在範圍
+不做安裝程式、不支援多台筆電或遠端連線、不自動排列視窗到哪個螢幕（示範人員自己拖一次）。在真正的示範筆電上雙擊確認，由人在 XAIOS-318 執行。
+
+### 驗收條件（D45；tests/integration/test_demo_start.py，以假的瀏覽器程式執行，Windows CI 也要通過）
+```gherkin
+Scenario: AC1 啟動後兩個視窗自動打開，系統可用
+  # test_launcher_starts_the_system_and_opens_two_windows
+  Given 乾淨的資料根目錄；Windows 上經由 start-demo.cmd 啟動，其他平台直接啟動模組
+  When 啟動
+  Then 瀏覽器恰好被開兩個網址：產品畫面與操控台，都帶同一個通行碼
+  And 用該通行碼讀得到示範狀態，資料是新的一輪、模擬時鐘是今天
+  And 輸出與日誌都不含通行碼
+
+Scenario: AC2 視窗都關掉後全部停止
+  # test_closing_the_windows_stops_everything
+  Given 執行中的系統，一個停在核准點的腳本案件，以及一個執行中的假 claude
+  When 瀏覽器程序結束
+  Then 啟動程式正常結束，它啟動的程序一個都不剩，連接埠已釋放
+  And 中斷的執行已記入花費帳本
+
+Scenario: AC3 不能安全啟動時說明原因並結束
+  # test_launcher_refuses_with_a_clear_reason
+  Given 儲存庫 var/ 之內的資料目錄、已在執行的同一資料根目錄、找不到瀏覽器
+  When 分別啟動
+  Then 各自以中文說明原因並結束，不開視窗、不動既有資料
+```
+測試：三個，一條驗收一個。前置：XAIOS-317、XAIOS-345、XAIOS-346。測試數 +3。
+
+## XAIOS-348 [D4] D4-4e P2P script cases handle a rejected approval (implemented)
+
+### 使用者故事
+身為示範人員，我要在退回任何一張核准後看到案件依流程規定停下並開出例外，讓客戶看到退回確實擋住後續動作。
+
+### 範圍
+- O2C 與 P2P 腳本共用一個退回處理。例外類型與案件狀態讀 `config/processes/<流程>/process.yaml` 該步驟的 `on_outcome.rejected`，不寫死在程式裡；步驟沒有 `on_outcome` 時開 `approval_rejected`，案件狀態不變。
+- 依流程設定：預算 `budget_exceeded`，案件 `on_hold`（同情境 P03）；付款授權 `approval_rejected`，案件 `on_hold`；採購單、採購合約 `approval_rejected`，案件狀態不變；O2C 授信 `credit_rejected`，案件 `on_hold`（同情境 S05；XAIOS-325 目前一律開 `approval_rejected`，與流程設定不符，由本票更正）；O2C 合約、開票、收入認列、營收報告維持 XAIOS-325 的行為。
+- 處理順序沿用 XAIOS-325：呼叫 `execute_action` 讓閘道記 denied、重新認領步驟、開例外、寫一筆 decision 證據「核准人退回，原因：…」（證據摘要上限 500 字元，超過時截短並標明；全文保留在核准單留言與步驟說明）、步驟 blocked 並寫原因。案件轉 `on_hold` 是最後一步，由流程的協調者身分做。
+- 流程手冊要求步驟記 `outcome: rejected`：工單系統規則允許時一併寫入，不允許就不寫，並回報。
+- `mcp_p2p_agent.py` 的 `simulate_authorization` 理由改為繁體中文。
+
+### 不在範圍
+畫面按鈕（XAIOS-344）；退回後的重送或復原；P12。
+
+### 驗收條件（D45；tests/integration/test_console_p2p_rejection.py；決定由測試以 record_decision 做）
+```gherkin
+Scenario: AC1 付款授權被退回（測試 test_rejected_payment_authorization_holds_the_case）
+  Given P01 停在付款核准，理由為繁體中文
+  When 財務經理退回並附原因
+  Then 動作為 denied，開出 approval_rejected 例外，步驟 blocked 且看得到原因
+  And 案件為 on_hold，ERP 沒有付款授權與銀行付款
+
+Scenario: AC2 中途的核准被退回（測試 test_rejected_budget_opens_an_exception_and_commits_nothing）
+  Given P02 停在預算核准
+  When 預算負責人退回並附原因
+  Then 動作為 denied，開出 budget_exceeded 例外，步驟 blocked，案件為 on_hold
+  And ERP 沒有預算保留
+```
+O2C 授信退回不另加測試：更正 XAIOS-325 的 `test_screen_reject_reason_is_readable_by_the_agent` 中的例外類型（approval_rejected 改為 credit_rejected），並加上案件為 on_hold 的斷言。依據是流程設定與情境 S05，要求變嚴，不是放寬。
+測試：兩個，一條驗收一個。前置：XAIOS-324、XAIOS-325。測試數 +2。
+
+## XAIOS-349 [D4] D4-3b Product pages: evidence trace with chain check, assurance, autonomy, agent roster (approved, not yet merged)
+
+### 使用者故事
+身為客戶，我要看到一筆交易從頭到尾的證據沒有被改過，也看到每個 Agent 能做什麼、自主到哪一級、用什麼標準確信。
+
+### 範圍
+- 程式接在 bind.js，規則沿用規格第 5.10、5.11 節。
+- 資料串連（trace）：真實案件列在假案件之前。打開一個案件，依時間列出證據（步驟、類別、誰、時間、內容摘要）與驗證結果。`/api/cases/{id}/evidence` 增加 `chain`（ok、records、`break_line`、reason）。現有的 `chain.verify` 會取鎖並寫鎖檔，違反本頁唯讀，因此把「檢查一份內容」抽成不碰檔案的函式，verify 與資料介面共用，判斷只有一份。畫面分四種：「完整，N 筆」、「第 N 行之後無法驗證」、「尚無紀錄」、「讀不到」；沒有紀錄時不可顯示成驗證通過；最後一行正在寫入時重讀一次，不誤報為損壞；驗證看整條證據鏈，不受畫面筆數上限影響。
+- 確信（assure）：O2C、P2P 兩列換成系統的情境數與各自主等級的認證標準，點開列出情境名稱與門檻；原型這兩列的「通過」「瑞智測試中」拿掉；沒有認證執行結果時寫「尚無認證結果」，不得推論為通過。進階產業 Agent 那一列照原型。
+- 自主管理（auto）：O2C、P2P 兩列換成租戶政策的實際等級；同一流程的動作等級不同時顯示範圍，點開列出每個動作的等級、上限與依據（示範設定或認證）。R2R 那一列照原型。
+- Agent 名冊（agents）：O2C、P2P 的 Agent 換成名冊的主責與角色 Agent，列出可做的動作；名冊沒有版本欄，不編造版本。其他流程的 Agent 照原型。
+- 代號與英文名稱不出現在中文介面：情境、動作、角色的中文名稱表放在 bind.js，沒有對應名稱時顯示代號，不留白。
+
+### 不在範圍
+不改證據的寫入與驗證規則、不改政策與名冊、不做 R2R、不產生認證結果。
+
+### 驗收條件（D45；tests/integration/test_portal_evidence_and_governance.py）
+```gherkin
+Scenario: AC1 資料串連顯示真實案件的證據鏈與驗證結果
+  # test_trace_page_shows_the_evidence_chain_and_its_verification
+  Given 一個完整的案件、一個證據檔中間被改過一個字的案件、一個還沒有證據的案件
+  When 在資料串連頁逐一打開
+  Then 第一個列出全部證據且為「完整」，筆數與證據檔相同
+  And 第二個指出從哪一行起無法驗證，第三個顯示「尚無紀錄」，兩者都沒有「完整」字樣
+  And 資料目錄的檔案與讀取前完全相同，沒有產生鎖檔
+
+Scenario: AC2 確信、自主管理、Agent 名冊顯示系統的設定
+  # test_governance_pages_show_the_configured_o2c_and_p2p_data
+  Given 系統的情境、認證標準、租戶自主政策與名冊
+  When 打開三個頁面
+  Then O2C、P2P 的情境數、每個動作的等級與依據、每個 Agent 可做的動作都與設定檔相同
+  And 沒有認證結果時顯示「尚無認證結果」
+  And R2R、進階產業 Agent 與其他流程的列和原型相同
+```
+測試：兩個，一條驗收一個。前置：XAIOS-327、328、XAIOS-315（同一支 bind.js，依序做以免衝突）。測試數 +2。
+
+## XAIOS-350 Conflict markers in a metrics event file; housekeeping.py refuses such files (approved, not yet merged)
+
+### 使用者故事
+身為 lead，我要指標檔裡只有合法的事件，讓統計與稽核的結果可信。
+
+### 範圍
+- 刪除 `_session-m2.jsonl` 中的三行衝突標記，其餘各行不動。
+- 推送前檢查：事件檔每一個非空白行都要是 JSON 物件，其他允許的檔案不得有衝突標記；不符合就以結束碼 2 結束，不推送，暫存保留。
+- 合併時不把舊標記帶回來。
+
+### 不在範圍
+不改事件格式與既有事件內容，不改 `merge_pr.py` 與 CI。
+
+### 驗收條件（D45；tests/sdlc_integration/）
+```gherkin
+Scenario: AC1 含衝突標記的指標檔不會被送出
+  Given 要送出的指標檔含一行 <<<<<<< HEAD
+  When 執行 housekeeping.py flush
+  Then 以結束碼 2 結束並指出檔名與行號，遠端分支沒有變動，暫存的事件保留
+```
+測試：一個。前置：XAIOS-342。
+
+## XAIOS-351 CI runs the integration tests in parallel shards (implemented)
+
+### 使用者故事
+身為 lead，我要 CI 快一點跑完，讓排隊的 PR 不必每張等 30 多分鐘才能合併。
+
+### 範圍
+- 整合測試拆成平行工作，Linux 與 Windows 各三份；其餘檢查在自己的工作平行跑（D84）。
+- `quality` 與 `quality-windows` 名稱不變，改為彙總：所屬工作全部成功才成功。
+- 分份由 `scripts/ci_shard.py` 決定，依記錄的執行時間平均分配；沒有記錄的新檔案也一定會分到。
+
+### 不在範圍
+不減少任何測試或檢查，不改 `merge_pr.py`，不放寬逾時。
+
+### 驗收條件（D45；tests/sdlc_integration/test_ci_shards.py）
+```gherkin
+Scenario: AC1 分份後不會漏跑任何整合測試
+  Given tests/integration 下所有測試檔，包含一個沒有時間記錄的新檔案
+  When 依 CI 設定的份數分配
+  Then 每個檔案恰好出現在一份中，沒有空的一份
+  And CI 設定中每個系統實際執行的份數與編號，和分配用的份數一致
+```
+測試：一個。

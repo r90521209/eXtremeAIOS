@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from collections import Counter
 from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta
@@ -38,6 +39,24 @@ class NotFound(Exception):
 
 def _minutes(since: datetime | None, now: datetime) -> int | None:
     return None if since is None else max(0, int((now - since).total_seconds() // 60))
+
+
+def _subject(templates: Mapping[str, Any], message: Mapping[str, Any]) -> str | None:
+    """The subject of an outbox message: its template's subject with the stored variables; None when unknown.
+
+    The outbox stores the template name and the variables, not the rendered subject. Both the customer and the
+    supplier ``free_text`` templates have the subject ``{subject}``.
+    """
+    template = templates.get(message.get("template"))
+    if not isinstance(template, Mapping) or not isinstance(template.get("subject"), str):
+        return None
+    try:
+        variables = json.loads(message.get("content") or "{}")
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(variables, Mapping):
+        return None
+    return re.sub(r"\{(\w+)\}", lambda m: str(variables.get(m[1], m[0])), template["subject"])
 
 
 def _dig(facts: Any, dotted: str) -> Any:
@@ -118,6 +137,13 @@ class Api:
             "open_cases": len(open_cases), "pending_approvals": len(pending), "open_exceptions": len(exceptions),
             "stuck_cases": len(stuck_cases), "guard_denials_today": self._guard_denials_today(now, unavailable),
             "cost_today_usd": self._cost(ledger, now, None), "gateway_today": self._gateway_today(unavailable),
+            # Cases closed since this service started. A closed case takes no further transition, so its last
+            # change is the closing (or a later comment on it, which the portal does not produce).
+            "completed_since_start": sum(
+                1 for c in cases
+                if c["status"] == "closed" and (t := sources.parse_time(c["updated_at"])) is not None
+                and t >= self.started_at
+            ),
         }
         return {
             "generated_at": now.isoformat(timespec="seconds"),
@@ -141,8 +167,17 @@ class Api:
         columns = ((self.console.get("matrix") or {}).get("case_columns") or {}).get(pid) or {}
         shown_hours = (self.console.get("matrix") or {}).get("show_closed_for_hours", 24)
         page = (self.console.get("matrix") or {}).get("page_size", 50)
+        approvals = (self.config.tenant.get("approvals") or {}).get("gates") or {}
         steps = [
-            {"id": sid, "seq": s["seq"], "label": labels.get(sid, sid)}
+            {
+                "id": sid, "seq": s["seq"], "label": labels.get(sid, sid),
+                # The policy's values as written; a missing gate is null (unknown), never "off".
+                "gates": [
+                    {"action": action, "mode": (approvals.get(action) or {}).get("mode"),
+                     "approver_role": (approvals.get(action) or {}).get("approver_role")}
+                    for action in s.get("actions") or []
+                ],
+            }
             for sid, s in sorted(definition.items(), key=lambda kv: kv[1]["seq"])
         ]
         rows = []
@@ -222,7 +257,8 @@ class Api:
         ``passed``: requests that reached ``approved`` (by policy or by a person); ``blocked``: requests refused at
         simulation (state change to ``rejected``) plus the gateway's ``guard_denial`` evidence records (refusals
         that change no state: actor, roster, autonomy, case status, submission rules); ``sent_to_human``: requests
-        that went to ``pending_approval``.
+        that went to ``pending_approval``. ``blocked`` is ``blocked_by_policy`` (the refusals at simulation) plus
+        ``blocked_by_permission`` (the gateway's ``guard_denial`` records).
         """
         counts: Counter[str] = Counter()
         denials = 0
@@ -237,6 +273,7 @@ class Api:
         return {
             "since": self.started_at.isoformat(timespec="seconds"), "passed": counts["approved"],
             "blocked": counts["rejected"] + denials, "sent_to_human": counts["pending_approval"],
+            "blocked_by_policy": counts["rejected"], "blocked_by_permission": denials,
         }
 
     def _guard_denials_today(self, now: datetime, unavailable: list[str]) -> int:
@@ -393,9 +430,23 @@ class Api:
     # --- the rest -------------------------------------------------------------------------------------
     def outbox(self) -> dict[str, Any]:
         try:
-            return {"messages": sources.erp_outbox(), "unavailable": []}
+            messages = sources.erp_outbox()
         except SourceUnavailable as exc:
             return {"messages": [], "unavailable": [exc.source]}
+        templates = self._message_templates()
+        # The messages stay the outbox rows; the rendered subjects are a field of their own, by message id.
+        subjects = {m["id"]: _subject(templates, m) for m in messages}
+        return {"messages": messages, "subjects": subjects, "unavailable": []}
+
+    @staticmethod
+    def _message_templates() -> dict[str, Any]:
+        """The tenant's templates of both kinds of message, by name; empty when the file cannot be read."""
+        path = REPO_ROOT / "config" / "tenants" / get_context().tenant / "messages" / "templates.yaml"
+        try:
+            doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+            return {**(doc.get("templates") or {}), **(doc.get("supplier_templates") or {})}
+        except (OSError, yaml.YAMLError, AttributeError):
+            return {}
 
     def agents(self) -> dict[str, Any]:
         return {"agents": [dict(entry) for _, entry in sorted(self.config.roster.items())]}

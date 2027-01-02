@@ -1,0 +1,60 @@
+# What every test job of ci.yml needs (XAIOS-351): Python, python3 on Windows, the dependencies, Chromium, the CLI.
+name: Set up the test environment
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-python@v5
+      id: setup-python
+      with:
+        python-version: "3.11"
+
+    - name: Ensure python3
+      # Idempotent: copy python.exe to python3.exe only when setup-python's directory has none.
+      if: runner.os == 'Windows'
+      shell: pwsh
+      env:
+        SETUP_PYTHON: ${{ steps.setup-python.outputs.python-path }}
+      run: |
+        $dir = Split-Path -Parent $env:SETUP_PYTHON
+        $py3 = Join-Path $dir "python3.exe"
+        if (Test-Path -LiteralPath $py3) {
+          Write-Host "python3.exe already present: $py3"
+        } else {
+          Copy-Item -LiteralPath (Join-Path $dir "python.exe") -Destination $py3
+          Write-Host "created $py3"
+        }
+
+    - name: Check python3
+      # python3 must be >= 3.11 and live in the same directory as `python` (setup-python's
+      # interpreter), not a Microsoft Store alias or an unrelated python3 on the image.
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        python3 -c "import sys; print(sys.executable); print(sys.version)"
+        if ($LASTEXITCODE -ne 0) { throw "python3 did not run" }
+        python3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 'python3 is older than 3.11')"
+        if ($LASTEXITCODE -ne 0) { throw "python3 is older than 3.11" }
+        $py3exe = python3 -c "import sys; print(sys.executable)"
+        $pyexe = python -c "import sys; print(sys.executable)"
+        $d3 = Split-Path -Parent $py3exe
+        $d = Split-Path -Parent $pyexe
+        Write-Host "python3: $py3exe"
+        Write-Host "python:  $pyexe"
+        if ($d3 -ne $d) { throw "python3 ($d3) and python ($d) are in different directories" }
+
+    - name: Install dependencies
+      shell: bash
+      run: pip install -r requirements.txt
+
+    - name: Install Chromium for the console portal tests (XAIOS-314)
+      shell: bash
+      run: |
+        if [ "$RUNNER_OS" = "Linux" ]; then
+          python -m playwright install --with-deps chromium
+        else
+          python -m playwright install chromium
+        fi
+
+    - name: Install Claude Code CLI (preflight tests, version pinned in T11)
+      shell: bash
+      run: npm install -g @anthropic-ai/claude-code@2.1.345

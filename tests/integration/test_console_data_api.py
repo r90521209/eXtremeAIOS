@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import yaml
 from aios.adapters.tracker.local import LocalTrackerAdapter
 from aios.common import context
 from aios.common.config import load_for_service
@@ -207,7 +208,10 @@ def test_demo_writes_require_token(world: World) -> None:
                 status, _, body = _request(demo, "POST", path + suffix, headers)
                 assert status in (401, 403), (path, headers, suffix, status)
                 assert token not in body.decode("utf-8")
-            assert _request(demo, "POST", path, {"X-Demo-Token": token})[0] == 501  # passed; no handler registered yet
+            # Passed the guards: the approval (XAIOS-325) and new-case (XAIOS-317) handlers refuse the empty body; reset
+            # is not registered yet.
+            expected = 501 if path == "/demo/reset" else 400
+            assert _request(demo, "POST", path, {"X-Demo-Token": token})[0] == expected
             assert _request(normal, "POST", path, {"X-Demo-Token": token})[0] == 404  # normal mode has no such route
             assert _request(normal, "POST", path)[0] == 404
         demo.register_demo_handler("reset", lambda request: {"route": request.route})
@@ -215,3 +219,30 @@ def test_demo_writes_require_token(world: World) -> None:
         assert status == 200 and json.loads(body) == {"route": "reset"}
         assert _request(demo, "POST", "/demo/reset?token=" + token)[0] == 401
     assert _hash_tree(world.data) == before
+
+
+def test_overview_steps_carry_policy_gates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """XAIOS-339: each step lists its actions with the approval setting of the tenant policy, with no case at all."""
+    monkeypatch.setenv("AIOS_TENANT", TENANT)
+    monkeypatch.setenv("AIOS_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("AIOS_MODE", "build")
+    context._reset_for_tests()
+    with _normal().start() as service:
+        overview = _get(service, "/api/overview")
+    context._reset_for_tests()
+
+    def read(path: str) -> Any:
+        return yaml.safe_load((context.REPO_ROOT / "config" / path).read_text(encoding="utf-8"))
+
+    policy = read(f"tenants/{TENANT}/policy/approvals.yaml")["gates"]
+    shown = {p["process_id"]: {s["id"]: s["gates"] for s in p["steps"]} for p in overview["processes"]}
+    assert not any(p["cases"] for p in overview["processes"])
+    assert {"action": "invoice.issue", "mode": "required", "approver_role": "finance_manager"} in shown["o2c"]["invoice"]
+    assert [g["mode"] for g in shown["p2p"]["payment_approval"] if g["action"] == "supplier_payment.authorize"] == ["required"]
+    for pid in ("o2c", "p2p"):
+        steps = read(f"processes/{pid}/process.yaml")["steps"]
+        assert shown[pid] == {
+            step["id"]: [{"action": a, "mode": policy[a]["mode"], "approver_role": policy[a]["approver_role"]}
+                         for a in step.get("actions") or []]
+            for step in steps
+        }

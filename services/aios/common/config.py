@@ -277,7 +277,8 @@ def validate_processes(ck: _Check, platform: dict):
         for fixed in proc["case"].get("case_facts_fixed_at_creation") or []:
             fparts = fixed.split(".")
             fprops = ((facts_schema.get("properties") or {}).get(fparts[0]) or {}).get("properties") or {}
-            if len(fparts) != 2 or fparts[1] not in fprops:
+            # ``group.name`` of an object group, or a top-level fact of the schema (D77 ``handler``)
+            if not (len(fparts) == 1 and fparts[0] in fact_roots) and (len(fparts) != 2 or fparts[1] not in fprops):
                 ck.err(f"{pid}: case_facts_fixed_at_creation path '{fixed}' is not in the facts schema")
         for s in proc["steps"]:
             for d in s["depends_on"]:
