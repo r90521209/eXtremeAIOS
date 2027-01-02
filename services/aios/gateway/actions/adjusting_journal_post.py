@@ -9,10 +9,15 @@ types of the tenant list, so they pass ``type_allowed`` and fail ``amount_from_b
 ``period_closing`` also carries the rule every R2R action has: the close run is active, belongs to the requesting
 case and includes the entity. A ``reconciliation_certificate_id``, when given, must be an active certificate of the
 same run and entity.
+
+A basis line may name its delivery note (``delivery_note_id``). ``amount_from_basis`` then fails when a goods receipt
+of that note is booked in the ledger in the closing period or earlier: those goods are inventory already (XAIOS-275).
+A receipt booked later does not block (the reversal offsets the accrual). A line without the field is not checked.
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from decimal import Decimal
 from typing import Any
@@ -36,6 +41,9 @@ NEEDS_CONTEXT = True  # the case id: the close run must belong to the requesting
 # Adjustment type to (debit account, credit account). Every implemented type is an accrual (it reverses); neither
 # account may be a control account (D59: 1215, not 1210).
 ADJUSTMENT_ACCOUNTS: dict[str, tuple[str, str]] = {"goods_received_not_invoiced": ("1215", "2179")}
+
+RECEIPT_SEARCH_LIMIT = 100  # the ERP read tool's MAX_LIMIT for search_documents: a full page may be cut short
+_PERIOD = re.compile(r"[0-9]{4}-(0[1-9]|1[0-2])")
 
 _TEXT = {"type": "string", "minLength": 1}
 _OPTIONAL_TEXT = {"type": ["string", "null"], "minLength": 1}
@@ -95,6 +103,42 @@ def derive(
     }
 
 
+def _received(erp: Any, basis: Mapping[str, Any], period: str) -> str:
+    """Why the lines that name a delivery note cannot be accrued in ``period`` (``""`` when they can).
+
+    The period of a receipt is that of its ledger entries: where the inventory was really booked. Whatever cannot be
+    read completely counts against the accrual.
+    """
+    lines = basis.get("lines")
+    if not isinstance(lines, list) or not all(isinstance(line, Mapping) for line in lines):
+        return "the lines of the calculation basis cannot be read"
+    booked: list[str] = []
+    for line in lines:
+        if "delivery_note_id" not in line:
+            continue
+        note_id = line["delivery_note_id"]
+        if not isinstance(note_id, str) or not note_id.strip():
+            return "a line of the calculation basis names no readable delivery note"
+        if read(erp.get_document("delivery_note", note_id), "document") is None:
+            return f"delivery note {note_id} of the calculation basis does not exist"
+        receipts = read(
+            erp.search_documents("goods_receipt", {"delivery_note_id": note_id}, RECEIPT_SEARCH_LIMIT), "documents"
+        )
+        if receipts is None or len(receipts) >= RECEIPT_SEARCH_LIMIT:
+            return f"the goods receipts of delivery note {note_id} cannot be listed completely"
+        for receipt in receipts:
+            entries = read(erp.get_gl_entries(reference_id=receipt["id"]), "entries")
+            periods = [str(entry.get("period")) for entry in entries or []]
+            if not periods or not all(_PERIOD.fullmatch(p) for p in periods):
+                return f"the ledger entries of goods receipt {receipt['id']} of delivery note {note_id} cannot be read"
+            if min(periods) <= period:
+                booked.append(note_id)
+    if booked:
+        return (f"delivery note {', '.join(sorted(set(booked)))} has a goods receipt booked in {period} or earlier: "
+                "the goods are in inventory already and cannot be accrued")
+    return ""
+
+
 def _from_basis(
     payload: Mapping[str, Any], derived: Mapping[str, Any], erp: Any, run: Mapping[str, Any] | None
 ) -> str:
@@ -105,10 +149,14 @@ def _from_basis(
                 "for it")
     if run is None:
         return "the close run does not exist"
-    if _basis(payload, erp, run["period"]) is None:
+    basis = _basis(payload, erp, run["period"])
+    if basis is None:
         return "the calculation basis named is not the one of this type, period and entity"
     if derived.get("amount_twd") is None or number(derived["amount_twd"]) <= 0:
         return "the calculation basis has no positive amount"
+    received = _received(erp, basis, run["period"])
+    if received:
+        return received
     for account_id in ADJUSTMENT_ACCOUNTS[kind]:
         account = read(erp.get_gl_account(account_id), "account")
         if account is None or not account["is_active"]:

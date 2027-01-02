@@ -778,6 +778,21 @@ def _twd(value: Any) -> float:
     return float(Decimal(str(value)).quantize(_CENT))
 
 
+def _grni_basis_twd(connection: sqlite3.Connection, period: str, entities: set[str]) -> float | None:
+    """The goods received not invoiced bases of ``entities`` added up; ``None`` when one has no row (that is not 0)."""
+    amounts = []
+    for entity in sorted(entities):
+        row = connection.execute(
+            "SELECT amount_twd FROM main.calculation_bases "
+            "WHERE basis_type = 'goods_received_not_invoiced' AND period = ? AND entity_id = ?",
+            (period, entity),
+        ).fetchone()
+        if row is None:
+            return None
+        amounts.append(Decimal(str(row["amount_twd"])))
+    return _twd(sum(amounts, Decimal(0))) if amounts else None
+
+
 @common.tool
 def get_entities(close_run_id: Any = None, case_id: Any = None) -> dict[str, Any]:
     """Legal entities with ownership and the intercompany account pairs.
@@ -785,16 +800,21 @@ def get_entities(close_run_id: Any = None, case_id: Any = None) -> dict[str, Any
     ``is_group`` is true when the ERP holds more than one entity (a consolidation is possible). With
     ``close_run_id`` only the entities of that close run are listed and ``is_group`` counts them (D51, XAIOS-215).
     A close run that does not exist, or that does not belong to ``case_id`` when that is given, is ``NOT_FOUND``.
+    With ``close_run_id`` the answer also has ``grni_basis_twd`` of the run's period and entities (D87, XAIOS-360).
     """
     run_id = common.check_optional_str("close_run_id", close_run_id)
     owner = common.check_optional_str("case_id", case_id)
     with closing(_connect()) as connection:
         scope = None
+        grni: dict[str, Any] = {}
         if run_id is not None:
-            run = connection.execute("SELECT case_id, entities FROM main.close_runs WHERE id = ?", (run_id,)).fetchone()
+            run = connection.execute(
+                "SELECT case_id, period, entities FROM main.close_runs WHERE id = ?", (run_id,)
+            ).fetchone()
             if run is None or (owner is not None and run["case_id"] != owner):
                 raise ToolError("NOT_FOUND", f"close run {common.shown(run_id)} not found")
             scope = set(json.loads(run["entities"]))
+            grni = {"grni_basis_twd": _grni_basis_twd(connection, run["period"], scope)}
         entities = [
             dict(r)
             for r in connection.execute(
@@ -810,7 +830,7 @@ def get_entities(close_run_id: Any = None, case_id: Any = None) -> dict[str, Any
             )
             if scope is None or (r["entity_a"] in scope and r["entity_b"] in scope)
         ]
-    return {"entities": entities, "intercompany_pairs": pairs, "is_group": len(entities) > 1}
+    return {"entities": entities, "intercompany_pairs": pairs, "is_group": len(entities) > 1, **grni}
 
 
 @common.tool
@@ -973,9 +993,10 @@ _HASHED_COLUMNS = tuple(
     c for c in _JOURNAL_COLUMNS.split(", ") if c not in ("status", "batch_id", *_ADJUSTING_COLUMNS)
 )
 # Documents of the parent's subledger dated in the period without their ledger posting (as close.initiate counts them).
+# A credited invoice (XAIOS-243) has nothing left to post.
 _UNPOSTED = {
-    "receivables": "SELECT COUNT(*) FROM main.invoices i WHERE substr(i.issued_at, 1, 7) = ? AND NOT EXISTS "
-    f"({standing_posting('i.id')})",
+    "receivables": "SELECT COUNT(*) FROM main.invoices i WHERE substr(i.issued_at, 1, 7) = ? AND i.status <> 'credited' "
+    f"AND NOT EXISTS ({standing_posting('i.id')})",
     "payables": "SELECT COUNT(*) FROM main.supplier_invoices WHERE substr(invoice_date, 1, 7) = ? AND status <> 'posted'",
 }
 
