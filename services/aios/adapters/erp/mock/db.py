@@ -139,9 +139,14 @@ class GuardedConnection(sqlite3.Connection):
         return super().blobopen(*args, **kwargs)
 
 
+# As long as the gateway waits for its store. SQLite lets waiting writers in by chance, so several cases that run at the
+# same time on a slow machine need more than the 5 seconds of the sqlite3 module.
+BUSY_TIMEOUT_SECONDS = 30.0
+
+
 def _connect(mode: str, **options: Any) -> Any:
     uri = f"{database_path().resolve().as_uri()}?mode={mode}"
-    return sqlite3.connect(uri, uri=True, **options)
+    return sqlite3.connect(uri, uri=True, timeout=BUSY_TIMEOUT_SECONDS, **options)
 
 
 def connect_readonly() -> sqlite3.Connection:

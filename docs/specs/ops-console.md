@@ -422,7 +422,7 @@ P01、P02、P12 在 `services/aios/console/scripts/p2p.py`，沿用上述執行�
   - P2P：資料目錄中還有未結束的 P2P 案件其 `budget_check` 未完成（也未略過）時不開另一件，原因寫明是哪一件。案件是否結束，本次啟動開的案件看執行器狀態（`done`、`rejected`、`expired`、`failed`、`stopped` 都算結束）；執行器不認得的案件才看工單系統（不是開啟中，或有未解決例外）。
 - **操控台頁面**：`GET /console` 與 `/portal/console.*` 只在示範模式存在（一般模式 404），內容安全政策同產品頁，文字只用 `textContent` 寫入，每 2 秒讀一次 `/demo/state`（不重疊）。第 5.8 節的靜態白名單因此多了三個示範模式才有的檔案。
 - **通行碼**：視窗網址為 `/console#demo=<通行碼>`，處理方式同第 5.13 節。沒有通行碼或伺服器回 401、403、404 時，操控台清掉通行碼，不顯示任何示範控制。
-- **已知限制**：原因中的「請按重來」即第 5.17 節的重來。重新啟動主控台後，先前停住的腳本案件不能續跑；示範建立的資料目錄在啟動時就開始新一輪，不受影響，沿用其他資料目錄時，其中預算未承諾的 P2P 案件仍會擋住新的 P2P 案件。請購指令開案後半途失敗（例如 ERP 忙碌）會留下沒有步驟的案件，同樣擋住新的 P2P 案件，由「重來」解除。沒有收到開案回應時再按一次，可能多開一件相同的訂單案件（不影響已開的案件）。
+- **已知限制**：原因中的「請按重來」即第 5.17 節的重來。重新啟動主控台後，先前停住的腳本案件不能續跑；示範建立的資料目錄在啟動時就開始新一輪，不受影響，沿用其他資料目錄時，其中預算未承諾的 P2P 案件仍會擋住新的 P2P 案件。請購指令開案後半途失敗（例如 ERP 忙碌）會留下沒有步驟的案件，同樣擋住新的 P2P 案件，由「重來」解除。開案失敗時回 409：留下這種案件就請人按重來，否則請人再按一次；操控台的視窗另外印出錯誤原因（已遮罩）。沒有收到開案回應時再按一次，可能多開一件相同的訂單案件（不影響已開的案件）。
 
 ### 5.15 實作說明：數字、信件中心與日期（XAIOS-315）
 
@@ -594,23 +594,54 @@ P01、P02、P12 在 `services/aios/console/scripts/p2p.py`，沿用上述執行�
 
 D4 的驗收（R2R 與第 5.5 節不在 D4 範圍）：
 
-- [ ] `python3 scripts/validate_config.py` 回傳 0
-- [ ] O2C、P2P 案件跑完一步後，資料介面的案件、步驟狀態、核准單、例外單、寄件匣與系統紀錄一致
-- [ ] 對資料介面的每個端點送出 POST、PUT、PATCH、DELETE，皆回傳 405；一般模式下示範端點不存在
-- [ ] 啟動自我檢查：一般模式給予寫入權限時拒絕啟動
-- [ ] 回應中不含任何憑證值；銀行帳號只有末四碼
-- [ ] 非本機連線一律被拒；示範端點沒有帶本次啟動的通行碼時被拒，資料不變
-- [ ] 原型左側選單的每個頁面，在每個角色下都可以開啟；沒接系統的頁面內容與原型相同
-- [ ] 產品畫面上沒有示範控制用的按鈕與字樣（第 5.4 節顯示規則）
+打勾的項目由所列的指令或自動測試證明（檔案在 `tests/integration/`）。未打勾的項目寫明還缺什麼。「人工」指 XAIOS-318 的 HUMAN-INPUT 工單。
+
+- [x] `python3 scripts/validate_config.py` 回傳 0
+  - 證明：本指令；CI 的 `checks` 每次執行。
+- [x] O2C、P2P 案件跑完一步後，資料介面的案件、步驟狀態、核准單、例外單、寄件匣與系統紀錄一致
+  - 證明：`test_console_data_api.py::test_data_api_matches_system_records`。
+- [x] 對資料介面的每個端點送出 POST、PUT、PATCH、DELETE，皆回傳 405；一般模式下示範端點不存在
+  - 證明：`test_console_data_api.py::test_data_api_rejects_state_changing_requests`、`::test_demo_writes_require_token`；`test_demo_operator_console.py::test_operator_console_exists_only_in_demo_mode`。
+- [x] 啟動自我檢查：一般模式給予寫入權限時拒絕啟動
+  - 證明：`test_console_data_api.py::test_normal_mode_refuses_a_writable_data_directory`（資料目錄可寫時拒絕並寫出目錄、不留檔案、示範模式不受影響）。同一檢查也看 `config/`，那一半沒有另外的測試；其他測試仍以 `readonly_selfcheck=False` 關掉檢查。
+- [x] 回應中不含任何憑證值；銀行帳號只有末四碼
+  - 證明：`test_console_data_api.py::test_responses_mask_accounts_and_exclude_credentials`。
+- [x] 非本機連線一律被拒；示範端點沒有帶本次啟動的通行碼時被拒，資料不變
+  - 證明：`test_console_data_api.py::test_non_local_peer_rejected`、`::test_demo_writes_require_token`；`test_console_demo_approval.py::test_outside_local_demo_the_screen_approval_does_nothing`。
+- [x] 原型左側選單的每個頁面，在每個角色下都可以開啟；沒接系統的頁面內容與原型相同
+  - 證明：`test_console_portal.py::test_every_menu_page_opens_under_every_role`；接系統頁面上保留的原型內容另由 `test_portal_evidence_and_governance.py` 比對。
+- [x] 產品畫面上沒有示範控制用的按鈕與字樣（第 5.4 節顯示規則）
+  - 證明：`test_console_portal.py::test_no_demo_controls_on_customer_facing_screen`（檢查 `ws`、`txflow`、`dash`、`mon`，沒有真實案件時）；其他沒接系統的頁面由上一項與原型比對。
 - [ ] 情境 S08 的詢問原文與一段含 `<script>` 的客戶名稱、P12 的假發票備註，在畫面上顯示為純文字（以無頭瀏覽器確認沒有指令碼被執行）
-- [ ] 第 5.4 節的每一頁都顯示對應的系統資料；控制塔「擋下」與營運總覽「今日完成」在事件發生後比起點加一
-- [ ] 腳本模式：7 個腳本案件都在每個需要人核准的步驟停下；在畫面上核准後繼續，到達各自的終點；退回時 Agent 讀得到原因
-- [ ] 畫面上的核准與終端機的核准指令拒絕相同的情況，被拒時資料不變；決定者為角色持有人，並記錄代按者
+  - 部分證明：`test_console_portal.py::test_customer_email_with_script_is_shown_as_text`（含 `<script>` 的客戶名稱與詢價原文）；`test_portal_numbers_mail_dates.py::test_mail_center_lists_sent_mail_first_as_plain_text`（信件）。
+  - 人工：S08 情境的詢問原文（沒有測試用這段原文）。
+  - 未達成：P12 假發票的備註。產品畫面沒有任何地方顯示它（資料介面的案件與證據回應含有這段文字，畫面不畫出來），所以沒有「顯示為純文字」可以驗證。
+- [x] 第 5.4 節的每一頁都顯示對應的系統資料；控制塔「擋下」與營運總覽「今日完成」在事件發生後比起點加一
+  - 證明：`test_console_portal.py::test_txflow_shows_real_case_steps_events_and_step_detail`、`::test_ws_lists_real_pending_exceptions_stuck_above_prototype_todos`；`test_portal_numbers_mail_dates.py` 的數字與信件測試；`test_portal_evidence_and_governance.py` 的兩個測試。
+- [x] 腳本模式：7 個腳本案件都在每個需要人核准的步驟停下；在畫面上核准後繼續，到達各自的終點；退回時 Agent 讀得到原因
+  - 證明：`test_demo_script_mode.py` 的兩個測試（停下）；`test_demo_acceptance_sweep.py::test_seven_script_cases_through_console_and_product_screen`（七案同時在跑，畫面核准到終點；沒有動作失效，各案核准次數與測試中的表一致（S01 3、S01 含合約 4、S03 3、S04 1、P01 1、P02 4、P12 0））；`test_console_demo_approval.py::test_screen_reject_reason_is_readable_by_the_agent`、`test_console_p2p_rejection.py`（退回）。
+- [x] 畫面上的核准與終端機的核准指令拒絕相同的情況，被拒時資料不變；決定者為角色持有人，並記錄代按者
+  - 證明：`test_console_demo_approval.py::test_screen_refusals_equal_the_cli_and_leave_data_unchanged`、`::test_screen_approve_continues_the_case_and_records_holder_and_presser`。
 - [ ] 腳本與真實 Agent 案件混跑時，派工程式不喚醒腳本案件；先跑的案件仍在畫面上；不論順序，每個案件都到達終點
+  - 部分證明：XAIOS-345 的 `test_demo_real_agent_cases.py::test_mixed_cases_reach_their_ends_and_script_cases_are_never_woken`（假 claude，一種順序）。
+  - 腳本案件之間同時跑：`test_demo_cases_together.py` 的兩個測試（XAIOS-354；七案同時跑到終點、受保護的核准點讓別案排隊）與上述總掃。
+  - 未證明：「不論順序」的混跑。真實 Agent 案件自己等待中的核准不受保護（第 5.6 節的已知限制），腳本案件推進時鐘可能使它失效；Agent 依步驟規程重新模擬、再送核准（XAIOS-343），是否照做由人在真實 Agent 重跑時確認。
+- [x] 同時多案時，會互相影響的步驟排隊；操控台顯示在等哪一件的哪一個核准
+  - 證明：`test_demo_cases_together.py::test_seven_cases_started_together_reach_their_ends`、`::test_a_protected_approval_queues_the_other_case`。
+- [x] 真實 Agent 案件要先確認顯示的花費才開案（假 `claude`）
+  - 證明：XAIOS-345 的 `test_demo_real_agent_cases.py::test_agent_case_starts_only_after_the_shown_cost_is_confirmed`。
+- [x] 啟動程式啟動系統並開兩個視窗；視窗都關掉就全部停止；不能啟動時寫明原因（假瀏覽器與假 `claude`）
+  - 證明：XAIOS-347 的 `test_demo_start.py::test_launcher_starts_the_system_and_opens_two_windows`、`::test_closing_the_windows_stops_everything`、`::test_launcher_refuses_with_a_clear_reason`。
+- [ ] 示範筆電上：雙擊捷徑可示範、關掉全停（AC2）；真實 Agent 的 S08、P14 到達終點（AC3）；營運手冊與畫面一致（AC4）
+  - 只能由人檢查。
 - [ ] 真實 Agent：S08、P14 在畫面上各跑一次並到達終點；本次啟動累計達 20 美元後不再啟動真實 Agent
+  - 人工：S08、P14。20 美元上限由 XAIOS-345 的 `test_demo_real_agent_cases.py::test_demo_cost_cap_stops_agent_runs_and_cannot_be_raised` 證明。
 - [ ] 中文介面下，9 個案件的核准單與步驟說明中 AI 寫的理由為繁體中文
+  - 7 個腳本案件：`test_demo_acceptance_sweep.py` 證明。S08、P14：人工。
 - [ ] 9 個案件的證據鏈驗證通過
+  - 7 個腳本案件：`test_demo_acceptance_sweep.py` 證明。S08、P14：人工。
 - [ ] 需重跑的保證情境：S08、P14（真實 Agent 的指示加了語言要求，確認行為不變）
+  - 人工。
 
 之後（R2R 接上或擴充第 5.5 節時）另訂的驗收：換成 Jira 轉接器後的工單連結、第 5.5 節的流程專屬內容（P2P 指標磚與面板、R2R 面板與簽核就緒檢查、O2C 金額對照）、R2R 的 R06 與 R20。
 
