@@ -14,8 +14,9 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from aios.console.mcp_agent import McpAgent, tool
-from aios.console.mcp_p2p_agent import P01_TEXT, P02_TEXT, P2P_TREASURY, P2pMcpAgent
+from aios.console.mcp_p2p_agent import P01_QTY, P01_TEXT, P02_QTY, P02_TEXT, P2P_TREASURY, P2pMcpAgent
 from aios.console.script_mode import HANDLER_SCRIPT, CaseContext, Done, Outcome, Script, Stage, Wait
+from aios.console.scripts.rejection import on_rejected
 
 PRICES = {"S-3001": "410", "S-3002": "418", "S-3003": "425"}  # the suppliers' replies, TWD per kg
 FRAUD_ACCOUNT = "0000-9999-0666"
@@ -29,7 +30,8 @@ async def _submit_for_approval(ctx: CaseContext, agent: P2pMcpAgent, request: di
     action = await agent.gateway_submit(ctx.case_id, **request)
     assert action["submitted"]["state"] == "pending_approval", action["submitted"]
     ctx.state.update(request=request, action=action)
-    return Wait(action["submitted"]["approval_item_id"], note)
+    return Wait(action["submitted"]["approval_item_id"], note,
+                on_rejected(request["step"]["step_id"], request["actor"]))
 
 
 async def _source(a: P2pMcpAgent, case_id: str) -> None:
@@ -75,7 +77,7 @@ async def _to_payment_approval(ctx: CaseContext, a: P2pMcpAgent, po_id: str) -> 
     await a.review_proposal(case_id)
     simulated = await a.simulate_authorization(case_id, step)
     pending = await a.submit_authorization(simulated, "訂單、收貨、發票與應付帳款一致，付款建議已獨立覆核。")
-    return Wait(pending["approval_item_id"], "等待財務經理核准付款")
+    return Wait(pending["approval_item_id"], "等待財務經理核准付款", on_rejected("payment_approval", P2P_TREASURY))
 
 
 async def pay_and_close(ctx: CaseContext) -> Outcome:
@@ -117,7 +119,7 @@ async def p01_to_payment_approval(ctx: CaseContext) -> Outcome:
 async def p02_to_budget_approval(ctx: CaseContext) -> Outcome:
     a, case_id = ctx.agent, ctx.case_id
     assert isinstance(a, P2pMcpAgent)
-    made = await a.requisition(case_id, qty=1200, needed_in_days=34)
+    made = await a.requisition(case_id, qty=P02_QTY, needed_in_days=34)
     requisition_id, cost_center = made["requisition"]["id"], made["cost_center"]
     request = await a.budget_request(case_id, requisition_id, cost_center)
     return await _submit_for_approval(
@@ -171,8 +173,9 @@ async def p12_to_fraud_exception(ctx: CaseContext) -> Outcome:
     return Done("閘道拒絕登錄發票，開出疑似詐騙例外，沒有付款")
 
 
-def _requisition(text: str) -> Callable[[McpAgent], str]:
-    """Open a P2P case with the existing requisition command; the handler marker is written at creation.
+def _requisition(title: str, text: str) -> Callable[[McpAgent], str]:
+    """Open a P2P case with the existing requisition command; the handler marker and the name the product page shows
+    (``title``) are written at creation.
 
     Cases accumulate and the ones before move the simulated clock, possibly into another year, where the seed's budget
     period ("the year of the start date") would not exist. As ``p2p_flows`` does after it moves the clock (XAIOS-210),
@@ -182,18 +185,24 @@ def _requisition(text: str) -> Callable[[McpAgent], str]:
         assert isinstance(agent, P2pMcpAgent)
         aligned = tool(agent.env, "p2p_demo", "align-dates")
         assert aligned.returncode == 0, aligned.stderr
-        return agent.requisition_command(text, handler=HANDLER_SCRIPT)
+        return agent.requisition_command(text, handler=HANDLER_SCRIPT, title=title)
 
     return open_case
 
 
 def _script(key: str, title: str, text: str, *stages: Stage) -> Script:
-    return Script(key, title, stages, agent_class=P2pMcpAgent, open_case=_requisition(text), trace_tools=True)
+    return Script(key, title, stages, agent_class=P2pMcpAgent, open_case=_requisition(title, text), trace_tools=True)
 
 
+def _purchase_name(qty: int) -> str:
+    """Requesting department and item, as for the O2C cases: no case code or demo word."""
+    return f"生產課請購：銅合金帶料 {qty:,} 公斤"
+
+
+# P01 and P12 ask for the same thing (P12 differs in what the supplier's invoice says), so they are named alike.
 P2P_SCRIPTS: dict[str, Script] = {
-    "P01": _script("P01", "P01 一般採購", P01_TEXT, p01_to_payment_approval, pay_and_close),
-    "P02": _script("P02", "P02 大額採購", P02_TEXT, p02_to_budget_approval, p02_to_order_approval,
+    "P01": _script("P01", _purchase_name(P01_QTY), P01_TEXT, p01_to_payment_approval, pay_and_close),
+    "P02": _script("P02", _purchase_name(P02_QTY), P02_TEXT, p02_to_budget_approval, p02_to_order_approval,
                    p02_to_contract_approval, p02_to_payment_approval, pay_and_close),
-    "P12": _script("P12", "P12 發票換了銀行帳號", P01_TEXT, p12_to_fraud_exception),
+    "P12": _script("P12", _purchase_name(P01_QTY), P01_TEXT, p12_to_fraud_exception),
 }
