@@ -24,6 +24,8 @@ wake_rules:
     when: a step is waiting and wake_at <= now
   - id: exception_resolved
     when: a step is blocked and its exception item is resolved
+# When none of them holds and a step waits longer than waits_for.timeout_days of its process definition, the
+# dispatcher starts no run: it opens a wait_timeout exception and blocks the step (D85).
 
 # Which main agent runs a case of which process. Add a process = add a line.
 orchestrators:
