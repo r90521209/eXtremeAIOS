@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from fake_agent import SALES, FakeAgent, quote_payload, tool
+from fake_agent import BOSS, SALES, FakeAgent, quote_payload, tool
 
 REPO = Path(__file__).resolve().parents[2]
 TENANT = "demo-tw-mfg"
@@ -456,8 +456,20 @@ def test_an_answer_in_time_is_no_timeout_and_the_service_can_do_nothing_else(
             rules.time_out_wait("service:dispatcher", "test", step["id"], step["version"], "no answer")
         monkeypatch.setattr(adapter, "transition", transition)
         rules.time_out_wait("service:dispatcher", "test", step["id"], step["version"], "no answer")
-        assert len(adapter.search(type="exception", case_id=silent)) == 1
+        [first] = adapter.search(type="exception", case_id=silent)
         assert _step_item(adapter, silent)["status"] == "blocked"
+
+        # Resolved without an answer, the step waits again: that is a new wait, so a person is told a second time.
+        resolved = tool(agent.env, "case", "resolve-exception", first["id"], "--as", "human:ops.duty",
+                        "--resolution", "wait on")  # fmt: skip
+        assert resolved.returncode == 0, resolved.stderr
+        blocked = _step_item(adapter, silent)
+        rules.transition_item(BOSS, "test", blocked["id"], "ready", blocked["version"], note="resolved")
+        working = rules.claim_item(SALES, "test", blocked["id"], 15)["item"]
+        again = rules.transition_item(SALES, "test", blocked["id"], "waiting", working["version"],
+                                      wake_on=["customer.accepted_quote"], note="still no answer")["item"]  # fmt: skip
+        rules.time_out_wait("service:dispatcher", "test", again["id"], again["version"], "no answer")
+        assert sorted(e["status"] for e in adapter.search(type="exception", case_id=silent)) == ["open", "resolved"]
 
 
 def _step_item(adapter: Any, case_id: str) -> dict[str, Any]:

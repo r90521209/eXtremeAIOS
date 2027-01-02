@@ -411,8 +411,8 @@ class Dispatcher:
             if overdue and entry["overdue"] and self.paused:
                 events = "、".join(step.get("wake_on") or limit["events"])
                 text = (
-                    f"步驟 {step['step_id']}（{definition['name']}）從 {since.astimezone().date()} 起等待外部回應（{events}），"
-                    f"期限 {limit['timeout_days']} 天，到期仍沒有收到。案件已停在這個步驟，請聯絡對方或決定怎麼處理；"
+                    f"步驟 {step['step_id']}（{definition['name']}）從 {since.astimezone().date()} 起等待（{events}），"
+                    f"期限 {limit['timeout_days']} 天，到期仍沒有收到。案件已停在這個步驟，請向負責的一方查明原因並決定怎麼處理；"
                     "解決這張例外單後，案件會自動繼續。"
                 )
                 found.append((step, text))
