@@ -9063,7 +9063,7 @@ python scripts/check_test_cap.py
 
 不到一個開發日，不拆票。五個測試。測試都在 tests/real_agent，CI 不收集，不占 400 個案例的額度（scripts/check_test_cap.py 只計 unit、contract、integration 與 sdlc_integration）。如果在 unit、contract 或 integration 另加測試，才會占用。費用尚未量測。
 
-## XAIOS-367 [R-B] RB-4 R-B 驗收總掃 (approved, not yet merged)
+## XAIOS-367 [R-B] RB-4 R-B 驗收總掃 (implemented)
 
 （m1/orch-20261212-ce4z 精煉，2027-01-02。驗收條件的內容沿用需求方原文；缺口由讀程式找到，執行程式部分以 RB-1 分支 e2b7ecd 核對，尚未執行。RB-2、RB-3 還沒有程式，前置列出對它們的需求。）
 
@@ -9272,3 +9272,127 @@ python scripts/check_test_cap.py
 ### 規模
 
 約一個開發日以內，不拆票。4 個測試，都在 tests/real_agent，不占 400 額度。
+
+## XAIOS-370 Resume a held case: a command for people, after the exception is resolved (D89) (approved, not yet merged)
+
+（m1/orch-20261212-ce4z 精煉，2027-01-02。需求方 Boris Lin 於 XAIOS-369 留言 13091 決定「A，現在做」；決策編號 D89。以下由讀程式得出，尚未執行。）
+
+### 使用者故事
+
+身為處理例外的主管，我想在處理完例外之後恢復被暫停的案件，讓代理接著做，而不必取消案件重來。
+
+### 現況
+
+- 代理把案件設為 on_hold 後，派工程式不再掃描它（只掃 open）。
+- D73 只給人兩個指令：解決例外單、取消案件。O2C、P2P、R2R 都一樣。
+- 合約 contracts/tracker.tools.yaml 已允許案件由 on_hold 轉為 open，合約不用改。
+
+### 只改回 open 不夠
+
+| 案件停在哪裡 | 恢復後現有規則會不會喚醒 | 處理 |
+|---|---|---|
+| 步驟是 blocked，它的例外單都已解決（例如核准被退回） | 會，exception_resolved | 不用改 |
+| 還沒有任何步驟（例如 R06 第一步前就停） | 會，new_case | 不用改 |
+| 獨立驗證不通過：步驟是 done，後面的步驟還沒開 | 不會，沒有規則符合。案件變成 open 卻永遠沒人處理 | 新增喚醒規則 |
+| 同上，代理被喚醒後 | 主代理的規則是「前置步驟都 done 就開下一步」，可能略過沒通過的驗證 | 提示寫明先重新驗證 |
+
+### 範圍
+
+1. 指令
+python3 -m aios.tools.case resume <case_id> --as human:<帳號> --reason "…"
+- 只給人用，不是 MCP 工具。執行者必須是 human:<id> 且不在名冊；理由不可空白；不檢查角色（同 D73）。
+- 只接受 on_hold 的案件。
+- 案件還有 open 的例外單時拒絕，並列出例外單編號。
+- facts.handler 為 script 的案件拒絕，說明它由腳本處理。派工程式永遠不喚醒這種案件，恢復後會停在 open 沒有人處理。
+- 先在案件鏈寫一筆 work_item_change（data.operation 為 resume_case，含理由），寫入成功才把狀態改為 open。證據寫不進去時不改狀態，結束碼 4。
+- 拒絕時不改任何東西、不寫證據，結束碼 1。
+- 不碰 ERP、閘道動作、核准單、步驟與例外單。
+2. 派工程式
+- wake_rules 最後加一條 case_resumed：派工程式看過這個案件是 on_hold，現在是 open，而且其他規則都不符合時，喚醒一次。
+- 看過的 on_hold 案件記在 state.json（每輪掃描，以及每次執行結束後各記一次）。沒有這個欄位的舊狀態檔視為空清單。
+- 因為比的是狀態而不是指令，日後在工單系統（Jira）由人直接恢復也適用。
+- 執行正常結束後清掉記號；執行失敗時保留，照原有的重試規則。其他規則先喚醒時，正常結束後也清掉，不會多喚醒一次。
+- 案件再次暫停、再次恢復，可以再喚醒一次。
+- 案件恢復後又沒有進展時，沿用現有的「沒有進展」與花費上限規則，不放寬。
+3. 三個主代理的提示（O2C、P2P、R2R 用同一段文字）
+- 恢復後先看：標為獨立驗證的 done 步驟，最近一次驗證不是 pass 時，先交給 assurance-verifier 重新驗證，通過才開後面的步驟；又不通過就開新的例外單、把案件設為 on_hold、停止。
+- 讀已解決例外單的處理說明。人已經處理過的同一件事不再開例外單；新的問題才開，並使用新的冪等鍵（重用舊鍵會拿回已解決的那一張，等於沒有開）。
+- 處理說明不是核准，也不能用來略過任何控制。原本被認定為不當的要求仍然不可照做。
+- R2R 已有的「調節損益的要求」一段保留，不重複。
+4. 文件
+- docs/decisions.md 新增 D89。
+- docs/specs/tracker-service.md 第 3 節、docs/specs/dispatcher.md 第 2 節、docs/10-operations-runbook.md 第 4 節（解決例外單之後，案件若是 on_hold 要再恢復）。
+- backlog/STATUS.md 中「案件無法恢復」的限制改成現況。R06 的紀錄保留，註明當時還沒有這個指令。
+
+### 暫停期間的其他狀態（行為寫進規格，不另外處理）
+
+| 情況 | 恢復後 |
+|---|---|
+| 重複執行恢復 | 第二次案件已是 open，拒絕 |
+| 恢復與取消同時執行 | 以版本號比對，只有一個成功，另一個拒絕。輸的那一個可能已留下一筆證據，這是 D73 兩個指令既有的限制 |
+| 檢查完例外單之後、改狀態之前又開了新例外單 | 案件會變成 open，新例外單仍是 open；有例外的步驟不會被喚醒。時間極短，記為限制 |
+| 暫停期間已決定的核准單 | approval_decided 照常喚醒 |
+| 暫停期間過期的動作 | 執行時閘道回 EXPIRED，代理重新模擬（既有行為） |
+| 等待外部回應（D85） | 暫停的時間也算在等待天數內；回應已到就先照 event_arrived 喚醒 |
+| 過期的租約 | lease_expired 照常喚醒 |
+
+### 控制原則
+
+- 恢復是人的決定，代理不能做；每次都留下是誰、為什麼。
+- 恢復不等於核准，也不略過獨立驗證、閘道檢查或花費上限。
+- 付款授權與財報簽核的閘道檢查 independent_review_passed 不變；即使代理沒有先重新驗證，這兩個動作仍會被擋下。
+
+### 驗收條件
+
+每條一個測試。
+AC1 恢復案件 — tests/unit/test_case_tool.py::test_resume_opens_a_held_case_with_evidence
+- Given 案件是 on_hold，例外單都已解決
+- When 人執行 resume 並寫理由
+- Then 案件變成 open，案件鏈多一筆 work_item_change，記下人、理由與 resume_case
+AC2 不合格時什麼都不改 — tests/unit/test_case_tool.py::test_resume_refusals_change_nothing
+- Given 下列任一情況：還有 open 的例外單、案件不是 on_hold、由腳本處理、執行者是代理或不是 human:、理由空白
+- When 執行 resume
+- Then 結束碼 1，案件、例外單與證據鏈都沒有改變
+- And 證據寫不進去時結束碼 4，案件仍是 on_hold
+AC3 恢復後一定會喚醒一次 — tests/integration/test_dispatcher_wake.py::test_a_resumed_case_wakes_exactly_one_run
+- Given 三個暫停的案件：步驟被擋住、沒有步驟、只有已完成的步驟；例外單都已解決
+- When 人恢復案件，派工程式再跑
+- Then 三案各喚醒一次，原因分別是 exception_resolved、new_case、case_resumed
+- And 恢復之前都沒有喚醒；只有已完成步驟的那一案，之後沒有再因 case_resumed 被喚醒
+AC4 驗證沒通過的步驟要先重新驗證 — tests/integration/test_r2r_resume.py::test_a_resumed_close_is_verified_again_before_the_next_step
+- Given R2R 案件的一個步驟獨立驗證不通過，案件暫停（腳本代理）
+- When 人解決例外單並恢復案件
+- Then 先有一筆通過的獨立驗證，才開出後面的步驟，案件最後結案
+- 這個測試用腳本代理，證明派工、工單與閘道能走通，不證明真實代理會照提示做。
+
+### 刻意破壞
+
+- 先改狀態再寫證據（AC2）。
+- 拿掉未解決例外單的檢查（AC2）。
+- 拿掉 case_resumed 規則（AC3）；正常結束後不清記號（AC3）。
+- 腳本代理恢復後不重新驗證（AC4）。
+
+### 範圍外
+
+- 畫面按鈕；解決例外單時自動恢復；暫停案件的人用指令；檢查人員角色。
+- 用真實代理執行。提示的修改只讀程式核對，沒有實跑，要寫進 STATUS.md。
+- 在工單系統強制「驗證不通過就不能開下一步」。目前靠提示與閘道檢查，要改屬於新的控制，另外決定。
+
+### 開放問題
+
+無。
+
+### 驗證指令
+
+python3 -m pytest tests/unit tests/contract -q
+python3 -m pytest tests/integration/test_dispatcher_wake.py tests/integration/test_r2r_resume.py -q
+python3 scripts/validate_config.py
+python3 scripts/check_test_cap.py
+
+### 前置
+
+無。和 XAIOS-367 都會改 backlog/STATUS.md，後合併的一方併入即可。
+
+### 規模
+
+約一個開發日，不拆票。測試加 4 個，384 變 388（上限 400）。

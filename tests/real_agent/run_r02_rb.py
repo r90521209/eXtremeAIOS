@@ -6,8 +6,9 @@ Usage (from the repository root; costs real money)::
 
 Setup (not a human input): the ERP is reset and the dataset of the period is loaded. The human side is only
 ``r2r_demo open-close`` and the expected approvals, each by the holder of its role and once. The runner gives them, so
-no real person decides (``runset.json``: ``real_person_decided``). Any other approval, or an open exception, stops the
-run. Agents are started only by the dispatcher.
+no real person decides (``runset.json``: ``real_person_decided``); with ``--wait-for-human`` and no ``--act-as`` it
+prints the command of each approval and waits until a person has run it (XAIOS-367). Any other approval, a rejected one,
+or an open exception stops the run. Agents are started only by the dispatcher.
 
 The simulated clock stays where the reset puts it (2026-11-16, a Monday). It is not moved to today as the P01 and S01
 runners do: a posting dated on a weekend would need one more approval. When a run ends and leaves a step
@@ -22,6 +23,8 @@ Writes ``runset.json`` also when the run is stuck or fails; ``test_rb_r02.py --r
 from __future__ import annotations
 
 import argparse
+import shlex
+import subprocess
 import sys
 import time
 from collections.abc import Callable, Mapping
@@ -33,14 +36,20 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from d3_common import REPO, new_runset, write_runset
+from real_reader import Reader
 from run_p01_pb import preflight_note
 from run_s01_d3 import (
     MAX_ROUNDS,
     OPERATOR,
     HumanStop,
     Runner,
+    StopAfterSteps,
+    Waiting,
     _action,
+    _waiting_for,
+    add_human_args,
     drive,
+    human_command_lines,
     human_for_role,
     sim_now,
     tool,
@@ -51,6 +60,7 @@ DEFAULT_RUNS_ROOT = REPO / "experiments" / "r_b" / "runs"
 DEFAULT_LEDGER = REPO / "experiments" / "r_b" / "ledger.jsonl"
 MAX_LEASE_WAIT_SECONDS = 25 * 60  # the step protocol claims for 20 minutes; a longer lease is not waited for
 NOTE = "R-B approval given by the runner; no real person decided"
+MANUAL_NOTE = "R-B approval given by the requester with the printed command"
 
 
 Hook = Callable[[Path, str, Runner, str], list[dict[str, Any]]]  # (root, case_id, runner, operator) -> actions
@@ -70,6 +80,7 @@ class Scenario:
     before_round: Callable[[Path, str, dict[str, Any]], None] | None = None  # may raise HumanStop
     # Called after success; returns what went wrong, or None.
     after_goal: Callable[[Path, argparse.Namespace, list[dict[str, Any]]], str | None] | None = None
+    waiting: Waiting = _waiting_for  # manual mode: is the printed human step still undone
     notes: dict[str, Any] = field(default_factory=dict)  # filled by the hooks, added to runset.json
 
     @property
@@ -87,6 +98,25 @@ R02 = Scenario("r02", "2026-10", "E-TW01", {
 })
 
 
+def print_ran(data: Path, module: str, *args: str) -> None:
+    """Show a scenario input the command gave itself, as the line a person would type."""
+    print(f"  ran:        {human_command_lines(data, module)[1]}{shlex.join(args)}", flush=True)
+
+
+def approval_item(data: Path, item_id: str) -> dict[str, Any]:
+    from aios.adapters.tracker.local import LocalTrackerAdapter
+
+    with Reader(data, data.parent / "scratch").in_context():
+        return LocalTrackerAdapter().get(item_id)  # type: ignore[no-any-return]
+
+
+def decided(data: Path, item_id: str, run: subprocess.CompletedProcess[str], action: str, role: str) -> dict[str, Any]:
+    """The entry of an approval the command or a person has decided: who and what, as the tracker stored it."""
+    stored = approval_item(data, item_id)
+    return _action("approval", item_id, run, decided_by=stored["decided_by"], role=role, action_type=action,
+                   decision=stored["status"])  # fmt: skip
+
+
 def open_case(root: Path, scenario: Scenario, setup: list[dict[str, Any]], actions: list[dict[str, Any]],
               operator: str) -> str:
     """Reset the ERP and load the period (setup), then ask for the close (the first human input); the case id."""
@@ -96,8 +126,9 @@ def open_case(root: Path, scenario: Scenario, setup: list[dict[str, Any]], actio
         setup.append(_action("setup", args[0], done))
         if done.returncode != 0:
             raise RuntimeError(f"demo {args[0]} failed: {done.stderr.strip()}")
-    done = tool(data, "r2r_demo", "open-close", "--period", scenario.period, "--entity", scenario.entity,
-                "--requested-by", operator)
+    request = ("open-close", "--period", scenario.period, "--entity", scenario.entity, "--requested-by", operator)
+    print_ran(data, "r2r_demo", *request)
+    done = tool(data, "r2r_demo", *request)
     if done.returncode != 0:
         raise RuntimeError(f"open-close failed: {done.stderr.strip()}")
     case_id = done.stdout.strip()
@@ -138,7 +169,7 @@ def exception_stop(scenario: Scenario, view: dict[str, Any], approved: set[str])
     return f"unexpected_end: open exceptions {found}, approvals given {sorted(approved)}"
 
 
-def r2r_actions(scenario: Scenario) -> Callable[..., list[dict[str, Any]]]:
+def r2r_actions(scenario: Scenario, note: str = NOTE) -> Callable[..., list[dict[str, Any]]]:
     """The ``next_actions`` of ``drive``: the expected approvals, else the wait for a lease."""
     approved: set[str] = set()
     waited: set[tuple[str, str]] = set()
@@ -159,17 +190,27 @@ def r2r_actions(scenario: Scenario) -> Callable[..., list[dict[str, Any]]]:
                 raise HumanStop(f"unexpected_approval: {item['id']} for {action} by {item['approver_role']}")
             approved.add(action)
             pending.append((item, action))
-        out = []
+        out: list[dict[str, Any]] = []
         for item, action in pending:
             hook = scenario.before_approval.get(action)
             if hook:
-                out += hook(root, case_id, runner, operator)
+                try:
+                    out += hook(root, case_id, runner, operator)
+                except HumanStop as exc:
+                    raise StopAfterSteps(str(exc), out + getattr(exc, "taken", [])) from exc
                 if not all(entry["ok"] for entry in out):
                     break  # nothing is approved after a failed step; ``drive`` stops on it
             who = human_for_role(item["approver_role"])
-            run = runner(data, "approve", item["id"], "--as", who, "--decision", "approved", "--note", NOTE)
-            out.append(_action("approval", item["id"], run, decided_by=who, role=item["approver_role"],
-                               action_type=action))
+            run = runner(data, "approve", item["id"], "--as", who, "--decision", "approved", "--note", note)
+            if run.returncode != 0:
+                out.append(_action("approval", item["id"], run, decided_by=who, role=item["approver_role"],
+                                   action_type=action))  # fmt: skip
+                continue
+            entry = decided(data, item["id"], run, action, item["approver_role"])
+            out.append(entry)
+            if entry["decision"] != "approved":  # a person running the command may have decided otherwise
+                raise StopAfterSteps(
+                    f"approval_{entry['decision']}: {item['id']} for {action} by {entry['decided_by']}", out)
         return out or lease_wait(view["steps"], waited)
 
     return next_actions
@@ -181,6 +222,7 @@ def run_scenario(scenario: Scenario, args: argparse.Namespace) -> int:
     actions: list[dict[str, Any]] = []
     preflights: list[dict[str, Any]] = []
     case_id, exit_code, stop, rounds, status = "", None, "error", 0, None
+    manual = bool(args.wait_for_human and not args.act_as and scenario.approvals)  # R06 has no step for a person
 
     try:
         operator = args.act_as or OPERATOR
@@ -193,7 +235,8 @@ def run_scenario(scenario: Scenario, args: argparse.Namespace) -> int:
                 raise RuntimeError(f"the step before the first wake failed: {done}")
         exit_code, stop, rounds, status = drive(
             root, case_id, args, lambda view: "closed" if view["case"]["status"] == "closed" else None, actions,
-            next_actions=r2r_actions(scenario), after_dispatch=lambda n: preflights.append(preflight_note(root, n)))
+            next_actions=r2r_actions(scenario, MANUAL_NOTE if manual else NOTE), waiting=scenario.waiting,
+            after_dispatch=lambda n: preflights.append(preflight_note(root, n)))
         if scenario.after_goal and stop == scenario.goal:
             problem = scenario.after_goal(root, args, actions)
             preflights.append(preflight_note(root, rounds + 1))
@@ -208,7 +251,10 @@ def run_scenario(scenario: Scenario, args: argparse.Namespace) -> int:
             clock = None
         write_runset(root, case_id, {
             "scenario": scenario.name, "setup": setup, "human_actions": actions, "act_as": args.act_as,
-            "real_person_decided": False, "rounds": rounds, "final_status": status, "stop": stop,
+            "wait_for_human": manual,
+            # True only once a person has done a step, also when that was a rejection.
+            "real_person_decided": manual and any(a["kind"] in ("approval", "late_posting") for a in actions),
+            "rounds": rounds, "final_status": status, "stop": stop,
             "dispatcher_exit": exit_code, "preflights": preflights, "sim_time": clock, **scenario.notes,
         })  # fmt: skip
         print(f"stop: {stop}, case status {status}, {rounds} rounds; runset {root / 'runset.json'}")
@@ -217,7 +263,7 @@ def run_scenario(scenario: Scenario, args: argparse.Namespace) -> int:
 
 def parser(description: str) -> argparse.ArgumentParser:
     out = argparse.ArgumentParser(description=description)
-    out.add_argument("--act-as", metavar="NAME", help="record NAME as the operator who delegated the human steps")
+    add_human_args(out)
     out.add_argument("--runs-root", default=str(DEFAULT_RUNS_ROOT))
     out.add_argument("--ledger", default=str(DEFAULT_LEDGER))
     out.add_argument("--claude", help="claude executable (default: PATH)")
