@@ -419,6 +419,11 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
 - 完成內容：步驟詳情顯示供應商在報價單（詢價及比價）與發票（發票登錄及驗證）上寫的備註，一律為純文字；案件詳情回應新增唯讀欄位 `supplier_notes`。既有遮罩只認得 ERP 帳號欄位與種子資料中的帳號，只寫在備註裡的帳號原本會完整送出；`redact.py` 現在把備註中 9 位以上的數字串也視為帳號（細節與限制見 `docs/specs/ops-console.md` 第 5.4 節）。
 - 測試：`test_console_portal.py::test_supplier_notes_are_shown_as_text`；總掃加一項 P12 備註的檢查。三個刻意破壞（改用 `innerHTML`、拿掉遮罩、沒有備註時顯示空列）都讓測試失敗，已還原。
 
+## 發票帳號欄不能遮掉其他資料（XAIOS-356）
+
+- 完成內容：供應商在發票帳號欄填採購單號或 `case_id` 之類的文字時，營運總覽其他地方的單號與鍵名不再被遮掉；帳號欄本身照舊遮罩，只有其中 9 位以上的數字會拿去比對其他文字。限制見 `docs/specs/ops-console.md` 第 5.7 節。
+- 測試：`test_console_data_api.py::test_an_invoice_account_masks_no_key_and_no_document_number`。兩個刻意破壞（仍收發票帳號整串比對、完全不比對）都讓測試失敗。
+
 ## O2C 腳本化 S01（含合約）與 S03（含生產）跑到結案（XAIOS-271）
 
 `tests/integration/test_fake_agent_s01_s03.py` 兩個測試（假代理，不花模型費用）：
