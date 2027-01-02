@@ -8114,7 +8114,7 @@ Scenario: AC4 送不成功時顯示中文，畫面照實（測試 test_failed_de
 ```
 測試：tests/integration/test_console_approvals.py，四個測試。前置：XAIOS-325、XAIOS-328（XAIOS-317 不是前置，只共用 `demo-session.js`）。測試數 +4。
 
-## XAIOS-345 [D4] D4-5b Operator console: real agent cases, confirmed cost, 20 USD cap (approved, not yet merged)
+## XAIOS-345 [D4] D4-5b Operator console: real agent cases, confirmed cost, 20 USD cap (implemented)
 
 ### 使用者故事
 身為示範人員，我要選真實 Agent 處理案件，先看到要花多少錢、確認後才開始，而且系統自己守住上限。
