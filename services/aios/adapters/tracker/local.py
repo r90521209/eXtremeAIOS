@@ -353,12 +353,15 @@ class LocalTrackerAdapter(TrackerAdapter):
 
     def resolve_human(self, user_ref: str) -> frozenset[str]:
         path = REPO_ROOT / "config" / "tenants" / self._tenant / "adapters" / "work-tracker.local.yaml"
-        if not path.is_file():
-            return frozenset()
-        config = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        for user in (config.get("identities") or {}).get("human_users") or []:
-            if user.get("id") == user_ref:
-                return frozenset(user.get("roles") or [])
+        try:  # "cannot be read" must not look like "has no role" (XAIOS-321)
+            config = yaml.safe_load(path.read_text(encoding="utf-8"))
+            for user in (config.get("identities") or {}).get("human_users") or []:
+                if user.get("id") == user_ref:
+                    return frozenset(user.get("roles") or [])
+        except (OSError, ValueError, TypeError, AttributeError, yaml.YAMLError) as exc:
+            raise ToolError(
+                "TRACKER_UNAVAILABLE", f"the human identities of tenant {self._tenant} cannot be read: {exc}"
+            ) from exc
         return frozenset()
 
     def changes_since(self, cursor: str | None) -> ChangeSet:

@@ -7565,7 +7565,7 @@ Scenario: AC2 有關的證據通過
 ```
 測試：兩個，一條驗收一個，沿用 `test_r2r_statements.py` 的設定副本作法（源文件未列測試名稱）。既有測試引用 R2R-2610-RECEIPT 說明存貨，本來就有關，必須不修改照常通過。前置：XAIOS-323（在它合併後開發）。R2R 真實代理執行（R-B）之前完成。約半個開發日。
 
-## XAIOS-321 Approval stuck after an invalid decision: correct approver cannot decide the same item (approved, not yet merged)
+## XAIOS-321 Approval stuck after an invalid decision: correct approver cannot decide the same item (implemented)
 
 ### 使用者故事
 身為核准者，我要在別人誤按之後仍能對同一張核准單做決定，讓案件不會因為一次無效的決定而永遠停住。
