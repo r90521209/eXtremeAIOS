@@ -293,3 +293,4 @@ def test_an_invoice_account_masks_no_key_and_no_document_number(world: World) ->
     for entries in (received, recorded):
         assert entries == [{"case_id": world.p2p, "po_id": order, "gross_twd": 123000, "bank_account": s} for s in shown]
     assert case["recent_human_comments"][-1]["body"] == f"{order}: the invoice says **********7788"
+    assert number not in json.dumps([overview, case, evidence])
