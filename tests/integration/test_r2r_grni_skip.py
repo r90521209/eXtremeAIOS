@@ -16,6 +16,10 @@ from r2r_agent import ENTITY, GRNI, PERIOD, R2R_RECONCILIATION, R2R_SIGNOFF, R2r
 from test_r2r_statements import _failed
 
 STEP_8 = "accruals_adjustments"
+STEPS_1_TO_7 = ("source_transactions", "data_collection", "journal_preparation", "accounting_rule_validation",
+                "subledger_processing", "gl_posting", "account_reconciliation")
+SKIPPED_9_10 = ("intercompany_reconciliation", "consolidation")
+DONE_11_12 = ("financial_statements", "disclosure_preparation")
 
 
 def _agent(tmp_path: Path) -> tuple[R2rAgent, str]:
@@ -60,7 +64,7 @@ def test_ac1_a_month_without_grni_skips_step_8_and_can_be_signed_off(tmp_path: P
         answer = await a.skip_without_grni(case_id, await a.open_r2r_step(case_id, STEP_8))
         assert "error" not in answer, answer
         verdict = await a.verify_step(case_id, STEP_8)
-        for skipped in ("intercompany_reconciliation", "consolidation"):
+        for skipped in SKIPPED_9_10:
             answer = await a.skip_when_single_entity(case_id, await a.open_r2r_step(case_id, skipped))
             assert "error" not in answer, answer
         statements = await a.financial_statements(case_id, run_id)
@@ -73,15 +77,19 @@ def test_ac1_a_month_without_grni_skips_step_8_and_can_be_signed_off(tmp_path: P
             payload={"statements_version_id": version_id, "disclosure_package_id": package["package"]["id"]})
         return {"recorded": recorded, "verdict": verdict, "signoff": signoff,
                 "step": await a.step_of(case_id, STEP_8),
-                "journals": await a.journals() + (await a.ok(
-                    "erp", "search_journals", {"period": a.next_period}))["journals"],
+                "statuses": {s: (await a.step_of(case_id, s))["status"]
+                             for s in (*STEPS_1_TO_7, *SKIPPED_9_10, *DONE_11_12)},
+                "journals": await a.journals(limit=100) + (await a.ok(
+                    "erp", "search_journals", {"period": a.next_period, "limit": 100}))["journals"],
                 "evidence": await a.ok("evidence", "check_step_completeness", {"case_id": case_id, "step_id": STEP_8})}
 
     done = agent.run(scenario)
     assert done["recorded"]["grni_basis_twd"] == 0 and done["recorded"]["unexplained_difference_twd"] == 0
     assert done["verdict"] == "pass"
     assert (done["step"]["status"], done["step"]["outcome"]) == ("cancelled", "skipped")
-    assert done["journals"] and [j for j in done["journals"] if j["adjustment_type"]] == []
+    assert done["statuses"] == {**dict.fromkeys(STEPS_1_TO_7 + DONE_11_12, "done"),
+                                **dict.fromkeys(SKIPPED_9_10, "cancelled")}
+    assert 0 < len(done["journals"]) < 100 and [j for j in done["journals"] if j["adjustment_type"]] == []
     assert done["evidence"]["complete"] is True, done["evidence"]
     assert _failed(done["signoff"]) == ("simulated", [])
 
