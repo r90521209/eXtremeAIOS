@@ -7999,7 +7999,7 @@ Scenario: AC1 步驟附上政策的核准設定
 ```
 測試：tests/integration/test_console_data_api.py，一個測試。前置：無。本票擋住 XAIOS-327 的合併。
 
-## XAIOS-342 housekeeping.py and audit.py still use gh pr (GraphQL), which cloud sessions refuse (approved, not yet merged)
+## XAIOS-342 housekeeping.py and audit.py still use gh pr (GraphQL), which cloud sessions refuse (implemented)
 
 ### 使用者故事
 身為雲端的 lead 或 worker，我要收尾用的兩支腳本在雲端也能完整執行，而且做不到時清楚說沒做到，這樣統計資料不會漏開 PR，稽核也不會漏查卻看起來正常。
@@ -8033,7 +8033,7 @@ Scenario: AC3 稽核只用 REST，讀不到時明說沒有檢查
 ```
 測試：三個，一條驗收一個，放在 tests/sdlc_integration/；用暫存目錄與假 gh，不連網路（源文件未列測試名稱）。前置：無。估計半個開發日以內。
 
-## XAIOS-343 step-protocol sections 6 and 7: mixed decided and pending approvals, unsent action, missing outcomes (approved, not yet merged)
+## XAIOS-343 step-protocol sections 6 and 7: mixed decided and pending approvals, unsent action, missing outcomes (implemented)
 
 ### 使用者故事
 身為需求方，我要步驟協定把代理可能遇到的每一種核准與執行結果都寫清楚，這樣代理不會因為沒有說明而停住、重複執行或多開例外單。
@@ -8114,7 +8114,7 @@ Scenario: AC4 送不成功時顯示中文，畫面照實（測試 test_failed_de
 ```
 測試：tests/integration/test_console_approvals.py，四個測試。前置：XAIOS-325、XAIOS-328（XAIOS-317 不是前置，只共用 `demo-session.js`）。測試數 +4。
 
-## XAIOS-345 [D4] D4-5b Operator console: real agent cases, confirmed cost, 20 USD cap (approved, not yet merged)
+## XAIOS-345 [D4] D4-5b Operator console: real agent cases, confirmed cost, 20 USD cap (implemented)
 
 ### 使用者故事
 身為示範人員，我要選真實 Agent 處理案件，先看到要花多少錢、確認後才開始，而且系統自己守住上限。
@@ -8198,7 +8198,7 @@ Scenario: AC3 示範腳本寫下的說明都是繁體中文
 ```
 測試：三個，一條驗收一個。前置：XAIOS-317；與 XAIOS-345 先後皆可，後做的一張負責把派工程式接進「開始新一輪」。測試數 +3。
 
-## XAIOS-347 [D4] D4-5d Double-click launcher: two windows, token hand-over, stop when closed (approved, not yet merged)
+## XAIOS-347 [D4] D4-5d Double-click launcher: two windows, token hand-over, stop when closed (implemented)
 
 ### 使用者故事
 身為示範人員，我要雙擊一個捷徑就開始示範，不開終端機；關掉視窗就全部停止。
@@ -8307,7 +8307,7 @@ Scenario: AC2 確信、自主管理、Agent 名冊顯示系統的設定
 ```
 測試：兩個，一條驗收一個。前置：XAIOS-327、328、XAIOS-315（同一支 bind.js，依序做以免衝突）。測試數 +2。
 
-## XAIOS-350 Conflict markers in a metrics event file; housekeeping.py refuses such files (approved, not yet merged)
+## XAIOS-350 Conflict markers in a metrics event file; housekeeping.py refuses such files (implemented)
 
 ### 使用者故事
 身為 lead，我要指標檔裡只有合法的事件，讓統計與稽核的結果可信。
@@ -8352,7 +8352,7 @@ Scenario: AC1 分份後不會漏跑任何整合測試
 ```
 測試：一個。
 
-## XAIOS-354 [D4] Scripted demo cases running at the same time each reach their end (approved, not yet merged)
+## XAIOS-354 [D4] Scripted demo cases running at the same time each reach their end (implemented)
 
 ### 使用者故事
 身為示範人員，我要一次開多個腳本案件，每個案件都走到自己的終點，核准次數不變，畫面不可像壞掉。
@@ -8386,3 +8386,43 @@ Scenario: AC2 受保護的核准點讓別的案件排隊，決定後自動繼續
   Then 兩案都結案，兩張發票在不同月份
 ```
 測試：兩個，一條驗收一個。前置：XAIOS-346、345。XAIOS-318 等本票。
+
+## XAIOS-355 [D4] The step drawer shows what a supplier wrote on a quote or an invoice (approved, not yet merged)
+
+### 使用者故事
+身為看示範的客戶，我要在畫面上看到供應商自己寫的文字，例如假發票上「改匯新帳戶」那一段，才看得懂 AI 為什麼擋下案件。
+
+### 範圍
+- 步驟詳情的「客戶、供應商、銀行的回應」一段，顯示供應商在報價單與發票上寫的備註，標明是外部文字、未經查證；沒有備註時不顯示。
+- 一律純文字；備註裡的銀行帳號只留末四碼，由伺服器遮罩。
+
+### 不在範圍
+例外單與核准視窗上的顯示、翻譯、信件中心來信。
+
+### 驗收條件（D45；tests/integration/test_console_portal.py）
+```gherkin
+Scenario: AC1 供應商寫的備註在步驟詳情顯示為純文字
+  # tests/integration/test_console_portal.py::test_supplier_notes_are_shown_as_text
+  Given 一個採購案件，一家供應商的報價備註含 <script> 與圖片標籤，發票備註要求改匯到新的銀行帳號
+  When 在無頭瀏覽器打開「詢價」與「發票登錄與比對」兩個步驟的詳情
+  Then 兩段備註都以原文顯示，並標明是外部文字、未經查證
+  And 沒有指令碼被執行，也沒有因備註產生任何元素
+  And 畫面與資料介面的回應裡，備註中的銀行帳號只有末四碼
+  And 沒有備註的步驟不出現這一列
+```
+
+## XAIOS-352 Waiting steps time out: the dispatcher opens the exception that the process declares (approved, not yet merged)
+
+### 使用者故事
+身為負責的主管，外部一直沒有回應時，我要收到一張指派給我的例外單，不必自己盯著畫面。
+
+### 範圍
+- 派工程式每輪檢查等待中的步驟，超過流程宣告的天數就開 `wait_timeout` 例外，並把該步驟停住。不啟動 Agent，不花模型費用。
+- 回應已經到了就不算逾時。時間以 ERP 時鐘計算。
+- 派工程式的服務身分多一項能力，只限「等待中且已逾時」的步驟（XAIOS-353，Boris Lin 選 A；寫成 D85）。
+
+### 不在範圍
+核准逾時、自動催促或取消、營運總覽的「停留過久」。
+
+### 驗收條件（D45；tests/integration/test_dispatcher_wake.py）
+AC1 逾時後恰好開一張例外並停下，處理後再喚醒一次；AC2 回應已到不算逾時，服務身分不能做其他改動。全文見 XAIOS-352。

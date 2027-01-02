@@ -26,7 +26,8 @@ import os
 import shutil
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
+import time
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -44,6 +45,7 @@ STOP_USD = 40.0
 CAP_USD = 50.0
 EXIT_REFUSED = 3
 STOP_INGEST_TIMEOUT = 10.0  # the evidence ingest of a run that is being stopped; less than the stop grace time (15 s)
+_IN_USE_SECONDS = 5.0  # a reader of the console is through long before; only a file that stays open gets this far
 
 _INGEST = """\
 import json, sys
@@ -87,6 +89,32 @@ def cumulative_usd(ledger: Path, *, case_id: str | None = None, cap_usd: float =
     return total
 
 
+def _while_read(action: Callable[[], None]) -> None:
+    """Do ``action``; on Windows try again for a while when another process is just reading the file.
+
+    The console reads the dispatcher's files all the time, and Windows refuses to replace or delete an open file.
+    Without this the dispatcher would end, and every real-agent case with it.
+    """
+    deadline = time.monotonic() + _IN_USE_SECONDS
+    while True:
+        try:
+            return action()
+        except PermissionError:
+            if sys.platform != "win32" or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.02)
+
+
+def replace_file(temp: Path, path: Path) -> None:
+    """``os.replace`` for a file the console may be reading."""
+    _while_read(lambda: os.replace(temp, path))
+
+
+def remove_file(path: Path) -> None:
+    """Delete a file the console may be reading; nothing when it is gone."""
+    _while_read(lambda: path.unlink(missing_ok=True))
+
+
 def running_path(data_dir: Path, tenant: str) -> Path:
     """The marker of the run in progress: written before claude starts, removed once its cost is in the ledger."""
     return Path(data_dir) / tenant / "dispatcher" / "running.json"
@@ -97,7 +125,7 @@ def _write_running(path: Path, run_id: str, case_id: str, budget: float, ledger:
     temp = path.with_suffix(".tmp")
     entry = {"run_id": run_id, "case_id": case_id, "max_budget_usd": budget, "ledger": str(ledger.resolve())}
     temp.write_text(json.dumps(entry) + "\n", encoding="utf-8")
-    os.replace(temp, path)
+    replace_file(temp, path)
 
 
 def _in_ledger(ledger: Path, run_id: str) -> bool:
@@ -137,7 +165,7 @@ def settle_leftover(path: Path, ledger: Path, per_run_usd: float) -> float | Non
         with ledger.open("a", encoding="utf-8", newline="") as fh:
             fh.write(json.dumps(line, ensure_ascii=False) + "\n")
         added = budget
-    path.unlink(missing_ok=True)
+    remove_file(path)
     return added
 
 
@@ -316,7 +344,7 @@ def launch_run(
             }
             with ledger.open("a", encoding="utf-8", newline="") as fh:
                 fh.write(json.dumps(line, ensure_ascii=False) + "\n")
-            running.unlink(missing_ok=True)
+            remove_file(running)
         stopped = False
     finally:
         # The evidence is ingested on every way out, also when the dispatcher is being stopped (SIGTERM). A stop that

@@ -349,7 +349,9 @@ def test_mixed_cases_reach_their_ends_and_script_cases_are_never_woken(
             if all(view["state"] == "done" for view in views.values()):
                 break
             assert time.monotonic() < deadline, views
-            assert not any(v["state"] in ("stopped", "rejected", "expired") for v in views.values()), views
+            assert not any(v["state"] in ("stopped", "rejected", "expired") for v in views.values()), (
+                json.dumps([*views.values(), *_dispatcher_log(data_dir)[-8:]], ensure_ascii=False, indent=1)
+                + (service._demo_session.dispatcher.runs_dir / "dispatcher.out").read_text("utf-8", "replace")[-3000:])
             for case_id, view in views.items():
                 approval = view["approval_id"]
                 if view["state"] != "waiting" or approval in decided:
