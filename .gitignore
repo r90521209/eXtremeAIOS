@@ -5,6 +5,7 @@ var/
 experiments/d1/runs/
 experiments/d3/runs/
 experiments/p_b/runs/
+experiments/r_b/runs/
 
 # Secrets
 .env
