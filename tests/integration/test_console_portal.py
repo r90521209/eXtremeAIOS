@@ -212,6 +212,11 @@ def _real_cases(work: Path) -> tuple[str, str]:
     return o2c, p2p
 
 
+def _shown(value: Any) -> str:
+    """A derived value as the drawer prints it."""
+    return ("是" if value else "否") if isinstance(value, bool) else json.dumps(value).strip('"')
+
+
 def test_txflow_shows_real_case_steps_events_and_step_detail(env: None, tmp_path: Path) -> None:
     o2c, p2p = _real_cases(tmp_path)
     with ConsoleService("normal", port=0, readonly_selfcheck=False).start() as service:
@@ -293,7 +298,7 @@ def _check_txflow(service: ConsoleService, page: Page, o2c: str, p2p: str) -> No
         assert actions
         text = {s: page.locator(f"#drawer [data-sec={s}]").inner_text() for s in SECTIONS}
         for a in actions:  # the same content as the data interface
-            assert a["action_id"] in text["sim"] and a["derived"] and all(json.dumps(v).strip('"') in text["sim"] for v in a["derived"].values())
+            assert a["action_id"] in text["sim"] and a["derived"] and all(_shown(v) in text["sim"] for v in a["derived"].values())
             reason = next(r["data"]["rationale"] for r in records if r["kind"] == "approval" and r["action_id"] == a["action_id"])
             assert reason in text["submit"] and f"L{a['gate']['autonomy_level']}" in text["submit"]
             assert "依政策自動通過" in text["approve"] and "未通過" not in text["verify"]

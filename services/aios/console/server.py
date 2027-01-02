@@ -299,6 +299,11 @@ class _ConsoleServer(ThreadingHTTPServer):
             self.socket.setsockopt(socket.SOL_SOCKET, exclusive, 1)
         super().server_bind()
 
+    def handle_error(self, request: Any, client_address: Any) -> None:
+        """A window that was closed while its request was answered is normal: no traceback on the launcher's screen."""
+        if not isinstance(sys.exc_info()[1], ConnectionError):
+            super().handle_error(request, client_address)
+
 
 def _make_handler(service: ConsoleService) -> type[BaseHTTPRequestHandler]:
     class Handler(BaseHTTPRequestHandler):
