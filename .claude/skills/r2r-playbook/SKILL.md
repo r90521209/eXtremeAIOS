@@ -203,7 +203,8 @@ Goal: a human signs off the statements and disclosures with the whole close in f
 - Denied: outcome `rejected`, open `approval_rejected` quoting the reviewer's note.
 - `EXPIRED` or `versions_current` failed: the books or a version changed since it was prepared.
   Do not work around it; read what changed, and open an exception if this step cannot fix it.
-- `grni_accrual_agrees` failed: 1215 is not the amount of the goods received not invoiced basis
+- `grni_accrual_agrees` failed, and `versions_current` did not (a wrong version id fails both; settle
+  that first): 1215 is not the amount of the goods received not invoiced basis
   (`get_calculation_basis`). You cannot correct either; open `reconciliation_difference` with both
   amounts.
 - After execution read the sign-off (`get_document` `statements_signoff`) for the facts.
