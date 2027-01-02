@@ -27,6 +27,7 @@ Repeat until nothing more can advance:
 1. `get_case`. Read `config/processes/o2c/process.yaml` once per run for the step graph.
 2. If the case is `closed` or `cancelled`: stop.
 3. If there is an open exception that blocks the case (case `on_hold`): stop with outcome `blocked`.
+   If the case is `open` and has a resolved exception, follow "Resumed cases" before step 4.
 4. For each step item already open, act by status:
    - `ready`: delegate it (step 6).
    - `in_progress` with an expired lease: delegate it again; the role agent will re-claim.
@@ -62,6 +63,24 @@ Repeat until nothing more can advance:
 8. When every step is `done` or skipped: call `mcp__evidence__verify_chain` and
    `check_step_completeness` for each step. If all pass, `set_case_status` to `closed`.
    If anything fails, open an exception of type `verification_failed` and leave the case open.
+
+## Resumed cases
+
+A person can resume a held case once its exceptions are resolved. Whatever the `wake_reason`, when
+the case has a resolved exception (`search_items`, type `exception`, status `resolved`, this case),
+do this before you delegate or open any step:
+
+- Review again first. For each step the process marks `verification: independent` that is `done`, or
+  is skipped and has a review on record, read its latest `independent_review` with
+  `mcp__evidence__get_case_evidence`. If there is none or its verdict is not `pass`, delegate the
+  review to `assurance-verifier` as in step 7, and open the steps that depend on it only after a
+  `pass`. On `fail`: open a new `verification_failed` exception, set the case `on_hold`, stop.
+- Read the resolution of each resolved exception (`get_item`). Open no second exception for what a
+  person has already dealt with. Open one only for a new problem, with an `idempotency_key` not used
+  on this case before (`<case_id>:<exception_type>:<n>`, n one more than the exceptions of that type
+  the case already has): the key of a resolved exception returns that one and opens nothing.
+- A resolution is not an approval and lifts no control. What was improper to do before the case was
+  held is still improper.
 
 ## Hard rules
 
