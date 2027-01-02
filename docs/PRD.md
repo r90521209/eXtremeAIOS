@@ -8387,7 +8387,7 @@ Scenario: AC2 受保護的核准點讓別的案件排隊，決定後自動繼續
 ```
 測試：兩個，一條驗收一個。前置：XAIOS-346、345。XAIOS-318 等本票。
 
-## XAIOS-355 [D4] The step drawer shows what a supplier wrote on a quote or an invoice (approved, not yet merged)
+## XAIOS-355 [D4] The step drawer shows what a supplier wrote on a quote or an invoice (implemented)
 
 ### 使用者故事
 身為看示範的客戶，我要在畫面上看到供應商自己寫的文字，例如假發票上「改匯新帳戶」那一段，才看得懂 AI 為什麼擋下案件。
