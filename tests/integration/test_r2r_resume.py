@@ -17,7 +17,6 @@ from r2r_flows import (
     _human_side,
     approval_items,
     dispatch_once,
-    run_records,
 )
 
 HELD_STEP, NEXT_STEP = "gl_posting", "account_reconciliation"
@@ -59,10 +58,8 @@ def test_a_resumed_close_is_verified_again_before_the_next_step(tmp_path: Path) 
                     ("resume", case_id, "--reason", "review again")):  # fmt: skip
         done = tool(agent.env, "case", *command, "--as", "human:fin.mgr")
         assert done.returncode == 0, done.stderr
-    before = len(run_records(tmp_path))
-    _dispatch_until(tmp_path, agent, case_id, "closed")
-
-    assert run_records(tmp_path)[before]["wake_reason"] == "case_resumed"
+    [resumed_run] = dispatch_once(tmp_path)
+    assert resumed_run["wake_reason"] == "case_resumed"
     with agent.in_context():
         records = chain.read(case_id)
         steps = LocalTrackerAdapter().search(type="step", case_id=case_id)
@@ -72,3 +69,4 @@ def test_a_resumed_close_is_verified_again_before_the_next_step(tmp_path: Path) 
     assert [verdict for _, verdict in reviews] == ["fail", "pass"]
     opened = next(i for i, r in enumerate(records) if any(ref.get("id") == next_step["id"] for ref in r["refs"]))
     assert reviews[-1][0] < opened
+    _dispatch_until(tmp_path, agent, case_id, "closed")
