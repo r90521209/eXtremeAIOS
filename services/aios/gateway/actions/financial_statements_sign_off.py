@@ -7,10 +7,12 @@ about the figures and what the agent reports are not evidence.
 
 - ``versions_current``: both are the latest active ones of the case's close run, and computing the statements and
   schedules from the books now gives the stored content; the ledger position in scope is still the one the version was
-  generated at, so a posting that changes no figure counts too (D60).
+  generated at, so a posting that changes no figure counts too (D60). The version's comparison period must still be
+  the one the tenant policy asks for now (XAIOS-323).
 - ``independent_review_passed``: the latest ``independent_review`` of step ``financial_statements`` is a pass by a
   verifier of the roster and comes after the execution that generated this version *in the case's chain*. The order of
-  the hash-linked chain is used, not times: the ERP clock (simulated) and the evidence clock are not comparable.
+  the hash-linked chain is used, not times: the ERP clock (simulated) and the evidence clock are not comparable. That
+  review must also list this version in ``reviewed`` with the content hash the ERP holds now (XAIOS-323).
 - ``no_open_exceptions``, ``variances_explained``: from the tracker and from the recomputed statements.
 
 Derived facts: ``content_hash`` (:func:`aios.adapters.erp.mock.read_tools.signed_content_hash` of the stored content),
@@ -31,6 +33,7 @@ from aios.evidence import chain
 from aios.gateway.actions import InvariantResult, VerificationResult
 from aios.gateway.actions._common import read, unwrap
 from aios.gateway.actions.financial_statements_generate import (
+    _comparison_problem,
     _compute,
     _explanation_problem,
 )
@@ -47,6 +50,7 @@ PAYLOAD_SCHEMA: dict[str, Any] = {
     "additionalProperties": False,
 }
 _REVIEWED_STEP = "financial_statements"
+_REVIEWED_DOCUMENT = "statements_version"  # the document type the generate action's ERP write answers
 _GENERATE = "financial_statements.generate"
 
 
@@ -99,6 +103,9 @@ def _versions(
     )
     if content is None:
         return problem, version, None
+    problem = _comparison_problem(version, rules, context)  # the policy may have changed since the generation
+    if problem:
+        return problem, version, content
     latest = read(erp.get_financial_statements(period=version["period"]), "statements")
     if latest is None or latest["version_id"] != version["version_id"]:
         return "a newer statements version exists", version, content
@@ -112,7 +119,7 @@ def _versions(
     return problem, version, content
 
 
-def _review_problem(version_id: str, context: Mapping[str, Any]) -> str:
+def _review_problem(version_id: str, erp: Any, context: Mapping[str, Any]) -> str:
     """Why there is no passing independent review of this statements version (``""`` when there is)."""
     case_id = context["case_id"]
     if not chain.verify(case_id).ok:
@@ -133,8 +140,18 @@ def _review_problem(version_id: str, context: Mapping[str, Any]) -> str:
     reviewer = context["roster"].get((review[1].get("actor") or {}).get("id")) or {}
     if reviewer.get("kind") != "verifiers":
         return "the latest review is not by a verifier of the roster"
-    if chain.full_data(review[1]).get("verdict") != "pass":  # a long review is stored as a blob
+    data = chain.full_data(review[1])  # a long review is stored as a blob
+    if data.get("verdict") != "pass":
         return "the latest independent review did not pass"
+    version = read(erp.get_financial_statements(version_id), "statements")
+    if version is None:
+        return "the statements version does not exist"
+    wanted = {"document_type": _REVIEWED_DOCUMENT, "document_id": version_id, "content_hash": version["content_hash"]}
+    listed = data.get("reviewed")
+    if not isinstance(listed, list) or not any(
+        isinstance(entry, Mapping) and all(entry.get(key) == value for key, value in wanted.items()) for entry in listed
+    ):
+        return "the latest independent review does not list this statements version with its current content hash"
     return ""
 
 
@@ -165,7 +182,7 @@ def derive(
     _, _, content = _versions(payload, erp, rules, context)
     return {
         "content_hash": _signed_hash(payload, erp),
-        "independent_review_passed": not _review_problem(payload["statements_version_id"], context),
+        "independent_review_passed": not _review_problem(payload["statements_version_id"], erp, context),
         "open_exceptions": _open_exceptions(context),
         "unexplained_material_variances": _unexplained(content, erp, context),
     }
@@ -182,7 +199,7 @@ def check_invariants(
     versions, _, content = _versions(payload, erp, rules, context)
     if not versions and _signed_hash(payload, erp) is None:
         versions = "the stored content of the two versions cannot be read or does not match its hash"
-    review = _review_problem(payload["statements_version_id"], context)
+    review = _review_problem(payload["statements_version_id"], erp, context)
     count = _open_exceptions(context)
     exceptions = f"the case has {count} open exception(s)" if count else ""
     unexplained = _unexplained(content, erp, context)
