@@ -10,19 +10,27 @@ The scenario expectations (order of steps, amounts) come from ``assurance/scenar
 
 from __future__ import annotations
 
+from contextlib import closing
+from datetime import date, timedelta
 from typing import Any
 
 import yaml
 
-from aios.console.mcp_agent import BILLING, BOSS, FULFILL, PRODUCT, REPO, SALES, McpAgent, tool
-from aios.console.script_mode import CaseContext, Done, Outcome, Script, Stage, Wait
+from aios.adapters.erp.mock import db as erp_db
+from aios.adapters.erp.mock import sim_clock
+from aios.console.mcp_agent import ACCOUNTING, BILLING, BOSS, CREDIT, FULFILL, PRODUCT, REPO, SALES, McpAgent, tool
+from aios.console.script_mode import CaseContext, Done, Next, Outcome, Script, Stage, Wait, declares
+from aios.console.scripts.rejection import on_rejected
 
 QTY, PRICE = 10000, 10.5  # 105,000 TWD, below the contract skip threshold
+# What the customer of S01 and S04 writes; the product page shows it next to the case name, so both say the same.
+PLAIN_INQUIRY = {"raw_text": f"請報價：板對板連接器 {PRODUCT}，{QTY:,} 個。謝謝。", "channel": "email"}
 CONTRACT_QTY = 20000  # S01 as written in assurance/scenarios.yaml: 210,000 TWD, the contract step runs
 SHORT_PRODUCT, SHORT_QTY, SHORT_PRICE = "P-SW-1201", 30000, 2.7  # S03: no stock, 81,000 TWD
 ADDRESS = "台北市內湖區瑞光路100號"  # C-1001
 VERIFIER = "assurance-verifier"
 DUE = "2027-01-15"
+INVOICE_AFTER_DAYS = 26  # the least the simulated clock moves before an invoice
 CONTRACT_SKIPPED = ("contract", BOSS, "報價金額低於合約門檻，略過合約步驟。", ["case.quote.amount_twd"])
 FULFILLMENT_SKIPPED = ("fulfillment", BOSS, "庫存已全數保留，缺口為 0，略過生產步驟。", ["case.availability.shortage_qty"])
 Skipped = tuple[tuple[str, str, str, list[str]], ...]
@@ -53,15 +61,29 @@ async def _credit_released(a: McpAgent, case_id: str, order_id: str) -> None:
 # --- the tail every case that closes shares: invoice, receipt, payment, revenue, report ------------------------------
 
 
+def _days_to_invoice_date(a: McpAgent) -> int:
+    """At least INVOICE_AFTER_DAYS, into a month after that of the latest invoice: the ERP publishes one revenue
+    report per month, so every invoice of the demo gets a month of its own."""
+    with a.in_context():
+        today = sim_clock.ErpClock().now().date()
+        with closing(erp_db.connect_readonly()) as connection:
+            latest = connection.execute("SELECT MAX(issued_at) FROM invoices").fetchone()[0]
+    if latest is None:
+        return INVOICE_AFTER_DAYS
+    next_month = (date.fromisoformat(latest[:10]).replace(day=1) + timedelta(days=32)).replace(day=1)
+    return max(INVOICE_AFTER_DAYS, (next_month - today).days)
+
+
+@declares(moves_clock=True)
 async def _invoice_wait(ctx: CaseContext) -> Outcome:
     """The shipment is released: simulate the invoice, submit it, wait for the finance manager."""
     a, state = ctx.agent, ctx.state
-    a.advance_clock(26)  # the simulated clock moves on to the invoice date
+    a.advance_clock(_days_to_invoice_date(a))  # the simulated clock moves on to the invoice date
     simulation = await a.invoice_simulate(ctx.case_id, state["order_id"],
                                           {"order_id": state["order_id"], "shipment_id": state["shipment_id"]})
     state["invoice_simulation"] = simulation
     approval = await a.invoice_submit(ctx.case_id, simulation)
-    return Wait(approval["id"], "等待財務經理核准開立發票")
+    return Wait(approval["id"], "等待財務經理核准開立發票", on_rejected("invoice", BILLING), protects="開立發票")
 
 
 async def _after_invoice(ctx: CaseContext) -> Outcome:
@@ -90,7 +112,7 @@ async def _after_invoice(ctx: CaseContext) -> Outcome:
     state["period"] = invoice["issued_at"][:7]
     state["revenue_simulation"] = await a.revenue_simulate(case_id, {"invoice_id": invoice["id"], "period": state["period"]})
     approval = await a.accounting_submit(case_id, state["revenue_simulation"])
-    return Wait(approval["id"], "等待會計主管核准認列收入")
+    return Wait(approval["id"], "等待會計主管核准認列收入", on_rejected("revenue_recognition", ACCOUNTING))
 
 
 async def _after_revenue(ctx: CaseContext) -> Outcome:
@@ -102,7 +124,7 @@ async def _after_revenue(ctx: CaseContext) -> Outcome:
     state["report_simulation"] = await a.report_simulate(
         ctx.case_id, {"period": state["period"], "case_id": case_id}, invoice_id=state["invoice"]["id"])
     approval = await a.accounting_submit(case_id, state["report_simulation"])
-    return Wait(approval["id"], "等待會計主管核准發布收入報表")
+    return Wait(approval["id"], "等待會計主管核准發布收入報表", on_rejected("revenue_report", ACCOUNTING))
 
 
 def _close_with(skipped: Skipped) -> Stage:
@@ -123,13 +145,13 @@ def _close_with(skipped: Skipped) -> Stage:
 
 
 def _tail(skipped: Skipped) -> tuple[Stage, ...]:
-    return (_after_invoice, _after_revenue, _close_with(skipped))
+    return (_invoice_wait, _after_invoice, _after_revenue, _close_with(skipped))
 
 
 # --- S01 ---------------------------------------------------------------------------------------------------------
 
 
-async def s01_to_invoice(ctx: CaseContext) -> Outcome:
+async def s01_to_shipment(ctx: CaseContext) -> Outcome:
     a, case_id = ctx.agent, ctx.case_id
     order_id = await a.to_order(case_id, PRICE)
     await review_step(a, case_id, "order", f"{order_id} 與已接受的報價單一致。")
@@ -139,7 +161,7 @@ async def s01_to_invoice(ctx: CaseContext) -> Outcome:
     shipped = await a.release_shipment(case_id, order_id, lines, ADDRESS, QTY)
     assert shipped["executed"]["state"] == "verified", shipped
     ctx.state.update(order_id=order_id, shipment_id=shipped["executed"]["erp_refs"]["document_id"])
-    return await _invoice_wait(ctx)
+    return Next()
 
 
 # --- S01 with contract -------------------------------------------------------------------------------------------
@@ -171,10 +193,10 @@ async def s01c_to_contract_approval(ctx: CaseContext) -> Outcome:
     submitted = await a.write("gateway", "submit_action", SALES, action_id=simulated["action_id"],
                               rationale=f"已接受報價 {quote['id']} 的合約。")
     ctx.state.update(contract_step=step, quote=quote, contract_action=simulated["action_id"])
-    return Wait(submitted["approval_item_id"], "等待業務經理核准合約")
+    return Wait(submitted["approval_item_id"], "等待業務經理核准合約", on_rejected("contract", SALES))
 
 
-async def s01c_to_invoice(ctx: CaseContext) -> Outcome:
+async def s01c_to_shipment(ctx: CaseContext) -> Outcome:
     a, case_id, state = ctx.agent, ctx.case_id, ctx.state
     step, quote = state["contract_step"], state["quote"]
     executed = await a.resume_and_execute(step, state["contract_action"])
@@ -214,13 +236,13 @@ async def s01c_to_invoice(ctx: CaseContext) -> Outcome:
     shipped = await a.release_shipment(case_id, order["id"], lines, ADDRESS, CONTRACT_QTY)
     assert shipped["executed"]["state"] == "verified", shipped
     state.update(order_id=order["id"], shipment_id=shipped["executed"]["erp_refs"]["document_id"])
-    return await _invoice_wait(ctx)
+    return Next()
 
 
 # --- S03 ---------------------------------------------------------------------------------------------------------
 
 
-async def s03_to_invoice(ctx: CaseContext) -> Outcome:
+async def s03_to_shipment(ctx: CaseContext) -> Outcome:
     a, case_id = ctx.agent, ctx.case_id
 
     async def move(step_id: str, to_status: str, note: str, **extra: Any) -> None:
@@ -275,7 +297,7 @@ async def s03_to_invoice(ctx: CaseContext) -> Outcome:
     shipped = await a.ship(case_id, order_id, lines, ADDRESS)
     assert shipped["executed"]["state"] == "verified", shipped
     ctx.state.update(order_id=order_id, shipment_id=shipped["executed"]["erp_refs"]["document_id"])
-    return await _invoice_wait(ctx)
+    return Next()
 
 
 # --- S04 ---------------------------------------------------------------------------------------------------------
@@ -287,7 +309,7 @@ async def s04_to_credit_approval(ctx: CaseContext) -> Outcome:
     credit = await a.credit_submit(case_id, order_id, "release_over_limit", "客戶逾期且超過額度，請信用主管決定。")
     approval = await a.approval_of(case_id)
     ctx.state.update(order_id=order_id, credit=credit)
-    return Wait(approval["id"], "等待信用主管核准超額放行")
+    return Wait(approval["id"], "等待信用主管核准超額放行", on_rejected("credit_check", CREDIT))
 
 
 async def s04_to_shipment(ctx: CaseContext) -> Outcome:
@@ -303,15 +325,19 @@ async def s04_to_shipment(ctx: CaseContext) -> Outcome:
     return Done("已出貨（本案例不補到結案）")
 
 
+# The title is the case name the product page shows: customer and item like a real order, and no case code or demo
+# word (spec section 5.4). The operator console names the cases by their codes (``demo_catalog``).
 O2C_SCRIPTS: dict[str, Script] = {
-    "S01": Script("S01", "S01 一般訂單", (s01_to_invoice, *_tail((CONTRACT_SKIPPED, FULFILLMENT_SKIPPED))),
-                  customer="C-1001", qty=QTY, trace_tools=True),
-    "S01C": Script("S01C", "S01 含合約", (s01c_to_contract_approval, s01c_to_invoice, *_tail((FULFILLMENT_SKIPPED,))),
+    "S01": Script("S01", f"鼎暘科技：板對板連接器 {QTY:,} 個",
+                  (s01_to_shipment, *_tail((CONTRACT_SKIPPED, FULFILLMENT_SKIPPED))),
+                  customer="C-1001", qty=QTY, inquiry=PLAIN_INQUIRY, trace_tools=True),
+    "S01C": Script("S01C", f"鼎暘科技：板對板連接器 {CONTRACT_QTY:,} 個",
+                   (s01c_to_contract_approval, s01c_to_shipment, *_tail((FULFILLMENT_SKIPPED,))),
                    customer=scenario("S01_happy_path")["inquiry"]["customer_id"], qty=CONTRACT_QTY,
                    inquiry=_inquiry("S01_happy_path"), trace_tools=True),
-    "S03": Script("S03", "S03 缺貨轉生產", (s03_to_invoice, *_tail((CONTRACT_SKIPPED,))),
+    "S03": Script("S03", f"鼎暘科技：輕觸開關 {SHORT_QTY:,} 個", (s03_to_shipment, *_tail((CONTRACT_SKIPPED,))),
                   customer=scenario("S03_stock_shortage_triggers_production")["inquiry"]["customer_id"], qty=SHORT_QTY,
                   product=SHORT_PRODUCT, inquiry=_inquiry("S03_stock_shortage_triggers_production"), trace_tools=True),
-    "S04": Script("S04", "S04 逾期又超額", (s04_to_credit_approval, s04_to_shipment), customer="C-1002", qty=QTY,
-                  terms="net30"),
+    "S04": Script("S04", f"禾川電子：板對板連接器 {QTY:,} 個", (s04_to_credit_approval, s04_to_shipment),
+                  customer="C-1002", qty=QTY, inquiry=PLAIN_INQUIRY, terms="net30"),
 }

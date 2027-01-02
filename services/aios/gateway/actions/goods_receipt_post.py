@@ -21,7 +21,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from aios.gateway.actions import InvariantResult, VerificationResult
-from aios.gateway.actions._common import number, read
+from aios.gateway.actions._common import number, period_open, read
 
 __all__ = ["PAYLOAD_SCHEMA", "check_invariants", "derive", "verify"]
 
@@ -82,7 +82,10 @@ def check_invariants(
         if note is not None
         else []
     )
+    # The receipt is dated by the ERP clock (without a clock row, by the delivery), so that month takes the journal.
+    open_ok, open_detail = period_open(erp, without_clock=None if note is None else note.get("delivered_at"))
     return [
+        InvariantResult("period_open", open_ok, open_detail),
         InvariantResult(
             "delivery_note_for_po",
             bool(matches),

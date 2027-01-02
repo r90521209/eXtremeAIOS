@@ -16,7 +16,6 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
-import sqlite3
 import subprocess
 import sys
 import threading
@@ -31,7 +30,8 @@ import anyio
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-from aios.common import clock
+from aios.adapters.erp.mock import sim_clock
+from aios.common import clock, sqlite_ro
 
 REPO = Path(__file__).resolve().parents[3]
 TENANT = "demo-tw-mfg"
@@ -129,12 +129,37 @@ class McpAgent:
         done = tool(self.env, "demo", "reset")
         assert done.returncode == 0, done.stderr
 
+    def _process_context_matches(self) -> bool:
+        """True when this process already runs on the tenant and data directory of the servers (the demo console)."""
+        from aios.common import context
+
+        # The environment is read first (the hook library takes the spool path from it); only then the cached context.
+        root = os.environ.get("AIOS_DATA_DIR")
+        if os.environ.get("AIOS_TENANT") != self.env["AIOS_TENANT"] or not root:
+            return False
+        if Path(root).resolve() != Path(self.env["AIOS_DATA_DIR"]).resolve():
+            return False
+        try:
+            current = context.get_context()
+        except context.ContextError:
+            return False
+        wanted = Path(self.env["AIOS_DATA_DIR"]) / self.env["AIOS_TENANT"]
+        return current.tenant == self.env["AIOS_TENANT"] and current.data_dir.resolve() == wanted.resolve()
+
     @contextmanager
     def in_context(self) -> Iterator[None]:
-        """This process acts on the data directory of the servers (test setup that has no MCP tool)."""
+        """This process acts on the data directory of the servers (test setup that has no MCP tool).
+
+        A process that already is on that tenant and data directory (the console running scripts in-process) keeps
+        its environment and cached context untouched, so its other threads never see them change. Writes made here
+        carry ``self.run_id`` where a run id is used; nothing here reads the context's run id.
+        """
         from aios.common import context
 
         with _CONTEXT_LOCK:  # the environment is process-wide: the runner's threads and a test thread take turns
+            if self._process_context_matches():
+                yield
+                return
             saved = {key: os.environ.get(key) for key in ("AIOS_TENANT", "AIOS_DATA_DIR", "AIOS_RUN_ID")}
             os.environ.update({key: self.env[key] for key in saved})
             context._reset_for_tests()
@@ -271,26 +296,26 @@ class McpAgent:
         step = await self.claim(step)
         customer = (await self.ok("erp", "get_customer", {"customer_id": self.customer}))["customer"]
         product = (await self.ok("erp", "get_product", {"product_id": self.product}))["product"]
-        await self.decide(case_id, "inquiry", f"Customer {customer['id']} is active and product {product['id']} exists; "
-                          f"the inquiry for {self.qty} pcs is complete, so no message to the customer is needed.")
+        await self.decide(case_id, "inquiry", f"客戶 {customer['id']} 有效、產品 {product['id']} 存在；"
+                          f"{self.qty} 個的詢價資料齊全，不需發信向客戶詢問。")
         await self.patch_facts(case_id, {"inquiry": {
             "customer_id": self.customer, "items": [{"product_id": self.product, "qty": self.qty}],
             "requested_date": None, "is_complete": True}})
-        await self.finish(step, "done", f"customer {self.customer}, product {self.product}, qty {self.qty}")
+        await self.finish(step, "done", f"客戶 {self.customer}，產品 {self.product}，數量 {self.qty}")
 
     async def submit_quote(self, case_id: str, price: float) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
         """quote step up to ``submit_action``; return the claimed step, the simulation and the submission."""
         step = await self.claim(await self.open_step(case_id, "quote"))
         listed = await self.ok("erp", "get_price", {"product_id": self.product, "qty": self.qty, "customer_id": self.customer})
-        await self.decide(case_id, "quote", f"ERP list price for {self.qty} pcs of {self.product} is {listed['unit_price']}; "
-                          f"quoting {price} to {self.customer} on {self.terms}.")
+        await self.decide(case_id, "quote", f"ERP 顯示 {self.product} {self.qty} 個的定價為 {listed['unit_price']}；"
+                          f"以單價 {price} 報價給 {self.customer}，付款條件 {self.terms}。")
         simulated = await self.write("gateway", "simulate_action", SALES, case_id=case_id, step_item_id=step["id"],
                                      action_type="quote.issue",
                                      payload=quote_payload(price, self.customer, self.qty, self.terms, self.product))
         assert simulated["state"] == "simulated", simulated
         submitted = await self.write("gateway", "submit_action", SALES, action_id=simulated["action_id"],
-                                     rationale=f"Quote {self.qty} pcs {self.product} to {self.customer} at {price} "
-                                               f"(list {listed['unit_price']}), payment terms {self.terms}.")
+                                     rationale=f"向 {self.customer} 報價 {self.product} {self.qty} 個，單價 {price}"
+                                               f"（定價 {listed['unit_price']}），付款條件 {self.terms}。")
         return step, simulated, submitted
 
     async def approval_of(self, case_id: str) -> dict[str, Any]:
@@ -306,7 +331,7 @@ class McpAgent:
         """Woken after the approval: get_action, resume the step, claim it again, execute."""
         # The gateway moves the action to approved only when execute_action looks the decision up.
         await self.ok("gateway", "get_action", {"action_id": action_id})
-        await self.finish(step, "in_progress", "approval granted, resuming")
+        await self.finish(step, "in_progress", "已獲核准，接續執行")
         await self.claim(step)
         return await self.execute(action_id)
 
@@ -315,38 +340,36 @@ class McpAgent:
         await self.patch_facts(case_id, {"quote": {
             "id": quotation_id, "amount_twd": float(derived["amount_twd"]), "discount_pct": float(derived["discount_pct"]),
             "valid_until": quotation["valid_until"], "outcome": "pending"}})
-        await self.finish(step, "waiting", "waiting for the customer's answer", wake_on=["customer.accepted_quote"])
+        await self.finish(step, "waiting", "等待客戶回覆", wake_on=["customer.accepted_quote"])
 
     async def quote_resume(self, step: dict[str, Any], case_id: str) -> dict[str, Any]:
         events = (await self.ok("erp", "get_events", {"case_id": case_id}))["events"]
         seen = [e for e in events if e["type"] == "customer.accepted_quote"]
         assert seen, events
-        await self.finish(step, "in_progress", "woken by customer.accepted_quote")
+        await self.finish(step, "in_progress", "收到 customer.accepted_quote，接續執行")
         await self.claim(step)
         await self.patch_facts(case_id, {"quote": {"outcome": "accepted"}})
-        await self.finish(step, "done", "customer accepted the quotation")
+        await self.finish(step, "done", "客戶已接受報價")
         return seen[0]
 
     async def skip_contract(self, case_id: str) -> dict[str, Any]:
         step = await self.open_step(case_id, "contract")
         out = await self.write("tracker", "transition_item", BOSS, item_id=step["id"], to_status="cancelled",
                                expected_version=step["version"], outcome="skipped",
-                               note="quote amount is within the contract skip threshold")
+                               note="報價金額低於合約門檻，略過合約步驟")
         return out["item"]
 
     async def order(self, case_id: str, quotation_id: str) -> dict[str, Any]:
         step = await self.claim(await self.open_step(case_id, "order"))
         quotation = (await self.ok("erp", "get_document", {"doc_type": "quotation", "doc_id": quotation_id}))["document"]
-        await self.decide(case_id, "order", f"Quotation {quotation_id} is accepted; creating the sales order "
-                          f"with the same lines and payment terms.")
+        await self.decide(case_id, "order", f"報價單 {quotation_id} 已被接受；依相同明細與付款條件建立銷售訂單。")
         payload = {"customer_id": self.customer, "source_document_id": quotation_id,
                    "lines": quotation["lines"], "payment_terms": quotation["payment_terms"], "requested_date": None}
         simulated = await self.write("gateway", "simulate_action", SALES, case_id=case_id, step_item_id=step["id"],
                                      action_type="sales_order.create", payload=payload)
         assert simulated["state"] == "simulated", simulated
         submitted = await self.write("gateway", "submit_action", SALES, action_id=simulated["action_id"],
-                                     rationale=f"Create the sales order from accepted quotation {quotation_id}, "
-                                               f"identical lines and terms.")
+                                     rationale=f"依已接受的報價單 {quotation_id} 建立銷售訂單，明細與條款相同。")
         assert submitted["state"] == "approved", submitted
         executed = await self.execute(simulated["action_id"])
         assert executed.get("state") == "verified", executed
@@ -354,7 +377,7 @@ class McpAgent:
         order = (await self.ok("erp", "get_document", {"doc_type": "sales_order", "doc_id": order_id}))["document"]
         await self.patch_facts(case_id, {"order": {"id": order_id, "amount_twd": float(simulated["derived"]["amount_twd"]),
                                                     "payment_terms": order["payment_terms"], "requested_date": None}})
-        await self.finish(step, "done", f"sales order {order_id} created from {quotation_id}")
+        await self.finish(step, "done", f"已依 {quotation_id} 建立銷售訂單 {order_id}")
         return {"order_id": order_id, "executed": executed, "simulated": simulated}
 
     async def to_order(self, case_id: str, price: float) -> str:
@@ -377,7 +400,7 @@ class McpAgent:
         step = await self.open_step(case_id, "credit_check")
         step = (await self.write("tracker", "claim_item", CREDIT, item_id=step["id"], lease_minutes=20))["item"]
         await self.write("evidence", "append_decision", CREDIT, case_id=case_id, step_id="credit_check",
-                         summary=f"credit.decide {decision}: {rationale}")
+                         summary=f"信用審核決定（credit.decide）{decision}：{rationale}")
         simulated = await self.write("gateway", "simulate_action", CREDIT, case_id=case_id, step_item_id=step["id"],
                                      action_type="credit.decide",
                                      payload={"order_id": order_id, "decision": decision, "rationale": rationale})
@@ -394,7 +417,7 @@ class McpAgent:
         await self.ok("gateway", "get_action", {"action_id": action_id})
         step = await self.step_of(case_id, "credit_check")
         await self.write("tracker", "transition_item", CREDIT, item_id=step["id"], to_status="in_progress",
-                         expected_version=step["version"], note="approval granted, resuming")
+                         expected_version=step["version"], note="已獲核准，接續執行")
         await self.write("tracker", "claim_item", CREDIT, item_id=step["id"], lease_minutes=20)
         return await self.credit_execute(action_id)
 
@@ -405,19 +428,19 @@ class McpAgent:
                                                     "limit_twd": float(derived["limit_twd"])}})
         step = await self.step_of(case_id, "credit_check")
         await self.write("tracker", "transition_item", CREDIT, item_id=step["id"], to_status="done",
-                         expected_version=step["version"], note="credit decision recorded")
+                         expected_version=step["version"], note="已記錄信用審核決定")
 
     async def reserve_stock(self, case_id: str, order_id: str, lines: list[dict[str, Any]]) -> dict[str, Any]:
         """availability step as o2c-fulfillment through simulate, submit and execute of stock.reserve."""
         step = await self.open_step(case_id, "availability")
         step = (await self.write("tracker", "claim_item", FULFILL, item_id=step["id"], lease_minutes=20))["item"]
         await self.write("evidence", "append_decision", FULFILL, case_id=case_id, step_id="availability",
-                         summary="The order is released and the stock suffices; reserving the ordered quantities.")
+                         summary="訂單已放行且庫存足夠，依訂購數量保留庫存。")
         simulated = await self.write("gateway", "simulate_action", FULFILL, case_id=case_id, step_item_id=step["id"],
                                      action_type="stock.reserve", payload={"order_id": order_id, "lines": lines})
         assert simulated["state"] == "simulated", simulated
         submitted = await self.write("gateway", "submit_action", FULFILL, action_id=simulated["action_id"],
-                                     rationale="Stock suffices for the full order.")
+                                     rationale="庫存足以供應整張訂單。")
         assert submitted["state"] == "approved", submitted
         executed = await self.call("gateway", "execute_action",
                                    {"actor": FULFILL, "run_id": RUN_ID, "action_id": simulated["action_id"]})
@@ -441,29 +464,31 @@ class McpAgent:
 
     async def skip_fulfillment(self, case_id: str, reserved_qty: float) -> None:
         """Close the availability step with no shortage; the orchestrator skips the fulfillment step."""
+        with self.in_context():  # 34 days after the ERP date: 2026-12-20 for the seed's start date
+            promised = (sim_clock.ErpClock().now().date() + timedelta(days=34)).isoformat()
         await self.patch_facts(case_id, {"availability": {"reserved_qty": reserved_qty, "shortage_qty": 0,
-                                                          "promised_date": "2026-12-20"}})
+                                                          "promised_date": promised}})
         availability = await self.step_of(case_id, "availability")
         await self.write("tracker", "transition_item", FULFILL, item_id=availability["id"], to_status="done",
-                         expected_version=availability["version"], note="reserved in full, no shortage")
+                         expected_version=availability["version"], note="已全數保留，沒有缺口")
         fulfillment = await self.open_step(case_id, "fulfillment")
         await self.write("tracker", "transition_item", BOSS, item_id=fulfillment["id"], to_status="cancelled",
                          expected_version=fulfillment["version"], outcome="skipped",
-                         note="availability.shortage_qty is 0")
+                         note="缺貨數量（availability.shortage_qty）為 0，略過生產步驟")
 
     async def ship(self, case_id: str, order_id: str, lines: list[dict[str, Any]], ship_to: str) -> dict[str, Any]:
         """The shipment step as o2c-fulfillment through simulate, submit and execute."""
         step = await self.open_step(case_id, "shipment")
         step = (await self.write("tracker", "claim_item", FULFILL, item_id=step["id"], lease_minutes=20))["item"]
         await self.write("evidence", "append_decision", FULFILL, case_id=case_id, step_id="shipment",
-                         summary="The order is released and reserved; releasing the shipment to the registered address.")
+                         summary="訂單已放行且庫存已保留，出貨到客戶登記地址。")
         simulated = await self.write("gateway", "simulate_action", FULFILL, case_id=case_id, step_item_id=step["id"],
                                      action_type="shipment.release",
                                      payload={"order_id": order_id, "lines": lines, "partial": False, "ship_to": ship_to})
         if simulated["state"] != "simulated":
             return {"simulated": simulated}
         submitted = await self.write("gateway", "submit_action", FULFILL, action_id=simulated["action_id"],
-                                     rationale="Full order, credit released, customer address.")
+                                     rationale="整張訂單出貨，信用已放行，送客戶地址。")
         assert submitted["state"] == "approved", submitted
         executed = await self.call("gateway", "execute_action",
                                    {"actor": FULFILL, "run_id": RUN_ID, "action_id": simulated["action_id"]})
@@ -485,11 +510,11 @@ class McpAgent:
                                                       "delivered_at": shipped["released_at"]}})
         shipment = await self.step_of(case_id, "shipment")
         await self.write("tracker", "transition_item", FULFILL, item_id=shipment["id"], to_status="done",
-                         expected_version=shipment["version"], note="shipment released and delivered")
+                         expected_version=shipment["version"], note="出貨已放行並送達")
         step = await self.open_step(case_id, "invoice")
         step = (await self.write("tracker", "claim_item", BILLING, item_id=step["id"], lease_minutes=20))["item"]
         await self.write("evidence", "append_decision", BILLING, case_id=case_id, step_id="invoice",
-                         summary="The shipment is released; invoicing it at the order price.")
+                         summary="貨品已出貨，依訂單單價開立發票。")
         simulated = await self.call("gateway", "simulate_action", {
             "actor": BILLING, "run_id": RUN_ID, "case_id": case_id, "step_item_id": step["id"],
             "action_type": "invoice.issue", "payload": payload})
@@ -505,14 +530,14 @@ class McpAgent:
         await self.ok("gateway", "get_action", {"action_id": action_id})
         current = await self.step_of(case_id, step["step_id"])
         await self.write("tracker", "transition_item", actor, item_id=step["id"], to_status="in_progress",
-                         expected_version=current["version"], note="approval granted, resuming")
+                         expected_version=current["version"], note="已獲核准，接續執行")
         await self.write("tracker", "claim_item", actor, item_id=step["id"], lease_minutes=20)
         return await self.call("gateway", "execute_action", {"actor": actor, "run_id": RUN_ID, "action_id": action_id})
 
     async def invoice_submit(self, case_id: str, simulation: dict[str, Any]) -> dict[str, Any]:
         """submit of a simulated invoice.issue; the open approval item."""
         return await self.submit_for_approval(case_id, BILLING, simulation["simulated"]["action_id"],
-                                              "Invoice amounts are the gateway's computation.")
+                                              "發票金額由閘道計算。")
 
     async def invoice_resume(self, case_id: str, simulation: dict[str, Any]) -> dict[str, Any]:
         return await self.resume_executed(case_id, BILLING, simulation["step"], simulation["simulated"]["action_id"])
@@ -544,7 +569,7 @@ class McpAgent:
         """Wake the receivable step on the bank.receipt event and complete it (default amount: the seeded invoice)."""
         events = (await self.ok("erp", "get_events", {"case_id": case_id, "types": ["bank.receipt"]}))["events"]
         assert len(events) == 1, events
-        for status, note in (("in_progress", "woken by bank.receipt"), ("done", "bank receipt arrived")):
+        for status, note in (("in_progress", "收到 bank.receipt，接續執行"), ("done", "銀行收款已入帳")):
             current = await self.step_of(case_id, "receivable")
             if status == "done":
                 await self.patch_facts(case_id, {"ar": {"open_twd": open_twd, "dunning_level": 0}})
@@ -559,12 +584,12 @@ class McpAgent:
         step = (await self.write("tracker", "claim_item", CASH, item_id=(await self.open_step(case_id, "collection"))["id"],
                                  lease_minutes=20))["item"]
         await self.write("evidence", "append_decision", CASH, case_id=case_id, step_id="collection",
-                         summary="The bank receipt matches the invoice in payer, amount and reference; applying it.")
+                         summary="銀行收款的付款人、金額與備註都和發票相符，進行沖銷。")
         simulated = await self.write("gateway", "simulate_action", CASH, case_id=case_id, step_item_id=step["id"],
                                      action_type="payment.apply", payload=payload)
         assert simulated["state"] == "simulated", simulated
         submitted = await self.write("gateway", "submit_action", CASH, action_id=simulated["action_id"],
-                                     rationale="Exact match: apply the receipt to the invoice.")
+                                     rationale="完全相符：將收款沖銷到這張發票。")
         assert submitted["state"] == "approved", submitted
         executed = await self.call("gateway", "execute_action",
                                    {"actor": CASH, "run_id": RUN_ID, "action_id": simulated["action_id"]})
@@ -573,7 +598,7 @@ class McpAgent:
     def payment_rows(self) -> dict[str, list[tuple[Any, ...]]]:
         """AR items, bank receipts and payment applications, read-only (setup, not an action)."""
         database = self.data_root / TENANT / "erp.sqlite"
-        with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as con:
+        with closing(sqlite_ro.connect_readonly(database)) as con:
             return {
                 "ar": con.execute("SELECT invoice_id, original_twd, open_twd FROM ar_items").fetchall(),
                 "receipts": con.execute("SELECT id, payer, amount_twd, reference, unapplied_twd FROM bank_receipts").fetchall(),
@@ -589,12 +614,12 @@ class McpAgent:
                                                      "amount_twd": invoice["total_twd"], "tax_twd": invoice["tax_twd"],
                                                      "due_date": invoice["due_date"]}})
         await self.write("tracker", "transition_item", BILLING, item_id=step["id"], to_status="done",
-                         expected_version=step["version"], note="invoice issued")
+                         expected_version=step["version"], note="發票已開立")
         waiting = (await self.write("tracker", "claim_item", BILLING, item_id=(await self.open_step(case_id, "receivable"))["id"],
                                     lease_minutes=20))["item"]
         current = await self.step_of(case_id, "receivable")
         await self.write("tracker", "transition_item", BILLING, item_id=waiting["id"], to_status="waiting",
-                         expected_version=current["version"], note="waiting for the customer's payment",
+                         expected_version=current["version"], note="等待客戶付款",
                          wake_on=["bank.receipt"])
         return {**waiting, "case_id": case_id}
 
@@ -604,19 +629,19 @@ class McpAgent:
         await self.patch_facts(case_id, {"payment": {"receipt_id": receipt_id, "applied_twd": applied_twd,
                                                      "difference_twd": 0}})
         await self.write("tracker", "transition_item", CASH, item_id=step["id"], to_status="done",
-                         expected_version=step["version"], note="bank receipt applied")
+                         expected_version=step["version"], note="收款已沖銷")
 
     async def reconcile(self, case_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         """reconciliation step as o2c-cash through simulate, submit and execute of reconciliation.close."""
         step = (await self.write("tracker", "claim_item", CASH, item_id=(await self.open_step(case_id, "reconciliation"))["id"],
                                  lease_minutes=20))["item"]
         await self.write("evidence", "append_decision", CASH, case_id=case_id, step_id="reconciliation",
-                         summary="The order, shipment, invoice and payment are all present; closing the reconciliation.")
+                         summary="訂單、出貨、發票與收款俱全，進行結清對帳。")
         simulated = await self.write("gateway", "simulate_action", CASH, case_id=case_id, step_item_id=step["id"],
                                      action_type="reconciliation.close", payload=payload)
         assert simulated["state"] == "simulated", simulated
         submitted = await self.write("gateway", "submit_action", CASH, action_id=simulated["action_id"],
-                                     rationale="The four documents agree; close the reconciliation.")
+                                     rationale="四張單據一致，完成對帳。")
         executed = await self.call("gateway", "execute_action",
                                    {"actor": CASH, "run_id": RUN_ID, "action_id": simulated["action_id"]})
         return {"simulated": simulated, "submitted": submitted, "executed": executed}
@@ -624,7 +649,7 @@ class McpAgent:
     def reconciliation_rows(self) -> list[tuple[Any, ...]]:
         """Reconciliations, read-only (setup, not an action)."""
         database = self.data_root / TENANT / "erp.sqlite"
-        with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as con:
+        with closing(sqlite_ro.connect_readonly(database)) as con:
             return con.execute("SELECT order_id, status, difference_twd FROM reconciliations").fetchall()
 
     # --- revenue recognition (XAIOS-148) --------------------------------------------------------
@@ -635,7 +660,7 @@ class McpAgent:
             opened = await self.open_step(case_id, "revenue_recognition")
             step = (await self.write("tracker", "claim_item", ACCOUNTING, item_id=opened["id"], lease_minutes=20))["item"]
         await self.write("evidence", "append_decision", ACCOUNTING, case_id=case_id, step_id="revenue_recognition",
-                         summary="Shipped, invoiced and receipt confirmed; recognising the invoice revenue.")
+                         summary="已出貨、開票並確認收貨，認列這張發票的收入。")
         simulated = await self.write("gateway", "simulate_action", ACCOUNTING, case_id=case_id, step_item_id=step["id"],
                                      action_type="revenue.recognize", payload=payload)
         return {"step": {**step, "case_id": case_id, "step_id": "revenue_recognition"}, "simulated": simulated}
@@ -643,7 +668,7 @@ class McpAgent:
     async def accounting_submit(self, case_id: str, simulation: dict[str, Any]) -> dict[str, Any]:
         """submit of a simulated revenue.recognize or report.publish; the open approval item."""
         return await self.submit_for_approval(case_id, ACCOUNTING, simulation["simulated"]["action_id"],
-                                              "The recognised amount is the gateway's computation.")
+                                              "認列金額由閘道計算。")
 
     async def accounting_resume(self, case_id: str, simulation: dict[str, Any]) -> dict[str, Any]:
         return await self.resume_executed(case_id, ACCOUNTING, simulation["step"], simulation["simulated"]["action_id"])
@@ -651,7 +676,7 @@ class McpAgent:
     def gl_rows(self) -> list[tuple[Any, ...]]:
         """GL lines, read-only (setup, not an action)."""
         database = self.data_root / TENANT / "erp.sqlite"
-        with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as con:
+        with closing(sqlite_ro.connect_readonly(database)) as con:
             return con.execute("SELECT entry_no, period, account_id, debit, credit, reference_id FROM gl_entries ORDER BY rowid").fetchall()
 
     # --- revenue report (XAIOS-160) -------------------------------------------------------------
@@ -665,15 +690,15 @@ class McpAgent:
         await self.patch_facts(case_id, {"revenue": {"recognized_twd": journal[4], "journal_id": journal[0], "period": journal[1]}})
         recognition = await self.step_of(case_id, "revenue_recognition")
         await self.write("tracker", "transition_item", ACCOUNTING, item_id=recognition["id"], to_status="done",
-                         expected_version=recognition["version"], note="revenue recognised")
+                         expected_version=recognition["version"], note="收入已認列")
         await self.patch_facts(case_id, {"recon": {"status": "closed", "open_difference_twd": 0}})
         closing_step = await self.step_of(case_id, "reconciliation")  # reconcile() left it claimed by o2c-cash
         await self.write("tracker", "transition_item", CASH, item_id=closing_step["id"], to_status="done",
-                         expected_version=closing_step["version"], note="reconciliation closed")
+                         expected_version=closing_step["version"], note="對帳已完成")
         opened = await self.open_step(case_id, "revenue_report")
         step = (await self.write("tracker", "claim_item", ACCOUNTING, item_id=opened["id"], lease_minutes=20))["item"]
         await self.write("evidence", "append_decision", ACCOUNTING, case_id=case_id, step_id="revenue_report",
-                         summary="Revenue is recognised; publishing the period revenue report.")
+                         summary="收入已認列，發布本期營收報告。")
         simulated = await self.write("gateway", "simulate_action", ACCOUNTING, case_id=case_id, step_item_id=step["id"],
                                      action_type="report.publish", payload=payload)
         return {"step": {**step, "case_id": case_id, "step_id": "revenue_report"}, "simulated": simulated}
@@ -690,17 +715,17 @@ class McpAgent:
         await self.patch_facts(case_id, {"report": {"id": report_id, "period": period}})
         step = await self.step_of(case_id, "revenue_report")
         await self.write("tracker", "transition_item", ACCOUNTING, item_id=step["id"], to_status="done",
-                         expected_version=step["version"], note="revenue report published")
+                         expected_version=step["version"], note="營收報告已發布")
 
     async def close_case(self, case_id: str) -> dict[str, Any]:
         """The orchestrator closes the case; the tracker refuses while a step, approval or exception is open."""
         case = (await self.ok("tracker", "get_case", {"case_id": case_id}))["case"]
         out = await self.write("tracker", "set_case_status", BOSS, case_id=case_id, to_status="closed",
-                               expected_version=case["version"], note="every step is done or skipped")
+                               expected_version=case["version"], note="每個步驟都已完成或略過")
         return out["case"]
 
     def report_rows(self) -> list[tuple[Any, ...]]:
         """Revenue reports, read-only (setup, not an action)."""
         database = self.data_root / TENANT / "erp.sqlite"
-        with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro", uri=True)) as con:
+        with closing(sqlite_ro.connect_readonly(database)) as con:
             return con.execute("SELECT period, total_twd, status FROM revenue_reports").fetchall()

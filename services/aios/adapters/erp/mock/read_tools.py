@@ -20,6 +20,7 @@ from typing import Any
 
 from aios.adapters.erp.mock import db, sim_clock
 from aios.adapters.erp.mock import read_common as common
+from aios.adapters.erp.mock.period_rule import LEDGER_ENTITY, ledger_posting_refusal
 from aios.adapters.erp.mock.shipped import shipped_by_product
 from aios.common.errors import ToolError
 from aios.common.ids import canonical_json
@@ -64,6 +65,7 @@ __all__ = [
     "get_payment_applications",
     "get_period",
     "get_posted_journals",
+    "get_posting_status",
     "get_price",
     "get_product",
     "get_reconciliation_support",
@@ -1736,6 +1738,26 @@ def get_gl_position(period: Any, entity_id: Any) -> dict[str, Any]:
     entity = common.check_str("entity_id", entity_id)
     with closing(_connect()) as connection:
         return {"position": gl_position(connection, text, [entity])}
+
+
+@common.tool
+def get_posting_status(period: Any = None, without_clock: Any = None) -> dict[str, Any]:
+    """Whether the parent's ``period`` takes an O2C or P2P posting (not a contract tool: read only by the gateway).
+
+    Without ``period``: the month of the ERP clock, as the writes that date themselves take it; without a clock row,
+    the month of ``without_clock`` or of the system time.
+    """
+    text = None if period is None else _period(period)
+    other = common.check_optional_str("without_clock", without_clock)
+    with closing(_connect()) as connection:
+        if text is None:
+            row = connection.execute("SELECT sim_time FROM main.clock WHERE id = 1").fetchone()
+            now = row[0] if row is not None else other or connection.execute(
+                "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now')"
+            ).fetchone()[0]
+            text = str(now)[:7]
+        reason = ledger_posting_refusal(connection, text)
+    return {"posting": {"period": text, "entity_id": LEDGER_ENTITY, "open": reason is None, "reason": reason}}
 
 
 @common.tool

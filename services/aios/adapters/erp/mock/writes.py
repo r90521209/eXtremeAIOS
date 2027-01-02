@@ -26,6 +26,7 @@ from decimal import Decimal
 from typing import Any
 
 from aios.adapters.erp.mock import db
+from aios.adapters.erp.mock.period_rule import ledger_posting_refusal
 from aios.adapters.erp.mock.shipped import (
     order_bound,
     quantities,
@@ -112,6 +113,13 @@ def _document(connection: sqlite3.Connection, table: str, document_id: str) -> d
         if record.get(column) is None:
             record.pop(column, None)
     return record
+
+
+def _require_open_period(connection: sqlite3.Connection, period: str) -> None:
+    """Refuse an O2C or P2P posting into a period that takes none; call it before the transaction's first write."""
+    reason = ledger_posting_refusal(connection, period)
+    if reason is not None:
+        raise IntegrityRejected("state", reason)
 
 
 def _post_journal(
@@ -592,16 +600,17 @@ class MockErpWriter:
                 raise IntegrityRejected("state", f"bank receipt {receipt_id!r} has less than {amount} unapplied")
             if Decimal(str(item[1])) < amount:
                 raise IntegrityRejected("state", f"invoice {invoice_id!r} has less than {amount} open")
+            clock = connection.execute("SELECT sim_time FROM clock WHERE id = 1").fetchone()
+            applied_at = clock[0] if clock is not None else connection.execute(
+                "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now')"
+            ).fetchone()[0]
+            _require_open_period(connection, applied_at[:7])
             connection.execute(
                 "UPDATE ar_items SET open_twd = ? WHERE id = ?", (float(Decimal(str(item[1])) - amount), item[0])
             )
             connection.execute(
                 "UPDATE bank_receipts SET unapplied_twd = ? WHERE id = ?", (float(Decimal(str(receipt[0])) - amount), receipt_id)
             )
-            clock = connection.execute("SELECT sim_time FROM clock WHERE id = 1").fetchone()
-            applied_at = clock[0] if clock is not None else connection.execute(
-                "SELECT strftime('%Y-%m-%dT%H:%M:%SZ', 'now')"
-            ).fetchone()[0]
             application_id = PREVIEW_ID if preview else f"PA-{new_ulid()}"
             connection.execute(
                 "INSERT INTO payment_applications (id, case_id, receipt_id, invoice_id, amount_twd, applied_at) "
@@ -700,6 +709,7 @@ class MockErpWriter:
                 raise IntegrityRejected("state", f"invoice {invoice_id!r}: total is not the net amount plus tax")
             if connection.execute("SELECT 1 FROM gl_entries WHERE reference_id = ?", (invoice_id,)).fetchone() is not None:
                 raise IntegrityRejected("state", f"invoice {invoice_id!r} is recognised already")
+            _require_open_period(connection, period)
             entry_no = PREVIEW_ID if preview else f"JE-{new_ulid()}"
             lines = [("1191", gross, Decimal(0)), ("4101", Decimal(0), net)]
             if tax:

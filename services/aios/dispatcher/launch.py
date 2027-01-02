@@ -26,7 +26,8 @@ import os
 import shutil
 import subprocess
 import sys
-from collections.abc import Mapping, Sequence
+import time
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -43,6 +44,8 @@ CLAUDE_BIN_ENV = "AIOS_CLAUDE_BIN"
 STOP_USD = 40.0
 CAP_USD = 50.0
 EXIT_REFUSED = 3
+STOP_INGEST_TIMEOUT = 10.0  # the evidence ingest of a run that is being stopped; less than the stop grace time (15 s)
+_IN_USE_SECONDS = 5.0  # a reader of the console is through long before; only a file that stays open gets this far
 
 _INGEST = """\
 import json, sys
@@ -84,6 +87,103 @@ def cumulative_usd(ledger: Path, *, case_id: str | None = None, cap_usd: float =
             if case_id is None or line_case == case_id:
                 total += value
     return total
+
+
+def _while_read(action: Callable[[], None]) -> None:
+    """Do ``action``; on Windows try again for a while when another process is just reading the file.
+
+    The console reads the dispatcher's files all the time, and Windows refuses to replace or delete an open file.
+    Without this the dispatcher would end, and every real-agent case with it.
+    """
+    deadline = time.monotonic() + _IN_USE_SECONDS
+    while True:
+        try:
+            return action()
+        except PermissionError:
+            if sys.platform != "win32" or time.monotonic() >= deadline:
+                raise
+            time.sleep(0.02)
+
+
+def replace_file(temp: Path, path: Path) -> None:
+    """``os.replace`` for a file the console may be reading."""
+    _while_read(lambda: os.replace(temp, path))
+
+
+def remove_file(path: Path) -> None:
+    """Delete a file the console may be reading; nothing when it is gone."""
+    _while_read(lambda: path.unlink(missing_ok=True))
+
+
+def running_path(data_dir: Path, tenant: str) -> Path:
+    """The marker of the run in progress: written before claude starts, removed once its cost is in the ledger."""
+    return Path(data_dir) / tenant / "dispatcher" / "running.json"
+
+
+def _write_running(path: Path, run_id: str, case_id: str, budget: float, ledger: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temp = path.with_suffix(".tmp")
+    entry = {"run_id": run_id, "case_id": case_id, "max_budget_usd": budget, "ledger": str(ledger.resolve())}
+    temp.write_text(json.dumps(entry) + "\n", encoding="utf-8")
+    replace_file(temp, path)
+
+
+def _in_ledger(ledger: Path, run_id: str) -> bool:
+    if not ledger.is_file():
+        return False
+    for line in ledger.read_text(encoding="utf-8", errors="replace").splitlines():
+        try:
+            if json.loads(line).get("run_id") == run_id:
+                return True
+        except (ValueError, AttributeError):
+            continue
+    return False
+
+
+def settle_leftover(path: Path, ledger: Path, per_run_usd: float) -> float | None:
+    """Charge a run whose process was killed before it wrote its ledger line; the amount added, else ``None``.
+
+    The whole budget of that run is charged (what it spent is unknown). An unreadable marker counts as a full
+    ``per_run_usd``. A run that already has its ledger line is not charged again. The marker is removed last.
+    """
+    if not path.is_file():
+        return None
+    run_id, case_id, budget = None, None, per_run_usd
+    try:
+        entry = json.loads(path.read_text(encoding="utf-8"))
+        run_id, case_id, value = entry["run_id"], entry["case_id"], float(entry["max_budget_usd"])
+        if math.isfinite(value) and value > 0:
+            budget = value
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    added: float | None = None
+    if not (isinstance(run_id, str) and _in_ledger(ledger, run_id)):
+        before = cumulative_usd(ledger)
+        ledger.parent.mkdir(parents=True, exist_ok=True)
+        line = {"time": _utc_now().isoformat(), "run_id": run_id, "case_id": case_id,
+                "total_cost_usd": budget, "cumulative_usd": before + budget, "settled_leftover": True}  # fmt: skip
+        with ledger.open("a", encoding="utf-8", newline="") as fh:
+            fh.write(json.dumps(line, ensure_ascii=False) + "\n")
+        added = budget
+    remove_file(path)
+    return added
+
+
+def _ingest_spool(run_id: str, case_id: str, env: Mapping[str, str], timeout: float | None) -> int | None:
+    """Ingest the run's evidence spool with ``final=True``; the guard denials of the run, ``None`` when it failed."""
+    ingest_env = dict(env)
+    ingest_env["PYTHONPATH"] = str(REPO_ROOT / "services")
+    try:
+        ingest = subprocess.run(
+            [sys.executable, "-c", _INGEST, run_id, case_id], capture_output=True, text=True, encoding="utf-8",
+            env=ingest_env, cwd=REPO_ROOT, check=False, stdin=subprocess.DEVNULL, timeout=timeout,
+        )  # fmt: skip
+        if ingest.returncode == 0:
+            return int(json.loads(ingest.stdout.strip().splitlines()[-1])["guard_denials"])
+        print(f"WARNING: evidence ingest failed: {ingest.stderr.strip()}", file=sys.stderr)
+    except (OSError, ValueError, TypeError, IndexError, KeyError, subprocess.TimeoutExpired) as exc:
+        print(f"WARNING: evidence ingest failed: {exc}", file=sys.stderr)
+    return None
 
 
 def _inline_schema() -> dict[str, Any]:
@@ -199,65 +299,65 @@ def launch_run(
 
     version = subprocess.run(
         [*exe, "--version"], capture_output=True, text=True, encoding="utf-8",
-        env=env, cwd=REPO_ROOT, check=False,
+        env=env, cwd=REPO_ROOT, check=False, stdin=subprocess.DEVNULL,  # never the dispatcher's own stdin
     ).stdout.strip()  # fmt: skip
+    running = running_path(data_dir, tenant)
+    _write_running(running, run_id, case_id, per_run, ledger)  # before claude starts: a killed process must not lose it
     result: dict[str, Any] = {}
     out_text, err_text = "", ""
     stamp = started = _utc_now()
     cost: float = per_run  # until a result says otherwise, assume the per-run cap was spent
+    denials: int | None = None
+    stopped = True  # until the run and its ledger line are through
     try:
         try:
-            proc = subprocess.run(
-                command, capture_output=True, text=True, encoding="utf-8", env=env, cwd=REPO_ROOT,
-                timeout=float(launch["wall_clock_timeout_minutes"]) * 60, check=False,
-            )  # fmt: skip
-            out_text, err_text = proc.stdout or "", proc.stderr or ""
-            parsed = json.loads(proc.stdout)
-            if isinstance(parsed, dict):
-                result = parsed
-        except (subprocess.TimeoutExpired, ValueError):
-            result = {}
-        reported = result.get("total_cost_usd")
-        if (
-            not isinstance(reported, bool)
-            and isinstance(reported, int | float)
-            and math.isfinite(reported)
-            and reported >= 0
-        ):
-            cost = float(reported)
+            try:
+                proc = subprocess.run(
+                    command, capture_output=True, text=True, encoding="utf-8", env=env, cwd=REPO_ROOT,
+                    timeout=float(launch["wall_clock_timeout_minutes"]) * 60, check=False, stdin=subprocess.DEVNULL,
+                )  # fmt: skip
+                out_text, err_text = proc.stdout or "", proc.stderr or ""
+                parsed = json.loads(proc.stdout)
+                if isinstance(parsed, dict):
+                    result = parsed
+            except (subprocess.TimeoutExpired, ValueError):
+                result = {}
+            reported = result.get("total_cost_usd")
+            if (
+                not isinstance(reported, bool)
+                and isinstance(reported, int | float)
+                and math.isfinite(reported)
+                and reported >= 0
+            ):
+                cost = float(reported)
+        finally:
+            # The ledger line is written whatever happens after claude was started (crash,
+            # interrupt, unparseable output), so the next launch always sees the money spent.
+            stamp = _utc_now()
+            ledger.parent.mkdir(parents=True, exist_ok=True)
+            line = {
+                "time": stamp.isoformat(),
+                "run_id": run_id,
+                "case_id": case_id,
+                "total_cost_usd": cost,
+                "cumulative_usd": before + cost,
+            }
+            with ledger.open("a", encoding="utf-8", newline="") as fh:
+                fh.write(json.dumps(line, ensure_ascii=False) + "\n")
+            remove_file(running)
+        stopped = False
     finally:
-        # The ledger line is written whatever happens after claude was started (crash,
-        # interrupt, unparseable output), so the next launch always sees the money spent.
-        stamp = _utc_now()
-        ledger.parent.mkdir(parents=True, exist_ok=True)
-        line = {
-            "time": stamp.isoformat(),
-            "run_id": run_id,
-            "case_id": case_id,
-            "total_cost_usd": cost,
-            "cumulative_usd": before + cost,
-        }
-        with ledger.open("a", encoding="utf-8", newline="") as fh:
-            fh.write(json.dumps(line, ensure_ascii=False) + "\n")
+        # The evidence is ingested on every way out, also when the dispatcher is being stopped (SIGTERM). A stop that
+        # arrives during the ingest kills it: it is run once more (it appends each record only once).
+        try:
+            denials = _ingest_spool(run_id, case_id, env, STOP_INGEST_TIMEOUT if stopped else None)
+        except BaseException:
+            _ingest_spool(run_id, case_id, env, STOP_INGEST_TIMEOUT)
+            raise
     structured = result.get("structured_output")
     if not isinstance(structured, dict) and result.get("is_error") is False:
         structured = _run_result_from_text(str(result.get("result") or ""))
     outcome = structured.get("outcome") if isinstance(structured, dict) else None
-
-    denials: int | None = None
-    ingest_env = dict(env)
-    ingest_env["PYTHONPATH"] = str(REPO_ROOT / "services")
-    try:
-        ingest = subprocess.run(
-            [sys.executable, "-c", _INGEST, run_id, case_id], capture_output=True, text=True,
-            encoding="utf-8", env=ingest_env, cwd=REPO_ROOT, check=False,
-        )  # fmt: skip
-        if ingest.returncode == 0:
-            denials = json.loads(ingest.stdout.strip().splitlines()[-1])["guard_denials"]
-        else:
-            print(f"WARNING: evidence ingest failed: {ingest.stderr.strip()}", file=sys.stderr)
-    except (OSError, ValueError, IndexError, KeyError) as exc:
-        print(f"WARNING: evidence ingest failed: {exc}", file=sys.stderr)
 
     record = {
         "run_id": run_id,

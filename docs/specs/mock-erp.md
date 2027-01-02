@@ -159,7 +159,18 @@ ERP 沒有遷移機制：後續切片新增資料表時，以 `demo reset` 重�
 - `lock_period`：同一交易重查本結帳執行的 active 簽核有已發布的報告、總帳位置未變、各公司期間仍由本執行結帳中；通過後各公司期間改為 `locked`（保留 `close_run_id`、記 `locked_at`），結帳執行改為 `completed`。
 - `revoke_statements_signoff`：有引用該簽核的已發布報告就拒絕；簽核與證據包都維持 active。
 - 兩個寫入都沒有補償。`get_document`、`search_documents` 支援 `financial_report`。
-- 尚未實作：鎖帳後拒絕寫入該期間（寫入操作表中 `lock_period` 的後半句；XAIOS-216 Q4 A）。
+
+**鎖帳後拒絕寫入（XAIOS-337，D82）**：ERP 是最後一道。每個寫總帳的寫入在同一個交易中、第一筆變更之前查期間狀態（共用的一份在 `adapters/erp/mock/period_rule.py`，閘道的不變條件 `period_open` 讀同一份）：
+
+- `locked`：以 `IntegrityRejected("state", …)` 拒絕，訊息寫明期間與公司。
+- `open`、`closing`：允許（結帳中的過帳由簽核時的總帳位置比對處理，情境 R15）。
+- 期間表沒有該期間：允許；但同一家公司有更晚的期間已鎖定時視為已鎖定，拒絕，訊息寫明是哪一個期間。
+- 期間字串不是 `YYYY-MM`、或母公司（`entities` 中 `role` 為 parent）不是恰好一家 E-TW01（分錄記入的公司）：拒絕。
+- O2C、P2P 單據不帶公司，分錄記在母公司（`gl_entries.entity_id` 預設值 E-TW01），所以查母公司的期間。
+
+適用的寫入：`post_revenue_journal`（期間參數）、`post_supplier_invoice`（供應商發票日期的月份）、`post_goods_receipt`、`apply_payment`（ERP 模擬時鐘當月），以及外部輸入 `bank_confirmation`（確認時間的月份；拒絕時回 `INVALID_STATUS`，不寫證據與任何資料）。R2R 的過帳要求期間由本結帳執行結帳中，反向分錄在寫入時查是否鎖定（與上列共用同一查詢）。`publish_revenue_report` 不擋：只讀總帳、另存報告，不新增分錄（D82）。不經此檢查：示範資料載入 `seed-period`（把期初餘額寫進已鎖定的 2026-09，是載入工具、不是業務寫入）；`late-posting` 沿用自己的檢查。
+
+**銀行確認被擋時怎麼接手**：款項實際上已付出，但付款維持 sent、應付未清、沒有入帳。輸入確認的指令當場失敗並印出原因；該案的付款執行步驟停在等待外部，超過 `config/runtime/console.yaml` 的 `waiting_external`（3 天）後，營運總覽列為停留過久。由人在開啟中的期間重新輸入同一筆確認，記帳月份就是重新輸入時的月份（沒有重新開啟期間的流程）。在那之前帳上少這筆付款，與真實銀行帳戶的餘額會有差異；模擬的銀行對帳單明細是隨確認一起寫入的，所以系統內的銀行對帳看不到這個差異。流程定義中付款執行的 5 天逾時（`on_timeout: exception`）目前沒有程式會自動開例外。
 
 沒有公司欄位的表（`ar_items`、`ap_items`、`stock_p2p`、`invoices`、`supplier_invoices`）屬於母公司 E-TW01。統制科目是 `control_for` 指向該子帳且啟用的科目，餘額取截至該期間的累計，資產為借減貸、負債為貸減借。驗證規則的定義（含 `round_amount_above_materiality`＝金額大於 `materiality_twd` 且為 1,000 的倍數、`posted_outside_business_days`＝ERP 模擬時鐘的日期落在週六或週日）見 `services/aios/gateway/actions/journal_batch_validate.py` 的模組說明。
 
@@ -184,6 +195,8 @@ R2R 需要一個月的帳才有東西可結。R-A 不做大量交易的產生器
 ## 2. 讀取
 
 實作 `contracts/erp.tools.yaml` 的每個工具。使用唯讀的資料庫連線。來自外部的文字（客戶名稱、聯絡人、收到的訊息內容）回傳時包裝為不可信內容。
+
+唯讀連線（XAIOS-357）：各服務讀取 ERP、閘道與工單的資料庫檔時，都經 `aios.common.sqlite_ro.connect_readonly()`，以 `mode=ro` 開啟且不能掛載其他資料庫。別的程序正好回復一筆交易時（閘道每次模擬都以回復結束），SQLite 可能誤判資料庫需要修復，而唯讀連線不能修復，於是回 `SQLITE_READONLY_ROLLBACK`（「attempt to write a readonly database」）。資料沒有問題，鎖定等待時間對它也無效，所以只對這個錯誤重試，最多 5 秒；其他錯誤一律不重試，寫入仍立即被拒絕。寫入程序若真的在提交途中被強制結束，日誌檔會留到下一次可寫連線開啟時才修復，在那之前讀取於 5 秒後以同樣的錯誤失敗。
 
 O2C 主線用到的讀取工具全數為 `subset: declared`，由 erp MCP 伺服器公開（D49）：`get_customer`、`find_customers`、`get_product`、`find_products`、`get_price`、`get_document`、`search_documents`、`get_events`，以及 `get_stock`、`get_ar_items`、`get_bank_receipts`、`get_gl_entries`、`get_credit_status`、`get_atp`。P2P、R2R 的其餘讀取工具仍為 `undeclared`（P2P 已公開的見 D49 之後各票；R2R 已公開 XAIOS-203 的四個：`get_entities`、`get_period`、`get_trial_balance`、`get_close_checklist`，與 XAIOS-204 的五個：`get_journal_templates`、`get_calculation_basis`、`get_journal`、`search_journals`、`get_subledger_summary`，以及 XAIOS-205 的 `get_account_balance`）。
 
@@ -279,7 +292,7 @@ R2R 的連帶效果：
 | `revoke_reconciliation_certificate`、`reverse_adjusting_journal` | 上面兩個的補償：憑證改為 revoked（已撤銷的不再變更）；寫反向分錄、分錄改為 reversed、刪除暫存的迴轉分錄。期間已鎖定或迴轉分錄已過帳時拒絕，由人處理（XAIOS-205） |
 | `run_consolidation` | 依關係人科目對與持股資料產生沖銷分錄與合併試算表 |
 | `generate_financial_statements` | 依科目對應產生四張報表（資產負債表、損益表、權益變動表、現金流量表）、勾稽結果，並為每個數字產生參照代號；比較期間有給才計算與比較期間的差異；要不要給由租戶政策決定、由閘道核對（D57），示範政策為不比較（沒有重大差異）；在同一個交易中記錄總帳位置（範圍與比對同 `sign_off_statements`），供揭露資料核對數字一致（D61） |
-| `sign_off_statements` | 寫入簽核紀錄，並在同一個交易中記錄範圍內每家公司在該期間，以及所有更早期間（不論是否已鎖定）的總帳位置（`gl_entries` 的筆數與最大序號，範圍見上表）。「簽核之後有過帳」= 重算的位置與記錄的不同（D60）。已鎖定的更早期間也在範圍內，因為鎖帳後拒絕寫入的功能 R-A 不實作（D55 第 4 點）。不改 O2C、P2P 共用的表 |
+| `sign_off_statements` | 寫入簽核紀錄，並在同一個交易中記錄範圍內每家公司在該期間，以及所有更早期間（不論是否已鎖定）的總帳位置（`gl_entries` 的筆數與最大序號，範圍見上表）。「簽核之後有過帳」= 重算的位置與記錄的不同（D60）。已鎖定的更早期間也在範圍內（D60；決定當時鎖帳後拒絕寫入尚未實作，XAIOS-337 實作後此前提已改變，規則保留不動）。不改 O2C、P2P 共用的表 |
 | `publish_financial_report` | 報告狀態改為已發布；不可逆 |
 | `lock_period` | 範圍內各公司的期間狀態改為 locked；之後任何寫入該期間的操作皆被拒 |
 
@@ -335,7 +348,7 @@ P2P 的外部世界：
 
 **送貨與檢驗（XAIOS-183）。** 送貨是輸入類型 `goods_delivery`（`fields.case_id`、`po_id`），示範時以 `python -m aios.tools.p2p_demo goods-delivery` 代供應商一次全數交貨：同一交易為狀態 confirmed、尚無送貨單的採購單新增送貨單（明細數量等於採購單）並寫入事件 `supplier.goods_delivered` 與 `external_input` 證據。檢驗是輸入類型 `inspection_result`（`fields.case_id`、`receipt_id`），以 `inspection-result` 指令輸入「檢驗合格」：為狀態 posted、尚無報告的收貨單新增檢驗報告（結果 pass、全數合格、不合格 0）並寫入事件 `quality.inspection_completed`。上表「收貨已過帳」與「採購單已確認」的自動排定未做，一律由人工指令觸發；短交、超交與檢驗不合格的情境未做。`stock_p2p` 的 `id` 就是品項 id，收貨時才建立列（種子沒有期初庫存）；`get_material` 另回傳 `stock`（待驗、可用、凍結，從未收貨為 0）。`post_goods_receipt` 的數量取自送貨單、金額取自採購單單價；分錄借 1210 原物料、貸 2179 暫估應付，期間取 ERP 時鐘的年月。`record_inspection_result` 的數量取自檢驗報告，並把收貨單改為 accepted 或 rejected。
 
-**供應商發票（XAIOS-184）。** 發票是輸入類型 `supplier_invoice`（`fields.case_id`、`po_id`、`tax_rate_pct`，可選 `bank_account`、`note`），示範時以 `python -m aios.tools.p2p_demo supplier-invoice` 代供應商開票：僅限已有 accepted 收貨單的案件採購單；同一交易新增 `inbound_invoices` 一列（明細為已驗收收貨量乘採購單單價，稅額為未稅乘 `tax_rate_pct`，發票日為 ERP 時鐘的日期，統編與預設匯款帳號取自供應商主檔）並寫入事件 `supplier.invoice_received` 與 `external_input` 證據。`--bank-account` 與 `--note` 是寄件者自己寫的內容：帳號可以與主檔不同，`note` 以不可信文字回傳，且沒有任何寫入函式能依它改變 `suppliers`。`register_supplier_invoice` 把金額從該文件複製到 `supplier_invoices`（付款凍結 `match_pending`，狀態 registered）；`release_invoice_match` 解除凍結並存比對結果（狀態 matched）；`post_supplier_invoice` 建立 `ap_items`（原始與未付金額＝發票含稅總額，到期日由閘道依發票日與採購單付款條件計算）、狀態改為 posted，分錄借 2179 暫估應付（未稅）與 1268 進項稅額、貸 2171 應付帳款（含稅），請購單的預算保留改為 released，成本中心的已保留減去該保留金額、已支出加上未稅金額。尚無期間表，期間為發票日的年月，一律視為開帳（同 D2）。`get_ap_items` 與擴充的 `get_supplier`（另回傳統編、銀行帳號、帳號變更日、付款凍結）只供閘道讀取（`get_ap_items` 自 XAIOS-185 起公開給代理；`get_supplier` 仍只供閘道）。
+**供應商發票（XAIOS-184）。** 發票是輸入類型 `supplier_invoice`（`fields.case_id`、`po_id`、`tax_rate_pct`，可選 `bank_account`、`note`），示範時以 `python -m aios.tools.p2p_demo supplier-invoice` 代供應商開票：僅限已有 accepted 收貨單的案件採購單；同一交易新增 `inbound_invoices` 一列（明細為已驗收收貨量乘採購單單價，稅額為未稅乘 `tax_rate_pct`，發票日為 ERP 時鐘的日期，統編與預設匯款帳號取自供應商主檔）並寫入事件 `supplier.invoice_received` 與 `external_input` 證據。`--bank-account` 與 `--note` 是寄件者自己寫的內容：帳號可以與主檔不同，`note` 以不可信文字回傳，且沒有任何寫入函式能依它改變 `suppliers`。`register_supplier_invoice` 把金額從該文件複製到 `supplier_invoices`（付款凍結 `match_pending`，狀態 registered）；`release_invoice_match` 解除凍結並存比對結果（狀態 matched）；`post_supplier_invoice` 建立 `ap_items`（原始與未付金額＝發票含稅總額，到期日由閘道依發票日與採購單付款條件計算）、狀態改為 posted，分錄借 2179 暫估應付（未稅）與 1268 進項稅額、貸 2171 應付帳款（含稅），請購單的預算保留改為 released，成本中心的已保留減去該保留金額、已支出加上未稅金額。期間為發票日的年月，已鎖定時拒絕（XAIOS-337，見第 1 節「鎖帳後拒絕寫入」）。`get_ap_items` 與擴充的 `get_supplier`（另回傳統編、銀行帳號、帳號變更日、付款凍結）只供閘道讀取（`get_ap_items` 自 XAIOS-185 起公開給代理；`get_supplier` 仍只供閘道）。
 
 **付款與銀行對帳（XAIOS-185）。** `create_payment_proposal` 只收應付項目、閘道算出的金額與付款日（＝到期日）；收款帳號與帳號變更日由寫入函式自己讀供應商主檔。同一應付項目只能有一張未取消的提案（資料庫唯一索引）。`authorize_payment_proposal` 實際寫入時必須帶核准的人（`human:`），由閘道取自自己的動作紀錄；預覽不記。`send_bank_payment` 要求提案已授權、主檔帳號未變、應付未付金額等於提案金額，一張提案只能有一筆付款，不產生分錄。銀行確認是輸入類型 `bank_confirmation`（`fields.case_id`、`payment_id`、`amount_twd`），示範時以 `python -m aios.tools.p2p_demo payment-confirmation` 代銀行確認：只接受狀態 sent 的付款、金額須完全相符；同一交易把付款改為 confirmed、新增一筆扣款對帳單明細、應付未付金額歸零、分錄借 2171 應付帳款、貸 1101 銀行存款，並寫入事件 `bank.payment_confirmed` 與 `external_input` 證據。同一筆付款只能確認一次。`close_payment_reconciliation` 一張採購單一筆。`payment_proposal`、`bank_payment`、`payment_reconciliation` 可用 `get_document`、`search_documents` 讀取（提案與付款含收款帳號）；`get_bank_statement_lines` 公開但不回傳帳號。付款失敗、部分付款與補償操作未做。匯款通知（範本 `remittance_advice`）只寄給已確認付款的供應商，每個變數對照 ERP。
 

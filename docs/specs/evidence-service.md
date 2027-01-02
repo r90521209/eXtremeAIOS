@@ -12,6 +12,8 @@ verify(case_id) -> ChainResult
 read(case_id, kinds=None, step_id=None, limit=None) -> list[Record]
 ```
 
+`verify` 的逐行檢查在 `check_content(content, case_id, tenant, check_blob)`：呼叫端給檔案位元組，它不開檔、不取鎖。`verify` 取鎖讀檔後呼叫它；唯讀操控台（`docs/specs/ops-console.md` 第 5.16 節）自行讀檔後呼叫同一個函式。
+
 `append` 的步驟：
 
 1. 取得該案件鏈的檔案鎖（`fcntl.flock`）。
@@ -77,7 +79,7 @@ R5 檢查步驟內（`step_id` 等於該步驟）每一筆閘道與 tracker 的�
 
 第 12 至 15 列的紀錄，鍵只用 `action_id`，因為對應的呼叫沒有步驟或核准單的 `item_id`。
 
-不在 R5 範圍（沒有 `step_id`，或不是 R5 檢查的種類）：`patch_case_facts`、`set_case_status`；送出與執行的內部錯誤 `exception`；自動降級的 `exception` 與例外單；派工程式開的例外單；`guard_denial`；`tool_intent`（本身不是 R5 檢查的對象）；人的指令（`approve` 只改 tracker、不寫證據；客戶輸入只寫 `external_input`；`aios.tools.case` 的兩個指令寫不帶 `step_id` 的 `work_item_change`，D73）。
+不在 R5 範圍（沒有 `step_id`，或不是 R5 檢查的種類）：`patch_case_facts`、`set_case_status`；送出與執行的內部錯誤 `exception`；自動降級的 `exception` 與例外單；派工程式開的例外單，以及它停住逾時步驟的 `time_out_wait`（D85）；`guard_denial`；`tool_intent`（本身不是 R5 檢查的對象）；人的指令（`approve` 只改 tracker、不寫證據；客戶輸入只寫 `external_input`；`aios.tools.case` 的兩個指令寫不帶 `step_id` 的 `work_item_change`，D73）。
 
 缺項訊息要指出紀錄編號、種類，以及預期的 `tool_call`（工具名稱與鍵）。
 

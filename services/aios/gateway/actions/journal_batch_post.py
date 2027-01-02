@@ -1,8 +1,10 @@
 """Action ``journal_batch.post``: the validated batch of the close run to the ledger, all or nothing (R2R step 6).
 
 The batch is every parked journal of the run and every parked reversal of its period and entities
-(:func:`aios.gateway.actions._r2r.parked`). Separation of duties from ``journal.park`` is declared in the action
-catalog and checked by the gateway at submit, not here.
+(:func:`aios.gateway.actions._r2r.parked`). Separation of duties from ``journal.park`` and
+``adjusting_journal.post`` is declared in the action catalog and checked by the gateway at submit, not here. A parked
+reversal was produced in the case of an earlier period, so :func:`produced_elsewhere` names the journals whose
+producer the gateway must also look up in its own action records (XAIOS-335).
 
 - ``validated_unchanged``: the report is active, of this run, and covers exactly the parked journals, each with its
   current content hash;
@@ -32,7 +34,7 @@ from aios.gateway.actions._r2r import (
     tenant_list,
 )
 
-__all__ = ["NEEDS_CONTEXT", "PAYLOAD_SCHEMA", "check_invariants", "derive", "verify"]
+__all__ = ["NEEDS_CONTEXT", "PAYLOAD_SCHEMA", "check_invariants", "derive", "produced_elsewhere", "verify"]
 
 NEEDS_CONTEXT = True  # the case id: the close run must belong to the requesting case
 
@@ -48,6 +50,15 @@ PAYLOAD_SCHEMA: dict[str, Any] = {
 def _batch(payload: Mapping[str, Any], erp: Any) -> tuple[Mapping[str, Any] | None, list[dict[str, Any]] | None]:
     run = read(erp.get_document("close_run", payload["close_run_id"]), "document")
     return run, parked(erp, run) if run is not None else None
+
+
+def produced_elsewhere(payload: Mapping[str, Any], erp: Any) -> list[tuple[str, str]] | None:
+    """The documents of the batch that another action produced, as ``(action type, document id)``: for each reversal,
+    the journal it reverses, posted by ``adjusting_journal.post``. ``None`` when the batch cannot be read completely."""
+    _, journals = _batch(payload, erp)
+    if journals is None:
+        return None
+    return [("adjusting_journal.post", j["reverses_journal_id"]) for j in journals if j["reverses_journal_id"]]
 
 
 def derive(

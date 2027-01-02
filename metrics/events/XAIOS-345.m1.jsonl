@@ -6,3 +6,11 @@
 {"ts":"2027-01-01T22:39:32Z","event":"stage_transition","ticket":"XAIOS-345","agent":"m1/orch-20261212-ce4z","machine":"m1","session":"orch-20261212-ce4z","data":{"from":"In Progress","to":"Testing"}}
 {"ts":"2027-01-01T22:54:39Z","event":"stage_transition","ticket":"XAIOS-345","agent":"m1/orch-20261212-ce4z","machine":"m1","session":"orch-20261212-ce4z","data":{"from":"Testing","to":"In Review"}}
 {"ts":"2027-01-01T22:54:42Z","event":"claim_released","ticket":"XAIOS-345","agent":"m1/orch-20261212-ce4z","machine":"m1","session":"orch-20261212-ce4z","data":{}}
+{"ts":"2027-01-01T23:29:17Z","event":"claim_acquired","ticket":"XAIOS-345","agent":"m1/orch-20261212-ce4z","machine":"m1","session":"orch-20261212-ce4z","data":{}}
+{"ts":"2027-01-01T23:35:49Z","event":"stage_transition","ticket":"XAIOS-345","agent":"m1/orch-20261212-ce4z","machine":"m1","session":"orch-20261212-ce4z","data":{"from":"In Review","to":"In Progress","note":"planned_second_part_reset_wiring"}}
+{"ts":"2027-01-02T00:22:42Z","event":"stage_transition","ticket":"XAIOS-345","agent":"m1/orch-20261212-ce4z","machine":"m1","session":"orch-20261212-ce4z","data":{"from":"In Progress","to":"Testing"}}
+{"ts":"2027-01-02T00:22:44Z","event":"stage_transition","ticket":"XAIOS-345","agent":"m1/orch-20261212-ce4z","machine":"m1","session":"orch-20261212-ce4z","data":{"from":"Testing","to":"In Review"}}
+{"ts":"2027-01-02T00:22:46Z","event":"claim_released","ticket":"XAIOS-345","agent":"m1/orch-20261212-ce4z","machine":"m1","session":"orch-20261212-ce4z","data":{}}
+{"ts":"2027-01-02T00:56:33Z","event":"claim_acquired","ticket":"XAIOS-345","agent":"m1/orch-20261212-ce4z","machine":"m1","session":"orch-20261212-ce4z","data":{}}
+{"ts":"2027-01-02T01:19:23Z","event":"ready_for_gate","ticket":"XAIOS-345","agent":"m1/orch-20261212-ce4z","machine":"m1","session":"orch-20261212-ce4z","data":{"gate":"G2","pr":425}}
+{"ts":"2027-01-02T01:19:24Z","event":"claim_released","ticket":"XAIOS-345","agent":"m1/orch-20261212-ce4z","machine":"m1","session":"orch-20261212-ce4z","data":{}}
