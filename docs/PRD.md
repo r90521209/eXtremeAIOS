@@ -8198,7 +8198,7 @@ Scenario: AC3 示範腳本寫下的說明都是繁體中文
 ```
 測試：三個，一條驗收一個。前置：XAIOS-317；與 XAIOS-345 先後皆可，後做的一張負責把派工程式接進「開始新一輪」。測試數 +3。
 
-## XAIOS-347 [D4] D4-5d Double-click launcher: two windows, token hand-over, stop when closed (approved, not yet merged)
+## XAIOS-347 [D4] D4-5d Double-click launcher: two windows, token hand-over, stop when closed (implemented)
 
 ### 使用者故事
 身為示範人員，我要雙擊一個捷徑就開始示範，不開終端機；關掉視窗就全部停止。
