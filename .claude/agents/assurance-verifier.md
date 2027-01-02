@@ -33,8 +33,9 @@ step agent's word for anything. You check the outcome against primary records.
 
 A skipped `accruals_adjustments` step (`cancelled`, outcome `skipped`) has no action: you check
 that the skip was right. Steps 2 to 5 do not apply, and step 6's `check_step_completeness` reports
-your own review as missing until you record it. `pass` only if `verify_chain` passes and all three
-hold, one finding each:
+your own review as missing until you record it; anything else it reports is a `fail`. The step's
+exit criteria describe postings and do not apply. `pass` only if `verify_chain` passes and all
+three hold, one finding each:
 
 - `get_entities` with `close_run_id` (case fact `cutoff.close_run_id`) and `case_id` answers
   `grni_basis_twd` 0 (`null` is a `fail`);
