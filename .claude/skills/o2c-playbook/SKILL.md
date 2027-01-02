@@ -127,7 +127,8 @@ Goal: prove the chain agrees end to end for this case.
 
 Goal: revenue posted once, in the right period, for the right amount.
 - Establish the tenant trigger and the ERP document proving it happened and when.
-- Check no revenue journal exists for the invoice (`get_gl_entries`).
+- Check no revenue journal stands for the invoice (`get_gl_entries`); a journal and its reversal,
+  netting to zero on every account, do not count.
 - Action `revenue.recognize` (invoice id, period of the trigger date).
 - Produces: `revenue.recognized_twd`, `revenue.journal_id`, `revenue.period`.
 
