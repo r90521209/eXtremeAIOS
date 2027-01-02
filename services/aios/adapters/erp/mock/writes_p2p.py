@@ -9,6 +9,8 @@ and (XAIOS-181) :meth:`P2pErpWriter.create_sourcing_event` (``sourcing.shortlist
 (XAIOS-249) :meth:`P2pErpWriter.create_purchase_contract` (``purchase_contract.finalize``; only the order id is
 taken, the contract terms are the order's), plus (XAIOS-269) its compensation
 :meth:`P2pErpWriter.cancel_purchase_contract`.
+The compensations of the other writes from requisition to payables (XAIOS-233) are at the end of the class; each
+takes the id of the original write's document and reads everything else from the ERP.
 Every method takes an idempotency key and ``preview`` and runs through
 :func:`aios.adapters.erp.mock.write_framework.execute` like the O2C writes.
 
@@ -24,7 +26,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
@@ -40,6 +42,7 @@ from aios.adapters.erp.mock.writes import (
     PREVIEW_ID,
     MockErpWriter,
     _check_case,
+    _post_journal,
     _require_open_period,
     _text,
 )
@@ -66,6 +69,17 @@ P2P_OPERATIONS = (
     "authorize_payment_proposal",
     "send_bank_payment",
     "close_payment_reconciliation",
+    "cancel_purchase_requisition",
+    "release_budget_commitment",
+    "cancel_sourcing_event",
+    "cancel_rfq",
+    "revoke_award",
+    "cancel_purchase_order",
+    "reverse_goods_receipt",
+    "reverse_inspection_result",
+    "cancel_supplier_invoice",
+    "reblock_invoice_match",
+    "reverse_supplier_invoice",
 )  # supplier messages use the existing operation name outbox_send
 
 
@@ -104,6 +118,56 @@ def _of_case(connection: sqlite3.Connection, table: str, document_id: str, case_
         raise IntegrityRejected("reference", f"{document_id!r} does not exist in {table}")
     _check_case(connection, table, document_id, case_id)
     return _row(connection, table, document_id)
+
+
+def _only(condition: Any, message: str) -> None:
+    """A compensation runs in one state of its document only; anything else is left to a person."""
+    if not condition:
+        raise IntegrityRejected("state", message)
+
+
+def _has(connection: sqlite3.Connection, table: str, column: str, value: str) -> bool:
+    # table and column are names written in this module, never a caller's value
+    return connection.execute(f"SELECT 1 FROM {table} WHERE {column} = ?", (value,)).fetchone() is not None
+
+
+def _updated(connection: sqlite3.Connection, table: str, document_id: str) -> dict[str, Any]:
+    return {"table": table, "action": "update", "row": _row(connection, table, document_id)}
+
+
+def _deleted(connection: sqlite3.Connection, table: str, record: Mapping[str, Any]) -> dict[str, Any]:
+    connection.execute(f"DELETE FROM {table} WHERE id = ?", (record["id"],))
+    return {"table": table, "action": "delete", "row": dict(record)}
+
+
+def _standing_lines(connection: sqlite3.Connection, reference_id: str) -> list[tuple[Any, ...]]:
+    """The journal lines of ``reference_id`` that are not reversed yet, refused when their period takes no posting
+    (D82); call it before the transaction's first write."""
+    lines = connection.execute(
+        "SELECT entry_no, period, account_id, debit, credit FROM gl_entries g WHERE reference_id = ? "
+        "AND entry_no NOT LIKE 'REV-%' AND NOT EXISTS "
+        "(SELECT 1 FROM gl_entries r WHERE r.entry_no = 'REV-' || g.entry_no) ORDER BY rowid",
+        (reference_id,),
+    ).fetchall()
+    _only(lines, f"{reference_id!r} has no posting to reverse")
+    for period in sorted({line[1] for line in lines}):
+        _require_open_period(connection, period)
+    return [tuple(line) for line in lines]
+
+
+def _mirror(
+    connection: sqlite3.Connection, case_id: str, reference_id: str, lines: list[tuple[Any, ...]]
+) -> list[dict[str, Any]]:
+    """The same lines with debit and credit swapped, to the last digit (a goods receipt is not rounded to cents),
+    under ``REV-<entry_no>``; the originals stay."""
+    changes = []
+    for entry_no, period in dict.fromkeys((line[0], line[1]) for line in lines):
+        changes += _post_journal(
+            connection, f"REV-{entry_no}", case_id=case_id, period=period, reference_id=reference_id,
+            lines=[(line[2], Decimal(str(line[4])), Decimal(str(line[3])))
+                   for line in lines if line[:2] == (entry_no, period)],
+        )
+    return changes
 
 
 class P2pErpWriter(MockErpWriter):
@@ -969,3 +1033,291 @@ class P2pErpWriter(MockErpWriter):
             }
 
         return execute("outbox_send", idempotency_key, request, apply, preview=preview, faults=self._faults)
+
+    # --- compensations (XAIOS-233) ---------------------------------------------------------------
+    # Each runs in one state of its document only: a run interrupted before the read-back may be compensated late,
+    # and later work that was legitimately finished must not be undone. A document that is already compensated (and
+    # still there) succeeds without a change; a deleted one replays under its key and is not found under another.
+
+    def _compensate(
+        self,
+        operation: str,
+        idempotency_key: str,
+        case_id: str,
+        document_id: str,
+        preview: bool,
+        *,
+        table: str,
+        document_type: str,
+        undo: Callable[[sqlite3.Connection, dict[str, Any]], list[dict[str, Any]]],
+    ) -> dict[str, Any]:
+        """One transaction: ``undo`` gets the document of the case and returns the ``changes``."""
+        request = {"case_id": case_id, "document_id": document_id}
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            _text("case_id", case_id)
+            record = _of_case(connection, table, _text("document_id", document_id), case_id)
+            return {"document_type": document_type, "document_id": document_id, "changes": undo(connection, record)}
+
+        return execute(operation, idempotency_key, request, apply, preview=preview, faults=self._faults)
+
+    def cancel_purchase_requisition(
+        self, idempotency_key: str, *, case_id: str, requisition_id: str, preview: bool = False
+    ) -> dict[str, Any]:
+        """Compensation of ``create_purchase_requisition``: open, no commitment, no sourcing event -> cancelled."""
+
+        def undo(connection: sqlite3.Connection, record: dict[str, Any]) -> list[dict[str, Any]]:
+            if record["status"] == "cancelled":
+                return []
+            used = _has(connection, "budget_commitments", "requisition_id", requisition_id) or _has(
+                connection, "sourcing_events", "requisition_id", requisition_id
+            )
+            _only(record["status"] == "open" and not used,
+                  f"requisition {requisition_id!r} has a budget commitment or a sourcing event")
+            connection.execute("UPDATE purchase_requisitions SET status = 'cancelled' WHERE id = ?", (requisition_id,))
+            return [_updated(connection, "purchase_requisitions", requisition_id)]
+
+        return self._compensate(
+            "cancel_purchase_requisition", idempotency_key, case_id, requisition_id, preview,
+            table="purchase_requisitions", document_type="purchase_requisition", undo=undo,
+        )
+
+    def release_budget_commitment(
+        self, idempotency_key: str, *, case_id: str, commitment_id: str, preview: bool = False
+    ) -> dict[str, Any]:
+        """Compensation of ``create_budget_commitment``: committed and not sourced -> released, amount taken back."""
+
+        def undo(connection: sqlite3.Connection, record: dict[str, Any]) -> list[dict[str, Any]]:
+            # Checked first: a posted invoice also leaves the commitment released, and that is not undone here.
+            _only(not _has(connection, "sourcing_events", "requisition_id", record["requisition_id"]),
+                  f"the requisition of commitment {commitment_id!r} has a sourcing event")
+            if record["status"] == "released":
+                return []
+            connection.execute("UPDATE budget_commitments SET status = 'released' WHERE id = ?", (commitment_id,))
+            connection.execute(
+                "UPDATE cost_centers SET committed_twd = ROUND(committed_twd - ?, 2) WHERE id = ?",
+                (record["amount_twd"], record["cost_center"]),
+            )
+            return [_updated(connection, "budget_commitments", commitment_id),
+                    _updated(connection, "cost_centers", record["cost_center"])]
+
+        return self._compensate(
+            "release_budget_commitment", idempotency_key, case_id, commitment_id, preview,
+            table="budget_commitments", document_type="budget_commitment", undo=undo,
+        )
+
+    def cancel_sourcing_event(
+        self, idempotency_key: str, *, case_id: str, sourcing_event_id: str, preview: bool = False
+    ) -> dict[str, Any]:
+        """Compensation of ``create_sourcing_event``: without an RFQ the row is deleted."""
+
+        def undo(connection: sqlite3.Connection, record: dict[str, Any]) -> list[dict[str, Any]]:
+            _only(not _has(connection, "rfqs", "sourcing_event_id", sourcing_event_id),
+                  f"sourcing event {sourcing_event_id!r} has an RFQ")
+            return [_deleted(connection, "sourcing_events", record)]
+
+        return self._compensate(
+            "cancel_sourcing_event", idempotency_key, case_id, sourcing_event_id, preview,
+            table="sourcing_events", document_type="sourcing_event", undo=undo,
+        )
+
+    def cancel_rfq(self, idempotency_key: str, *, case_id: str, rfq_id: str, preview: bool = False) -> dict[str, Any]:
+        """Compensation of ``issue_rfq``: sent and without a quote -> cancelled."""
+
+        def undo(connection: sqlite3.Connection, record: dict[str, Any]) -> list[dict[str, Any]]:
+            if record["status"] == "cancelled":
+                return []
+            _only(record["status"] == "sent" and not _has(connection, "supplier_quotes", "rfq_id", rfq_id),
+                  f"RFQ {rfq_id!r} is {record['status']!r} or has a quote")
+            connection.execute("UPDATE rfqs SET status = 'cancelled' WHERE id = ?", (rfq_id,))
+            return [_updated(connection, "rfqs", rfq_id)]
+
+        return self._compensate(
+            "cancel_rfq", idempotency_key, case_id, rfq_id, preview, table="rfqs", document_type="rfq", undo=undo
+        )
+
+    def revoke_award(self, idempotency_key: str, *, case_id: str, rfq_id: str, preview: bool = False) -> dict[str, Any]:
+        """Compensation of ``award_quote``: awarded and without a live purchase order -> sent, no awarded quote."""
+
+        def undo(connection: sqlite3.Connection, record: dict[str, Any]) -> list[dict[str, Any]]:
+            if record["status"] == "sent" and record["awarded_quote_id"] is None:
+                return []
+            ordered = connection.execute(
+                "SELECT 1 FROM purchase_orders WHERE rfq_id = ? AND status <> 'cancelled'", (rfq_id,)
+            ).fetchone()
+            _only(record["status"] == "awarded" and ordered is None,
+                  f"RFQ {rfq_id!r} is {record['status']!r} or has a purchase order")
+            connection.execute("UPDATE rfqs SET status = 'sent', awarded_quote_id = NULL WHERE id = ?", (rfq_id,))
+            return [_updated(connection, "rfqs", rfq_id)]
+
+        return self._compensate(
+            "revoke_award", idempotency_key, case_id, rfq_id, preview, table="rfqs", document_type="rfq", undo=undo
+        )
+
+    def cancel_purchase_order(
+        self, idempotency_key: str, *, case_id: str, po_id: str, preview: bool = False
+    ) -> dict[str, Any]:
+        """Compensation of ``issue_purchase_order``: issued and without a delivery note -> cancelled."""
+
+        def undo(connection: sqlite3.Connection, record: dict[str, Any]) -> list[dict[str, Any]]:
+            if record["status"] == "cancelled":
+                return []
+            _only(record["status"] == "issued" and not _has(connection, "delivery_notes", "po_id", po_id),
+                  f"purchase order {po_id!r} is {record['status']!r} or has a delivery note")
+            connection.execute("UPDATE purchase_orders SET status = 'cancelled' WHERE id = ?", (po_id,))
+            return [_updated(connection, "purchase_orders", po_id)]
+
+        return self._compensate(
+            "cancel_purchase_order", idempotency_key, case_id, po_id, preview,
+            table="purchase_orders", document_type="purchase_order", undo=undo,
+        )
+
+    def reverse_goods_receipt(
+        self, idempotency_key: str, *, case_id: str, receipt_id: str, preview: bool = False
+    ) -> dict[str, Any]:
+        """Compensation of ``post_goods_receipt``: a posted receipt without an inspection report is deleted, its
+        quantities leave quality inspection, the order's open quantity is recomputed and the journal is mirrored."""
+
+        def undo(connection: sqlite3.Connection, record: dict[str, Any]) -> list[dict[str, Any]]:
+            _only(record["status"] == "posted" and not _has(connection, "inspection_reports", "receipt_id", receipt_id),
+                  f"goods receipt {receipt_id!r} is {record['status']!r} or has an inspection report")
+            journal = _standing_lines(connection, receipt_id)
+            changes = [_deleted(connection, "goods_receipts", record)]
+            for line in record["lines"]:
+                connection.execute(
+                    "UPDATE stock_p2p SET in_inspection = ROUND(in_inspection - ?, 6) WHERE id = ?",
+                    (float(line["qty"]), line["material_id"]),
+                )
+                changes.append(_updated(connection, "stock_p2p", line["material_id"]))
+            # Recomputed from the other receipts: the receipt floors at 0, so adding back would overstate it.
+            order = _row(connection, "purchase_orders", record["po_id"])
+            others = connection.execute("SELECT lines FROM goods_receipts WHERE po_id = ?", (record["po_id"],))
+            received = sum(
+                (Decimal(str(line["qty"])) for (lines,) in others.fetchall() for line in json.loads(lines)), Decimal(0)
+            )
+            ordered = sum((Decimal(str(line["qty"])) for line in order["lines"]), Decimal(0))
+            connection.execute(
+                "UPDATE purchase_orders SET open_qty = ? WHERE id = ?",
+                (float(max(ordered - received, Decimal(0))), record["po_id"]),
+            )
+            changes.append(_updated(connection, "purchase_orders", record["po_id"]))
+            return changes + _mirror(connection, case_id, receipt_id, journal)
+
+        return self._compensate(
+            "reverse_goods_receipt", idempotency_key, case_id, receipt_id, preview,
+            table="goods_receipts", document_type="goods_receipt", undo=undo,
+        )
+
+    def reverse_inspection_result(
+        self, idempotency_key: str, *, case_id: str, inspection_report_id: str, preview: bool = False
+    ) -> dict[str, Any]:
+        """Compensation of ``record_inspection_result``: while the order has no matched or posted invoice, the stock
+        returns to quality inspection, the decision is cleared and the receipt is ``posted`` again."""
+
+        def undo(connection: sqlite3.Connection, record: dict[str, Any]) -> list[dict[str, Any]]:
+            if record["decision"] is None:
+                return []
+            receipt = _row(connection, "goods_receipts", record["receipt_id"])
+            invoiced = connection.execute(
+                "SELECT 1 FROM supplier_invoices WHERE po_id = ? AND status IN ('matched', 'posted')",
+                (receipt["po_id"],),
+            ).fetchone()
+            _only(invoiced is None, f"purchase order {receipt['po_id']!r} has a matched or posted invoice")
+            changes = []
+            for line in record["lines"]:
+                accepted, rejected = float(line["accepted_qty"]), float(line["rejected_qty"])
+                connection.execute(
+                    "UPDATE stock_p2p SET in_inspection = ROUND(in_inspection + ?, 6), "
+                    "unrestricted = ROUND(unrestricted - ?, 6), blocked = ROUND(blocked - ?, 6) WHERE id = ?",
+                    (accepted + rejected, accepted, rejected, line["material_id"]),
+                )
+                changes.append(_updated(connection, "stock_p2p", line["material_id"]))
+            connection.execute("UPDATE inspection_reports SET decision = NULL WHERE id = ?", (inspection_report_id,))
+            connection.execute("UPDATE goods_receipts SET status = 'posted' WHERE id = ?", (receipt["id"],))
+            return [*changes, _updated(connection, "inspection_reports", inspection_report_id),
+                    _updated(connection, "goods_receipts", receipt["id"])]
+
+        return self._compensate(
+            "reverse_inspection_result", idempotency_key, case_id, inspection_report_id, preview,
+            table="inspection_reports", document_type="inspection_report", undo=undo,
+        )
+
+    def cancel_supplier_invoice(
+        self, idempotency_key: str, *, case_id: str, invoice_id: str, preview: bool = False
+    ) -> dict[str, Any]:
+        """Compensation of ``register_supplier_invoice``: a registered invoice is deleted; its inbound document can
+        be registered again."""
+
+        def undo(connection: sqlite3.Connection, record: dict[str, Any]) -> list[dict[str, Any]]:
+            _only(record["status"] == "registered", f"invoice {invoice_id!r} is {record['status']!r}, not registered")
+            source = record["source_document_id"]
+            deleted = _deleted(connection, "supplier_invoices", record)
+            connection.execute("UPDATE inbound_invoices SET registered = 0 WHERE id = ?", (source,))
+            return [deleted, _updated(connection, "inbound_invoices", source)]
+
+        return self._compensate(
+            "cancel_supplier_invoice", idempotency_key, case_id, invoice_id, preview,
+            table="supplier_invoices", document_type="supplier_invoice", undo=undo,
+        )
+
+    def reblock_invoice_match(
+        self, idempotency_key: str, *, case_id: str, invoice_id: str, preview: bool = False
+    ) -> dict[str, Any]:
+        """Compensation of ``release_invoice_match``: a matched invoice without a payable item is blocked again."""
+
+        def undo(connection: sqlite3.Connection, record: dict[str, Any]) -> list[dict[str, Any]]:
+            if record["status"] == "registered" and record["payment_block"] == "match_pending":
+                return []
+            _only(record["status"] == "matched" and not _has(connection, "ap_items", "invoice_id", invoice_id),
+                  f"invoice {invoice_id!r} is {record['status']!r} or has a payable item")
+            connection.execute(
+                "UPDATE supplier_invoices SET status = 'registered', payment_block = 'match_pending', "
+                "match_result = NULL WHERE id = ?",
+                (invoice_id,),
+            )
+            return [_updated(connection, "supplier_invoices", invoice_id)]
+
+        return self._compensate(
+            "reblock_invoice_match", idempotency_key, case_id, invoice_id, preview,
+            table="supplier_invoices", document_type="supplier_invoice", undo=undo,
+        )
+
+    def reverse_supplier_invoice(
+        self, idempotency_key: str, *, case_id: str, ap_item_id: str, preview: bool = False
+    ) -> dict[str, Any]:
+        """Compensation of ``post_supplier_invoice``: an unpaid, never proposed payable is deleted, the invoice is
+        ``matched`` again, the budget is committed instead of spent and the journal is mirrored."""
+
+        def undo(connection: sqlite3.Connection, record: dict[str, Any]) -> list[dict[str, Any]]:
+            _only(_cents(record["open_twd"]) == _cents(record["original_twd"])
+                  and not _has(connection, "payment_proposals", "ap_item_id", ap_item_id),
+                  f"AP item {ap_item_id!r} is paid in part or in a payment proposal")
+            invoice_id = record["invoice_id"]
+            invoice = _row(connection, "supplier_invoices", invoice_id)
+            order = _row(connection, "purchase_orders", invoice["po_id"])
+            commitment = connection.execute(
+                "SELECT id, cost_center, amount_twd FROM budget_commitments WHERE requisition_id = ? "
+                "AND status = 'released'",
+                (order["requisition_id"],),
+            ).fetchone()
+            _only(invoice["status"] == "posted" and commitment is not None,
+                  f"invoice {invoice_id!r} is not posted with a released budget commitment")
+            commitment_id, cost_center, committed = commitment
+            journal = _standing_lines(connection, invoice_id)
+            changes = [_deleted(connection, "ap_items", record)]
+            connection.execute("UPDATE supplier_invoices SET status = 'matched' WHERE id = ?", (invoice_id,))
+            connection.execute("UPDATE budget_commitments SET status = 'committed' WHERE id = ?", (commitment_id,))
+            connection.execute(
+                "UPDATE cost_centers SET committed_twd = ROUND(committed_twd + ?, 2), "
+                "spent_twd = ROUND(spent_twd - ?, 2) WHERE id = ?",
+                (committed, invoice["net_twd"], cost_center),
+            )
+            changes += [_updated(connection, "supplier_invoices", invoice_id),
+                        _updated(connection, "budget_commitments", commitment_id),
+                        _updated(connection, "cost_centers", cost_center)]
+            return changes + _mirror(connection, case_id, invoice_id, journal)
+
+        return self._compensate(
+            "reverse_supplier_invoice", idempotency_key, case_id, ap_item_id, preview,
+            table="ap_items", document_type="ap_item", undo=undo,
+        )

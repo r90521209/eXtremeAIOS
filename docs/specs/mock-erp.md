@@ -284,6 +284,25 @@ P2P 的連帶效果：
 - 已折讓的發票不能認列營收、不能收款，同一出貨單也不能再開發票。它不算未過帳單據（`close.initiate`、應收子帳），否則該月子帳永遠無法關閉。
 - 限制：原寫入只回傳發票或訂單編號，所以同一發票有多筆沖銷時拒絕補償；庫存保留以整張訂單釋放。
 
+**P2P 請購到應付的補償（XAIOS-233）。** 十一個補償都只收原寫入回傳的 `document_id`（另核對屬於本案件），其餘從 ERP 讀取。只在下列狀態復原；其他狀態以 `state` 拒絕且不寫入，動作停在 `failed` 由人處理（中斷的執行可能很晚才讀回與補償，之後合法完成的工作不可被撤掉）。
+
+| 補償 | 只在此狀態 | 復原 |
+|---|---|---|
+| `cancel_purchase_requisition` | 請購 open、沒有預算保留（含已釋放的）、沒有尋源事件 | 改 cancelled |
+| `release_budget_commitment` | 保留 committed、請購沒有尋源事件 | 改 released，扣回成本中心已保留金額 |
+| `cancel_sourcing_event` | 沒有詢價單 | 刪除該列 |
+| `cancel_rfq` | 詢價單 sent、沒有報價 | 改 cancelled |
+| `revoke_award` | 詢價單 awarded、沒有未取消的採購單 | 回到 sent，清掉 `awarded_quote_id` |
+| `cancel_purchase_order` | 採購單 issued、沒有送貨單 | 改 cancelled |
+| `reverse_goods_receipt` | 收貨 posted、沒有品檢報告 | 刪除收貨；扣回待驗庫存；`open_qty` 重算為訂購量減其他收貨量（最小 0；超收時不可直接加回）；鏡像分錄 |
+| `reverse_inspection_result` | 已判定、該採購單沒有 matched 或 posted 的發票 | 庫存回到待驗；清掉判定；收貨回到 posted |
+| `cancel_supplier_invoice` | 發票 registered | 刪除該列；`inbound_invoices.registered` 回 0 |
+| `reblock_invoice_match` | 發票 matched、沒有應付項目 | 回到 registered、`payment_block` 回 match_pending、清掉 `match_result` |
+| `reverse_supplier_invoice` | 應付未付金額等於原額、沒有任何付款提案（含已取消） | 刪除應付項目；發票回 matched；保留回 committed；`committed_twd` 加回、`spent_twd` 扣回；鏡像分錄 |
+
+- 鏡像分錄：只新增借貸相反的分錄（`REV-<原分錄編號>`、同期間、同參照），原分錄不改不刪；同一參照先前已沖銷過的不重複沖銷。期間不收分錄時拒絕（D82）。
+- 已補償過：資料列仍在的，再呼叫成功且不變；資料列已刪除的，同一冪等鍵回傳先前結果，其他鍵以 `reference` 拒絕。
+
 ## 4. 外部世界模擬
 
 `world.py` 依 `erp.mock.yaml` 的 `world_simulation.auto_events`，在特定寫入發生後排定未來的事件：
