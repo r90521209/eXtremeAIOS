@@ -157,7 +157,7 @@ def main(argv: list[str] | None = None) -> int:
             demo = real_runs("rb", args, [(key, tracked(key, runner), human) for key, runner, human in STEPS])
         if isinstance(demo, int):
             return failed()
-        current["dir"] = None  # every case ran; what follows is the verdict
+        current.update(key="verdict", dir=None)  # every case ran
         return verdict("rb", demo, CHECKS, partial(show, problems), problems, after_totals=print_ledger)
     except SystemExit:  # a missing run set: the verdict line is printed already
         raise
