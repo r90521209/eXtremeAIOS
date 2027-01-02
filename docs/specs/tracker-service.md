@@ -43,9 +43,17 @@ MCP 工具 ──> rules.py（規則層，與產品無關） ──> 轉接器�
 
 閘道自動降級時（docs/05-assurance-autonomy.md 第 5 節，D56 (4)），經內部函式 `open_gateway_exception()`（不對外暴露為 MCP 工具）開例外工作項：只能建立 `exception`，例外類型須為該案件流程已宣告者（驗證失敗用 `verification_failed`，不變條件拒絕用 `invariant_rejected`），`owner_role` 照流程宣告；以呼叫方給的鍵冪等；照常寫 `work_item_change` 與 `exception` 證據，actor 為閘道服務。服務身分名單（下節）不因此擴大。
 
-### 服務身分（D50）
+### 服務身分（D50、D85）
 
-規則層另認一種不在名冊的身分：程式常數 `SERVICE_IDENTITIES`，目前只有 `service:dispatcher`。它只能做 `create_item` 且 `type=exception`（流程已宣告的任一例外類型；`owner_role` 照流程宣告），並照常寫 `work_item_change` 與 `exception` 證據，actor 為該身分。其他任何操作都回 `NOT_IN_ROSTER`。tracker MCP 伺服器在呼叫規則層之前，拒絕任何以 `service:` 開頭的 actor（`NOT_IN_ROSTER`），所以代理無法使用；只有程序內的呼叫者（派工程式）可以。原因：開例外單只把工作交給人，不寫 ERP、不核准、不推進案件。
+規則層另認一種不在名冊的身分：程式常數 `SERVICE_IDENTITIES`，目前只有 `service:dispatcher`。它只能做兩件事，並照常寫證據，actor 為該身分；其他任何操作都回 `NOT_IN_ROSTER`：
+
+1. `create_item` 且 `type=exception`（流程已宣告的任一例外類型；`owner_role` 照流程宣告），寫 `work_item_change` 與 `exception` 證據。
+2. 內部函式 `time_out_wait(actor, run_id, step_item_id, expected_version, summary_md)`（D85，不對外暴露為 MCP 工具）：把等待逾時的步驟交給人。
+   - 條件：案件為 `open`；步驟是 `waiting`（否則 `INVALID_STATUS`）；版本相符（否則 `CONFLICT`）；流程定義宣告 `waits_for.on_timeout: exception`（否則 `INVALID_STATUS`）。拒絕時工單不變，只寫一筆 `guard_denial`（唯一例外見「順序」）。是否真的逾時由呼叫者判斷，這裡不檢查時間。
+   - 順序：先開 `wait_timeout` 例外單（帶 `step_id`，負責角色照流程宣告），以「步驟工作項編號加這次等待開始時的版本」冪等；再把步驟改為 `blocked`，清除租約與喚醒條件。步驟還沒停住就失敗時可以整個重做，例外單不會重複。兩次寫入之間步驟剛好被改動或案件被關閉時，第二步被拒絕，已開的例外單留給人處理。
+   - 證據：`create_item`（含 `exception`）與 `time_out_wait` 的 `work_item_change`，寫在案件層級，不帶 `step_id`，步驟記在 `data.step_id`（理由見 D85）。
+
+tracker MCP 伺服器在呼叫規則層之前，拒絕任何以 `service:` 開頭的 actor（`NOT_IN_ROSTER`），所以代理無法使用；只有程序內的呼叫者（派工程式）可以。原因：這兩件事都只把工作交給人，不寫 ERP、不核准、不推進案件。
 
 ## 3. 人的決定
 
@@ -53,7 +61,19 @@ MCP 工具 ──> rules.py（規則層，與產品無關） ──> 轉接器�
 
 - 透過轉接器的 `resolve_human()` 取得決定者的人員角色。
 - 核准單的決定者若不具備 `approver_role`，回傳的標準狀態仍是 `pending`，並附上 `invalid_decision` 註記；同時寫一筆 `guard_denial` 證據。
-- 決定者若是代理使用的服務帳號，同樣視為無效。
+- 決定者若是代理使用的服務帳號，同樣視為無效。沒有記下決定者的決定也無效。
+
+「決定是否有效」只有一個判斷（規則層的 `invalid_decision_reason`，原因為 `decider_unknown`、`agent_service_account`、`missing_approver_role`）；讀取、`approve` 指令、`expire_approval` 與派工程式都用它（XAIOS-321）：
+
+- 無效的決定視同尚未決定。具備 `approver_role` 的人可以對同一張單重新決定；閘道撤回該動作時（`expire_approval`），該單轉為 `expired`；派工程式不因它喚醒（`dispatcher.md` 第 2 節）。
+- 有效的決定不能改，不論誰來改。有效與否以判斷當時的角色資料為準。
+- 覆蓋或轉為 `expired` 之前，案件鏈上必須已有這個版本的 `guard_denial`（`rule: invalid_decision`，含決定者與儲存狀態，`refs` 含版本），沒有就先補寫；寫不進去就拒絕，核准單不變。紀錄只增不減。
+- 閘道已接受的決定（案件鏈上有閘道服務寫的 `approval` 紀錄，`data.item_id` 是這張單；核准與駁回都算）不能覆蓋，也不能轉為 `expired`，即使決定者事後失去角色：否則工單系統會與閘道及證據互相矛盾。`approve` 指令拒絕（結束碼 1）；`expire_approval` 比照有效的決定，原樣保留。判斷前先驗證案件鏈；讀不到或驗證不過就操作失敗，什麼都不改。
+- 殘留限制：閘道還沒讀到的有效決定，在決定者失去角色後仍會判為無效（原本就如此）；閘道改了狀態但寫證據前當掉，鏈上沒有紀錄，這道檢查看不到。
+- 角色資料讀取失敗不算「無效」：該次操作失敗，什麼都不改。本機轉接器的身分檔不存在或讀不了是讀取失敗（`TRACKER_UNAVAILABLE`），不是「沒有角色」。
+- `expire_approval` 每次重試都遇到版本衝突時，回報 `CONFLICT`，不把未撤回的單當成功回傳。
+- 寫入帶核准單的版本號；同時有人決定時，後到的被拒。
+
 本機 adapter 沒有工單系統的介面，人改用指令（不是 MCP 工具，代理不能呼叫，D73）：`python3 -m aios.tools.case resolve-exception <item_id> --as human:<帳號> --resolution "…"`（`open` 的例外單轉為 `resolved`，寫入 `resolution`）與 `python3 -m aios.tools.case cancel <case_id> --as human:<帳號> --reason "…"`（`open` 或 `on_hold` 的案件轉為 `cancelled`）。執行者須為 `human:<id>` 且不在名冊，說明不可空白，不檢查角色；項目不存在、類型或狀態不符時拒絕，不改任何東西、不寫證據（結束碼 1）。成功時先在案件鏈寫一筆 `work_item_change`（actor 為該人，`data.operation` 為 `resolve_exception` 或 `cancel_case`，不帶 `step_id`），寫入成功才改 tracker（寫不進去結束碼 4）。這兩個指令不碰 ERP、閘道動作與核准單。
 
 ## 4. `get_case` 的回傳
@@ -88,7 +108,10 @@ MCP 工具 ──> rules.py（規則層，與產品無關） ──> 轉接器�
 
 - SQLite，一個檔案：`items`、`comments`、`changes`（遞增序號，供 `changes_since`）。
 - 版本號為整數，每次寫入加一。
-- 人員的決定由 `python -m aios.tools.approve <item_id> --as human:fin.mgr --decision approved --note "…"` 或保證執行器注入。
+- 人員的決定由 `python -m aios.tools.approve <item_id> --as human:fin.mgr --decision approved --note "…"` 或保證執行器注入。指令接受兩種核准單（XAIOS-321）：
+  - `pending`：寫入決定，不檢查角色（讀取時判斷，見第 3 節）。
+  - `approved` 或 `rejected` 但該決定無效：決定者具備 `approver_role` 才能覆蓋，覆蓋前依第 3 節確認紀錄。
+  - 其他情況（有效的決定、閘道已接受的決定、`expired`、覆蓋者不具角色、決定者是名冊中的代理、版本已變）拒絕，結束碼 1，核准單不變。角色讀不到、案件鏈讀不到或驗證不過、紀錄寫不進去，結束碼 4，核准單不變。
 
 ## 6. Jira 轉接器
 

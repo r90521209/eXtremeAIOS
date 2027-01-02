@@ -7565,7 +7565,7 @@ Scenario: AC2 有關的證據通過
 ```
 測試：兩個，一條驗收一個，沿用 `test_r2r_statements.py` 的設定副本作法（源文件未列測試名稱）。既有測試引用 R2R-2610-RECEIPT 說明存貨，本來就有關，必須不修改照常通過。前置：XAIOS-323（在它合併後開發）。R2R 真實代理執行（R-B）之前完成。約半個開發日。
 
-## XAIOS-321 Approval stuck after an invalid decision: correct approver cannot decide the same item (approved, not yet merged)
+## XAIOS-321 Approval stuck after an invalid decision: correct approver cannot decide the same item (implemented)
 
 ### 使用者故事
 身為核准者，我要在別人誤按之後仍能對同一張核准單做決定，讓案件不會因為一次無效的決定而永遠停住。
@@ -7649,7 +7649,7 @@ Scenario: AC2 已開票、未收款時，應收與子帳相符
 - XAIOS-232 reverse_revenue_journal：對沖要包含 2204，「1191 與 4101 淨額為 0」要加上 2204。
 - XAIOS-243 reverse_payment_application：還要對沖收款分錄。
 
-## XAIOS-323 Sign-off: bind independent verification to the statements version; recheck comparison policy at sign-off (approved, not yet merged)
+## XAIOS-323 Sign-off: bind independent verification to the statements version; recheck comparison policy at sign-off (implemented)
 
 ### 使用者故事
 身為會計主管，我要簽核時能確定獨立驗證看的就是我要簽的那一版報表，而且報表仍符合現行政策，這樣不會簽到沒有驗過或已不合規定的報表。
@@ -7878,7 +7878,7 @@ Scenario: AC2 處理決定後沒有進展時開例外
 ```
 測試：加在 tests/integration/test_dispatcher_wake.py，兩個測試。前置：與 XAIOS-317 改同一檔案，建議本票先做（跑 R2R 真實代理之前必須完成）。
 
-## XAIOS-335 Separation of duties for journal_batch.post covers reversals from an earlier period (approved, not yet merged)
+## XAIOS-335 Separation of duties for journal_batch.post covers reversals from an earlier period (implemented)
 
 ### 使用者故事
 身為會計主管，我要閘道擋下「同一個代理既產生分錄、又把它過帳」，包括上一期暫估留下來的迴轉分錄。
@@ -7933,7 +7933,7 @@ Scenario: AC2 已駁回
 ```
 測試：兩個，一條驗收一個，經 MCP 用戶端逐步照第 6 節的順序操作。說明文字本身由審查逐句對照。前置：XAIOS-331 合併後開發；改動 contracts/ 需執行 python3 scripts/validate_config.py，0 錯誤。
 
-## XAIOS-337 Refuse every write into a locked period at simulation (XAIOS-216 Q4 A) (approved, not yet merged)
+## XAIOS-337 Refuse every write into a locked period at simulation (XAIOS-216 Q4 A) (implemented)
 
 ### 使用者故事
 身為會計主管，我要期間鎖帳後沒有任何動作能再寫入該期間，這樣已發布的報表不會在事後被改變。
@@ -8411,7 +8411,7 @@ Scenario: AC1 供應商寫的備註在步驟詳情顯示為純文字
   And 沒有備註的步驟不出現這一列
 ```
 
-## XAIOS-352 Waiting steps time out: the dispatcher opens the exception that the process declares (approved, not yet merged)
+## XAIOS-352 Waiting steps time out: the dispatcher opens the exception that the process declares (implemented)
 
 ### 使用者故事
 身為負責的主管，外部一直沒有回應時，我要收到一張指派給我的例外單，不必自己盯著畫面。
@@ -8427,7 +8427,7 @@ Scenario: AC1 供應商寫的備註在步驟詳情顯示為純文字
 ### 驗收條件（D45；tests/integration/test_dispatcher_wake.py）
 AC1 逾時後恰好開一張例外並停下，處理後再喚醒一次；AC2 回應已到不算逾時，服務身分不能做其他改動。全文見 XAIOS-352。
 
-## XAIOS-356 What a supplier writes in an invoice's account field changes nothing else on the screen (approved, not yet merged)
+## XAIOS-356 What a supplier writes in an invoice's account field changes nothing else on the screen (implemented)
 
 ### 使用者故事
 身為使用營運總覽的主管，我要供應商在發票帳號欄填什麼都不影響畫面上的其他資料，這樣外部人員不能弄壞畫面，也不能把單號藏起來。

@@ -79,7 +79,7 @@ R5 檢查步驟內（`step_id` 等於該步驟）每一筆閘道與 tracker 的�
 
 第 12 至 15 列的紀錄，鍵只用 `action_id`，因為對應的呼叫沒有步驟或核准單的 `item_id`。
 
-不在 R5 範圍（沒有 `step_id`，或不是 R5 檢查的種類）：`patch_case_facts`、`set_case_status`；送出與執行的內部錯誤 `exception`；自動降級的 `exception` 與例外單；派工程式開的例外單；`guard_denial`；`tool_intent`（本身不是 R5 檢查的對象）；人的指令（`approve` 只改 tracker、不寫證據；客戶輸入只寫 `external_input`；`aios.tools.case` 的兩個指令寫不帶 `step_id` 的 `work_item_change`，D73）。
+不在 R5 範圍（沒有 `step_id`，或不是 R5 檢查的種類）：`patch_case_facts`、`set_case_status`；送出與執行的內部錯誤 `exception`；自動降級的 `exception` 與例外單；派工程式開的例外單，以及它停住逾時步驟的 `time_out_wait`（D85）；`guard_denial`；`tool_intent`（本身不是 R5 檢查的對象）；人的指令（`approve` 只改 tracker、不寫證據；客戶輸入只寫 `external_input`；`aios.tools.case` 的兩個指令寫不帶 `step_id` 的 `work_item_change`，D73）。
 
 缺項訊息要指出紀錄編號、種類，以及預期的 `tool_call`（工具名稱與鍵）。
 
@@ -92,7 +92,7 @@ XAIOS-253 的實作說明：閘道的 `audit_package.assemble` 是本檢查的�
 | 工具 | 額外規則 |
 |---|---|
 | `append_decision` | `summary` 必填且不超過 500 字；`actor` 必須在名冊；寫入 `kind: decision` |
-| `append_review` | `actor` 必須是名冊中的驗證者；寫入 `kind: independent_review` |
+| `append_review` | `actor` 必須是名冊中的驗證者；寫入 `kind: independent_review`。選填 `reviewed`：陣列，每項 `document_type`、`document_id`、`content_hash` 為非空白文字；只檢查格式並寫進紀錄的 `data`，不判斷內容（由閘道判斷，XAIOS-323） |
 | `get_case_evidence` | 預設回傳最近 100 筆；`data` 過大時截斷並標示 |
 | `verify_chain` | 重算整條鏈；回傳第一個斷點的紀錄編號 |
 | `check_step_completeness` | 見上 |

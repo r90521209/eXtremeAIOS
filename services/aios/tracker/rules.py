@@ -25,6 +25,9 @@ keep getting ``FORBIDDEN_TYPE`` for approvals. They refuse with ``SCHEMA_VIOLATI
 ``INVALID_STATUS`` or ``CONFLICT`` and write no ``guard_denial`` (the gateway records its own
 refusals); their evidence names the ``gateway`` service actor.
 
+``time_out_wait`` is not a tool either: it takes only the dispatcher's service identity (D85), and its
+refusals are recorded like those of the write tools.
+
 The read tools ``get_case``, ``get_item`` and ``search_items`` (section 4, D41) write no work
 item and take no actor. Text from outside the company is returned as ``{"untrusted": <value>}``
 and nowhere else: ``case.facts.inquiry.raw_text`` always, and a comment body unless its author is
@@ -33,7 +36,9 @@ Only the returned value changes; stored values never do, and text is never cut o
 An approval that a decider without the ``approver_role`` (or an agent service account) moved out
 of ``pending`` is returned as ``pending`` with an ``invalid_decision`` note, and one
 ``guard_denial`` record per approval version is put on the case's chain (the run is the run
-context's ``AIOS_RUN_ID``). Unknown ids fail with ``SCHEMA_VIOLATION`` and no refusal record.
+context's ``AIOS_RUN_ID``). :func:`invalid_decision_reason` is the one test of a decision; the
+approve tool, ``expire_approval`` and the dispatcher use it too. Unknown ids fail with
+``SCHEMA_VIOLATION`` and no refusal record.
 
 Common behaviour of the write tools:
 
@@ -67,7 +72,7 @@ from __future__ import annotations
 
 import copy
 import sys
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -83,7 +88,15 @@ from aios.common.errors import ToolError
 from aios.common.ids import idempotency_key as content_key
 from aios.evidence import chain, completeness, spool
 
-__all__ = ["SERVICE_IDENTITIES", "SERVICE_PREFIX", "Denied", "TrackerRules"]
+__all__ = [
+    "SERVICE_IDENTITIES",
+    "SERVICE_PREFIX",
+    "Denied",
+    "TrackerRules",
+    "gateway_accepted",
+    "invalid_decision_reason",
+    "record_invalid_decision",
+]
 
 _T = TypeVar("_T")
 
@@ -123,10 +136,12 @@ _EXCEPTION_VIEW = ("id", "exception_type", "owner_role", "step_id", "status")
 _APPROVAL_VIEW = ("id", "action_id", "status", "approver_role")
 _TRACKER_ACTOR = {"type": "service", "id": "tracker"}
 # Service identities (D50): in-process callers that are not roster agents. The only one is the dispatcher, and
-# it may do exactly one thing: open an exception item (create_item, type exception). The tracker MCP server
-# refuses every actor that starts with SERVICE_PREFIX, so no agent can use this identity.
+# it may do exactly two things: open an exception item (create_item, type exception), and block a step whose wait
+# for an outside answer is over its time limit (time_out_wait, D85). The tracker MCP server refuses every actor
+# that starts with SERVICE_PREFIX, so no agent can use this identity.
 SERVICE_PREFIX = "service:"
 SERVICE_IDENTITIES = ("service:dispatcher",)
+_WAIT_TIMEOUT = "wait_timeout"  # the exception type of an outside answer that never came; declared by the processes
 
 
 class Denied(ToolError):
@@ -279,6 +294,66 @@ def _same(erp_value: Any, fact: Any) -> bool:
     if isinstance(erp_value, int | float) and isinstance(fact, int | float):
         return Decimal(str(erp_value)) == Decimal(str(fact))
     return bool(erp_value == fact)
+
+
+def invalid_decision_reason(
+    approval: Mapping[str, Any], roster: Collection[str], resolve_human: Callable[[str], Collection[str]]
+) -> str | None:
+    """Why the stored decision of ``approval`` does not count; ``None`` if it does or there is no decision.
+
+    The only definition of a valid decision: every reader and every writer over a stored decision uses it. A
+    failed role lookup raises: it never makes a decision invalid.
+    """
+    if approval["status"] not in ("approved", "rejected"):
+        return None
+    decider = approval["decided_by"]
+    role = approval["approver_role"]
+    if not _is_text(decider):
+        return "decider_unknown"
+    if decider in roster:
+        return "agent_service_account"
+    if not _is_text(role) or role not in resolve_human(decider):
+        return "missing_approver_role"
+    return None
+
+
+def record_invalid_decision(approval: Mapping[str, Any], tool: str, reason: str) -> None:
+    """Make sure the chain has the ``guard_denial`` of this version of the invalid decision; raise if it cannot."""
+    record = {
+        "kind": "guard_denial",
+        "actor": dict(_TRACKER_ACTOR),
+        "summary": f"{tool}: decision on approval {approval['id']} refused: invalid_decision",
+        "data": {
+            "tool": tool,
+            "rule": "invalid_decision",
+            "code": "INVALID_DECISION",
+            "reason": reason,
+            "approval_id": approval["id"],
+            "stored_status": approval["status"],
+            "decided_by": _echo(approval["decided_by"]),
+        },
+        "step_id": None,
+        "refs": [
+            {"type": "work_item", "id": approval["id"], "operation": "invalid_decision", "version": approval["version"]}
+        ],
+    }
+    chain._append_missing(approval["case_id"], [record])
+
+
+def gateway_accepted(approval: Mapping[str, Any]) -> bool:
+    """Has the gateway approved or denied an action on this approval item? Raise if the chain cannot tell.
+
+    The gateway's ``approval`` record is the proof. A decision it has accepted is never replaced or expired,
+    even when its decider no longer holds the role.
+    """
+    case_id = approval["case_id"]
+    checked = chain.verify(case_id)
+    if not checked.ok:
+        raise chain.ChainBroken(f"the evidence chain of case {case_id} does not verify ({checked.reason})")
+    return any(
+        record["actor"] == _GATEWAY_ACTOR and chain.full_data(record).get("item_id") == approval["id"]
+        for record in chain.read(case_id, kinds=["approval"])
+    )
 
 
 class TrackerRules:
@@ -581,7 +656,11 @@ class TrackerRules:
         """Gateway-only (``cancel_action``): move the ``pending`` approval of an action to ``expired``.
 
         Not a tool. It can only set ``expired``, never ``approved`` or ``rejected``. An approval that
-        is already expired, or that a human has decided, is left as it is. Returns ``{"item"}``
+        is already expired, that has a valid human decision, or whose decision the gateway has already
+        accepted (:func:`gateway_accepted`), is left as it is. Another one with an invalid decision
+        counts as pending, once that decision is on the case's chain. If the roles or the chain cannot
+        be read, or the record cannot be written, the call fails and the approval is not changed; if
+        every attempt meets another write, the ``CONFLICT`` is raised. Returns ``{"item"}``
         (``None`` when the action has no approval). The step's status is not changed.
         """
         _text("action_id", action_id)
@@ -590,13 +669,34 @@ class TrackerRules:
         if not known:
             return {"item": None}
         approval = known[0]
-        if approval["status"] == "pending":
+        for attempt in range(_CLAIM_ATTEMPTS):
+            try:
+                reason = self.invalid_decision_reason(approval)
+                accepted = reason is not None and gateway_accepted(approval)
+            except Exception as exc:
+                raise ToolError(
+                    "INTERNAL_ERROR",
+                    "The decision on the approval could not be checked, so the approval was not changed. Do not "
+                    "retry; open an exception work item.",
+                ) from exc
+            if accepted or (approval["status"] != "pending" and reason is None):
+                break
+            if reason is not None:
+                try:
+                    record_invalid_decision(approval, "expire_approval", reason)
+                except Exception as exc:
+                    raise ToolError(
+                        "INTERNAL_ERROR",
+                        "The invalid decision on the approval could not be recorded, so the approval was not "
+                        "changed. Do not retry; open an exception work item.",
+                    ) from exc
             try:
                 approval = self._adapter.transition(approval["id"], "expired", approval["version"])
+                break
             except ToolError as exc:
-                if exc.code != "CONFLICT":
+                if exc.code != "CONFLICT" or attempt == _CLAIM_ATTEMPTS - 1:
                     raise
-                approval = self._adapter.get(approval["id"])  # a human decided first: leave it
+                approval = self._adapter.get(approval["id"])  # a valid decision that got in first is left
         if approval["status"] == "expired":
             steps = self._adapter.search(type="step", case_id=approval["case_id"])
             step = next((s for s in steps if action_id in (s.get("action_ids") or [])), None)
@@ -731,7 +831,7 @@ class TrackerRules:
                         raise
                     continue
             try:
-                after_version = self._last_move_version(step)
+                after_version = self.last_move_version(step)
             except Exception as exc:  # the move is stored; only its record is missing
                 print(f"evidence not written (await_approval, item {step['id']}): {exc}", file=sys.stderr, flush=True)
                 raise ToolError(
@@ -752,8 +852,91 @@ class TrackerRules:
             return {"item": self._adapter.get(step["id"])}
         _deny("optimistic_lock", "CONFLICT", "the step keeps changing; read it again.")
 
+    def time_out_wait(
+        self, actor: str, run_id: str, step_item_id: str, expected_version: int, summary_md: str
+    ) -> dict[str, Any]:
+        """Dispatcher-only (D85): open a ``wait_timeout`` exception for a waiting step, then block the step.
+
+        Not a tool. It takes only a service identity and only a step that is ``waiting`` at ``expected_version`` and
+        whose process definition declares ``waits_for`` with ``on_timeout: exception``; the exception goes to the role
+        the process declares. Whether the time limit has passed is the caller's to know: no time is checked here.
+        The exception comes first and is idempotent per wait, so a call that failed before the step was blocked can be
+        repeated; if the step changed or the case closed in between, the exception stays open for a person. As with the
+        write tools, evidence that cannot be written for a stored change fails the call and is not written later.
+        Returns ``{"item", "exception", "created"}``.
+
+        The evidence is at case level (no ``step_id``; ``data.step_id`` names the step), like every record of a service
+        identity: no agent tool call caused it, so it is not part of the step's own evidence (rule R5).
+        """
+        target = self._peek(step_item_id)
+        chain_case = (target or {}).get("case_id") or PLATFORM_CASE
+        try:
+            if not isinstance(actor, str) or actor not in SERVICE_IDENTITIES:
+                _deny("identity", "NOT_IN_ROSTER", "only the dispatcher's service identity may time out a wait.")
+            _text("run_id", run_id)
+            _text("summary_md", summary_md)
+            if type(expected_version) is not int:
+                _deny("input", "SCHEMA_VIOLATION", "expected_version must be an integer.")
+            step = self._step_of(step_item_id)
+            case, process = self._case_and_process(step["case_id"])
+            self._check_case_open(case["id"])
+            if step["status"] != "waiting":
+                _deny("transition", "INVALID_STATUS", f"a step in status {step['status']} is not waiting.")
+            stale = "the step has changed since it was read; read it again."
+            if step["version"] != expected_version:
+                _deny("version", "CONFLICT", stale)
+            definition = self._definition_of(step) or {}
+            owners = {kind["id"]: kind["default_owner_role"] for kind in process["proc"]["exception_types"]}
+            if (definition.get("waits_for") or {}).get("on_timeout") != "exception" or _WAIT_TIMEOUT not in owners:
+                _deny("transition", "INVALID_STATUS", "the process declares no time limit for this wait.")
+            stored = {
+                "case_id": case["id"],
+                "process_id": case["process_id"],
+                "exception_type": _WAIT_TIMEOUT,
+                "step_id": step["step_id"],
+                "owner_role": owners[_WAIT_TIMEOUT],
+                "title": "等待外部回應逾時",
+                "summary_md": summary_md,
+                "status": _INITIAL_STATUS["exception"],
+            }
+            key = f"wait-timeout:{step['id']}:{self.last_move_version(step)}"
+            opened = self._adapter.create(
+                "exception", stored, content_key("tracker.exception", {"case_id": case["id"], "key": key})
+            )
+            self._write_evidence(
+                "create_item",
+                {**opened.item, "status": _INITIAL_STATUS["exception"], "outcome": None, "step_id": None},
+                actor,
+                run_id,
+                recovered=not opened.created,
+                data_extra={"step_id": step["step_id"]},
+            )
+            fields = {"lease": None, "wake_on": None, "wake_at": None}
+            try:
+                moved = self._adapter.transition(
+                    step["id"], "blocked", expected_version, fields, require_open_case=True
+                )
+            except CaseNotOpen:
+                _deny("case_status", "INVALID_STATUS", _CASE_NOT_OPEN)
+            except ToolError as exc:
+                if exc.code != "CONFLICT":
+                    raise
+                _deny("version", "CONFLICT", stale)
+            self._write_evidence(
+                "time_out_wait",
+                {**moved, "step_id": None},
+                actor,
+                run_id,
+                ref_extra={"version": moved["version"]},
+                data_extra={"step_id": step["step_id"], "exception_id": opened.item["id"]},
+            )
+            return {"item": moved, "exception": opened.item, "created": opened.created}
+        except Denied as denied:
+            self._record_denial("time_out_wait", denied, actor, run_id, chain_case)
+            raise
+
     @staticmethod
-    def _last_move_version(step: Mapping[str, Any]) -> int:
+    def last_move_version(step: Mapping[str, Any]) -> int:
         """Version of the step's latest recorded claim or transition (0 if none).
 
         It is the same for every retry of one wait (comments change the step's version, not this
@@ -1263,47 +1446,23 @@ class TrackerRules:
             return self._checked_decision(item, tool)
         return item
 
+    def invalid_decision_reason(self, approval: Mapping[str, Any]) -> str | None:
+        """:func:`invalid_decision_reason` with this layer's roster and adapter; writes nothing."""
+        return invalid_decision_reason(approval, self._roster, self._adapter.resolve_human)
+
     def _checked_decision(self, approval: dict[str, Any], tool: str) -> dict[str, Any]:
-        if approval["status"] not in ("approved", "rejected"):
-            return approval
-        decider = approval["decided_by"]
-        role = approval["approver_role"]
-        reason = None
-        if not _is_text(decider):
-            reason = "decider_unknown"
-        elif decider in self._roster:
-            reason = "agent_service_account"
-        elif not _is_text(role) or role not in self._adapter.resolve_human(decider):
-            reason = "missing_approver_role"
+        reason = self.invalid_decision_reason(approval)
         if reason is None:
             return approval
         self._record_invalid_decision(approval, tool, reason)
-        note = {"reason": reason, "stored_status": approval["status"], "decided_by": _echo(decider)}
+        note = {"reason": reason, "stored_status": approval["status"], "decided_by": _echo(approval["decided_by"])}
         return {**approval, "status": "pending", "invalid_decision": note}
 
     @staticmethod
     def _record_invalid_decision(approval: Mapping[str, Any], tool: str, reason: str) -> None:
-        """One guard_denial per approval version (the only write a read makes); a failure is only logged."""
-        record = {
-            "kind": "guard_denial",
-            "actor": dict(_TRACKER_ACTOR),
-            "summary": f"{tool}: decision on approval {approval['id']} refused: invalid_decision",
-            "data": {
-                "tool": tool,
-                "rule": "invalid_decision",
-                "code": "INVALID_DECISION",
-                "reason": reason,
-                "approval_id": approval["id"],
-                "stored_status": approval["status"],
-                "decided_by": _echo(approval["decided_by"]),
-            },
-            "step_id": None,
-            "refs": [
-                {"type": "work_item", "id": approval["id"], "operation": "invalid_decision", "version": approval["version"]}
-            ],
-        }
+        """The only write a read makes; a failure is only logged."""
         try:
-            chain._append_missing(approval["case_id"], [record])
+            record_invalid_decision(approval, tool, reason)
         except Exception as exc:  # noqa: BLE001 - the reader still gets the safe (pending) answer
             print(f"guard_denial not written (invalid_decision, {approval['id']}): {exc}", file=sys.stderr, flush=True)
 

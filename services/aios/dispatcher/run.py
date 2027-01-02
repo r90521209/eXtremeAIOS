@@ -21,8 +21,13 @@ its other approvals wakes at most one run that ends normally (consumed ids are s
 the step with nothing to wait for opens an exception; spend limits of the ``budget`` section (per run, per case, milestone); exceptions are opened through
 the tracker rules layer as ``service:dispatcher``.
 
+Waits without an answer (D85): when no wake rule matches, a step that has been ``waiting`` longer than its
+``waits_for.timeout_days`` (ERP time since the dispatcher first saw this wait) gets a ``wait_timeout`` exception and is
+blocked. No run is started. The same check must hold in two passes with a pause between them, so an answer that is
+given right after the simulated clock jumped is read first.
+
 State under ``<data-dir>/<tenant>/``: ``dispatcher/state.json`` (consumed events and approvals, blocked cases,
-error counts),
+error counts, waits seen),
 ``dispatcher/dispatcher-log.jsonl`` (one line per decision) and ``locks/<case_id>.lock``.
 Exit codes: 0 done, 1 preflight failed, 3 milestone budget stop (the lead opens a HUMAN-INPUT ticket).
 """
@@ -45,6 +50,7 @@ from typing import Any
 
 import yaml
 
+from aios.common.errors import ToolError
 from aios.common.filelock import FileLock
 from aios.dispatcher import launch, preflight
 
@@ -105,14 +111,12 @@ PARENT_LOST_GRACE = 15.0  # seconds a clean exit may take after the parent is go
 DECIDED = ("approved", "rejected")  # approval statuses that are a human's decision
 
 
-def _approvals_of(items: list[dict[str, Any]], step: dict[str, Any]) -> list[dict[str, Any]]:
-    """The approval items of the actions linked to ``step``."""
-    linked = step.get("action_ids") or []
-    return [a for a in items if a["type"] == "approval" and a.get("action_id") in linked]
-
-
 class _ErpClockUnreadable(Exception):
     """The ERP time cannot be read, so whether a ``wake_at`` has passed is unknown."""
+
+
+class _RolesUnreadable(Exception):
+    """The human roles cannot be read, so whether an approval decision is valid is unknown."""
 
 
 def _now() -> datetime:
@@ -188,8 +192,10 @@ class Dispatcher:
         self.log_path = self.base / "dispatcher" / "dispatcher-log.jsonl"
         self.lock_dir = self.base / "locks"
         self.iteration = 0
+        self.paused = True  # the last pass did nothing, so the loop slept before this one (also true at the start)
         self.adapter = LocalTrackerAdapter()
         loaded = load_for_service()
+        self.processes = loaded.processes
         self.rules = TrackerRules(
             self.adapter,
             roster=loaded.roster,
@@ -212,6 +218,7 @@ class Dispatcher:
         state.setdefault("blocked_cases", {})
         state.setdefault("error_counts", {})
         state.setdefault("fingerprints", {})
+        state.setdefault("waits", {})  # by step item id: version, started, since (ERP time), overdue
         return state
 
     def _fingerprint(self, case_id: str) -> list[list[Any]]:
@@ -234,10 +241,32 @@ class Dispatcher:
 
     # --- wake evaluation (spec section 2) -----------------------------------------------------------
 
+    def _approvals_of(self, items: list[dict[str, Any]], step: dict[str, Any]) -> list[dict[str, Any]]:
+        """The approval items of the actions linked to ``step``; an invalid decision shows as pending."""
+        linked = step.get("action_ids") or []
+        try:
+            return [
+                {**a, "status": "pending"} if self.rules.invalid_decision_reason(a) else a
+                for a in items
+                if a["type"] == "approval" and a.get("action_id") in linked
+            ]
+        except ToolError as exc:
+            raise _RolesUnreadable(str(exc)) from exc
+
     def _events_for(self, case_id: str) -> list[dict[str, Any]]:
         from aios.adapters.erp.mock import read_tools
 
         return list(read_tools.get_events(case_id=case_id)["events"])
+
+    def _left_alone(self, case: dict[str, Any]) -> str | None:
+        """Why the dispatcher does nothing on this case, whatever its steps say; ``None``: it looks at the steps."""
+        if case["status"] != "open":
+            return f"case is {case['status']}"
+        if (case.get("facts") or {}).get("handler") == HANDLER_SCRIPT:
+            return "handled by a script (facts.handler); never woken"
+        if case["id"] in self.parked:
+            return "parked (dispatcher/parked.json); never woken"
+        return None
 
     def evaluate(
         self, case: dict[str, Any]
@@ -253,12 +282,9 @@ class Dispatcher:
         from aios.common import clock
 
         case_id = case["id"]
-        if case["status"] != "open":
-            return None, f"case is {case['status']}", [], None, None
-        if (case.get("facts") or {}).get("handler") == HANDLER_SCRIPT:
-            return None, "handled by a script (facts.handler); never woken", [], None, None
-        if case_id in self.parked:
-            return None, "parked (dispatcher/parked.json); never woken", [], None, None
+        left_alone = self._left_alone(case)
+        if left_alone is not None:
+            return None, left_alone, [], None, None
         items = self.adapter.search(case_id=case_id)
         steps = [i for i in items if i["type"] == "step"]
         exceptions = [i for i in items if i["type"] == "exception"]
@@ -281,7 +307,7 @@ class Dispatcher:
                 for step in steps:
                     if step["status"] != "awaiting_approval":
                         continue
-                    approvals = _approvals_of(items, step)
+                    approvals = self._approvals_of(items, step)
                     # A consumed decision stays quiet only while the step has another approval to wait for. With
                     # nothing pending (such as a withdrawn request) no rule would ever wake the case: one more run,
                     # and _consume_approvals opens an exception if that run does not move the step either.
@@ -358,6 +384,80 @@ class Dispatcher:
         del self.state["blocked_cases"][case_id]  # a human resolved it
         self._save_state()
         return False
+
+    # --- waits without an answer (spec section 2, D85) ------------------------------------------------
+
+    def _forget_ended_waits(self) -> None:
+        """Drop the waits of steps that are not waiting any more."""
+        waiting = {step["id"] for step in self.adapter.search(type="step", status=["waiting"])}
+        if not waiting.issuperset(self.state["waits"]):
+            self.state["waits"] = {k: v for k, v in self.state["waits"].items() if k in waiting}
+            self._save_state()
+
+    def _overdue_waits(self, case: dict[str, Any]) -> list[tuple[dict[str, Any], str]]:
+        """``(step, text for the exception)`` of each wait over its limit, in this pass and before the last pause.
+
+        The time is counted from the pass that first saw the wait. A comment on the step changes its version but not
+        the wait; a step that was resumed and waits again is a new wait. A step whose own ``wake_at`` is still to
+        come is not overdue: the agent chose that time, and ``timer_due`` wakes it then.
+        """
+        waits = self.state["waits"]
+        definitions = self.processes.get(case["process_id"], {}).get("steps", {})
+        found = []
+        for step in self.adapter.search(type="step", status=["waiting"], case_id=case["id"]):
+            definition = definitions.get(step["step_id"]) or {}
+            limit = definition.get("waits_for") or {}
+            if limit.get("on_timeout") != "exception":
+                continue
+            now = _wake_time()
+            entry = waits.get(step["id"]) or {}
+            since = _parse(entry.get("since"))
+            if since is None or entry.get("version") != step["version"]:
+                started = self.rules.last_move_version(step)
+                if since is None or entry.get("started") != started:
+                    since, entry = now, {"started": started, "since": now.isoformat(), "overdue": False}
+            planned = _parse(step.get("wake_at"))
+            overdue = now - since > timedelta(days=limit["timeout_days"]) and (planned is None or planned <= now)
+            if overdue and entry["overdue"] and self.paused:
+                events = "、".join(step.get("wake_on") or limit["events"])
+                text = (
+                    f"步驟 {step['step_id']}（{definition['name']}）從 {since.astimezone().date()} 起等待（{events}），"
+                    f"期限 {limit['timeout_days']} 天，到期仍沒有收到。案件已停在這個步驟，請向負責的一方查明原因並決定怎麼處理；"
+                    "解決這張例外單後，案件會自動繼續。"
+                )
+                found.append((step, text))
+            entry = {**entry, "version": step["version"], "overdue": overdue}
+            if waits.get(step["id"]) != entry:
+                waits[step["id"]] = entry
+                self._save_state()
+        return found
+
+    def _time_out_waits(self, case: dict[str, Any]) -> int:
+        """Hand every overdue wait of a case that no wake rule matches to a person; how many. Starts no run."""
+        case_id = case["id"]
+        if self._left_alone(case) is not None:
+            return 0
+        done = 0
+        try:
+            overdue = self._overdue_waits(case)
+            lock = self._acquire(case_id) if overdue else None
+            if lock is None:
+                return 0
+            try:
+                parked = read_parked(self.base)  # again, as before a run: it may have been parked in this pass
+                if parked is None or case_id in parked:
+                    return 0
+                for step, text in overdue:
+                    out = self.rules.time_out_wait(
+                        SERVICE_ACTOR, f"dispatcher-{self.iteration}", step["id"], step["version"], text)  # fmt: skip
+                    self._log(case_id, False, "wait_timeout",
+                              f"{step['step_id']} is over its time limit; exception {out['exception']['id']}")  # fmt: skip
+                    done += 1
+            finally:
+                launch.remove_file(lock)
+        except ToolError as exc:  # a step that still waits is looked at again by the next pass
+            self._log(case_id, False, "wait_timeout", f"the wait could not be timed out: {exc}")
+        return done
 
     # --- one run ------------------------------------------------------------------------------------
 
@@ -484,9 +584,13 @@ class Dispatcher:
         handled = {*self.state["consumed_approvals"], *approval_ids}
         items = self.adapter.search(case_id=case_id)
         step = next((i for i in items if i["id"] == step_item_id), None)
+        try:
+            approvals = [] if step is None else self._approvals_of(items, step)
+        except _RolesUnreadable as exc:
+            self._log(case_id, False, "approval_decided", f"roles cannot be read, decisions not consumed: {exc}")
+            return  # the next evaluation reports it
         if step is not None and step["status"] == "awaiting_approval" and not any(
-            a["status"] == "pending" or (a["status"] in DECIDED and a["id"] not in handled)
-            for a in _approvals_of(items, step)
+            a["status"] == "pending" or (a["status"] in DECIDED and a["id"] not in handled) for a in approvals
         ):
             self._open_exception(
                 case_id, f"dispatcher:{case_id}:{run_id}:approval-not-handled", "Approval decision not handled",
@@ -507,6 +611,7 @@ class Dispatcher:
             self._log("", False, None, "dispatcher/parked.json cannot be read; no case is woken in this iteration")
             return 0, 0
         self.parked = parked
+        self._forget_ended_waits()
         for case in self.adapter.search(type="case", status=["open"]):
             case_id = case["id"]
             if self._is_blocked(case_id):
@@ -514,6 +619,7 @@ class Dispatcher:
                 continue
             try:
                 reason, detail, seqs, timer, approvals = self.evaluate(case)
+                timed_out = self._time_out_waits(case) if reason is None else 0
             except _ErpClockUnreadable as exc:
                 # Not woken (the due time is unknown) and not silent: an exception blocks the case for a human.
                 self._open_exception(
@@ -524,8 +630,18 @@ class Dispatcher:
                 self._log(case_id, False, "timer_due", f"ERP clock cannot be read: {exc}")
                 actions += 1
                 continue
+            except _RolesUnreadable as exc:
+                self._open_exception(
+                    case_id, f"dispatcher:{case_id}:roles:{_now().isoformat()}", "Approver roles cannot be read",
+                    f"A step of this case has a decided approval and the human roles cannot be read ({exc}). No "
+                    f"run was started; a human must look at the tracker identities.",
+                )  # fmt: skip
+                self._log(case_id, False, "approval_decided", f"roles cannot be read: {exc}")
+                actions += 1
+                continue
             if reason is None:
                 self._log(case_id, False, None, detail)
+                actions += timed_out
                 continue
             if reason in NO_PROGRESS_RULES and self.state["fingerprints"].get(case_id) == self._fingerprint(case_id):
                 # The last run ended normally and nothing on the case changed since: waking the agent again
@@ -542,6 +658,7 @@ class Dispatcher:
             if code != 0:
                 return actions, code
             actions += int(acted)
+        self.paused = actions == 0
         return actions, 0
 
 

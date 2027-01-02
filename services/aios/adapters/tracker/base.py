@@ -178,7 +178,10 @@ class TrackerAdapter(ABC):
 
     @abstractmethod
     def resolve_human(self, user_ref: str) -> frozenset[str]:
-        """Human roles of a user; empty for anyone not known as a human (default deny)."""
+        """Human roles of a user; empty for anyone not known as a human (default deny).
+
+        Raises :class:`ToolError` when the role data cannot be read.
+        """
 
     @abstractmethod
     def changes_since(self, cursor: str | None) -> ChangeSet:

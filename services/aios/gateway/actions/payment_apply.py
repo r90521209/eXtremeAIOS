@@ -14,7 +14,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 from aios.gateway.actions import InvariantResult, VerificationResult
-from aios.gateway.actions._common import money, number, read
+from aios.gateway.actions._common import money, number, period_open, read
 
 __all__ = ["PAYLOAD_SCHEMA", "check_invariants", "derive", "verify"]
 
@@ -93,7 +93,9 @@ def check_invariants(
         over = InvariantResult("not_over_apply", False, f"amount_twd {amount} exceeds the invoice open amount {open_twd}")
     else:
         over = InvariantResult("not_over_apply", True)
+    open_ok, open_detail = period_open(erp)  # the payment journal is dated by the ERP clock (XAIOS-337)
     return [
+        InvariantResult("period_open", open_ok, open_detail),
         unapplied_result,
         InvariantResult("same_customer", same, "" if same else "the receipt payer is not the customer of the invoice"),
         over,

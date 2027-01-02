@@ -670,6 +670,9 @@ class MockGatewayErp:
     def get_period(self, period: Any, entity_id: Any = None) -> dict[str, Any]:
         return read_tools.get_period(period, entity_id)
 
+    def get_posting_status(self, period: Any = None, without_clock: Any = None) -> dict[str, Any]:
+        return read_tools.get_posting_status(period, without_clock)
+
     def get_trial_balance(self, period: Any, entity_id: Any = None, consolidated: Any = None) -> dict[str, Any]:
         return read_tools.get_trial_balance(period, entity_id, consolidated)
 

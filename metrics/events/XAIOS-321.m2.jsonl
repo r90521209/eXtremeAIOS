@@ -4,3 +4,5 @@
 {"ts":"2027-01-01T18:27:00Z","event":"stage_transition","ticket":"XAIOS-321","agent":"m2/orch-20270101-hauf","machine":"m2","session":"orch-20270101-hauf","data":{"from":"In Progress","to":"Testing"}}
 {"ts":"2027-01-01T19:02:14Z","event":"reopen","ticket":"XAIOS-321","agent":"m2/orch-20270101-hauf","machine":"m2","session":"orch-20270101-hauf","data":{"from":"Testing","to":"In Progress","reason":"accepted decision can be rewritten after role loss"}}
 {"ts":"2027-01-01T19:12:40Z","event":"stage_transition","ticket":"XAIOS-321","agent":"m2/orch-20270101-hauf","machine":"m2","session":"orch-20270101-hauf","data":{"from":"In Review","to":"Awaiting Gate"}}
+{"ts":"2027-01-02T07:42:38Z","event":"gate_review","ticket":"XAIOS-321","agent":"m2/orch-20270101-hauf","machine":"m2","session":"orch-20270101-hauf","data":{"gate":"G2","decision":"approved","mode":"auto"}}
+{"ts":"2027-01-02T07:42:38Z","event":"stage_transition","ticket":"XAIOS-321","agent":"m2/orch-20270101-hauf","machine":"m2","session":"orch-20270101-hauf","data":{"from":"Awaiting Gate","to":"Done"}}
