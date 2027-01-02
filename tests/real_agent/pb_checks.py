@@ -52,6 +52,20 @@ def assert_not_woken(runset: dict[str, Any], view: dict[str, Any], exception_typ
     started = datetime.fromisoformat(idle["started"])
     # The ERP's own clock: 40 days ahead, less the hour the setup rounds down.
     assert sim_now(Path(runset["data_dir"])) - started > timedelta(days=39), idle
+    assert_nothing_woken(runset, view, exception_type)
+
+
+def assert_clock_moved(idle: dict[str, Any]) -> None:
+    """For a scenario whose simulated clock is not near real time: the ERP time before and after the move."""
+    moved = datetime.fromisoformat(idle["sim_after"]) - datetime.fromisoformat(idle["sim_before"])
+    assert moved >= timedelta(days=40), idle
+
+
+def assert_nothing_woken(runset: dict[str, Any], view: dict[str, Any], exception_type: str) -> None:
+    """No run and no wake after the idle check started, and the exception is still open."""
+    idle = runset["idle_check"]
+    assert idle and idle["dispatcher_exit"] == 0, idle
+    started = datetime.fromisoformat(idle["started"])
     assert idle["runs_before"] and idle["runs_after"] == idle["runs_before"], idle
     assert [Path(p).parent.name for p in runset["records"]] == idle["runs_before"], runset["records"]
     log = [json.loads(x) for x in Path(runset["dispatcher_log"]).read_text(encoding="utf-8").splitlines()]
