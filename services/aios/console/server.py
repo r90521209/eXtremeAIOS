@@ -1,14 +1,15 @@
 """The console's HTTP service: standard library only, local only, the portal's static files, read-only data API,
-guarded demo routes.
+guarded demo routes, and in demo mode the operator console page.
 
 Every request passes, in this order: the peer address must be a loopback address and the ``Host`` header must be
 ``127.0.0.1`` or ``localhost`` (else 403, no data); then the route. Data API paths (``/api/...``) answer GET and
 HEAD only (any other method: 405). The demo routes (``/demo/...``) exist only in demo mode (in normal mode: 404);
 they need the demo token in the ``X-Demo-Token`` header (none: 401, wrong: 403; a token in the URL is never read)
-and then hand over to the handler registered for the route (none registered: 501). The three routes are the
-registration points of XAIOS-325 (approval decision, ``demo_actions.py``, registered at start-up) and XAIOS-317
-(console: new case, reset). A handler refuses a request with :class:`DemoError`. Demo mode does not start on a data
-directory inside the repository's ``var/``.
+and then hand over to the handler registered for the route (none registered: 501). All are POST but
+``GET /demo/state``. The registration points: the approval decision (XAIOS-325, ``demo_actions.py``), new case and
+state (XAIOS-317, ``demo_session.py``), all three registered at start-up, and reset (not registered yet). The operator
+console page (``/console``) and its files exist only in demo mode (in normal mode: 404). A handler refuses a request
+with :class:`DemoError`. Demo mode does not start on a data directory inside the repository's ``var/``.
 
 Nothing the service sends contains the demo token, a credential-looking environment value or a full bank account
 (see ``redact.py``). Nothing is logged.
@@ -57,15 +58,25 @@ PORTAL_FILES = {
     "index.html": "text/html; charset=utf-8",
     "app.js": "text/javascript; charset=utf-8",
     "bind.js": "text/javascript; charset=utf-8",
+    "demo-session.js": "text/javascript; charset=utf-8",  # shared by the product page and the operator console
     "styles.css": "text/css; charset=utf-8",
     "i18n/en.js": "text/javascript; charset=utf-8",
 }
+# The operator console's files, from the same folder: served in demo mode only.
+CONSOLE_FILES = {
+    "console.html": "text/html; charset=utf-8",
+    "console.js": "text/javascript; charset=utf-8",
+    "console.css": "text/css; charset=utf-8",
+}
+CONSOLE_PAGE = "/console"
 MAX_BODY_BYTES = 64 * 1024
 _DEMO_ROUTES = (
     (re.compile(r"^/demo/approvals/([A-Za-z0-9_.-]{1,128})/decision$"), "approval_decision"),
     (re.compile(r"^/demo/cases$"), "create_case"),
     (re.compile(r"^/demo/reset$"), "reset"),
+    (re.compile(r"^/demo/state$"), "state"),
 )
+_GET_ROUTES = frozenset({"state"})  # every other demo route is POST
 _UNSAFE_METHODS = ("POST", "PUT", "PATCH", "DELETE", "OPTIONS", "TRACE", "CONNECT")
 
 
@@ -86,7 +97,7 @@ class DemoError(Exception):
 class DemoRequest:
     """What a registered demo handler gets after the guards passed."""
 
-    route: str  # approval_decision | create_case | reset
+    route: str  # approval_decision | create_case | reset | state
     params: dict[str, str]  # approval_decision: {"item_id": ...}
     body: Any  # the parsed JSON body, or None
 
@@ -132,10 +143,17 @@ class ConsoleService:
         self._token = guards.new_token() if mode == "demo" else None
         self._peer_of = peer_of or (lambda handler: handler.client_address[0])
         self._handlers: dict[str, DemoHandler] = {}
+        self._demo_session = None
         if mode == "demo":
-            from aios.console import demo_actions  # imports this module
+            from aios.console import (  # both import this module
+                demo_actions,
+                demo_session,
+            )
 
             self.register_demo_handler("approval_decision", demo_actions.approval_decision_handler(self))
+            self._demo_session = demo_session.DemoSession(self)
+            self.register_demo_handler("create_case", self._demo_session.create_case)
+            self.register_demo_handler("state", self._demo_session.state)
         self.started_at = clock.now()
         tracker = ReadOnlyTracker()
         rules = ReadOnlyRules(
@@ -163,7 +181,7 @@ class ConsoleService:
         return self._token
 
     def register_demo_handler(self, route: str, handler: DemoHandler) -> None:
-        """Connect the behaviour of a demo route: ``approval_decision``, ``create_case`` or ``reset``."""
+        """Connect the behaviour of a demo route: ``approval_decision``, ``create_case``, ``reset`` or ``state``."""
         if self.mode != "demo":
             raise ConsoleStartError("demo handlers exist in demo mode only")
         if route not in {name for _, name in _DEMO_ROUTES}:
@@ -185,6 +203,8 @@ class ConsoleService:
             self.httpd.shutdown()
             self._thread.join(timeout=10)
         self.httpd.server_close()
+        if self._demo_session is not None:  # after the server: no new case can be asked for
+            self._demo_session.close()
 
     def __enter__(self) -> Self:
         self.start()
@@ -246,7 +266,8 @@ def _make_handler(service: ConsoleService) -> type[BaseHTTPRequestHandler]:
                 self._send(403, {"error": "forbidden"})
                 return
             path = urlsplit(self.path)
-            if path.path == "/" or path.path.startswith("/portal/"):
+            console_page = path.path == CONSOLE_PAGE and service.mode == "demo"
+            if path.path == "/" or path.path.startswith("/portal/") or console_page:
                 self._static(method, path.path)
             elif path.path == "/demo" or path.path.startswith("/demo/"):
                 self._demo(method, path.path)
@@ -260,8 +281,10 @@ def _make_handler(service: ConsoleService) -> type[BaseHTTPRequestHandler]:
             if method not in ("GET", "HEAD"):
                 self._send(405, {"error": "method_not_allowed"}, {"Allow": "GET, HEAD"})
                 return
-            name = "index.html" if path == "/" else path[len("/portal/"):]
-            content_type = PORTAL_FILES.get(name)
+            pages = {"/": "index.html", CONSOLE_PAGE: "console.html"}
+            name = pages[path] if path in pages else path[len("/portal/"):]
+            files = {**PORTAL_FILES, **CONSOLE_FILES} if service.mode == "demo" else PORTAL_FILES
+            content_type = files.get(name)
             if content_type is None or ".." in path or "%" in path or "\\" in path:
                 self._send(404, {"error": "not_found"})
                 return
@@ -313,8 +336,9 @@ def _make_handler(service: ConsoleService) -> type[BaseHTTPRequestHandler]:
                 found = pattern.match(path)
                 if found is None:
                     continue
-                if method != "POST":
-                    self._send(405, {"error": "method_not_allowed"}, {"Allow": "POST"})
+                allowed = "GET" if route in _GET_ROUTES else "POST"
+                if method != allowed:
+                    self._send(405, {"error": "method_not_allowed"}, {"Allow": allowed})
                     return
                 handler = service.demo_handler(route)
                 if handler is None:
@@ -333,7 +357,7 @@ def _make_handler(service: ConsoleService) -> type[BaseHTTPRequestHandler]:
             raw = self.rfile.read(length) if length > 0 else b""
             try:
                 return json.loads(raw.decode("utf-8")) if raw.strip() else None
-            except ValueError:
+            except (ValueError, RecursionError):  # not JSON, or nested too deeply to read
                 return None
 
         def _run_handler(self, handler: DemoHandler, request: DemoRequest) -> None:
