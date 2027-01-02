@@ -35,6 +35,7 @@ SECONDS: dict[str, int] = {
     "test_console_portal.py": 299,
     "test_demo_cases_together.py": 279,  # XAIOS-354: Windows CI run of its branch
     "test_r2r_audit_package.py": 277,
+    "test_r2r_grni_invoice.py": 250,  # estimate (101 s on Linux)
     "test_p2p_invoice_match_ap.py": 222,
     "test_r2r_period_reversal.py": 214,
     "test_p2p_payment_block.py": 193,
@@ -56,6 +57,7 @@ SECONDS: dict[str, int] = {
     "test_r2r_statements.py": 61,
     "test_r2r_variance_evidence.py": 70,  # estimate (28 s on Linux)
     "test_r2r_grni_agreement.py": 68,  # estimate (27 s on Linux)
+    "test_r2r_grni_skip.py": 72,  # estimate (29 s on Linux)
     "test_customer_input_confirm_receipt.py": 58,
     "test_p2p_purchase_order.py": 56,
     "test_demo_start.py": 60,  # estimate (23 s on Linux)

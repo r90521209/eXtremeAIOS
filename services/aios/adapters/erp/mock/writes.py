@@ -4,7 +4,10 @@ One method per ``erp_op`` and ``compensation`` of config/processes/o2c/actions.y
 of ``quote.issue``: :meth:`MockErpWriter.create_quotation` and
 :meth:`MockErpWriter.cancel_quotation`, plus the compensations :meth:`MockErpWriter.cancel_contract`,
 :meth:`MockErpWriter.cancel_production_order`, :meth:`MockErpWriter.reverse_revenue_journal`,
-:meth:`MockErpWriter.withdraw_revenue_report` and :meth:`MockErpWriter.reopen_reconciliation`, and the writes :meth:`MockErpWriter.create_sales_order`
+:meth:`MockErpWriter.withdraw_revenue_report`, :meth:`MockErpWriter.reopen_reconciliation`,
+:meth:`MockErpWriter.cancel_sales_order`, :meth:`MockErpWriter.set_order_credit_status_hold`,
+:meth:`MockErpWriter.release_reservation`, :meth:`MockErpWriter.issue_credit_note` and
+:meth:`MockErpWriter.reverse_payment_application`, and the writes :meth:`MockErpWriter.create_sales_order`
 (``sales_order.create``), :meth:`MockErpWriter.set_order_credit_status` (``credit.decide``), :meth:`MockErpWriter.reserve_stock` (``stock.reserve``), :meth:`MockErpWriter.release_shipment` (``shipment.release``), :meth:`MockErpWriter.issue_invoice` (``invoice.issue``), :meth:`MockErpWriter.apply_payment` (``payment.apply``), :meth:`MockErpWriter.close_reconciliation` (``reconciliation.close``), :meth:`MockErpWriter.create_contract` (``contract.finalize``), :meth:`MockErpWriter.create_production_order` (``production_order.create``) and :meth:`MockErpWriter.outbox_send` (``message.send``; it only writes an
 outbox row, the recipient comes from the customer master, nothing is sent). Every method takes an idempotency key and ``preview``, and
 runs through :func:`aios.adapters.erp.mock.write_framework.execute` (see there for guarantees).
@@ -60,7 +63,7 @@ __all__ = [
     "MockErpWriter",
 ]
 
-OPERATIONS = ("create_quotation", "cancel_quotation", "create_sales_order", "set_order_credit_status", "reserve_stock", "release_shipment", "issue_invoice", "apply_payment", "close_reconciliation", "post_revenue_journal", "publish_revenue_report", "reverse_revenue_journal", "withdraw_revenue_report", "reopen_reconciliation", "create_contract", "cancel_contract", "create_production_order", "cancel_production_order", "outbox_send")
+OPERATIONS = ("create_quotation", "cancel_quotation", "create_sales_order", "set_order_credit_status", "reserve_stock", "release_shipment", "issue_invoice", "apply_payment", "close_reconciliation", "post_revenue_journal", "publish_revenue_report", "reverse_revenue_journal", "withdraw_revenue_report", "reopen_reconciliation", "cancel_sales_order", "set_order_credit_status_hold", "release_reservation", "issue_credit_note", "reverse_payment_application", "create_contract", "cancel_contract", "create_production_order", "cancel_production_order", "outbox_send")
 PREVIEW_ID = "PREVIEW"
 
 
@@ -144,6 +147,65 @@ def _post_journal(
         {"table": "gl_entries", "action": "insert", "row": dict(zip(columns, row, strict=True))}
         for row in cursor.fetchall()
     ]
+
+
+def _reversal_no(entry_no: str) -> str:
+    return f"REV-{entry_no}"
+
+
+def _is_reversed(connection: sqlite3.Connection, entry_no: str) -> bool:
+    return connection.execute(
+        "SELECT 1 FROM gl_entries WHERE entry_no = ?", (_reversal_no(entry_no),)
+    ).fetchone() is not None
+
+
+def _reverse_journal(
+    connection: sqlite3.Connection, entry_no: str, *, case_id: str, period: str, reference_id: str
+) -> list[dict[str, Any]]:
+    """Post every line of ``entry_no`` again with debit and credit swapped, under ``REV-<entry_no>``."""
+    lines = connection.execute(
+        "SELECT account_id, debit, credit FROM gl_entries WHERE entry_no = ? ORDER BY rowid", (entry_no,)
+    ).fetchall()
+    return _post_journal(
+        connection, _reversal_no(entry_no), case_id=case_id, period=period, reference_id=reference_id,
+        lines=[(account_id, Decimal(str(credit)), Decimal(str(debit))) for account_id, debit, credit in lines],
+    )
+
+
+def _order_state(connection: sqlite3.Connection, case_id: str, order_id: str) -> tuple[str, str]:
+    """(status, credit status) of a sales order of the case."""
+    _text("case_id", case_id)
+    _text("order_id", order_id)
+    row = connection.execute("SELECT status, credit_status FROM sales_orders WHERE id = ?", (order_id,)).fetchone()
+    if row is None:
+        raise IntegrityRejected("reference", f"sales order {order_id!r} does not exist")
+    _check_case(connection, "sales_orders", order_id, case_id)
+    return row[0], row[1]
+
+
+def _invoice_state(connection: sqlite3.Connection, case_id: str, invoice_id: str) -> tuple[str, str, str, float, float]:
+    """(status, order, AR item, original amount, open amount) of an invoice of the case."""
+    _text("case_id", case_id)
+    _text("invoice_id", invoice_id)
+    row = connection.execute(
+        "SELECT i.status, i.order_id, a.id, a.original_twd, a.open_twd FROM invoices i "
+        "JOIN ar_items a ON a.invoice_id = i.id WHERE i.id = ?", (invoice_id,)
+    ).fetchone()
+    if row is None:
+        raise IntegrityRejected("reference", f"invoice {invoice_id!r} with an AR item does not exist")
+    _check_case(connection, "invoices", invoice_id, case_id)
+    return row[0], row[1], row[2], row[3], row[4]
+
+
+def _require_no_follow_up(connection: sqlite3.Connection, order_id: str, *tables: str) -> None:
+    """Refuse to undo a write of an order that later work already builds on (``tables`` are names of this module).
+
+    A cancelled production order is no such work.
+    """
+    for table in tables:
+        live = " AND status <> 'cancelled'" if table == "production_orders" else ""
+        if connection.execute(f"SELECT 1 FROM {table} WHERE order_id = ?{live}", (order_id,)).fetchone() is not None:
+            raise IntegrityRejected("state", f"sales order {order_id!r} has {table.replace('_', ' ')} already")
 
 
 def _result(quotation_id: str, changes: list[dict[str, Any]]) -> dict[str, Any]:
@@ -702,12 +764,14 @@ class MockErpWriter:
             _text("period", period)
             amount = Decimal(str(amount_twd))
             invoice = connection.execute(
-                "SELECT subtotal_twd, tax_twd, total_twd FROM invoices WHERE id = ?", (invoice_id,)
+                "SELECT subtotal_twd, tax_twd, total_twd, status FROM invoices WHERE id = ?", (invoice_id,)
             ).fetchone()
             if invoice is None:
                 raise IntegrityRejected("reference", f"invoice {invoice_id!r} does not exist")
             _check_case(connection, "invoices", invoice_id, case_id)
-            net, tax, gross = (Decimal(str(value)).quantize(Decimal("0.01")) for value in invoice)
+            if invoice[3] != "issued":
+                raise IntegrityRejected("state", f"invoice {invoice_id!r} is {invoice[3]!r}, not issued")
+            net, tax, gross = (Decimal(str(value)).quantize(Decimal("0.01")) for value in invoice[:3])
             if amount <= 0 or amount != net:
                 raise IntegrityRejected("input", "amount_twd must equal the invoice amount excluding VAT")
             if gross != net + tax:
@@ -785,26 +849,21 @@ class MockErpWriter:
         def apply(connection: sqlite3.Connection) -> dict[str, Any]:
             _text("case_id", case_id)
             _text("entry_no", entry_no)
-            lines = connection.execute(
-                "SELECT case_id, period, reference_id, account_id, debit, credit FROM gl_entries "
-                "WHERE entry_no = ? ORDER BY rowid", (entry_no,)
-            ).fetchall()
-            if not lines:
+            journal = connection.execute(
+                "SELECT case_id, period, reference_id FROM gl_entries WHERE entry_no = ?", (entry_no,)
+            ).fetchone()
+            if journal is None:
                 raise IntegrityRejected("reference", f"journal {entry_no!r} does not exist")
-            journal_case, period, invoice_id = lines[0][:3]
+            journal_case, period, invoice_id = journal
             if journal_case != case_id:
                 raise IntegrityRejected("reference", f"{entry_no!r} belongs to another case")
             if connection.execute("SELECT 1 FROM invoices WHERE id = ?", (invoice_id,)).fetchone() is None:
                 raise IntegrityRejected("reference", f"journal {entry_no!r} is not the revenue journal of an invoice")
             result = {"document_type": "journal", "document_id": entry_no}
-            reversal = f"REV-{entry_no}"
-            if connection.execute("SELECT 1 FROM gl_entries WHERE entry_no = ?", (reversal,)).fetchone() is not None:
+            if _is_reversed(connection, entry_no):
                 return {**result, "changes": []}
             _require_open_period(connection, period)
-            changes = _post_journal(
-                connection, reversal, case_id=case_id, period=period, reference_id=invoice_id,
-                lines=[(line[3], Decimal(str(line[5])), Decimal(str(line[4]))) for line in lines],
-            )
+            changes = _reverse_journal(connection, entry_no, case_id=case_id, period=period, reference_id=invoice_id)
             return {**result, "changes": changes}
 
         return execute("reverse_revenue_journal", idempotency_key, request, apply, preview=preview, faults=self._faults)
@@ -825,6 +884,187 @@ class MockErpWriter:
         return self._undo_status(
             "reopen_reconciliation", idempotency_key, case_id, reconciliation_id, preview,
             table="reconciliations", document_type="reconciliation", before="closed", after="reopened",
+        )
+
+    def cancel_sales_order(
+        self, idempotency_key: str, *, case_id: str, order_id: str, preview: bool = False
+    ) -> dict[str, Any]:
+        """Compensation of ``create_sales_order``: an open, credit-held order without later work becomes cancelled;
+        an already cancelled one succeeds without a change."""
+        return self._undo_order(
+            "cancel_sales_order", idempotency_key, case_id, order_id, preview,
+            column="status", before=("open", "credit_hold"), after=("cancelled", "credit_hold"),
+        )
+
+    def set_order_credit_status_hold(
+        self, idempotency_key: str, *, case_id: str, order_id: str, preview: bool = False
+    ) -> dict[str, Any]:
+        """Compensation of ``set_order_credit_status``: a released open order without later work is credit-held again;
+        one that is held already succeeds without a change."""
+        return self._undo_order(
+            "set_order_credit_status_hold", idempotency_key, case_id, order_id, preview,
+            column="credit_status", before=("open", "released"), after=("open", "credit_hold"),
+        )
+
+    def _undo_order(
+        self, operation: str, idempotency_key: str, case_id: str, order_id: str, preview: bool,
+        *, column: str, before: tuple[str, str], after: tuple[str, str],
+    ) -> dict[str, Any]:
+        """One transaction moves an order from ``before`` to ``after``, both (status, credit status); ``column`` is the
+        one that changes. Refused once stock is reserved, a production order is live or a shipment exists."""
+        request = {"case_id": case_id, "order_id": order_id}
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            state = _order_state(connection, case_id, order_id)
+            result = {"document_type": "sales_order", "document_id": order_id}
+            if state == after:
+                return {**result, "changes": []}
+            if state != before:
+                raise IntegrityRejected(
+                    "state", f"sales order {order_id!r} is {state[0]!r} with credit status {state[1]!r}, "
+                    f"not {before[0]} and {before[1]}"
+                )
+            _require_no_follow_up(connection, order_id, "reservations", "production_orders", "shipments")
+            value = after[0] if column == "status" else after[1]
+            connection.execute(f"UPDATE sales_orders SET {column} = ? WHERE id = ?", (value, order_id))
+            row_after = _document(connection, "sales_orders", order_id)
+            return {**result, "changes": [{"table": "sales_orders", "action": "update", "row": row_after}]}
+
+        return execute(operation, idempotency_key, request, apply, preview=preview, faults=self._faults)
+
+    def release_reservation(
+        self, idempotency_key: str, *, case_id: str, order_id: str, preview: bool = False
+    ) -> dict[str, Any]:
+        """Compensation of ``reserve_stock``: one transaction deletes every reservation of an open order that has not
+        shipped and lowers ``inventory.reserved`` by the same quantities. The original write returns the order only,
+        so all its reservations go; without one there is nothing to undo and it is refused, and so is an order with a
+        completed production order, whose output is reserved for it."""
+        request = {"case_id": case_id, "order_id": order_id}
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            status, _ = _order_state(connection, case_id, order_id)
+            if status != "open":
+                raise IntegrityRejected("state", f"sales order {order_id!r} is {status!r}, not open")
+            _require_no_follow_up(connection, order_id, "shipments")
+            if connection.execute(
+                "SELECT 1 FROM production_orders WHERE order_id = ? AND status = 'completed'", (order_id,)
+            ).fetchone() is not None:  # its output is reserved for the order in the same rows (D66)
+                raise IntegrityRejected("state", f"sales order {order_id!r} has a completed production order")
+            held = connection.execute(
+                "SELECT id, product_id, qty FROM reservations WHERE order_id = ? ORDER BY id", (order_id,)
+            ).fetchall()
+            if not held:
+                raise IntegrityRejected("state", f"sales order {order_id!r} has no reservation")
+            changes: list[dict[str, Any]] = []
+            for reservation_id, product_id, qty in held:
+                reserved = connection.execute(
+                    "SELECT reserved FROM inventory WHERE product_id = ?", (product_id,)
+                ).fetchone()
+                left = Decimal(-1) if reserved is None else Decimal(str(reserved[0])) - Decimal(str(qty))
+                if left < 0:
+                    raise IntegrityRejected("inventory", f"less than {qty} of {product_id!r} is reserved in stock")
+                connection.execute("DELETE FROM reservations WHERE id = ?", (reservation_id,))
+                connection.execute("UPDATE inventory SET reserved = ? WHERE product_id = ?", (float(left), product_id))
+                changes.append({
+                    "table": "reservations", "action": "delete",
+                    "row": {"id": reservation_id, "order_id": order_id, "product_id": product_id, "qty": qty},
+                })
+            return {"document_type": "sales_order", "document_id": order_id, "changes": changes}
+
+        return execute("release_reservation", idempotency_key, request, apply, preview=preview, faults=self._faults)
+
+    def issue_credit_note(
+        self, idempotency_key: str, *, case_id: str, invoice_id: str, preview: bool = False
+    ) -> dict[str, Any]:
+        """Compensation of ``issue_invoice``: one transaction marks an issued invoice credited and sets its open amount
+        to 0. Refused when anything was paid or its revenue journal stands. Issuing posted no journal, so none is
+        reversed. An already credited invoice succeeds without a change."""
+        request = {"case_id": case_id, "invoice_id": invoice_id}
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            status, _, item_id, original, open_twd = _invoice_state(connection, case_id, invoice_id)
+            result = {"document_type": "invoice", "document_id": invoice_id}
+            if status == "credited":
+                return {**result, "changes": []}
+            if status != "issued":
+                raise IntegrityRejected("state", f"invoice {invoice_id!r} is {status!r}, not issued")
+            paid = connection.execute("SELECT 1 FROM payment_applications WHERE invoice_id = ?", (invoice_id,)).fetchone()
+            if paid is not None or Decimal(str(open_twd)) != Decimal(str(original)):
+                raise IntegrityRejected("state", f"invoice {invoice_id!r} has a payment applied")
+            if connection.execute(standing_posting("?"), (invoice_id,)).fetchone() is not None:
+                raise IntegrityRejected("state", f"the revenue of invoice {invoice_id!r} is recognised")
+            connection.execute("UPDATE invoices SET status = 'credited' WHERE id = ?", (invoice_id,))
+            connection.execute("UPDATE ar_items SET open_twd = 0 WHERE id = ?", (item_id,))
+            return {**result, "changes": [
+                {"table": "invoices", "action": "update", "row": _document(connection, "invoices", invoice_id)},
+                {"table": "ar_items", "action": "update", "row": _document(connection, "ar_items", item_id)},
+            ]}
+
+        return execute("issue_credit_note", idempotency_key, request, apply, preview=preview, faults=self._faults)
+
+    def reverse_payment_application(
+        self, idempotency_key: str, *, case_id: str, invoice_id: str, preview: bool = False
+    ) -> dict[str, Any]:
+        """Compensation of ``apply_payment``: one transaction deletes the invoice's payment application, gives its
+        amount back to the AR item and the bank receipt, and posts the mirrored receipt journal in the same period
+        (under the period rule of any posting). The original write returns the invoice only, so an invoice without
+        exactly one application is refused, and so is an order whose reconciliation is closed."""
+        request = {"case_id": case_id, "invoice_id": invoice_id}
+
+        def apply(connection: sqlite3.Connection) -> dict[str, Any]:
+            _, order_id, item_id, original, open_twd = _invoice_state(connection, case_id, invoice_id)
+            applications = connection.execute(
+                "SELECT id, receipt_id, amount_twd, applied_at FROM payment_applications WHERE invoice_id = ?",
+                (invoice_id,),
+            ).fetchall()
+            if len(applications) != 1:
+                raise IntegrityRejected(
+                    "state", f"invoice {invoice_id!r} has {len(applications)} payment applications, not exactly one"
+                )
+            if connection.execute(
+                "SELECT 1 FROM reconciliations WHERE order_id = ? AND status = 'closed'", (order_id,)
+            ).fetchone() is not None:
+                raise IntegrityRejected("state", f"the reconciliation of order {order_id!r} is closed")
+            application_id, receipt_id, applied, applied_at = applications[0]
+            amount, period = Decimal(str(applied)), applied_at[:7]
+            # The application names no journal. Journals of one receipt, case, period and amount book the same lines,
+            # so whichever of them is still unreversed is the one to mirror.
+            journals = [
+                entry_no
+                for (entry_no,) in connection.execute(
+                    "SELECT entry_no FROM gl_entries WHERE reference_id = ? AND case_id = ? AND period = ? "
+                    "AND account_id = '1191' AND ROUND(credit, 2) = ROUND(?, 2) ORDER BY rowid",
+                    (receipt_id, case_id, period, applied),
+                ).fetchall()
+                if not _is_reversed(connection, entry_no)
+            ]
+            if not journals:
+                raise IntegrityRejected("state", f"the receipt journal of invoice {invoice_id!r} cannot be found")
+            _require_open_period(connection, period)
+            receipt = connection.execute(
+                "SELECT amount_twd, unapplied_twd FROM bank_receipts WHERE id = ?", (receipt_id,)
+            ).fetchone()
+            open_after, unapplied_after = Decimal(str(open_twd)) + amount, Decimal(str(receipt[1])) + amount
+            if open_after > Decimal(str(original)) or unapplied_after > Decimal(str(receipt[0])):
+                raise IntegrityRejected("state", f"returning {amount} exceeds invoice {invoice_id!r} or its receipt")
+            connection.execute("DELETE FROM payment_applications WHERE id = ?", (application_id,))
+            connection.execute("UPDATE ar_items SET open_twd = ? WHERE id = ?", (float(open_after), item_id))
+            connection.execute(
+                "UPDATE bank_receipts SET unapplied_twd = ? WHERE id = ?", (float(unapplied_after), receipt_id)
+            )
+            changes = [
+                {"table": "payment_applications", "action": "delete",
+                 "row": {"id": application_id, "receipt_id": receipt_id, "invoice_id": invoice_id, "amount_twd": applied}},
+                {"table": "ar_items", "action": "update", "row": _document(connection, "ar_items", item_id)},
+                {"table": "bank_receipts", "action": "update", "row": _document(connection, "bank_receipts", receipt_id)},
+            ]
+            journal = _reverse_journal(
+                connection, journals[-1], case_id=case_id, period=period, reference_id=receipt_id
+            )
+            return {"document_type": "invoice", "document_id": invoice_id, "changes": changes + journal}
+
+        return execute(
+            "reverse_payment_application", idempotency_key, request, apply, preview=preview, faults=self._faults
         )
 
     def _undo_status(

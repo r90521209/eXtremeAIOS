@@ -18,7 +18,7 @@ SQLite `var/<tenant>/erp.sqlite`。
 | `sales_orders` | id、客戶、來源單據、明細、付款條件、要求交期（`requested_date`，可為空）、信用狀態（credit_hold、released）、狀態（open、cancelled） |
 | `production_orders` | id、訂單、明細、到期日、狀態（released、completed、cancelled） |
 | `shipments` | id、訂單、明細、收貨地址、狀態（released、delivered）、時間 |
-| `invoices` | id、發票號碼、訂單、出貨單、未稅金額、稅額、到期日、狀態 |
+| `invoices` | id、發票號碼、訂單、出貨單、未稅金額、稅額、到期日、狀態（issued、credited 已折讓） |
 | `ar_items` | 發票、原始金額、未收金額 |
 | `bank_receipts` | id、付款人、金額、參考號、未沖銷金額、入帳時間 |
 | `payment_applications` | 收款、發票、金額 |
@@ -115,6 +115,7 @@ ERP 沒有遷移機制：後續切片新增資料表時，以 `demo reset` 重�
 **XAIOS-205（RA-3 科目對帳與暫估）實作的部分**：
 
 - `open_items`（id、科目、公司、金額、日期、來源文件）、`contract_liability_schedule`（公司、期間、合約、金額）。兩張都是期間資料（`seed-period` 載入），沒有寫入函式。
+- 計算基礎 `calculation_bases` 的明細可帶 `delivery_note_id`（XAIOS-275），用來把已收貨未到票的明細連到 P2P 送貨單；閘道在 `adjusting_journal.post` 據此拒絕已入帳的收貨（見 `gateway.md`）。示範種子資料沒有這個欄位。
 - `reconciliation_certificates`（結帳執行、公司、科目、總帳餘額、佐證餘額、調節項目、項目合計、未解釋差額、最舊項目天數、狀態 active／revoked）。
 - `bank_statement_lines` 的類型欄位名稱是 `line_type`，`get_bank_statement_lines` 回傳它。期初餘額明細不算收付款：付款對帳只取 `transaction`，結帳檢查清單的「銀行對帳單至期末」也只看 `transaction`。
 - `journals` 新增 `adjustment_type`、`auto_reversal_date`、`reverses_journal_id`（迴轉分錄指向原分錄）。同一調整類型、基礎文件、公司、期間只能有一張 parked 或 posted（資料庫唯一索引），reversed 的不計。內容雜湊只在這三欄有值時涵蓋它們，既有分錄的雜湊不變。
@@ -216,7 +217,7 @@ XAIOS-204 的五個讀取工具（唯讀）：
 
 R2R 四個讀取工具（唯讀）：
 
-- `get_entities(close_run_id?)`：公司（id、名稱、角色 parent／subsidiary、幣別、母公司、持股比例）、關係人科目對、`is_group`。不給 `close_run_id` 時，`is_group` 為 ERP 內的公司多於一家時為 true（行為不變）。給了 `close_run_id`（案件事實 `cutoff.close_run_id`）時，只看該結帳執行的公司範圍：回傳的公司只含範圍內的公司，`is_group` 為範圍內公司多於一家時為 true。讀取時一併核對該結帳執行屬於呼叫端所指的案件（`close_runs` 的案件欄位）；結帳執行不存在或不屬於該案件，回 `NOT_FOUND`，略過因此被拒（D51）。
+- `get_entities(close_run_id?)`：公司（id、名稱、角色 parent／subsidiary、幣別、母公司、持股比例）、關係人科目對、`is_group`。不給 `close_run_id` 時，`is_group` 為 ERP 內的公司多於一家時為 true（行為不變）。給了 `close_run_id`（案件事實 `cutoff.close_run_id`）時，只看該結帳執行的公司範圍：回傳的公司只含範圍內的公司，`is_group` 為範圍內公司多於一家時為 true。讀取時一併核對該結帳執行屬於呼叫端所指的案件（`close_runs` 的案件欄位）；結帳執行不存在或不屬於該案件，回 `NOT_FOUND`，略過因此被拒（D51）。給了 `close_run_id` 時另回 `grni_basis_twd`（D87，XAIOS-360）：該結帳執行期間、範圍內各公司 `goods_received_not_invoiced` 計算基礎的合計，取到分；任一公司缺基礎列為 `null`（沒有列不等於 0）。不給時沒有這個欄位。
 - `get_period(period, entity_id?)`：每家公司該期間的狀態（open、closing、locked）、結帳執行 id、鎖定時間；沒有符合的期間回 `NOT_FOUND`。
 - `get_trial_balance(period, entity_id?, consolidated?)`：單一公司截至該期間（含）的累計試算表，每個科目一行（借方、貸方、餘額），加上借貸合計與 `balanced`。合併試算表待合併步驟實作，之前要求 `consolidated` 或不給 `entity_id` 一律回 `SCHEMA_VIOLATION`。
 - `get_close_checklist(close_run_id)`：結帳執行範圍內各公司，ERP 對五個檢查項目（銀行對帳單至期末、子帳彙總、計算基礎、匯率、子公司報表包）持有與否（`obtained`）與原因。這只是證據；「不適用」由閘道依固定規則判定（見 `docs/specs/gateway.md`），不在此讀取。ERP 沒有匯率表與子公司報表包表：範圍內全為 TWD 或沒有子公司時視為不需要而取得，否則回未取得。
@@ -268,6 +269,50 @@ P2P 的連帶效果：
 
 - 「發票已認列」＝以該發票為參照的分錄還有任一科目淨額不為 0（沖銷後淨額為 0，可再認列）。認列寫入、`not_already_recognized`、`close.initiate` 與應收子帳的未過帳單據數都用這個定義。
 - 期間營收＝4101 的貸方減借方（營收報告的寫入與 `ties_to_gl` 都用淨額）。
+
+**O2C 單據狀態的補償（XAIOS-243）。** 五個補償都以原寫入回傳的 `document_id`（訂單或發票）為對象，核對單據屬於本案件。狀態不符就以 `state` 拒絕、不寫入，動作停在 `failed`，由人處理：補償可能在中斷續跑後才發生，不能撤掉後面已合法完成的工作。
+
+| 補償（原寫入） | 可以補償的狀態 | 復原 |
+|---|---|---|
+| `cancel_sales_order`（`create_sales_order`） | 訂單 open、credit_hold，沒有保留、未取消的生產工單、出貨單 | 訂單改為 cancelled |
+| `set_order_credit_status_hold`（`set_order_credit_status`） | 訂單 open、released，沒有保留、未取消的生產工單、出貨單 | 信用狀態改回 credit_hold |
+| `release_reservation`（`reserve_stock`） | 訂單 open、有保留，沒有出貨單與已完工的生產工單（完工的成品也保留在同一列，D66） | 刪除該訂單的全部保留，庫存的保留量扣回同量 |
+| `issue_credit_note`（`issue_invoice`） | 發票 issued、未收任何款項、營收未認列 | 發票改為 credited，未收金額改為 0（開票沒有分錄，所以不寫分錄） |
+| `reverse_payment_application`（`apply_payment`） | 發票恰好一筆收款沖銷，訂單沒有已結的對帳 | 刪除該筆沖銷，金額加回未收金額與收款未沖銷金額，並以 `REV-<原分錄編號>`、同期間、同參照寫入借貸相反的收款分錄；期間不收分錄時拒絕（D82） |
+
+- 前兩個與折讓：已經在復原後的狀態時成功且不變。另外兩個會刪除資料列，沒有東西可復原時拒絕。同一冪等鍵重送一律回傳第一次的結果。
+- 已折讓的發票不能認列營收、不能收款，同一出貨單也不能再開發票。它不算未過帳單據（`close.initiate`、應收子帳），否則該月子帳永遠無法關閉。
+- 限制：原寫入只回傳發票或訂單編號，所以同一發票有多筆沖銷時拒絕補償；庫存保留以整張訂單釋放。
+
+**P2P 請購到應付的補償（XAIOS-233）。** 十一個補償都只收原寫入回傳的 `document_id`（另核對屬於本案件），其餘從 ERP 讀取。只在下列狀態復原；其他狀態以 `state` 拒絕且不寫入，動作停在 `failed` 由人處理（中斷的執行可能很晚才讀回與補償，之後合法完成的工作不可被撤掉）。
+
+| 補償 | 只在此狀態 | 復原 |
+|---|---|---|
+| `cancel_purchase_requisition` | 請購 open、沒有預算保留（含已釋放的）、沒有尋源事件 | 改 cancelled |
+| `release_budget_commitment` | 保留 committed、請購沒有尋源事件 | 改 released，扣回成本中心已保留金額 |
+| `cancel_sourcing_event` | 沒有詢價單 | 刪除該列 |
+| `cancel_rfq` | 詢價單 sent、沒有報價 | 改 cancelled |
+| `revoke_award` | 詢價單 awarded、沒有未取消的採購單 | 回到 sent，清掉 `awarded_quote_id` |
+| `cancel_purchase_order` | 採購單 issued、沒有送貨單 | 改 cancelled |
+| `reverse_goods_receipt` | 收貨 posted、沒有品檢報告 | 刪除收貨；扣回待驗庫存；`open_qty` 重算為訂購量減其他收貨量（最小 0；超收時不可直接加回）；鏡像分錄 |
+| `reverse_inspection_result` | 已判定、該採購單沒有 matched 或 posted 的發票 | 庫存回到待驗；清掉判定；收貨回到 posted |
+| `cancel_supplier_invoice` | 發票 registered | 刪除該列；`inbound_invoices.registered` 回 0 |
+| `reblock_invoice_match` | 發票 matched、沒有應付項目 | 回到 registered、`payment_block` 回 match_pending、清掉 `match_result` |
+| `reverse_supplier_invoice` | 應付未付金額等於原額、沒有任何付款提案（含已取消） | 刪除應付項目；發票回 matched；保留回 committed；`committed_twd` 加回、`spent_twd` 扣回；鏡像分錄 |
+
+- 鏡像分錄：只新增借貸相反的分錄（`REV-<原分錄編號>`、同期間、同參照），原分錄不改不刪；同一參照先前已沖銷過的不重複沖銷。期間不收分錄時拒絕（D82）。
+- 已補償過：資料列仍在的，再呼叫成功且不變；資料列已刪除的，同一冪等鍵回傳先前結果，其他鍵以 `reference` 拒絕。
+
+**付款的補償（XAIOS-246）。** 規則同上（只收 `document_id`、核對本案件、其他狀態拒絕且不寫入）。
+
+| 補償 | 只在此狀態 | 復原 |
+|---|---|---|
+| `cancel_payment_proposal` | 付款提案 proposed | 改 cancelled（同一應付可再提案） |
+| `revoke_payment_authorization` | 提案 authorized 且沒有任何銀行付款 | 回到 proposed，清掉 `authorized_by`、`authorized_role`、`authorized_at` |
+| `reopen_payment_reconciliation` | 對帳紀錄存在 | 刪除該筆 closed 紀錄；應付、銀行明細、總帳不動 |
+
+- 已送出付款（executed）的提案一律拒絕：復原會隱藏一筆付款，並可能重複付款。
+- `revoke_payment_authorization` 先查銀行付款，再判斷「已是 proposed」：只有沒有銀行付款且三個授權欄位皆空，才視為已撤銷而成功；否則拒絕。
 
 ## 4. 外部世界模擬
 
