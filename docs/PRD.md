@@ -7904,7 +7904,7 @@ Scenario: AC2 查不到產生者就不過帳
 ```
 測試：兩個，一條驗收一個。前置：XAIOS-256。
 
-## XAIOS-336 step-protocol section 6: an approved but not yet executed action must not be read as still pending (approved, not yet merged)
+## XAIOS-336 step-protocol section 6: an approved but not yet executed action must not be read as still pending (implemented)
 
 ### 使用者故事
 身為需求方，我要代理在人核准後被喚醒時，能照說明直接執行已核准的動作，這樣案件不會因為說明寫錯而停住、多花一次執行的錢。
