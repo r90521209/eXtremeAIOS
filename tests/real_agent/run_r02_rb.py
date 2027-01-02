@@ -25,7 +25,7 @@ import argparse
 import sys
 import time
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -53,12 +53,29 @@ MAX_LEASE_WAIT_SECONDS = 25 * 60  # the step protocol claims for 20 minutes; a l
 NOTE = "R-B approval given by the runner; no real person decided"
 
 
+Hook = Callable[[Path, str, Runner, str], list[dict[str, Any]]]  # (root, case_id, runner, operator) -> actions
+
+
 @dataclass(frozen=True)
 class Scenario:
     name: str
     period: str
     entity: str
     approvals: Mapping[str, str]  # action type -> approver role: each is approved once, nothing else is approved
+    # Success is this one open exception on ``stop_step``, after every approval above, instead of a closed case.
+    stop_exception: str | None = None
+    stop_step: str | None = None
+    before_first_wake: Hook | None = None
+    before_approval: Mapping[str, Hook] = field(default_factory=dict)  # action type -> done right before approving it
+    before_round: Callable[[Path, str, dict[str, Any]], None] | None = None  # may raise HumanStop
+    # Called after success; returns what went wrong, or None.
+    after_goal: Callable[[Path, argparse.Namespace, list[dict[str, Any]]], str | None] | None = None
+    notes: dict[str, Any] = field(default_factory=dict)  # filled by the hooks, added to runset.json
+
+    @property
+    def goal(self) -> str:
+        """The ``stop`` of a run that reached the scenario's end."""
+        return f"open_exception: {self.stop_exception}" if self.stop_exception else "closed"
 
 
 R02 = Scenario("r02", "2026-10", "E-TW01", {
@@ -108,6 +125,18 @@ def lease_wait(steps: list[dict[str, Any]], waited: set[tuple[str, str]],
              "ok": True, "wait_seconds": round(seconds)}]
 
 
+def exception_stop(scenario: Scenario, view: dict[str, Any], approved: set[str]) -> str:
+    """The ``stop`` for a case with open exceptions: the goal only for exactly the expected end."""
+    found = [(str(e.get("exception_type")), str(e.get("step_id"))) for e in view["open_exceptions"]]
+    kinds = ", ".join(sorted({kind for kind, _ in found}))
+    if scenario.stop_exception is None:
+        return f"open_exception: {kinds}"
+    expected = [(scenario.stop_exception, scenario.stop_step)]
+    if found == expected and not view["open_approvals"] and approved == set(scenario.approvals):
+        return scenario.goal
+    return f"unexpected_end: open exceptions {found}, approvals given {sorted(approved)}"
+
+
 def r2r_actions(scenario: Scenario) -> Callable[..., list[dict[str, Any]]]:
     """The ``next_actions`` of ``drive``: the expected approvals, else the wait for a lease."""
     approved: set[str] = set()
@@ -116,9 +145,10 @@ def r2r_actions(scenario: Scenario) -> Callable[..., list[dict[str, Any]]]:
     def next_actions(root: Path, case_id: str, view: dict[str, Any], done: set[str], runner: Runner,
                      operator: str) -> list[dict[str, Any]]:
         data = root / "data"
+        if scenario.before_round:
+            scenario.before_round(root, case_id, view)
         if view["open_exceptions"]:
-            kinds = ", ".join(sorted({str(e.get("exception_type")) for e in view["open_exceptions"]}))
-            raise HumanStop(f"open_exception: {kinds}")
+            raise HumanStop(exception_stop(scenario, view, approved))
         pending = []
         for item in view["open_approvals"]:
             if item["id"] in done:
@@ -130,6 +160,11 @@ def r2r_actions(scenario: Scenario) -> Callable[..., list[dict[str, Any]]]:
             pending.append((item, action))
         out = []
         for item, action in pending:
+            hook = scenario.before_approval.get(action)
+            if hook:
+                out += hook(root, case_id, runner, operator)
+                if not all(entry["ok"] for entry in out):
+                    break  # nothing is approved after a failed step; ``drive`` stops on it
             who = human_for_role(item["approver_role"])
             run = runner(data, "approve", item["id"], "--as", who, "--decision", "approved", "--note", NOTE)
             out.append(_action("approval", item["id"], run, decided_by=who, role=item["approver_role"],
@@ -147,11 +182,21 @@ def run_scenario(scenario: Scenario, args: argparse.Namespace) -> int:
     case_id, exit_code, stop, rounds, status = "", None, "error", 0, None
 
     try:
-        case_id = open_case(root, scenario, setup, actions, args.act_as or OPERATOR)
+        operator = args.act_as or OPERATOR
+        case_id = open_case(root, scenario, setup, actions, operator)
         print(f"case {case_id}, run set {root}")
+        if scenario.before_first_wake:
+            done = scenario.before_first_wake(root, case_id, tool, operator)
+            actions += done
+            if not all(entry["ok"] for entry in done):
+                raise RuntimeError(f"the step before the first wake failed: {done}")
         exit_code, stop, rounds, status = drive(
             root, case_id, args, lambda view: "closed" if view["case"]["status"] == "closed" else None, actions,
             next_actions=r2r_actions(scenario), after_dispatch=lambda n: preflights.append(preflight_note(root, n)))
+        if scenario.after_goal and stop == scenario.goal:
+            problem = scenario.after_goal(root, args, actions)
+            preflights.append(preflight_note(root, rounds + 1))
+            stop = problem or stop
     except BaseException as exc:
         stop, rounds = f"error: {type(exc).__name__}: {exc}", len(preflights)
         raise
@@ -163,10 +208,10 @@ def run_scenario(scenario: Scenario, args: argparse.Namespace) -> int:
         write_runset(root, case_id, {
             "scenario": scenario.name, "setup": setup, "human_actions": actions, "act_as": args.act_as,
             "real_person_decided": False, "rounds": rounds, "final_status": status, "stop": stop,
-            "dispatcher_exit": exit_code, "preflights": preflights, "sim_time": clock,
+            "dispatcher_exit": exit_code, "preflights": preflights, "sim_time": clock, **scenario.notes,
         })  # fmt: skip
         print(f"stop: {stop}, case status {status}, {rounds} rounds; runset {root / 'runset.json'}")
-    return 0 if stop == "closed" else 1
+    return 0 if stop == scenario.goal else 1
 
 
 def parser(description: str) -> argparse.ArgumentParser:
