@@ -156,6 +156,7 @@ def verify_chain(case_id: CaseId = None) -> dict[str, Any]:
 _HUMAN_BUILDER = "human:builder"
 _REF_TYPES = frozenset({"erp_document", "work_item", "file", "policy_version", "config_commit", "case_fact"})
 _SUMMARY_MAX = 500
+_REVIEWED_KEYS = ("document_type", "document_id", "content_hash")
 # Codes from contracts/evidence.tools.yaml (a contract test keeps these equal to it).
 _DECISION_ERRORS = frozenset({"SCHEMA_VIOLATION", "NOT_IN_ROSTER", "ACTOR_MISMATCH", "CHAIN_BROKEN", "INTERNAL_ERROR"})
 _REVIEW_ERRORS = frozenset(
@@ -211,6 +212,19 @@ def _check_refs(refs: list[Any]) -> list[Any]:
     return refs
 
 
+def _check_reviewed(items: list[Any]) -> list[Any]:
+    """Format only (XAIOS-323): whether the listed documents are the right ones is the gateway's decision."""
+    for i, item in enumerate(items):
+        if not isinstance(item, dict) or not all(
+            isinstance(item.get(key), str) and item[key].strip() for key in _REVIEWED_KEYS
+        ):
+            raise _bad(
+                f"reviewed[{i}] must be an object with non-blank strings {', '.join(_REVIEWED_KEYS)}; "
+                "fix it and call again."
+            )
+    return items
+
+
 def _check_finite(name: str, value: Any) -> None:
     """Reject NaN/Infinity early (iterative: no recursion-depth dependence)."""
     stack = [value]
@@ -250,7 +264,7 @@ def _append(
     except (ValueError, TypeError):
         # Raised for values chain.append cannot store; its message may echo input, so it is not returned.
         raise _bad(
-            "a value in alternatives_considered, data_refs or findings cannot be stored (for example NaN, "
+            "a value in alternatives_considered, data_refs, findings or reviewed cannot be stored (for example NaN, "
             "Infinity or nesting too deep); fix it and call again."
         ) from None
 
@@ -292,8 +306,12 @@ def make_write_tools(roster: Mapping[str, Any]) -> tuple[Callable[..., dict[str,
         step_id: Text = None,
         verdict: Text = None,
         findings: Items = None,
+        reviewed: Items = None,
     ) -> dict[str, Any]:
-        """Record an independent review (assurance-verifier only). Append-only."""
+        """Record an independent review (assurance-verifier only). Append-only.
+
+        reviewed: the documents you checked, each {document_type, document_id, content_hash} as you read them.
+        """
         _text("actor", actor)
         _text("run_id", run_id)
         case = check_case_id(case_id)
@@ -303,9 +321,13 @@ def make_write_tools(roster: Mapping[str, Any]) -> tuple[Callable[..., dict[str,
         if not isinstance(findings, list):
             raise _bad("findings is required and must be an array (use [] for none); fix it and call again.")
         _check_finite("findings", findings)
+        data: dict[str, Any] = {"verdict": verdict, "findings": findings}
+        if reviewed is not None:
+            data["reviewed"] = _check_reviewed(_optional_list("reviewed", reviewed))
+            _check_finite("reviewed", reviewed)
         identity = _authorize(actor, run_id, roster=roster, review=True)
         summary = f"independent review: {verdict}, {len(findings)} findings"
-        record_id = _append(case, "independent_review", identity, summary, {"verdict": verdict, "findings": findings}, step, [])
+        record_id = _append(case, "independent_review", identity, summary, data, step, [])
         return {"record_id": record_id}
 
     return append_decision, append_review
