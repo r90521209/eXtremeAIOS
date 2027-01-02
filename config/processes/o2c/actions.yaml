@@ -158,7 +158,7 @@ actions:
     derived: [recognized_twd, trigger_met]
     invariants:
       - {id: trigger_met, rule: tenant revenue recognition trigger has occurred for this order}
-      - {id: not_already_recognized, rule: no revenue journal exists for this invoice}
+      - {id: not_already_recognized, rule: no revenue journal stands for this invoice (a reversed one does not)}
       - {id: amount_ex_vat, rule: recognized amount equals invoice amount excluding VAT}
       - {id: period_open, rule: accounting period is open}
     compensation: reverse_revenue_journal

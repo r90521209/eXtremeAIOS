@@ -22,9 +22,9 @@ SQLite `var/<tenant>/erp.sqlite`。
 | `ar_items` | 發票、原始金額、未收金額 |
 | `bank_receipts` | id、付款人、金額、參考號、未沖銷金額、入帳時間 |
 | `payment_applications` | 收款、發票、金額 |
-| `reconciliations` | 訂單、狀態、差額 |
+| `reconciliations` | 訂單、狀態（closed、reopened；每張訂單最多一筆 closed）、差額 |
 | `gl_entries` | 分錄編號、期間、科目、借、貸、參考單據 |
-| `revenue_reports` | id、期間、總額、狀態 |
+| `revenue_reports` | id、期間、總額、狀態（published、withdrawn；每期最多一筆 published） |
 | `outbox` | id、客戶或供應商（恰好一個）、收件人、範本、內容、相關單據、狀態、附件（系統產生的詢價單，僅供應商訊息） |
 | `events` | 遞增序號、類型、案件、相關單據、內容、發生時間、是否已處理、`source`（來源類型、輸入者、輸入時間、交易編號、證據參照；見第 4 節） |
 | `idempotency` | 冪等鍵、操作、結果 |
@@ -263,6 +263,11 @@ P2P 的連帶效果：
 **合約與生產工單（XAIOS-248）。** `create_contract` 只收報價編號與客戶編號（客戶只用來與報價比對；條款即報價內容，`contracts` 不另存），寫入時重查報價存在、屬於該客戶、已接受、沒有未取消的合約（資料庫唯一索引），建立狀態為 sent_for_signature 的合約。`create_production_order` 在同一交易內重查訂單 open 且已放行，重算每個品項的缺料（訂購量減已為該訂單保留量、再減該訂單已出貨量（released 或 delivered），最小為 0，D51、D68），明細必須逐品項等於缺料，且同一訂單同一品項沒有 released 工單；工單明細寫入交易內算出的缺料，`due_date` 必須是 YYYY-MM-DD 日期；不改庫存。`contract`、`production_order` 可用 `get_document`、`search_documents` 讀取。`outbox_send` 的相關單據可以是合約（客戶取自其報價）。生產完工見第 4 節 XAIOS-268；合約簽回與以合約建單見第 4 節 XAIOS-267。
 
 **合約與生產工單的補償（XAIOS-266）。** `cancel_contract`、`cancel_production_order` 只以原寫入回傳的 `document_id` 查回單據，只改 `status`，不動庫存與 `signed_at`。合約 sent_for_signature、工單 released 改為 cancelled；已是 cancelled 成功且不變；合約 signed、工單 completed 以 `state` 拒絕；單據不存在以 `reference` 拒絕。拒絕時動作停在 `failed` 並開例外，由人處理。
+
+**O2C 營收與對帳的補償（XAIOS-232）。** 四個補償都以原寫入回傳的 `document_id` 為對象，保留歷史、不刪資料列。`cancel_quotation` 把 issued 的報價改為 cancelled。`reverse_revenue_journal` 以 `REV-<原分錄編號>`、同期間、同參照寫入借貸相反的分錄（只限發票的營收分錄）；期間不收分錄時拒絕（D82），動作停在 `failed`。`withdraw_revenue_report` 把 published 改為 withdrawn，`reopen_reconciliation` 把 closed 改為 reopened。已補償過的再呼叫成功且不變。後三個另核對單據屬於本案件。
+
+- 「發票已認列」＝以該發票為參照的分錄還有任一科目淨額不為 0（沖銷後淨額為 0，可再認列）。認列寫入、`not_already_recognized`、`close.initiate` 與應收子帳的未過帳單據數都用這個定義。
+- 期間營收＝4101 的貸方減借方（營收報告的寫入與 `ties_to_gl` 都用淨額）。
 
 ## 4. 外部世界模擬
 

@@ -175,25 +175,29 @@ CREATE TABLE payment_applications (
     applied_at  TEXT NOT NULL
 ) STRICT;
 
--- reconciliation.close (XAIOS-154): one reconciliation per order; the difference is the gateway's derived fact.
+-- reconciliation.close (XAIOS-154): one closed reconciliation per order; the difference is the gateway's derived fact.
+-- Its compensation (XAIOS-232) marks the row reopened; the row stays.
 CREATE TABLE reconciliations (
     id             TEXT PRIMARY KEY NOT NULL,
-    order_id       TEXT NOT NULL UNIQUE REFERENCES sales_orders (id),
+    order_id       TEXT NOT NULL REFERENCES sales_orders (id),
     case_id        TEXT,
-    status         TEXT NOT NULL CHECK (status IN ('closed')),
+    status         TEXT NOT NULL CHECK (status IN ('closed', 'reopened')),
     difference_twd REAL NOT NULL,
     closed_at      TEXT NOT NULL
 ) STRICT;
+CREATE UNIQUE INDEX one_closed_reconciliation_per_order ON reconciliations (order_id) WHERE status = 'closed';
 
 -- report.publish (XAIOS-160): one published revenue report per period; the total is the gateway's derived fact.
+-- Its compensation (XAIOS-232) marks the row withdrawn; the row stays.
 CREATE TABLE revenue_reports (
     id        TEXT PRIMARY KEY NOT NULL,
-    period    TEXT NOT NULL UNIQUE,
+    period    TEXT NOT NULL,
     case_id   TEXT,
     total_twd REAL NOT NULL,
-    status    TEXT NOT NULL CHECK (status IN ('published')),
+    status    TEXT NOT NULL CHECK (status IN ('published', 'withdrawn')),
     published_at TEXT NOT NULL
 ) STRICT;
+CREATE UNIQUE INDEX one_published_report_per_period ON revenue_reports (period) WHERE status = 'published';
 
 CREATE TABLE events (
     seq                 INTEGER PRIMARY KEY,
