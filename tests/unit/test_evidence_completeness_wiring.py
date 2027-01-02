@@ -67,7 +67,7 @@ def test_a_long_review_keeps_its_verdict(env: None) -> None:
     case_id = adapter.create("case", {"process_id": "p2p", "title": "case"}, "k-case").item["id"]
     fields = {"process_id": "p2p", "title": "step", "step_id": "payment_proposal", "role": "payables"}
     adapter.create("step", {**fields, "case_id": case_id}, "k-step")
-    created = {"erp_refs": {"document_id": "PP-1"}}
+    created = {"erp_refs": {"document_type": "payment_proposal", "document_id": "PP-1"}}
     chain.append(case_id, "execution", AGENT, "proposed", created, step_id="payment_proposal")
     erp = _ProposalErp(case_id)
     _, check = evidence.make_read_tools(
