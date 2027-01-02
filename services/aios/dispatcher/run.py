@@ -444,7 +444,7 @@ class Dispatcher:
                               f"{step['step_id']} is over its time limit; exception {out['exception']['id']}")  # fmt: skip
                     done += 1
             finally:
-                lock.unlink(missing_ok=True)
+                launch.remove_file(lock)
         except ToolError as exc:  # a step that still waits is looked at again by the next pass
             self._log(case_id, False, "wait_timeout", f"the wait could not be timed out: {exc}")
         return done
