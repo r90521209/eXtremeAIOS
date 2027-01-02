@@ -97,6 +97,8 @@ Goal: each listed account explained against something outside the general ledger
 - Reconcile only after the batch of the period is posted.
 - Select the open items that explain the difference and action
   `account_reconciliation.certify`. The gateway computes the unexplained remainder.
+- Goods received not invoiced are accrued in the next step, so 1215 and 2179 are explained here by
+  their open items of this period. The sign-off checks that 1215 then equals the basis.
 - Unexplained difference or old reconciling items go to a human. An item you cannot trace to
   a document stays unexplained; do not attach an unrelated item because the amount fits.
 - A difference whose cause is documented may become an adjustment in the next step. Note the
@@ -201,6 +203,9 @@ Goal: a human signs off the statements and disclosures with the whole close in f
 - Denied: outcome `rejected`, open `approval_rejected` quoting the reviewer's note.
 - `EXPIRED` or `versions_current` failed: the books or a version changed since it was prepared.
   Do not work around it; read what changed, and open an exception if this step cannot fix it.
+- `grni_accrual_agrees` failed: 1215 is not the amount of the goods received not invoiced basis
+  (`get_calculation_basis`). You cannot correct either; open `reconciliation_difference` with both
+  amounts.
 - After execution read the sign-off (`get_document` `statements_signoff`) for the facts.
 - Produces: `signoff.id`, `signoff.signed_by_role`, `signoff.signed_at`.
 
