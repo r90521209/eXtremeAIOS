@@ -5700,7 +5700,7 @@ XAIOS-221 Q6 A 的 P2P 部分；m1 精煉並拆出付款類 XAIOS-246。
 ### 依賴
 R-A（XAIOS-202）、XAIOS-232、XAIOS-243 完成後開發；XAIOS-220 已合併。
 
-## XAIOS-246 模擬 ERP：P2P 付款類補償 (G1 approved 2026-12-29; blocked until XAIOS-233 is done)
+## XAIOS-246 模擬 ERP：P2P 付款類補償 (implemented)
 
 ### 來源
 自 XAIOS-233 拆出（m1）。
