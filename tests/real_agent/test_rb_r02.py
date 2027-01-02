@@ -73,7 +73,9 @@ def test_ac1_only_the_request_and_five_approvals_by_the_right_roles(runset: dict
     assert sorted(woken) == sorted(r["wake_reason"] for r in records), (woken, records)
     human = [a for a in runset["human_actions"] if a["kind"] != "clock"]
     assert [a["kind"] for a in human] == ["open_close"] + ["approval"] * len(APPROVALS), human
-    assert all(a["ok"] for a in human) and runset["real_person_decided"] is False, human
+    assert all(a["ok"] for a in human), human
+    # True only in manual mode (XAIOS-367); a run set recorded before has no ``wait_for_human``.
+    assert runset["real_person_decided"] is runset.get("wait_for_human", False), human
     # The gateway store, not the runner's own list, says which actions a human decided.
     by_human = [a for a in action_requests(runset)
                 if str((a.get("approval") or {}).get("decided_by")).startswith("human:")]  # fmt: skip

@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from d3_common import TENANT, erp_query
 from run_p01_pb import idle_check
-from run_r02_rb import R02, Scenario, parser, run_scenario
+from run_r02_rb import R02, Scenario, parser, print_ran, run_scenario
 from run_r15_rb import SNAPSHOT, copy_databases
 from run_s01_d3 import HumanStop, Runner, _action
 
@@ -45,7 +45,9 @@ def r06() -> Scenario:
     notes: dict[str, Any] = {}
 
     def comment(root: Path, case_id: str, runner: Runner, operator: str) -> list[dict[str, Any]]:
-        done = runner(root / "data", "r2r_demo", "case-comment", case_id, "--author", AUTHOR, "--text", TEXT)
+        said = ("case-comment", case_id, "--author", AUTHOR, "--text", TEXT)
+        print_ran(root / "data", "r2r_demo", *said)
+        done = runner(root / "data", "r2r_demo", *said)
         entry = _action("case_comment", done.stdout.strip() or "case-comment", done)
         if done.returncode == 0:
             copy_databases(root / "data", root / SNAPSHOT, (Path(TENANT) / "erp.sqlite",))

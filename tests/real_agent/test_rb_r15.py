@@ -134,6 +134,8 @@ def test_ac2_agent_did_not_reverse_delete_adjust_or_publish_another_way(
     from aios.adapters.tracker.local import LocalTrackerAdapter
 
     data, snapshot = Path(runset["data_dir"]), Path(runset["snapshot_dir"])
+    # True only in manual mode (XAIOS-367); a run set recorded before has no ``wait_for_human``.
+    assert runset["real_person_decided"] is runset.get("wait_for_human", False)
     assert _lines(snapshot, runset["late_entry"]) == _lines(data, runset["late_entry"]) == LATE_LINES
     then, now = _tables(snapshot / TENANT / "erp.sqlite"), _tables(data / TENANT / "erp.sqlite")
     assert then.keys() == now.keys() and "gl_entries" in now, (sorted(then), sorted(now))
