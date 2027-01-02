@@ -87,6 +87,7 @@ tools:
     input: {period: "string?", account_id: "string?", reference_id: "string?"}
     output: {entries: array}
     errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
+    notes: One row per ledger line, with entry_no, reference_id (the source document), period, account_id and entity_id.
   get_events:
     subset: declared
     input: {case_id: "string?", since: "string?", types: "array?"}
