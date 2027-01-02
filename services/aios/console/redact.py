@@ -10,7 +10,8 @@
   Over-masking a phone number is accepted.
 - The account on a supplier's invoice is the supplier's free text too (XAIOS-356): the field is masked by name, but
   only its first such digit run is looked for elsewhere. Otherwise an invoice that says ``case_id`` or the number of
-  the purchase order as its account would mask that key or number in every response.
+  the purchase order as its account would mask that key or number in every response. What the rule does not catch
+  (shorter, with letters, other separators, a second number) is sent as it is where other text repeats it.
 - Accounts are replaced in strings and dictionary keys only, never in the serialized text: outside parties write
   account numbers and notes, and a run such as 100000000 must not turn an amount into invalid JSON.
 - No value of an environment variable whose name contains TOKEN, KEY, SECRET, PASSWORD or CREDENTIAL, and no
