@@ -1,7 +1,15 @@
 """The dispatcher main loop (milestone D3, XAIOS-173): wake an orchestrator run when something changed.
 
 ``python -m aios.dispatcher.run --data-dir <dir> [--until-idle] [--ledger P] [--runs-dir D] [--claude EXE]
-[--max-iterations N] [--poll-seconds S]``. Spec: docs/specs/dispatcher.md sections 1-3 and 8, decision D50.
+[--max-iterations N] [--poll-seconds S] [--cap-usd X] [--stop-with-parent]``. Spec: docs/specs/dispatcher.md
+sections 1-3 and 8, decisions D50 and D77.
+
+``--stop-with-parent`` (off by default) ends the dispatcher, with the claude it started, when its stdin reaches end
+of file, which happens when the process that holds the other end of the pipe dies, however it dies.
+
+``--cap-usd`` only lowers the milestone and stop thresholds of the ``budget`` section. A case whose facts say
+``handler = "script"`` or that is listed in ``dispatcher/parked.json`` is never woken (an unreadable list wakes
+nothing). A ``dispatcher/running.json`` left by a killed process is charged to the ledger at start.
 
 No process logic and no model call live here. Each iteration reads the cases from the tracker and the events from
 the ERP, evaluates ``wake_rules`` of ``config/runtime/dispatcher.yaml`` in order for every open case and starts
@@ -23,19 +31,65 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
+import signal
+import subprocess
 import sys
+import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import yaml
 
+from aios.common.filelock import FileLock
 from aios.dispatcher import launch, preflight
 
-__all__ = ["Dispatcher", "main"]
+__all__ = ["DEMO_LOCK", "Dispatcher", "main", "park", "parked_path", "read_parked"]
+
+HANDLER_SCRIPT = "script"
+PARK_LOCK_TIMEOUT = 10.0
+DEMO_LOCK = "demo-dispatcher"  # below the data root; held by a dispatcher started with --stop-with-parent
+DEMO_LOCK_TIMEOUT = 5.0
+
+
+def parked_path(base: Path) -> Path:
+    """``dispatcher/parked.json`` of the tenant directory ``base``: case ids that are never woken (D77)."""
+    return base / "dispatcher" / "parked.json"
+
+
+def read_parked(base: Path) -> frozenset[str] | None:
+    """The parked case ids; none while there is no file, ``None`` when the file cannot be read (wake nothing)."""
+    try:
+        data = json.loads(parked_path(base).read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return frozenset()
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(data, list) or not all(isinstance(item, str) for item in data):
+        return None
+    return frozenset(data)
+
+
+def park(base: Path, case_ids: Iterable[str]) -> None:
+    """Add ``case_ids`` to ``parked.json``: the only writer of the list, under its file lock.
+
+    A list that cannot be read is never overwritten (``ValueError``; it already wakes nothing). A failed lock or write
+    raises as it is.
+    """
+    path = parked_path(base)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with FileLock(path, timeout=PARK_LOCK_TIMEOUT):
+        parked = read_parked(base)
+        if parked is None:
+            raise ValueError("dispatcher/parked.json cannot be read")
+        temp = path.with_suffix(".tmp")
+        temp.write_text(json.dumps(sorted(parked | set(case_ids))) + "\n", encoding="utf-8")
+        os.replace(temp, path)
+
 
 REPO_ROOT = launch.REPO_ROOT
 DEFAULT_RUNS_DIR = REPO_ROOT / "experiments" / "d3" / "runs"
@@ -47,6 +101,7 @@ SERVICE_ACTOR = "service:dispatcher"
 BUDGET_SUBTYPES = ("error_max_budget_usd", "error_max_turns")
 NO_PROGRESS_RULES = ("new_case", "step_ready", "lease_expired")  # rules that can fire again on an unchanged case
 PREFLIGHT_TIMEOUT = 120.0
+PARENT_LOST_GRACE = 15.0  # seconds a clean exit may take after the parent is gone before the group is killed
 DECIDED = ("approved", "rejected")  # approval statuses that are a human's decision
 
 
@@ -92,6 +147,8 @@ def _parse(text: Any) -> datetime | None:
 class Dispatcher:
     """One data directory, one tenant; :meth:`iterate` is one pass of the main loop."""
 
+    parked: frozenset[str] = frozenset()  # read again by every iteration
+
     def __init__(
         self,
         data_dir: Path,
@@ -101,6 +158,7 @@ class Dispatcher:
         runs_dir: Path = DEFAULT_RUNS_DIR,
         claude: str | None = None,
         config_path: Path = launch.DISPATCHER_YAML,
+        cap_usd: float | None = None,
     ) -> None:
         from aios.adapters.tracker.local import LocalTrackerAdapter
         from aios.common.config import load_for_service
@@ -121,6 +179,8 @@ class Dispatcher:
         self.per_case = float(budget["per_case_usd"])
         self.milestone = float(budget["milestone_usd"])
         self.stop_usd = self.milestone * float(budget["stop_fraction"])
+        if cap_usd is not None:  # it can only lower the two thresholds, never raise them
+            self.milestone, self.stop_usd = min(self.milestone, cap_usd), min(self.stop_usd, cap_usd)
         self.ledger = Path(ledger) if ledger is not None else REPO_ROOT / budget["ledger"]
         self.interval = float(config["poll"]["tracker_interval_seconds"])
         self.base = self.data_dir / tenant
@@ -195,6 +255,10 @@ class Dispatcher:
         case_id = case["id"]
         if case["status"] != "open":
             return None, f"case is {case['status']}", [], None, None
+        if (case.get("facts") or {}).get("handler") == HANDLER_SCRIPT:
+            return None, "handled by a script (facts.handler); never woken", [], None, None
+        if case_id in self.parked:
+            return None, "parked (dispatcher/parked.json); never woken", [], None, None
         items = self.adapter.search(case_id=case_id)
         steps = [i for i in items if i["type"] == "step"]
         exceptions = [i for i in items if i["type"] == "exception"]
@@ -334,6 +398,11 @@ class Dispatcher:
             self._log(case_id, False, reason, "lock held for this case")
             return 0, False
         try:
+            # Read again immediately before the run: a case may have been parked during this iteration.
+            parked = read_parked(self.base)
+            if parked is None or case_id in parked:
+                self._log(case_id, False, reason, "parked since this iteration began, or the list cannot be read")
+                return 0, False
             self.state["consumed_events"] = sorted({*self.state["consumed_events"], *seqs})
             self._save_state()  # before the run: an event wakes at most one run
             budget = min(self.per_run, self.per_case - spent)
@@ -433,6 +502,11 @@ class Dispatcher:
         """One pass: ``(actions, exit code)``; ``actions`` counts runs started and exceptions opened."""
         self.iteration += 1
         actions = 0
+        parked = read_parked(self.base)
+        if parked is None:
+            self._log("", False, None, "dispatcher/parked.json cannot be read; no case is woken in this iteration")
+            return 0, 0
+        self.parked = parked
         for case in self.adapter.search(type="case", status=["open"]):
             case_id = case["id"]
             if self._is_blocked(case_id):
@@ -471,6 +545,53 @@ class Dispatcher:
         return actions, 0
 
 
+def _exit_cleanly_on_sigterm() -> None:
+    """A stop runs the ``finally`` blocks: the probe or run in progress is killed, charged and its lock released."""
+    def stop(signum: int, _frame: Any) -> None:
+        raise SystemExit(128 + signum)
+
+    try:
+        signal.signal(signal.SIGTERM, stop)
+    except ValueError:  # not the main thread (called in-process): nothing to install
+        pass
+
+
+def _kill_own_group() -> None:
+    """POSIX: kill what this process started, when it leads its own process group (never a caller's group)."""
+    if os.name != "nt" and os.getpgrp() == os.getpid():
+        os.killpg(os.getpid(), signal.SIGKILL)
+
+
+def _watch_parent() -> threading.Event:
+    """Read stdin until end of file in a daemon thread, then end the dispatcher; the event says the parent is gone.
+
+    POSIX: SIGTERM to the main thread, the clean exit of a stop (claude killed, its cost written, lock released).
+    Windows: a blocked main thread runs no signal handler, so the own process tree is killed; the next start charges
+    the run from ``running.json``.
+    """
+    lost = threading.Event()
+    main_thread = threading.main_thread().ident
+    assert main_thread is not None
+
+    def watch() -> None:
+        try:
+            while os.read(sys.stdin.fileno(), 4096):  # not sys.stdin.read: its lock would be held at shutdown
+                pass
+        except (OSError, ValueError):
+            pass  # a stdin that cannot be read is a parent that cannot be watched: end too
+        lost.set()
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/F", "/T", "/PID", str(os.getpid())], capture_output=True,
+                           stdin=subprocess.DEVNULL, check=False)  # fmt: skip
+            return
+        signal.pthread_kill(main_thread, signal.SIGTERM)
+        time.sleep(PARENT_LOST_GRACE)  # only reached when the clean exit hangs
+        _kill_own_group()
+
+    threading.Thread(target=watch, name="parent-watch", daemon=True).start()
+    return lost
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m aios.dispatcher.run")
     parser.add_argument("--data-dir", required=True, help="data root for all AIOS services")
@@ -481,10 +602,35 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--claude", help=f"claude executable (default ${launch.CLAUDE_BIN_ENV}, else PATH)")
     parser.add_argument("--max-iterations", type=int)
     parser.add_argument("--poll-seconds", type=float, help="wait between iterations (default poll.tracker_interval_seconds)")
+    parser.add_argument("--cap-usd", type=float, help="lower the milestone and stop thresholds to this (never raises)")
+    parser.add_argument("--stop-with-parent", action="store_true", help="end when stdin reaches end of file")
     args = parser.parse_args(argv)
+    if args.cap_usd is not None and not (math.isfinite(args.cap_usd) and args.cap_usd > 0):
+        parser.error("--cap-usd must be a finite number above 0")  # exit 2
 
+    _exit_cleanly_on_sigterm()
+    # A dispatcher of the demo console holds this lock as long as it lives (the OS releases it at its death), so that
+    # the next demo start does not move the data of one that is still ending (XAIOS-345).
+    alive = FileLock(Path(args.data_dir).resolve() / DEMO_LOCK, timeout=DEMO_LOCK_TIMEOUT) if args.stop_with_parent else None
+    if alive is not None:
+        alive.acquire()
+    parent_lost = _watch_parent() if args.stop_with_parent else None
+    try:
+        return _serve(args)
+    finally:
+        if parent_lost is not None and parent_lost.is_set():
+            _kill_own_group()  # what claude left behind; the run is already charged and the lock released
+        if alive is not None:
+            alive.release()
+
+
+def _serve(args: argparse.Namespace) -> int:
     data_dir = Path(args.data_dir).resolve()
     claude = args.claude or os.environ.get(launch.CLAUDE_BIN_ENV)
+    # Before anything else: a run a killed dispatcher left behind is paid for, whether or not the preflight passes.
+    config = yaml.safe_load(launch.DISPATCHER_YAML.read_text(encoding="utf-8"))["budget"]
+    ledger = Path(args.ledger) if args.ledger else REPO_ROOT / config["ledger"]
+    launch.settle_leftover(launch.running_path(data_dir, args.tenant), ledger, float(config["per_run_usd"]))
     result = preflight.run_preflight(data_dir, None, None, PREFLIGHT_TIMEOUT, claude)
     out = data_dir / args.tenant / "dispatcher" / "preflight.json"
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -497,7 +643,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                       AIOS_RUN_ID="dispatcher")  # fmt: skip
     dispatcher = Dispatcher(
         data_dir, tenant=args.tenant, ledger=Path(args.ledger) if args.ledger else None,
-        runs_dir=Path(args.runs_dir), claude=claude,
+        runs_dir=Path(args.runs_dir), claude=claude, cap_usd=args.cap_usd,
     )  # fmt: skip
     if args.poll_seconds is not None:
         dispatcher.interval = args.poll_seconds
