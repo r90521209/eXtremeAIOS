@@ -88,7 +88,7 @@ def park(base: Path, case_ids: Iterable[str]) -> None:
             raise ValueError("dispatcher/parked.json cannot be read")
         temp = path.with_suffix(".tmp")
         temp.write_text(json.dumps(sorted(parked | set(case_ids))) + "\n", encoding="utf-8")
-        os.replace(temp, path)
+        launch.replace_file(temp, path)
 
 
 REPO_ROOT = launch.REPO_ROOT
@@ -223,7 +223,7 @@ class Dispatcher:
         self.state_path.parent.mkdir(parents=True, exist_ok=True)
         temp = self.state_path.with_suffix(".tmp")
         temp.write_text(json.dumps(self.state, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        os.replace(temp, self.state_path)
+        launch.replace_file(temp, self.state_path)
 
     def _log(self, case_id: str, woken: bool, reason: str | None, detail: str = "") -> None:
         line = {"time": _now().isoformat(), "iteration": self.iteration, "case_id": case_id,
@@ -417,7 +417,7 @@ class Dispatcher:
                 return code, True
             self._after_run(case, json.loads(record_path.read_text(encoding="utf-8")), seqs, timer, approvals)
         finally:
-            lock.unlink(missing_ok=True)
+            launch.remove_file(lock)
         return 0, True
 
     def _after_run(self, case: dict[str, Any], record: dict[str, Any], seqs: list[int],
