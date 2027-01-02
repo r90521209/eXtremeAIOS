@@ -87,6 +87,7 @@ close:
     - {account: "1210", against: inventory_subledger}
     - {account: "1600", against: fixed_asset_register}
     - {account: "2171", against: payables_subledger}
+    - {account: "1215", against: goods_received_not_invoiced_report}   # D76: the sign-off checks it again
     - {account: "2179", against: goods_received_not_invoiced_report}
     - {account: "2130", against: contract_liability_schedule}
   reconciling_item_age_warning_days: 60

@@ -277,8 +277,9 @@ period_dataset:
     - {id: BSL-R2R-2610-00, direction: credit, amount_twd: 2000000, counterparty_account: "-", reference: OPENING-2026-09-30, date: "2026-09-30", line_type: opening_balance}
     - {id: BSL-R2R-2610-01, direction: credit, amount_twd: 110250, counterparty_account: "0000-2222-0001", reference: R2R-2610-SALE, date: "2026-10-20"}
     - {id: BSL-R2R-2610-02, direction: debit, amount_twd: 129150, counterparty_account: "0000-1111-0001", reference: R2R-2610-PURCHASE, date: "2026-10-31"}
-  open_items:                                  # explains 2179: in the GRNI report, not yet in the ledger (D59)
+  open_items:                                  # explain 2179 and 1215: in the GRNI report, not yet in the ledger (D59, D76)
     - {id: CB-2610-GRNI, account_id: "2179", amount_twd: -41000, date: "2026-10-28", source_document_id: CB-2610-GRNI}
+    - {id: CB-2610-GRNI-1215, account_id: "1215", amount_twd: -41000, date: "2026-10-28", source_document_id: CB-2610-GRNI}
   contract_liability_schedule: []              # no contract liability in this period: the supporting balance is 0
   stock:                                       # raw materials at the end of 2026-10; value = quantity x standard cost
     - {material_id: M-CU-01, unrestricted: 600}
@@ -344,6 +345,7 @@ later_period_datasets:
       - {id: BSL-R2R-2611-02, direction: debit, amount_twd: 21000, counterparty_account: "0000-1111-0001", reference: R2R-2611-RENT, date: "2026-11-30"}
     open_items:                                # this period's GRNI; the items of 2026-10 stay listed
       - {id: CB-2611-GRNI, account_id: "2179", amount_twd: -20500, date: "2026-11-28", source_document_id: CB-2611-GRNI}
+      - {id: CB-2611-GRNI-1215, account_id: "1215", amount_twd: -20500, date: "2026-11-28", source_document_id: CB-2611-GRNI}
     contract_liability_schedule: []
     stock: []
     fixed_assets: []

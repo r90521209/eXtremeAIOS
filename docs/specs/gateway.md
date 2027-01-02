@@ -153,7 +153,7 @@ R2R 的實作要點：
 
 | 動作 | 要點 |
 |---|---|
-| close.initiate | 列出單據日期在期間內但未過帳的子帳單據（客戶發票沒有總帳分錄、供應商發票未過帳；O2C、P2P 單據不帶公司，歸母公司，母公司在範圍內才計入；數量超過一次讀取上限時為未知，視同需核准）；列出截止時未結的 O2C、P2P 案件（向 tracker 查詢，action 模組透過 `NEEDS_CONTEXT` 取得）；讀取案件的 close.period、close.entities，供「期間與公司等於案件範圍」的不變條件核對。有未過帳單據時依政策需核准，否則自動通過，期間改為 closing |
+| close.initiate | 列出單據日期在期間內但未過帳的子帳單據（客戶發票沒有總帳分錄，或分錄已沖銷到淨額為 0；供應商發票未過帳；O2C、P2P 單據不帶公司，歸母公司，母公司在範圍內才計入；數量超過一次讀取上限時為未知，視同需核准）；列出截止時未結的 O2C、P2P 案件（向 tracker 查詢，action 模組透過 `NEEDS_CONTEXT` 取得）；讀取案件的 close.period、close.entities，供「期間與公司等於案件範圍」的不變條件核對。有未過帳單據時依政策需核准，否則自動通過，期間改為 closing |
 | close_data.certify | 檢查項目取自租戶的結帳檢查清單，逐項判定為「已取得」「缺漏」或「不適用」。不適用只由閘道依固定規則判定，不採用代理的說法：結帳範圍內每家公司的幣別（ERP `entities` 的幣別）都是 TWD 時，匯率不適用；案件不是集團結帳（`close.is_group` 為 false）時，子公司報表包不適用。完整度 = 已取得項目數 ÷ 適用項目數 × 100。資料證明逐項列出狀態，不適用的項目也列出。衍生事實 `checklist` 就是這份逐項狀態（XAIOS-203 新增），由閘道傳給 ERP 寫入；`close.is_group` 由 action 模組從案件事實讀取（`NEEDS_CONTEXT`），事實缺漏時不當作 false |
 | journal.park | 範本分錄的明細與金額完全由閘道依計算基礎產生，忽略代理提供的任何金額；手工分錄才採用代理提供的明細，並標示 `is_manual` |
 | journal_batch.validate | 規則集取自租戶設定，分為錯誤與警告；報告記錄每張分錄的內容雜湊 |
@@ -205,7 +205,7 @@ XAIOS-207 的實作說明（`financial_statements.sign_off`）：
 - `independent_review_passed`：證據鏈可驗證；步驟 `financial_statements` 最新的 `independent_review` 是名冊中 verifier 寫的 `pass`，而且在鏈上排在產生該報表版本的 `execution` 紀錄之後。以鏈的順序比較，不比時間（ERP 模擬時間與證據時間不可比）。該紀錄的 `reviewed` 還必須列出本報表版本（`document_type` 為 `statements_version`），`document_id` 與 `content_hash` 都和 ERP 目前的版本相同；沒有列出即不通過（XAIOS-323）。`reviewed` 由驗證者填寫，閘道只比對內容，不證明驗證者確實讀過。
 - `no_open_exceptions`：tracker 中本案沒有 `open` 的例外。`variances_explained`：由重算的內容判定，差異說明以 `financial_statements.generate` 的同一套規則再查一次。
 - 衍生事實 `content_hash` 是 `signed_content_hash`；讀不到時為空值且 `versions_current` 不通過。
-- 本版沒有 `grni_accrual_agrees`（D76，XAIOS-274）。
+- `grni_accrual_agrees`（D76，XAIOS-274）：結帳執行範圍內每家公司，1215（`adjusting_journal.post` 暫估所用的科目）截至該期間的餘額等於該期 `goods_received_not_invoiced` 計算基礎的金額，金額都取到分。餘額、基礎或公司範圍讀不到即不通過；沒有這類收貨的期間也要有金額為 0 的基礎。不通過時由人處理：代理不能改基礎，步驟 8 已完成後也不能再補暫估。
 
 XAIOS-253 的實作說明（`audit_package.assemble`）：
 

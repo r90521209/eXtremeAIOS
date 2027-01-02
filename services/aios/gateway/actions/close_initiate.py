@@ -2,8 +2,8 @@
 
 Derived facts (the approval gate reads ``unposted_subledger_documents``):
 
-- ``unposted_subledger_documents``: documents of the subledgers (customer invoices without a ledger entry, supplier
-  invoices not posted) dated in the period. The O2C and P2P documents carry no entity: they belong to the parent
+- ``unposted_subledger_documents``: documents of the subledgers (customer invoices without a standing ledger
+  entry: none, or reversed; supplier invoices not posted) dated in the period. The O2C and P2P documents carry no entity: they belong to the parent
   entity, so they count when the parent is in scope. ``None`` when the count cannot be told (more documents than one
   read returns), which the approval point counts as met;
 - ``open_operational_cases``: O2C and P2P cases still open in the tracker at the time of the request (accrual
@@ -22,7 +22,7 @@ from datetime import date, timedelta
 from typing import Any
 
 from aios.gateway.actions import InvariantResult, VerificationResult
-from aios.gateway.actions._common import read
+from aios.gateway.actions._common import posting_stands, read
 
 __all__ = ["NEEDS_CONTEXT", "PAYLOAD_SCHEMA", "check_invariants", "derive", "verify"]
 
@@ -73,7 +73,9 @@ def _unposted(payload: Mapping[str, Any], erp: Any) -> int | None:
         return None
     count = 0
     for invoice in invoices:
-        if str(invoice["issued_at"])[:7] == period and not read(erp.get_gl_entries(reference_id=invoice["id"]), "entries"):
+        if str(invoice["issued_at"])[:7] != period:
+            continue
+        if not posting_stands(read(erp.get_gl_entries(reference_id=invoice["id"]), "entries")):
             count += 1
     count += sum(1 for s in supplier_invoices if str(s["invoice_date"])[:7] == period and s["status"] != "posted")
     return count
