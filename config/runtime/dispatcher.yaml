@@ -96,9 +96,11 @@ launch:
 budget:
   per_run_usd: 3
   per_case_usd: 8
-  milestone_usd: 40                  # P-B milestone limit of the owner (Epic XAIOS-194, D53); was 60 for D3
+  milestone_usd: 40                  # R-B milestone limit of the owner (Epic XAIOS-363, D88); same as P-B (D53)
   stop_fraction: 0.8
-  ledger: experiments/p_b/ledger.jsonl   # P-B ledger (Epic XAIOS-194); the D3 runners pass their own --ledger
+  # R-B ledger (D88): used by a dispatcher started without --ledger. The D3 (experiments/d3) and P-B
+  # (experiments/p_b) runners and the demo console pass their own --ledger, so R-B does not count theirs.
+  ledger: experiments/r_b/ledger.jsonl
 
 # Preflight is run once at dispatcher start and after every Claude Code upgrade.
 # A failed preflight stops the dispatcher: an agent run without its controls must never start.
