@@ -213,7 +213,7 @@ actions:
     invariants:
       - {id: proposal_open, rule: proposal is in status proposed}
       - {id: no_payment_block, rule: neither supplier nor invoice has a payment block}
-      - {id: independent_review_passed, rule: an independent review with verdict pass exists for the payment proposal step}
+      - {id: independent_review_passed, rule: the latest independent review of this payment proposal is a pass and lists it with its current content hash}
       - {id: bank_account_unchanged, rule: vendor master bank account is unchanged since the proposal}
     compensation: revoke_payment_authorization
     verify: {read: get_document, expect: payment proposal status is authorized with the approving human recorded}

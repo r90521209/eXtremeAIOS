@@ -118,6 +118,12 @@ def _simulate(world: _World, action: str, step_id: str, role: str, actor: str, p
     )
 
 
+def _reviewed(gateway: Any, proposal_id: str) -> dict[str, str]:
+    """The proposal as the verifier names it in its review (D86)."""
+    proposal = gateway.erp.get_document("payment_proposal", proposal_id)["document"]
+    return {"document_type": "payment_proposal", "document_id": proposal_id, "content_hash": proposal["content_hash"]}
+
+
 def test_ac1_a_payment_authorization_whose_read_back_fails_is_revoked(
     world: _World,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
@@ -136,7 +142,8 @@ def test_ac1_a_payment_authorization_whose_read_back_fails_is_revoked(
     assert proposed["state"] == "verified", proposed
     proposal_id = proposed["erp_refs"]["document_id"]
     chain.append(case_id, "independent_review", {"type": "agent", "id": "assurance-verifier"}, "reviewed",
-                 data={"verdict": "pass", "findings": []}, step_id="payment_proposal")
+                 data={"verdict": "pass", "findings": [], "reviewed": [_reviewed(gateway, proposal_id)]},
+                 step_id="payment_proposal")
 
     written: list[tuple[Any, ...]] = []
 

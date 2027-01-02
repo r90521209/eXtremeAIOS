@@ -67,6 +67,9 @@ tools:
     input: {doc_type: "see doc_types below", doc_id: string}
     output: {document: object}
     errors: [NOT_FOUND, SCHEMA_VIOLATION, ERP_UNAVAILABLE, INTERNAL_ERROR]
+    notes: >-
+      A payment_proposal also carries content_hash, SHA-256 of what it pays, to whom and when. Its status and who
+      authorized it are not part of it.
   search_documents:
     subset: declared
     input: {doc_type: string, filters: object, limit: "integer?"}

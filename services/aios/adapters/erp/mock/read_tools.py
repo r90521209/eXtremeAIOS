@@ -512,6 +512,8 @@ def get_document(doc_type: Any, doc_id: Any) -> dict[str, Any]:
         document = _document(row)
         if table in ("quotations", "sales_orders"):
             document["amount_twd"] = _lines_amount(document)
+        if table == "payment_proposals":
+            document["content_hash"] = payment_proposal_content_hash(document)
         if table == "sales_orders":
             document["shortage_qty"] = _shortage_qty(connection, document)
         if table == "statements_signoffs":
@@ -522,6 +524,14 @@ def get_document(doc_type: Any, doc_id: Any) -> dict[str, Any]:
                 )
             ]
     return {"document": document}
+
+
+def payment_proposal_content_hash(proposal: dict[str, Any]) -> str:
+    """SHA-256 of what a payment proposal pays, to whom and when (D86); not its status or who authorized it."""
+    columns = ("id", "case_id", "ap_item_id", "supplier_id", "amount_twd", "bank_account", "bank_account_changed_at",
+               "pay_date")
+    content = {column: proposal[column] for column in columns}
+    return hashlib.sha256(canonical_json(content).encode("utf-8")).hexdigest()
 
 
 def _lines_amount(document: dict[str, Any]) -> float:
