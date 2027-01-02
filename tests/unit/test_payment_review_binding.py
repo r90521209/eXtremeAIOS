@@ -88,5 +88,10 @@ def test_ac2_the_review_of_another_proposal_says_nothing_about_this_one(world: _
     assert (_passed(world, first), _passed(world, second)) == (False, True)
     _review(world, "pass", _named(world, first))  # the second keeps its own review although this one is newer
     assert (_passed(world, first), _passed(world, second)) == (True, True)
-    _review(world, "fail")  # names no proposal, so it stands against each of them
-    assert (_passed(world, first), _passed(world, second)) == (False, False)
+    # Without a clear subject (no proposal, or an id that never existed) a fail stands against each of them.
+    for unclear in ([], [_named(world, first, document_id="PP-TYPO")]):
+        _review(world, "fail", *unclear)
+        assert (_passed(world, first), _passed(world, second)) == (False, False)
+        _review(world, "pass", _named(world, first))
+        _review(world, "pass", _named(world, second))
+        assert (_passed(world, first), _passed(world, second)) == (True, True)

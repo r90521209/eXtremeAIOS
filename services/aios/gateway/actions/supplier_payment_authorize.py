@@ -49,21 +49,22 @@ def _listed_proposals(review: Mapping[str, Any]) -> list[Mapping[str, Any]]:
 def _review_problem(proposal: Mapping[str, Any]) -> str:
     """Why this proposal, as the ERP holds it now, has no passing independent review (``""`` when it has one).
 
-    Only the newest review of the step that is not about other proposals counts. A review that names no proposal at all
-    is not skipped, so a fail without a subject still stops the payment.
+    Only the newest review of the step that is not about other proposals counts. A review that names no proposal, or an
+    id no execution of the case wrote (a slip), is not skipped, so a fail without a clear subject still stops the payment.
     """
-    records = chain.read(proposal["case_id"], kinds=["execution", "independent_review"])
-    created: int | None = None
-    newest: tuple[int, Mapping[str, Any]] | None = None
-    for index, record in enumerate(records):
+    executed: dict[Any, int] = {}  # document id -> position of its last execution
+    reviews: list[tuple[int, Mapping[str, Any]]] = []
+    for index, record in enumerate(chain.read(proposal["case_id"], kinds=["execution", "independent_review"])):
         if record["kind"] == "execution":
-            if (chain.full_data(record).get("erp_refs") or {}).get("document_id") == proposal["id"]:
-                created = index
+            executed[(chain.full_data(record).get("erp_refs") or {}).get("document_id")] = index
         elif record.get("step_id") == _REVIEWED_STEP:
-            review = chain.full_data(record)  # a long review is stored as a blob
-            listed = _listed_proposals(review)
-            if not listed or any(entry.get("document_id") == proposal["id"] for entry in listed):
-                newest = (index, review)
+            reviews.append((index, chain.full_data(record)))  # a long review is stored as a blob
+    created = executed.pop(proposal["id"], None)
+    newest: tuple[int, Mapping[str, Any]] | None = None
+    for index, review in reviews:
+        named = [entry.get("document_id") for entry in _listed_proposals(review)]
+        if not named or not all(isinstance(name, str) and name in executed for name in named):
+            newest = (index, review)
     if created is None or newest is None or newest[0] <= created:
         return "no independent review of this payment proposal follows its last execution"
     if newest[1].get("verdict") != "pass":
