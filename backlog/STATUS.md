@@ -1214,7 +1214,7 @@ RESULT: OK
 - 交付：人用指令 `python -m aios.tools.case resume`；派工程式的喚醒規則 `case_resumed`（`state.json` 新增 `held_cases`）；三個主代理的提示新增「Resumed cases」一段。規則見 `docs/specs/tracker-service.md` 第 3 節與 `docs/specs/dispatcher.md` 第 2 節。
 - 驗收測試：`tests/unit/test_case_tool.py`（兩項）、`tests/integration/test_dispatcher_wake.py`（一項）、`tests/integration/test_r2r_resume.py`（一項），都不花模型費用。
 - 已知限制：「驗證不通過，就不開下一步」靠主代理的提示與閘道檢查，工單系統不擋。
-- 已知限制：「只有人能恢復案件」對主代理是提示的硬性規則；`set_case_status` 仍允許 `on_hold` 轉 `open`，工單系統不擋。
+- 只有人能恢復或取消暫停的案件（XAIOS-371）：工單系統拒絕代理用 `set_case_status` 把 `on_hold` 改為 `open` 或 `cancelled`（`FORBIDDEN_TYPE`），主代理提示的硬性規則照舊。代理被拒後的反應沒有用真實代理走過。
 - 已知限制：「Resumed cases」這段提示沒有用真實代理走過，包含正常結帳，只讀程式核對。2027-01-02 的 R-B 完整預演用的是沒有這一段的版本（commit 54d3292d），需求方自己跑時也固定用那個版本（XAIOS-363 留言 13108）；AC4 用腳本代理，只證明派工、工單與閘道走得通。
 - 已知限制：派工程式沒看過案件是 `on_hold`、而且只有完成的步驟時，恢復後不會喚醒；升級後先讓派工程式跑一輪再恢復。
 

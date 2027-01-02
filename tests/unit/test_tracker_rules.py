@@ -18,6 +18,7 @@ from aios.common import clock, context
 from aios.common.config import load_for_service
 from aios.common.errors import ToolError
 from aios.evidence import chain
+from aios.tools import case as case_tool
 from aios.tracker.rules import TrackerRules
 
 REPO = Path(__file__).resolve().parents[2]
@@ -103,6 +104,40 @@ def env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Env]:
 @pytest.mark.parametrize("item_type", ["approval", "case"])
 def test_agents_cannot_create_approvals_or_cases(env, item_type):
     env.refused(lambda: env.create(type=item_type, fields={}), "FORBIDDEN_TYPE", "type_restriction")
+
+
+# --- held cases (XAIOS-371) ------------------------------------------------------------------
+def _set_status(env: Env, case_id: str, to_status: str):
+    version = env.adapter.get(case_id)["version"]
+    return env.rules.set_case_status(BOSS, "run-arg", case_id, to_status, version, "note")
+
+
+def test_an_agent_cannot_release_a_held_case(env):
+    """AC1: with the exception open and again with it resolved, to ``open`` and to ``cancelled``."""
+    exception = env.adapter.create(
+        "exception",
+        {"case_id": env.case_id, "process_id": "o2c", "title": "check", "exception_type": "missing_information",
+         "owner_role": "ops_duty"},
+        "exception-1",
+    ).item
+    _set_status(env, env.case_id, "on_hold")
+    for exception_status in ("open", "resolved"):
+        if exception_status == "resolved":
+            env.adapter.transition(exception["id"], "resolved", exception["version"])
+        assert env.adapter.get(exception["id"])["status"] == exception_status
+        for target in ("open", "cancelled"):
+            env.refused(lambda to=target: _set_status(env, env.case_id, to), "FORBIDDEN_TYPE", "held_case")
+
+
+def test_other_case_moves_still_work(env):
+    """AC2: the orchestrator holds and cancels open cases; a person resumes and cancels held ones."""
+    held, dropped, other = env.case_id, env.case("case-2"), env.case("case-3")
+    assert _set_status(env, held, "on_hold")["case"]["status"] == "on_hold"
+    assert _set_status(env, dropped, "cancelled")["case"]["status"] == "cancelled"
+    _set_status(env, other, "on_hold")
+    assert case_tool.main(["resume", held, "--as", "human:ops.duty", "--reason", "checked"]) == 0
+    assert case_tool.main(["cancel", other, "--as", "human:ops.duty", "--reason", "withdrawn"]) == 0
+    assert [env.adapter.get(i)["status"] for i in (held, dropped, other)] == ["open", "cancelled", "cancelled"]
 
 
 # --- rule 6: claim ---------------------------------------------------------------------------
