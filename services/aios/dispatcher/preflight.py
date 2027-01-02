@@ -52,6 +52,8 @@ def _kill_tree(proc: subprocess.Popen[str]) -> None:
         if proc.poll() is None:
             subprocess.run(
                 ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                # Never the caller's stdin: on Windows a child that inherits a pipe with a pending read hangs.
+                stdin=subprocess.DEVNULL,
                 capture_output=True,
                 check=False,
             )

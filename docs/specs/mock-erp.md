@@ -196,6 +196,8 @@ R2R 需要一個月的帳才有東西可結。R-A 不做大量交易的產生器
 
 實作 `contracts/erp.tools.yaml` 的每個工具。使用唯讀的資料庫連線。來自外部的文字（客戶名稱、聯絡人、收到的訊息內容）回傳時包裝為不可信內容。
 
+唯讀連線（XAIOS-357）：各服務讀取 ERP、閘道與工單的資料庫檔時，都經 `aios.common.sqlite_ro.connect_readonly()`，以 `mode=ro` 開啟且不能掛載其他資料庫。別的程序正好回復一筆交易時（閘道每次模擬都以回復結束），SQLite 可能誤判資料庫需要修復，而唯讀連線不能修復，於是回 `SQLITE_READONLY_ROLLBACK`（「attempt to write a readonly database」）。資料沒有問題，鎖定等待時間對它也無效，所以只對這個錯誤重試，最多 5 秒；其他錯誤一律不重試，寫入仍立即被拒絕。寫入程序若真的在提交途中被強制結束，日誌檔會留到下一次可寫連線開啟時才修復，在那之前讀取於 5 秒後以同樣的錯誤失敗。
+
 O2C 主線用到的讀取工具全數為 `subset: declared`，由 erp MCP 伺服器公開（D49）：`get_customer`、`find_customers`、`get_product`、`find_products`、`get_price`、`get_document`、`search_documents`、`get_events`，以及 `get_stock`、`get_ar_items`、`get_bank_receipts`、`get_gl_entries`、`get_credit_status`、`get_atp`。P2P、R2R 的其餘讀取工具仍為 `undeclared`（P2P 已公開的見 D49 之後各票；R2R 已公開 XAIOS-203 的四個：`get_entities`、`get_period`、`get_trial_balance`、`get_close_checklist`，與 XAIOS-204 的五個：`get_journal_templates`、`get_calculation_basis`、`get_journal`、`search_journals`、`get_subledger_summary`，以及 XAIOS-205 的 `get_account_balance`）。
 
 XAIOS-205 的讀取（唯讀）：

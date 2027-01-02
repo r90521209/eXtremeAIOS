@@ -225,7 +225,7 @@ def reset(seed_file: Path | None = None) -> dict[str, int]:
         target.parent.mkdir(parents=True, exist_ok=True)
         # Autocommit mode: the transaction below is explicit. Foreign keys stay off while the
         # old tables are dropped; foreign_key_check verifies them before the commit.
-        connection = sqlite3.connect(target, isolation_level=None)
+        connection = sqlite3.connect(target, timeout=db.BUSY_TIMEOUT_SECONDS, isolation_level=None)
         try:
             connection.execute("BEGIN IMMEDIATE")
             _rebuild(connection, rows)
@@ -304,7 +304,7 @@ def seed_period(period: str, seed_file: Path | None = None) -> dict[str, int]:
     except (OSError, UnicodeError, yaml.YAMLError, KeyError, TypeError, IndexError) as exc:
         raise SeedError(f"cannot read the period dataset from {source}: {exc!r}") from exc
     try:
-        connection = sqlite3.connect(database_path(), isolation_level=None)
+        connection = sqlite3.connect(database_path(), timeout=db.BUSY_TIMEOUT_SECONDS, isolation_level=None)
         try:
             connection.execute("PRAGMA foreign_keys = ON")
             connection.execute("BEGIN IMMEDIATE")
@@ -334,7 +334,7 @@ def late_posting(period: str, entity: str, entry_no: str) -> None:
     agents' reach, and no MCP tool or gateway action calls it. A locked or unknown period is refused.
     """
     try:
-        connection = sqlite3.connect(database_path(), isolation_level=None)
+        connection = sqlite3.connect(database_path(), timeout=db.BUSY_TIMEOUT_SECONDS, isolation_level=None)
         try:
             connection.execute("PRAGMA foreign_keys = ON")
             connection.execute("BEGIN IMMEDIATE")
