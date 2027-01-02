@@ -842,6 +842,12 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - 升級影響：舊的 `state.json` 沒有新欄位，升級前已處理、步驟仍在 `awaiting_approval` 的決定會再喚醒一次。
 - 未做：處理者標記（D77，XAIOS-317）；步驟停在 `awaiting_approval` 而核准單全部撤回（`expired`）、沒有任何決定、且不是由核准決定喚醒的執行造成時，仍沒有規則會喚醒（原有行為）。一次執行正常結束卻沒有處理某個決定、同一步驟另有待決的核准單時，要等那一張決定後才再喚醒。
 
+### 步驟協定：已核准未執行的動作不再誤讀為待決（XAIOS-336）
+
+- 交付：`.claude/skills/step-protocol/SKILL.md` 第 6 節改為讀核准單（`approval.item_id` 加 `get_item`），不看 `get_action` 的狀態（人決定後、呼叫 `execute_action` 前仍是 `pending_approval`）；第 7 節補 `denied` 與 `NOT_APPROVED` 的處理；`contracts/gateway.tools.yaml` 的 `get_action` 備註補一句。
+- 驗收測試：`tests/integration/test_step_protocol_approval.py`（兩項）。
+- 未做：閘道、tracker、派工程式與主代理說明未改；真實代理的驗證在 R-B 執行中進行。
+
 ## R-A 驗收示範（XAIOS-209）
 
 在專案根目錄執行（不呼叫模型、不花費用，使用暫存資料目錄、不寫 `var/`；需要 `requirements.txt` 的套件）：
