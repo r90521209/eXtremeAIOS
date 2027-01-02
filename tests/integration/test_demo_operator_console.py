@@ -105,7 +105,8 @@ def test_operator_page_lists_nine_cases_and_starts_one(data_dir: Path) -> None:
             name = product.locator(f".tabs button[data-args*='{case_id}']")  # the case's name on the product page
             expect(name).to_contain_text("禾川電子：板對板連接器 10,000 個", timeout=30_000)
             assert "S04" not in name.inner_text()  # no case code there (spec 5.4)
-            expect(main).to_contain_text("待人類核准")
+            # The page reads the data every 10 s (spec 5.10); the first reading may show the case before it waits.
+            expect(main).to_contain_text("待人類核准", timeout=30_000)
             expect(main).to_contain_text("信用審核")
 
             for page in (operator, product):
