@@ -86,5 +86,7 @@ def test_ac2_the_review_of_another_proposal_says_nothing_about_this_one(world: _
     _review(world, "fail", _named(world, first))
     _review(world, "pass", _named(world, second))
     assert (_passed(world, first), _passed(world, second)) == (False, True)
+    _review(world, "pass", _named(world, first))  # the second keeps its own review although this one is newer
+    assert (_passed(world, first), _passed(world, second)) == (True, True)
     _review(world, "fail")  # names no proposal, so it stands against each of them
     assert (_passed(world, first), _passed(world, second)) == (False, False)
