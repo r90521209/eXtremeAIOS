@@ -380,6 +380,13 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
 - 測試：`tests/integration/test_demo_reset.py` 三個測試；`test_demo_writes_require_token` 的 `reset` 預期由 501 改為 400；`test_operator_console_exists_only_in_demo_mode` 原本斷言示範啟動後資料目錄不存在，改為啟動建立的資料在未授權要求後不變。
 - 已知限制：派工程式接上掛鉤屬 XAIOS-345；同一資料根目錄用不同連接埠的兩個示範主控台沒有互鎖。
 
+## D4 示範驗收總掃（XAIOS-318）
+
+- 完成內容：AC1 的自動測試 `tests/integration/test_demo_acceptance_sweep.py`（操控台依序啟動 7 個腳本案件，核准只按產品畫面按鈕）；`docs/10-operations-runbook.md` 的「營運總覽頁」照實作改寫；`docs/specs/ops-console.md` 第 9 節逐項對到測試或人工檢查；`scripts/ci_shard.py` 時間表補齊。
+- 測試時間：Linux 4 核心約 266 秒。
+- 已知缺陷（未修）：腳本案件同時執行時共用模擬時鐘。一案推進時鐘後，另一案停在核准點的開發票動作在核准後失效（`invoice.issue` 變 `expired`），或 P01 決標因 `meets_needed_by` 為否改需人核准；兩者都使案件顯示「執行失敗」。操控台仍允許同時啟動。測試因此一次只跑一案。
+- 尚待：AC2、AC3、AC4 的人工檢查。
+
 ## O2C 腳本化 S01（含合約）與 S03（含生產）跑到結案（XAIOS-271）
 
 `tests/integration/test_fake_agent_s01_s03.py` 兩個測試（假代理，不花模型費用）：
