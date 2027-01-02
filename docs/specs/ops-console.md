@@ -619,7 +619,7 @@ D4 的驗收（R2R 與第 5.5 節不在 D4 範圍）：
 - [x] 第 5.4 節的每一頁都顯示對應的系統資料；控制塔「擋下」與營運總覽「今日完成」在事件發生後比起點加一
   - 證明：`test_console_portal.py::test_txflow_shows_real_case_steps_events_and_step_detail`、`::test_ws_lists_real_pending_exceptions_stuck_above_prototype_todos`；`test_portal_numbers_mail_dates.py` 的數字與信件測試；`test_portal_evidence_and_governance.py` 的兩個測試。
 - [x] 腳本模式：7 個腳本案件都在每個需要人核准的步驟停下；在畫面上核准後繼續，到達各自的終點；退回時 Agent 讀得到原因
-  - 證明：`test_demo_script_mode.py` 的兩個測試（停下）；`test_demo_acceptance_sweep.py::test_seven_script_cases_through_console_and_product_screen`（七案同時在跑，畫面核准到終點；沒有動作失效，各案核准次數如案件表）；`test_console_demo_approval.py::test_screen_reject_reason_is_readable_by_the_agent`、`test_console_p2p_rejection.py`（退回）。
+  - 證明：`test_demo_script_mode.py` 的兩個測試（停下）；`test_demo_acceptance_sweep.py::test_seven_script_cases_through_console_and_product_screen`（七案同時在跑，畫面核准到終點；沒有動作失效，各案核准次數與測試中的表一致（S01 3、S01 含合約 4、S03 3、S04 1、P01 1、P02 4、P12 0））；`test_console_demo_approval.py::test_screen_reject_reason_is_readable_by_the_agent`、`test_console_p2p_rejection.py`（退回）。
 - [x] 畫面上的核准與終端機的核准指令拒絕相同的情況，被拒時資料不變；決定者為角色持有人，並記錄代按者
   - 證明：`test_console_demo_approval.py::test_screen_refusals_equal_the_cli_and_leave_data_unchanged`、`::test_screen_approve_continues_the_case_and_records_holder_and_presser`。
 - [ ] 腳本與真實 Agent 案件混跑時，派工程式不喚醒腳本案件；先跑的案件仍在畫面上；不論順序，每個案件都到達終點

@@ -403,7 +403,7 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
 
 ## D4 示範驗收總掃（XAIOS-318）
 
-- 完成內容：AC1 的自動測試 `tests/integration/test_demo_acceptance_sweep.py`（操控台依案件表順序啟動 7 個腳本案件、同時在跑，核准只按產品畫面按鈕；沒有動作失效，各案核准次數如案件表）；AC5 的測試 `test_console_data_api.py::test_normal_mode_refuses_a_writable_data_directory`；`docs/10-operations-runbook.md` 的「營運總覽頁」照實作改寫；`docs/specs/ops-console.md` 第 9 節逐項對到測試或人工檢查；`scripts/ci_shard.py` 時間表更新。
+- 完成內容：AC1 的自動測試 `tests/integration/test_demo_acceptance_sweep.py`（操控台依案件表順序啟動 7 個腳本案件、同時在跑，核准只按產品畫面按鈕；沒有動作失效，各案核准次數與測試中的表一致（S01 3、S01 含合約 4、S03 3、S04 1、P01 1、P02 4、P12 0））；AC5 的測試 `test_console_data_api.py::test_normal_mode_refuses_a_writable_data_directory`；`docs/10-operations-runbook.md` 的「營運總覽頁」照實作改寫；`docs/specs/ops-console.md` 第 9 節逐項對到測試或人工檢查；`scripts/ci_shard.py` 時間表更新。
 - 測試時間：總掃在 Linux 約 145 秒。
 - 原先發現的缺陷（腳本案件同時執行時，停在核准點的案件失效）已由 XAIOS-354 修正，總掃改為七案同時跑。
 - 尚未達成：產品畫面沒有任何地方顯示 P12 假發票的備註，第 9 節「顯示為純文字」的這一半沒有可驗證的東西；沒有改產品程式。
