@@ -62,6 +62,8 @@ Common behaviour of the write tools:
   refusal is the same as for the early check. An adapter that cannot do that is protected by
   the early check only, and a case that leaves ``open`` between that read and the write does
   not stop that one write.
+- An agent cannot move a case that is ``on_hold``: ``set_case_status`` refuses it with ``FORBIDDEN_TYPE``
+  (rule ``held_case``, XAIOS-371). A person resumes or cancels it with ``aios.tools.case``.
 - Nothing the caller sends reaches the adapter unless it is on the allow list of the item
   type; ``status``, ``role``, ``process_id`` and ``owner_role`` are decided here.
 - The evidence record's ``run_id`` is the run context's; the ``run_id`` argument is kept in
@@ -1033,7 +1035,11 @@ class TrackerRules:
     def set_case_status(
         self, actor: str, run_id: str, case_id: str, to_status: str, expected_version: int, note: str
     ) -> dict[str, Any]:
-        """Move a case to ``to_status`` (orchestrator only); return ``{"case"}`` read after the note."""
+        """Move a case to ``to_status`` (orchestrator only); return ``{"case"}`` read after the note.
+
+        A case that is ``on_hold`` is refused whatever the target (``held_case``, ``FORBIDDEN_TYPE``, XAIOS-371):
+        only a person resumes or cancels it, with ``aios.tools.case``, which does not go through this method.
+        """
         target = self._peek(case_id)
         chain_case = target["id"] if target and target["type"] == "case" else PLATFORM_CASE
         try:
@@ -1045,6 +1051,12 @@ class TrackerRules:
             self._check_writer(entry, case["process_id"], orchestrator_only=True)
             if to_status not in self._case_transitions.get(case["status"], []):
                 _deny("transition", "INVALID_TRANSITION", f"a case that is {case['status']} cannot become {to_status}.")
+            if case["status"] == "on_hold":
+                _deny(
+                    "held_case",
+                    "FORBIDDEN_TYPE",
+                    "the case is on hold; only a person resumes or cancels a held case. End the run with outcome blocked.",
+                )
             self._check_version(case, expected_version)
             if to_status == "closed":
                 self._check_closable(case, process)
