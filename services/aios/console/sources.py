@@ -16,6 +16,7 @@ from __future__ import annotations
 import json
 import re
 import sqlite3
+import sys
 import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import closing, contextmanager
@@ -49,7 +50,10 @@ __all__ = [
 ]
 
 CASE_ID_RE = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$")  # the evidence chain's case id format
-_BUSY_MS = 5000
+# How long a read of the tracker or the gateway waits for a writer. Several cases at once on a slow disk need more than
+# 5 seconds; it stays below the 20 seconds after which the product page gives a request up, so the page learns which
+# source it was (XAIOS-368).
+_BUSY_SECONDS = 15.0
 _DATA_LIMIT = 4000  # characters of one evidence ``data`` shown; longer data is cut (spec section 6)
 _REREAD_AFTER_S = 0.2  # technical wait before a last line that looks half written is read again
 
@@ -60,6 +64,13 @@ class SourceUnavailable(Exception):
     def __init__(self, source: str, why: str) -> None:
         super().__init__(f"{source}: {why}")
         self.source = source
+
+
+def _unreadable(source: str, exc: Exception) -> SourceUnavailable:
+    """The error to raise for ``exc``; the console's window gets the source and the kind of error, no text and no path."""
+    kind = getattr(exc, "sqlite_errorname", None) or type(exc).__name__
+    print(f"console: {source} could not be read ({kind})", file=sys.stderr, flush=True)
+    return SourceUnavailable(source, str(exc))
 
 
 def parse_time(text: Any) -> datetime | None:
@@ -73,7 +84,7 @@ def parse_time(text: Any) -> datetime | None:
 def _open_ro(path: Path, source: str) -> sqlite3.Connection:
     if not path.exists():
         raise SourceUnavailable(source, "the database does not exist yet")
-    return sqlite_ro.connect_readonly(path, timeout=_BUSY_MS / 1000)
+    return sqlite_ro.connect_readonly(path, timeout=_BUSY_SECONDS)
 
 
 class ReadOnlyTracker(LocalTrackerAdapter):
@@ -91,12 +102,12 @@ class ReadOnlyTracker(LocalTrackerAdapter):
         except SourceUnavailable:
             raise
         except sqlite3.Error as exc:
-            raise SourceUnavailable("tracker", str(exc)) from exc
+            raise _unreadable("tracker", exc) from exc
         try:
             db.row_factory = sqlite3.Row
             yield db
         except sqlite3.Error as exc:
-            raise SourceUnavailable("tracker", str(exc)) from exc
+            raise _unreadable("tracker", exc) from exc
         finally:
             db.close()
 
@@ -137,7 +148,7 @@ def gateway_actions(case_id: str | None = None) -> list[dict[str, Any]]:
         with closing(_open_ro(_gateway_path(), "gateway")) as db:
             rows = db.execute("SELECT record FROM action_requests ORDER BY rowid").fetchall()
     except sqlite3.Error as exc:
-        raise SourceUnavailable("gateway", str(exc)) from exc
+        raise _unreadable("gateway", exc) from exc
     records = [json.loads(row[0]) for row in rows]
     return records if case_id is None else [r for r in records if r.get("case_id") == case_id]
 
@@ -148,7 +159,7 @@ def gateway_history_since(since: datetime) -> list[tuple[str | None, str]]:
         with closing(_open_ro(_gateway_path(), "gateway")) as db:
             rows = db.execute("SELECT from_state, to_state, at FROM state_history ORDER BY seq").fetchall()
     except sqlite3.Error as exc:
-        raise SourceUnavailable("gateway", str(exc)) from exc
+        raise _unreadable("gateway", exc) from exc
     out = []
     for from_state, to_state, at in rows:
         moment = parse_time(at)
@@ -181,7 +192,7 @@ def _chain_bytes(path: Path) -> bytes:
     except FileNotFoundError:
         return b""
     except OSError as exc:
-        raise SourceUnavailable("evidence", str(exc)) from exc
+        raise _unreadable("evidence", exc) from exc
 
 
 def _parse_lines(content: bytes, name: str, *, skip_bad: bool = False) -> list[dict[str, Any]]:
@@ -196,7 +207,7 @@ def _parse_lines(content: bytes, name: str, *, skip_bad: bool = False) -> list[d
         except (ValueError, RecursionError) as exc:
             if skip_bad:
                 continue
-            raise SourceUnavailable("evidence", f"{name} has a line that cannot be parsed") from exc
+            raise _unreadable("evidence", exc) from exc
         if isinstance(record, dict):
             records.append(record)
     return records
@@ -218,7 +229,7 @@ def _checked_chain(case_id: str, path: Path) -> tuple[bytes, chain.ChainResult]:
             content = _chain_bytes(path)
             verdict = chain.check_content(content, case_id, tenant, chain.blob_problem)
     except OSError as exc:  # a blob that exists and cannot be read
-        raise SourceUnavailable("evidence", str(exc)) from exc
+        raise _unreadable("evidence", exc) from exc
     return content, verdict
 
 
@@ -277,11 +288,13 @@ def evidence_dir_records() -> Iterator[dict[str, Any]]:
 
 def _erp_rows(query: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
     try:
+        if not erp_db.database_path().exists():  # before the first round: nothing is wrong, so nothing is printed
+            raise SourceUnavailable("erp", "the database does not exist yet")
         with closing(erp_db.connect_readonly()) as db:
             db.row_factory = sqlite3.Row
             return [dict(row) for row in db.execute(query, params).fetchall()]
     except (sqlite3.Error, erp_db.StorageConfigError) as exc:
-        raise SourceUnavailable("erp", str(exc)) from exc
+        raise _unreadable("erp", exc) from exc
 
 
 def erp_events(case_id: str) -> list[dict[str, Any]]:

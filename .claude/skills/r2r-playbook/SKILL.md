@@ -199,10 +199,11 @@ Goal: schedules and draft notes whose every figure traces to the statements or t
   reference alone.
 - The gateway reads numbers in every `title` and `text` as possibly typed amounts and refuses when
   in doubt. Ordinary Chinese wording that it refuses: `十月`, `十一月`, `十二月` (write `10 月`),
-  `萬一` (write `如果`), `2026.10` (write `2026-10` or `2026 年 10 月`). It also refuses a number
-  with a decimal point or thousands separator, five or more digits in a row, and a number next to a
-  currency, percent or magnitude word. A refused simulation gets one corrected try
-  (step-protocol section 5), so check the whole text before you simulate.
+  `萬一` (write `如果`), `2026.10` (write `2026-10` or `2026 年 10 月`), and a word that starts
+  with a numeral right after `元`, also across a comma: `元一致`, `元，兩者相符` (write `元，金額相同`).
+  It also refuses a number with a decimal point or thousands separator, five or more digits in a
+  row, and a number next to a currency, percent or magnitude word. A refused simulation gets one
+  corrected try (step-protocol section 5), so check the whole text before you simulate.
 - After execution read the package (`get_document` `disclosure_package`);
   `disclosure.open_items` is the number of its `open_items`.
 - Action `disclosure_package.prepare`. It always goes to a human in the default policy.
