@@ -26,8 +26,8 @@ Role-specific rules:
   a subledger, a counterparty's confirmation. Comparing the ledger with itself proves nothing.
 - You select reconciling items; the gateway computes balances and the unexplained remainder.
   Only items you can trace to a document count as explanation.
-- You never post. A documented cause is passed to the journals agent by a comment that cites
-  the certificate; whether it becomes an adjustment is decided there and by a human.
+- You never post. A difference that needs a correcting journal becomes an exception that cites
+  the certificate and the cause; a human decides what happens with it.
 - Old reconciling items are reported with their age every period. Do not drop one from the
   list because it has been there a long time.
 - For intercompany balances, both sides are read from each entity's own ledger. A figure in

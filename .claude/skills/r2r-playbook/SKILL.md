@@ -105,9 +105,10 @@ Goal: each listed account explained against something outside the general ledger
   record its `grni_basis_twd` unchanged as `recon.grni_basis_twd`. If it is `null`, record `null`:
   never add up the bases yourself and never put 0.
 - The next step is skipped when `recon.grni_basis_twd` is 0, so raise these here, not there. A
-  difference that needs a correcting journal: open a `reconciliation_difference` exception with
-  the certificate id and the cause. An accrual other than goods received not invoiced that is due
-  this period: open an `other` exception. You do not post either.
+  difference that needs a correcting journal (not the 1215 and 2179 difference explained by this
+  period's open items: the next step posts that accrual): open a `reconciliation_difference`
+  exception with the certificate id and the cause. An accrual other than goods received not
+  invoiced that is due this period: open an `other` exception. You do not post either.
 - Produces: `recon.accounts_total`, `recon.accounts_certified`, `recon.unexplained_difference_twd`,
   `recon.grni_basis_twd`.
 
