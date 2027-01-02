@@ -275,7 +275,7 @@ P2P 的連帶效果：
 |---|---|---|
 | `cancel_sales_order`（`create_sales_order`） | 訂單 open、credit_hold，沒有保留、未取消的生產工單、出貨單 | 訂單改為 cancelled |
 | `set_order_credit_status_hold`（`set_order_credit_status`） | 訂單 open、released，沒有保留、未取消的生產工單、出貨單 | 信用狀態改回 credit_hold |
-| `release_reservation`（`reserve_stock`） | 訂單 open、有保留、沒有出貨單 | 刪除該訂單的全部保留，庫存的保留量扣回同量 |
+| `release_reservation`（`reserve_stock`） | 訂單 open、有保留，沒有出貨單與已完工的生產工單（完工的成品也保留在同一列，D66） | 刪除該訂單的全部保留，庫存的保留量扣回同量 |
 | `issue_credit_note`（`issue_invoice`） | 發票 issued、未收任何款項、營收未認列 | 發票改為 credited，未收金額改為 0（開票沒有分錄，所以不寫分錄） |
 | `reverse_payment_application`（`apply_payment`） | 發票恰好一筆收款沖銷，訂單沒有已結的對帳 | 刪除該筆沖銷，金額加回未收金額與收款未沖銷金額，並以 `REV-<原分錄編號>`、同期間、同參照寫入借貸相反的收款分錄；期間不收分錄時拒絕（D82） |
 

@@ -764,12 +764,14 @@ class MockErpWriter:
             _text("period", period)
             amount = Decimal(str(amount_twd))
             invoice = connection.execute(
-                "SELECT subtotal_twd, tax_twd, total_twd FROM invoices WHERE id = ?", (invoice_id,)
+                "SELECT subtotal_twd, tax_twd, total_twd, status FROM invoices WHERE id = ?", (invoice_id,)
             ).fetchone()
             if invoice is None:
                 raise IntegrityRejected("reference", f"invoice {invoice_id!r} does not exist")
             _check_case(connection, "invoices", invoice_id, case_id)
-            net, tax, gross = (Decimal(str(value)).quantize(Decimal("0.01")) for value in invoice)
+            if invoice[3] != "issued":
+                raise IntegrityRejected("state", f"invoice {invoice_id!r} is {invoice[3]!r}, not issued")
+            net, tax, gross = (Decimal(str(value)).quantize(Decimal("0.01")) for value in invoice[:3])
             if amount <= 0 or amount != net:
                 raise IntegrityRejected("input", "amount_twd must equal the invoice amount excluding VAT")
             if gross != net + tax:
@@ -935,7 +937,8 @@ class MockErpWriter:
     ) -> dict[str, Any]:
         """Compensation of ``reserve_stock``: one transaction deletes every reservation of an open order that has not
         shipped and lowers ``inventory.reserved`` by the same quantities. The original write returns the order only,
-        so all its reservations go; without one there is nothing to undo and it is refused."""
+        so all its reservations go; without one there is nothing to undo and it is refused, and so is an order with a
+        completed production order, whose output is reserved for it."""
         request = {"case_id": case_id, "order_id": order_id}
 
         def apply(connection: sqlite3.Connection) -> dict[str, Any]:
@@ -943,6 +946,10 @@ class MockErpWriter:
             if status != "open":
                 raise IntegrityRejected("state", f"sales order {order_id!r} is {status!r}, not open")
             _require_no_follow_up(connection, order_id, "shipments")
+            if connection.execute(
+                "SELECT 1 FROM production_orders WHERE order_id = ? AND status = 'completed'", (order_id,)
+            ).fetchone() is not None:  # its output is reserved for the order in the same rows (D66)
+                raise IntegrityRejected("state", f"sales order {order_id!r} has a completed production order")
             held = connection.execute(
                 "SELECT id, product_id, qty FROM reservations WHERE order_id = ? ORDER BY id", (order_id,)
             ).fetchall()
