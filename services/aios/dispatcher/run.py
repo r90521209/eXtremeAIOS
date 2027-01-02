@@ -26,8 +26,12 @@ Waits without an answer (D85): when no wake rule matches, a step that has been `
 blocked. No run is started. The same check must hold in two passes with a pause between them, so an answer that is
 given right after the simulated clock jumped is read first.
 
+Resumed cases (D89): ``held_cases`` remembers the cases seen ``on_hold``. When such a case is ``open`` again, has
+no open exception and no other wake rule matches, the last rule ``case_resumed`` wakes it. A run that ended normally
+removes the case from the list, whatever woke it, unless it is on hold again.
+
 State under ``<data-dir>/<tenant>/``: ``dispatcher/state.json`` (consumed events and approvals, blocked cases,
-error counts, waits seen),
+error counts, waits seen, held cases),
 ``dispatcher/dispatcher-log.jsonl`` (one line per decision) and ``locks/<case_id>.lock``.
 Exit codes: 0 done, 1 preflight failed, 3 milestone budget stop (the lead opens a HUMAN-INPUT ticket).
 """
@@ -219,7 +223,17 @@ class Dispatcher:
         state.setdefault("error_counts", {})
         state.setdefault("fingerprints", {})
         state.setdefault("waits", {})  # by step item id: version, started, since (ERP time), overdue
+        state.setdefault("held_cases", [])  # cases seen on hold and not yet handled after a resume (D89)
         return state
+
+    def _note_held_cases(self) -> None:
+        """Remember every case that is on hold; forget the closed and cancelled ones."""
+        statuses = {case["id"]: case["status"] for case in self.adapter.search(type="case")}
+        held = {i for i in self.state["held_cases"] if statuses.get(i) not in ("closed", "cancelled")}
+        held |= {i for i, status in statuses.items() if status == "on_hold"}
+        if held != set(self.state["held_cases"]):
+            self.state["held_cases"] = sorted(held)
+            self._save_state()
 
     def _fingerprint(self, case_id: str) -> list[list[Any]]:
         """What a run can change on the case: every item's id, status and version (XAIOS-173 no-progress guard)."""
@@ -341,6 +355,8 @@ class Dispatcher:
                     mine = [e for e in exceptions if e.get("step_id") == step["step_id"]]
                     if step["status"] == "blocked" and mine and all(e["status"] == "resolved" for e in mine):
                         return rule, f"exceptions of {step['step_id']} are resolved", [], None, None
+            if rule == "case_resumed" and case_id in self.state["held_cases"] and not open_exceptions:
+                return rule, "case was on hold and is open again", [], None, None
         return None, "no wake rule matched", [], None, None
 
     # --- lock (spec section 3 step 1) ---------------------------------------------------------------
@@ -506,6 +522,7 @@ class Dispatcher:
             self.state["consumed_events"] = sorted({*self.state["consumed_events"], *seqs})
             self._save_state()  # before the run: an event wakes at most one run
             budget = min(self.per_run, self.per_case - spent)
+            before = self._fingerprint(case_id) if reason == "case_resumed" else None
             self._log(case_id, True, reason, f"{detail}; max budget {budget:.2f} USD")
             code, record_path = launch.launch_run(
                 case_id, process_id=case["process_id"], wake_reason=reason, tenant=self.tenant,
@@ -515,15 +532,22 @@ class Dispatcher:
             )  # fmt: skip
             if code != 0 or record_path is None:
                 return code, True
-            self._after_run(case, json.loads(record_path.read_text(encoding="utf-8")), seqs, timer, approvals)
+            self._after_run(case, json.loads(record_path.read_text(encoding="utf-8")), seqs, timer, approvals, before)
         finally:
             launch.remove_file(lock)
         return 0, True
 
     def _after_run(self, case: dict[str, Any], record: dict[str, Any], seqs: list[int],
                    timer: tuple[str, datetime] | None = None,
-                   approvals: tuple[str, list[str]] | None = None) -> None:  # fmt: skip
+                   approvals: tuple[str, list[str]] | None = None,
+                   resumed_from: list[list[Any]] | None = None) -> None:  # fmt: skip
+        """``resumed_from`` is the fingerprint before a ``case_resumed`` run, otherwise ``None``."""
         case_id = case["id"]
+        on_hold = self.adapter.get(case_id)["status"] == "on_hold"
+        held = set(self.state.setdefault("held_cases", []))
+        if on_hold and case_id not in held:  # also after a failed run: a person may resume before the next pass
+            self.state["held_cases"] = sorted(held | {case_id})
+            self._save_state()
         subtype = record.get("subtype")
         if record.get("is_error") and subtype in BUDGET_SUBTYPES:
             self._open_exception(
@@ -572,7 +596,25 @@ class Dispatcher:
                 )  # fmt: skip
         if approvals is not None:
             self._consume_approvals(case_id, record["run_id"], *approvals)
+        if not on_hold:
+            if resumed_from is not None and self._nothing_left_to_wake(case_id, resumed_from):
+                # The mark stays: as after "no progress", resolving this exception wakes one more run.
+                self._open_exception(
+                    case_id, f"dispatcher:{case_id}:{record['run_id']}:resume-not-handled", "Agent made no progress",
+                    f"Run {record['run_id']} was woken for the resumed case and changed nothing. Every step of the "
+                    f"case is finished, so no rule would wake it again. A human must look at the case; resolving "
+                    f"this exception wakes one more run.",
+                )  # fmt: skip
+            else:
+                self.state["held_cases"] = [i for i in self.state["held_cases"] if i != case_id]
         self._save_state()
+
+    def _nothing_left_to_wake(self, case_id: str, before: list[list[Any]]) -> bool:
+        """An open case with steps, all finished, that a run left as it was: only ``case_resumed`` could wake it."""
+        if self.adapter.get(case_id)["status"] != "open" or self._fingerprint(case_id) != before:
+            return False
+        steps = self.adapter.search(type="step", case_id=case_id)
+        return bool(steps) and all(step["status"] in ("done", "cancelled") for step in steps)
 
     def _consume_approvals(self, case_id: str, run_id: str, step_item_id: str, approval_ids: list[str]) -> None:
         """After a run that ended normally: these decisions wake no other while the step has a pending approval.
@@ -612,6 +654,7 @@ class Dispatcher:
             return 0, 0
         self.parked = parked
         self._forget_ended_waits()
+        self._note_held_cases()
         for case in self.adapter.search(type="case", status=["open"]):
             case_id = case["id"]
             if self._is_blocked(case_id):

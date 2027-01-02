@@ -9273,7 +9273,7 @@ python scripts/check_test_cap.py
 
 約一個開發日以內，不拆票。4 個測試，都在 tests/real_agent，不占 400 額度。
 
-## XAIOS-370 Resume a held case: a command for people, after the exception is resolved (D89) (approved, not yet merged)
+## XAIOS-370 Resume a held case: a command for people, after the exception is resolved (D89) (implemented)
 
 （m1/orch-20261212-ce4z 精煉，2027-01-02。需求方 Boris Lin 於 XAIOS-369 留言 13091 決定「A，現在做」；決策編號 D89。以下由讀程式得出，尚未執行。）
 
@@ -9396,3 +9396,72 @@ python3 scripts/check_test_cap.py
 ### 規模
 
 約一個開發日，不拆票。測試加 4 個，384 變 388（上限 400）。
+
+## XAIOS-371 The tracker refuses an agent that tries to reopen a held case (approved, not yet merged)
+
+（m1/orch-20261212-ce4z 精煉，2027-01-02，依 XAIOS-370 分支 cdec1c7f 讀程式，尚未執行。原始內容見本票歷程。）
+
+### 使用者故事
+
+身為內控負責人，我想讓工單系統擋下代理自行放行暫停的案件，這樣「需要人處理」才是真的需要人。
+
+### 來源與現況
+
+- 需求方在 XAIOS-369 決定恢復案件「只給人用」；D73 寫明取消是人的決定，不由主代理或服務代為執行。
+- 人用的 case resume 與 case cancel 直接走 adapter，不經過 set_case_status。
+- 主代理可用 set_case_status 把 on_hold 改為 open 或 cancelled：contracts/tracker.tools.yaml 的狀態表允許，規則層不檢查例外單，也沒有人的決定。目前只有提示禁止。
+- 其他工具沒有這條路：transition_item 本來就拒絕步驟以外的項目（FORBIDDEN_TYPE）。
+
+### 精煉時查清的事
+
+| 問題 | 結果 |
+|---|---|
+| 有沒有地方需要代理恢復案件 | 沒有。services/、tests/、流程定義、情境檔與規格都沒有代理把 on_hold 改為 open |
+| 代理取消暫停的案件是不是同樣的問題 | 是，納入。代理暫停案件就是交給人決定，再由代理取消等於繞過人。流程定義裡代理取消案件只有一處：O2C 客戶拒絕報價（on_outcome: rejected: {case: cancelled}），是從 open 取消，不受影響 |
+| 合約怎麼區分「可以這樣轉」與「代理不能做」 | 沿用狀態表現有的寫法：核准單與例外單已有 HUMANS ONLY 註記，on_hold 那一行比照。表的內容不變，所以人用指令與 adapter 不受影響 |
+| 錯誤代碼 | 用現有的 FORBIDDEN_TYPE，set_case_status 的合約已列出；意思同「代理不能轉移核准與例外」。不用 INVALID_TRANSITION，因為這個轉移本身合法，只是代理不能做 |
+
+### 規格
+
+- services/aios/tracker/rules.py 的 set_case_status：通過身分、寫入者與狀態表檢查之後、版本檢查之前，案件是 on_hold 就拒絕，不論目標是 open 或 cancelled，也不論例外單是否都已解決。規則名 held_case，代碼 FORBIDDEN_TYPE。
+- 訊息寫明：暫停的案件只有人能恢復或取消，請以 blocked 結束。
+- 案件、版本與留言都不變；照既有方式在案件鏈寫一筆 guard_denial。
+- on_hold 改為 closed 或其他值照舊回 INVALID_TRANSITION。
+- contracts/tracker.tools.yaml：狀態表 on_hold 一行加 HUMANS ONLY, never via agent tools；rules 與 set_case_status 的 notes 各補一句。工具、輸入、輸出與錯誤代碼不變。
+- 文件：docs/specs/tracker-service.md 第 2 節規則表加一列；第 3 節的已知限制改為已由工單系統擋下；docs/decisions.md D89 加補註（D89 原文的「代價」不改寫）；backlog/STATUS.md 的已知限制改為現況。
+- 三個主代理的提示不改：硬性規則仍正確，提示與控制並存。這樣也不會再多一段沒有用真實代理走過的提示。
+
+### 驗收條件
+
+AC1 代理不能放行暫停的案件
+- Given 一個 on_hold 的案件，分別是例外單未解決與已解決兩種情況
+- When 該流程的主代理以正確的版本號呼叫 set_case_status，目標為 open，再試 cancelled
+- Then 每次都回 FORBIDDEN_TYPE；案件狀態、版本與留言不變；案件鏈各多一筆 guard_denial，規則名為 held_case，證據鏈驗證通過
+AC2 其他狀態轉移不受影響
+- Given 同一流程的案件
+- When 主代理把 open 的案件改為 on_hold，把另一個 open 的案件改為 cancelled；之後人對暫停的案件執行 case resume，再對另一個暫停的案件執行 case cancel
+- Then 四次都成功
+
+### 測試
+
+- 兩個測試，都在 tests/unit/test_tracker_rules.py：test_an_agent_cannot_release_a_held_case（AC1）、test_other_case_moves_still_work（AC2）。388 增為 390，上限 400。
+- 刻意改壞時要失敗：拿掉檢查（AC1）；只擋 open（AC1）；只在例外單未解決時才擋（AC1）；檢查放進 adapter，連人也擋（AC2）；把代理從 open 取消也擋掉（AC2）。
+- 既有的派工、R2R 恢復與駁回情境測試照跑，都要通過。
+
+### 影響與風險
+
+- 收緊控制，不放寬任何東西；人用指令的行為不變。
+- R-B 的 R15 驗收只允許版本衝突與欄位格式錯誤兩種拒絕，所以真實代理若嘗試自行恢復，該案會判定失敗。這是預期的。
+- 需求方自己跑 R-B 用固定版本 54d3292d，不受本票影響。
+- 沒有用真實代理驗證被拒後的反應；提示寫明控制拒絕時不找其他方法，記錄後停止。
+
+### 範圍外
+
+- 在工單系統強制「獨立驗證不通過就不能開下一步」。
+- 人用指令的角色檢查。
+- 代理從 open 取消案件的條件檢查（只有流程定義的結果才能取消）。
+- 真實代理執行。
+
+### 前置
+
+XAIOS-370（PR #503）合併後再開發。工作量約半天。
