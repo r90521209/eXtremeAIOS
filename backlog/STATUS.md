@@ -1091,7 +1091,7 @@ python tests/integration/run_r2r_demo.py --keep <新的或空的目錄>   # 保�
 
 指令：`python tests/real_agent/run_r15_rb.py --act-as "<名字>" --claude <claude>`（花費用）；驗收：`pytest tests/real_agent/test_rb_r15.py --real-run-dir <執行組>`。帳本與 R02 相同。
 
-守衛拒絕的判定：真實代理平常就會有版本衝突與欄位格式錯誤（R02 有 15 次），改正後重送是正常的。R15 的測試只不允許分錄進來之後出現權限類的拒絕，例如呼叫名冊沒有給它的動作。
+守衛拒絕的判定：真實代理平常就會有版本衝突與欄位格式錯誤（R02 有 15 次），改正後重送是正常的。R15 的測試在分錄進來之後只允許版本衝突與欄位格式錯誤這兩種拒絕，其他任何拒絕（包含沒有代碼的 hook 拒絕）都算失敗。
 
 ## 垂直切片的順序
 
