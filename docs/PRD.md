@@ -8307,7 +8307,7 @@ Scenario: AC2 確信、自主管理、Agent 名冊顯示系統的設定
 ```
 測試：兩個，一條驗收一個。前置：XAIOS-327、328、XAIOS-315（同一支 bind.js，依序做以免衝突）。測試數 +2。
 
-## XAIOS-350 Conflict markers in a metrics event file; housekeeping.py refuses such files (approved, not yet merged)
+## XAIOS-350 Conflict markers in a metrics event file; housekeeping.py refuses such files (implemented)
 
 ### 使用者故事
 身為 lead，我要指標檔裡只有合法的事件，讓統計與稽核的結果可信。
