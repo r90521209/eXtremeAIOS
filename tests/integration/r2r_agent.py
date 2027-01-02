@@ -42,7 +42,8 @@ PERIOD, ENTITY = "2026-10", "E-TW01"
 NEXT_PERIOD = "2026-11"  # the period after PERIOD
 GRNI = "goods_received_not_invoiced"
 SUBLEDGERS = ("receivables", "payables", "inventory", "fixed_assets")
-RECONCILIATION_ACCOUNTS = ("1101", "1191", "1210", "1600", "2171", "2179", "2130")  # the tenant reconciliation list
+# The tenant reconciliation list; 1215 is on it since D76 (XAIOS-274).
+RECONCILIATION_ACCOUNTS = ("1101", "1191", "1210", "1600", "2171", "1215", "2179", "2130")
 DISCLOSURE_SCHEDULES = ("receivables_aging", "payables_aging", "fixed_asset_movement",  # the tenant checklist
                         "related_party_balances_and_transactions", "revenue_by_product")
 
