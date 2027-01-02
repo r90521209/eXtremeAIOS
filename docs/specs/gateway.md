@@ -54,6 +54,8 @@ ERP 預覽被拒絕時（第 6 步），請求以 `rejected` 儲存，`invariant
 
 送出前另檢查職責分離：動作若宣告 `separation_of_duties`，查同一案件中列出的動作的動作請求，其 `actor` 不得與本次相同，否則回傳 `SEPARATION_OF_DUTIES`。
 
+跨案件（XAIOS-335）：動作模組可提供 `produced_elsewhere`，回傳本次要處理、但由別的動作產生的單據（動作類型與單據編號）；目前只有 `journal_batch.post` 提供，內容是批次內各迴轉分錄的原分錄（`adjusting_journal.post`）。閘道以自己的動作紀錄找產生者（`execution.erp_refs.document_id`），不分案件、不分狀態；不採 ERP 分錄列上的案件或代理寫的內容。產生者是本次送出者、找不到產生者、或批次讀不完整時，回傳 `SEPARATION_OF_DUTIES`；`guard_denial` 另記衝突的 `action_ids` 或查不到產生者的 `journal_ids`（原分錄編號）。沒有提供此函式的動作只做同案件檢查。讀取批次時的 `ERP_UNAVAILABLE`、`TIMEOUT` 原樣回傳。
+
 ## 4. `execute_action`
 
 0. 請求狀態為 `pending_approval` 或 `approved` 時，向 tracker 讀取案件狀態：`cancelled` 或 `closed` 時回傳 `INVALID_STATUS`，寫 `guard_denial`（`rule: case_status`），不改請求狀態、不呼叫 ERP；讀不到回傳 `TRACKER_UNAVAILABLE`。`executing`、`executed` 照第 5 點接續，終態照舊回傳（D74）。
@@ -155,7 +157,7 @@ R2R 的實作要點：
 | close_data.certify | 檢查項目取自租戶的結帳檢查清單，逐項判定為「已取得」「缺漏」或「不適用」。不適用只由閘道依固定規則判定，不採用代理的說法：結帳範圍內每家公司的幣別（ERP `entities` 的幣別）都是 TWD 時，匯率不適用；案件不是集團結帳（`close.is_group` 為 false）時，子公司報表包不適用。完整度 = 已取得項目數 ÷ 適用項目數 × 100。資料證明逐項列出狀態，不適用的項目也列出。衍生事實 `checklist` 就是這份逐項狀態（XAIOS-203 新增），由閘道傳給 ERP 寫入；`close.is_group` 由 action 模組從案件事實讀取（`NEEDS_CONTEXT`），事實缺漏時不當作 false |
 | journal.park | 範本分錄的明細與金額完全由閘道依計算基礎產生，忽略代理提供的任何金額；手工分錄才採用代理提供的明細，並標示 `is_manual` |
 | journal_batch.validate | 規則集取自租戶設定，分為錯誤與警告；報告記錄每張分錄的內容雜湊 |
-| journal_batch.post | 逐張比對內容雜湊與驗證報告；整批在單一 ERP 交易中過帳；職責分離比對的是同一結帳執行中 `journal.park` 的行為者 |
+| journal_batch.post | 逐張比對內容雜湊與驗證報告；整批在單一 ERP 交易中過帳；職責分離比對的是同一案件中 `journal.park`、`adjusting_journal.post` 的行為者，以及批次內各迴轉分錄原分錄的 `adjusting_journal.post` 行為者（可在前期案件；查不到產生者就拒絕，第 3 節） |
 | account_reconciliation.certify | 未解釋差額 = 總帳餘額 − 佐證餘額 − 所選調節項目合計；調節項目必須是該科目該公司 `open_items` 中的項目，其金額正負號與「總帳餘額 − 佐證餘額」同向（佐證已有、總帳尚未入帳者為負數）；項目天數 = 期末日 − 項目日期。佐證餘額由閘道依租戶對帳清單的來源讀 ERP 計算：`bank_statement` = 該公司銀行對帳單的期初餘額明細，加上本期截至期末的明細（存入為正、扣款為負）；四個子帳來源同子帳關帳；`goods_received_not_invoiced_report` = 該期間該公司已收貨未到票計算基礎的金額；`contract_liability_schedule` = 合約負債明細表該公司截至期末的合計。來源查詢成功、沒有資料列時，佐證餘額為 0；來源不存在、查詢失敗、權限不足時不得視為 0：`balances_from_erp` 不通過，模擬階段拒絕（D59） |
 | adjusting_journal.post | 金額取自計算基礎或已認證的調節項目；`shifts_revenue_or_expense_between_periods` 在分錄碰到損益科目且其基礎文件日期不在本期時為真；應計類型自動帶迴轉日；已收貨未到票（`goods_received_not_invoiced`）借 1215 暫估存貨－未開票收貨（GRNI Inventory Accrual，非統制科目）、貸 2179 暫估應付，金額為該計算基礎合計，不得借記 1210 等統制科目（D59） |
 | intercompany.certify | 兩邊餘額各自從該公司的帳讀取，不採用報表包或確認函中的數字作為餘額 |
