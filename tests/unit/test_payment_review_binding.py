@@ -26,9 +26,13 @@ def _propose(world: _World, ap_item_id: str) -> str:  # noqa: F811
         "create_payment_proposal", {"ap_item_id": ap_item_id}, {"proposed_twd": amount, "pay_date": due},
         case_id=case_id, idempotency_key=f"propose-{ap_item_id}",
     )
-    chain.append(case_id, "execution", {"type": "service", "id": "action-gateway"}, "proposed",
-                 data={"erp_refs": refs}, step_id=STEP)
+    _executed(world, refs)
     return str(refs["document_id"])
+
+
+def _executed(world: _World, refs: Any) -> None:  # noqa: F811
+    chain.append(world.cases["p2p"], "execution", {"type": "service", "id": "action-gateway"}, "executed",
+                 data={"erp_refs": refs}, step_id=STEP)
 
 
 def _named(world: _World, proposal_id: str, **changed: str) -> dict[str, Any]:  # noqa: F811
@@ -75,8 +79,14 @@ def test_ac1_the_review_must_list_the_proposal_with_its_current_content(world: _
     _sql("UPDATE payment_proposals SET status = 'authorized', authorized_by = 'human:fin.mgr', "
          "authorized_role = 'finance_manager', authorized_at = '2026-12-15' WHERE id = ?", proposal_id)
     assert _named(world, proposal_id) == reviewed
-    _sql("UPDATE payment_proposals SET bank_account = 'another' WHERE id = ?", proposal_id)
-    assert _named(world, proposal_id) != reviewed
+    for column, value in (("bank_account", "another"), ("amount_twd", 1)):
+        (before,) = _sql(f"SELECT {column} FROM payment_proposals WHERE id = ?", proposal_id)[0]
+        _sql(f"UPDATE payment_proposals SET {column} = ? WHERE id = ?", value, proposal_id)
+        assert _named(world, proposal_id) != reviewed
+        assert not _passed(world, proposal_id)
+        _sql(f"UPDATE payment_proposals SET {column} = ? WHERE id = ?", before, proposal_id)
+    assert _passed(world, proposal_id)
+    _executed(world, {"document_type": STEP, "document_id": proposal_id})  # the review must follow the last execution
     assert not _passed(world, proposal_id)
 
 
