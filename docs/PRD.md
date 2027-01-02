@@ -8523,7 +8523,7 @@ AC1 日誌檔 0.5 秒後消失時，ERP、閘道、操控台的唯讀路徑都�
 - AC1：沒有已收貨未到票的月份略過步驟 8 並通過獨立驗證，證據完整，簽核模擬沒有不通過的條件。
 - AC2：ERP 的基礎是 41,000 或缺列時，不論案件事實寫什麼，略過都被拒。
 
-## XAIOS-361 Windows test: count only real child processes when the demo windows close (approved, not yet merged)
+## XAIOS-361 Windows test: count only real child processes when the demo windows close (implemented)
 
 ### 使用者故事
 身為開發團隊，我要示範啟動程式的測試在 Windows 上只計算自己的程序，這樣測試不會誤報失敗，也不會誤結束他人的程式。
