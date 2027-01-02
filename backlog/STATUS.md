@@ -388,6 +388,19 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
 - 測試：`tests/integration/test_demo_reset.py` 三個測試；`test_demo_writes_require_token` 的 `reset` 預期由 501 改為 400；`test_operator_console_exists_only_in_demo_mode` 原本斷言示範啟動後資料目錄不存在，改為啟動建立的資料在未授權要求後不變。
 - 已知限制：派工程式已由 XAIOS-345 接上掛鉤；同一資料根目錄用不同連接埠的兩個示範主控台沒有完整的互鎖（見第 5.17 節）。
 
+## D4-5d 啟動程式與捷徑（XAIOS-347）
+
+- 完成內容：`demo/start-demo.cmd` 與 `python -m aios.console.demo_start`：先檢查（套件、資料目錄、瀏覽器、重複啟動、連接埠），以示範模式啟動主控台與派工程式，開產品畫面與操控台兩個視窗，兩個視窗都關掉就全部停止；操控台可重新開啟產品畫面。細節見 `docs/specs/ops-console.md` 第 5.19 節，操作見 `docs/demo-laptop.md`。
+- 測試：`tests/integration/test_demo_start.py` 三個測試，每個驗收條件一個，以假的瀏覽器與假的 `claude` 執行。
+- 未做：雙擊捷徑、兩個螢幕、瀏覽器自行重新啟動的情形需在示範筆電確認（XAIOS-318）。
+
+## D4-5e 同時開多個腳本案件：互相影響的步驟排隊（XAIOS-354）
+
+- 完成內容：腳本執行器一次只執行一個階段；訂單的開立發票與 P02 的預算是受保護的核准點，受保護期間別的案件不推時鐘、不過帳應付，操控台顯示「排隊中」與在等哪一件的哪一個核准。開票前的推進天數改為至少 26 天且落在最新發票之後的月份。細節見 `docs/specs/ops-console.md` 第 5.6、5.9 節。
+- 階段數改變（操控台顯示「共 M 階段」）：S01、S03 由 4 改 5，S01 含合約由 5 改 6，P01 由 2 改 3，P02 由 5 改 6；S04、P12 不變。既有測試不需修改。
+- 測試：`tests/integration/test_demo_cases_together.py` 兩個測試，每個驗收條件一個。三個刻意破壞（拿掉 P02 預算的保護、拿掉開票的保護、推進天數改回固定 26 天）都讓第二個測試失敗，已還原。
+- 已知限制：沒有人決定受保護的核准單時，排隊的案件會一直等；真實 Agent 案件推時鐘時會讓受保護的腳本核准先決定，但它自己等待中的核准不受保護，它過帳的應付也可能改變 P02 的剩餘預算；請購原文裡的到廠日在開案時寫定，開案後排隊期間時鐘若被推進，原文日期會早於請購單的需求日。
+
 ## O2C 腳本化 S01（含合約）與 S03（含生產）跑到結案（XAIOS-271）
 
 `tests/integration/test_fake_agent_s01_s03.py` 兩個測試（假代理，不花模型費用）：
@@ -847,6 +860,12 @@ m1 以 `--act-as "m1 worker rehearsal"` 用真實代理完整跑一次，三案�
 - 交付：`.claude/skills/step-protocol/SKILL.md` 第 6 節改為讀核准單（`approval.item_id` 加 `get_item`），不看 `get_action` 的狀態（人決定後、呼叫 `execute_action` 前仍是 `pending_approval`）；第 7 節補 `denied` 與 `NOT_APPROVED` 的處理；`contracts/gateway.tools.yaml` 的 `get_action` 備註補一句。
 - 驗收測試：`tests/integration/test_step_protocol_approval.py`（兩項）。
 - 未做：閘道、tracker、派工程式與主代理說明未改；真實代理的驗證在 R-B 執行中進行。
+
+### 步驟協定：核准與執行的每一種結果都有說明（XAIOS-343）
+
+- 交付：`.claude/skills/step-protocol/SKILL.md` 第 3、6、7 節補上：同一步驟只決定了一張核准、動作失效（`expired`、`EXPIRED`，例如等核准時模擬時鐘被推動）、只模擬沒送出、仍待決、案件已取消（`INVALID_STATUS`，不開例外單）、其他錯誤。可重試的錯誤補上合約已列的 `TRACKER_UNAVAILABLE`。流程手冊另有寫明時以流程手冊為準。
+- 驗收測試：`tests/integration/test_step_protocol_approval.py` 新增兩項，每個驗收條件一個。
+- 未做：閘道、tracker、派工程式與三份流程手冊未改；真實代理是否照做，由 XAIOS-318 的重跑與 R-B 確認。
 
 ## R-A 驗收示範（XAIOS-209）
 

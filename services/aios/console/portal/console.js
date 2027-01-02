@@ -5,7 +5,7 @@
 const REFRESH_MS=2000;
 const PROCESSES=[['o2c','訂單到收款'],['p2p','採購到付款']];
 const MODES={script:['啟動（腳本）','啟動腳本'],agent:['真實 Agent','啟動真實 Agent']};
-const STATES={running:'進行中',waiting:'等待核准',done:'已完成',rejected:'已退回',expired:'核准逾期',failed:'執行失敗',stopped:'已停止'};
+const STATES={running:'進行中',queued:'排隊中',waiting:'等待核准',done:'已完成',rejected:'已退回',expired:'核准逾期',failed:'執行失敗',stopped:'已停止'};
 const DISPATCHER={not_started:'尚未啟動',checking:'預檢中',running:'執行中',stopped:'已停止'};
 const SERVERS=[['tracker','工單'],['erp','ERP'],['gateway','閘道'],['evidence','證據']];
 const $=id=>document.getElementById(id);
@@ -157,5 +157,6 @@ async function readOnce(){
 }
 
 async function loop(){await read();if(!denied)setTimeout(loop,REFRESH_MS)}
+$('reopen').addEventListener('click',()=>window.DemoSession.openProduct());
 if(window.DemoSession.present())loop();else deny();
 })();
