@@ -275,10 +275,13 @@ class ConsoleService:
         """``accounts=False`` opens no database: for the fixed texts answered outside the request gate."""
         found: set[str] = set()
         if accounts:
-            try:
-                found = redact.known_accounts(erp_db.database_path(), erp_db.seed_path())
-            except Exception as exc:  # noqa: BLE001 - an unreadable ERP must not stop the other sources
-                print(f"console: accounts not loaded ({type(exc).__name__})", file=sys.stderr, flush=True)
+            # One by one: when the ERP cannot be read, the accounts of the seed are still masked.
+            for load in (lambda: redact.known_accounts(None, erp_db.seed_path()),
+                         lambda: redact.known_accounts(erp_db.database_path(), None)):  # fmt: skip
+                try:
+                    found |= load()
+                except Exception as exc:  # noqa: BLE001 - an unreadable ERP must not stop the other sources
+                    print(f"console: accounts not loaded ({type(exc).__name__})", file=sys.stderr, flush=True)
         return redact.Redactor(found, redact.secret_values([self._token] if self._token else []))
 
 
@@ -291,6 +294,7 @@ class _ConsoleServer(ThreadingHTTPServer):
     """
 
     daemon_threads = True
+    request_queue_size = 128  # the default of 5 is too short for two screens: Windows refuses the connections beyond it
 
     def server_bind(self) -> None:
         exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)  # exists on Windows only

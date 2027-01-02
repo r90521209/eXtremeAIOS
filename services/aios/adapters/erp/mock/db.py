@@ -141,13 +141,19 @@ class GuardedConnection(sqlite3.Connection):
         return super().blobopen(*args, **kwargs)
 
 
+# As long as the gateway waits for its store. SQLite lets waiting writers in by chance, so several cases that run at the
+# same time on a slow machine need more than the 5 seconds of the sqlite3 module.
+BUSY_TIMEOUT_SECONDS = sqlite_ro.BUSY_TIMEOUT_SECONDS
+
+
 def connect_readonly() -> sqlite3.Connection:
     return sqlite_ro.connect_readonly(database_path())
 
 
 def connect_readwrite() -> GuardedConnection:
     # No statement cache: every statement is prepared anew, so an authorizer judges each execution.
-    connection = sqlite3.connect(f"{database_path().resolve().as_uri()}?mode=rw", uri=True, cached_statements=0,
+    connection = sqlite3.connect(f"{database_path().resolve().as_uri()}?mode=rw", uri=True,
+                                 timeout=BUSY_TIMEOUT_SECONDS, cached_statements=0,
                                  factory=GuardedConnection)  # fmt: skip
     connection.execute("PRAGMA foreign_keys = ON")
     return connection

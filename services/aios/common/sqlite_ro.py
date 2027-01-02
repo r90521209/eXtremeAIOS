@@ -24,7 +24,7 @@ from typing import Any
 
 __all__ = ["connect_readonly"]
 
-BUSY_TIMEOUT_SECONDS = 5.0  # technical lock timeout, the default of the sqlite3 module; not a business threshold
+BUSY_TIMEOUT_SECONDS = 30.0  # technical lock timeout, as long as the gateway waits for its store (XAIOS-318)
 RETRY_SECONDS = 5.0
 _PAUSE_SECONDS = 0.01
 
