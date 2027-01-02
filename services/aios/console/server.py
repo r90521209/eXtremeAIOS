@@ -279,6 +279,7 @@ class ConsoleService:
             # One by one: when the ERP cannot be read, the accounts of the seed are still masked.
             for known, load in ((found, lambda: redact.known_accounts(None, erp_db.seed_path())),
                                 (found, lambda: redact.known_accounts(erp_db.database_path(), None)),
+                                (noted, lambda: redact.invoice_accounts(erp_db.database_path())),
                                 (noted, lambda: redact.note_accounts(erp_db.database_path()))):  # fmt: skip
                 try:
                     known |= load()
