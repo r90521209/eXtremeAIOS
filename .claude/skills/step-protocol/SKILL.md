@@ -54,7 +54,8 @@ Then act on the gateway state of each action:
 - `pending_approval` -> section 6.
 - `denied` -> a person rejected it, and that decision stands: section 9, exception type
   `approval_rejected`. Never treat it as not done; the last paragraph of section 6 says when a
-  changed proposal is allowed.
+  changed proposal is allowed. If a later action of the step is that changed proposal, act on
+  the later action instead.
 - `failed` or `compensated` -> section 9, exception type `execution_failed`.
 - `expired` -> counts as not done: nothing was written and it can never be executed.
 - `rejected` -> counts as not done: here this means a simulation that failed its invariants
