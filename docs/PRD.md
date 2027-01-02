@@ -8411,7 +8411,7 @@ Scenario: AC1 供應商寫的備註在步驟詳情顯示為純文字
   And 沒有備註的步驟不出現這一列
 ```
 
-## XAIOS-352 Waiting steps time out: the dispatcher opens the exception that the process declares (approved, not yet merged)
+## XAIOS-352 Waiting steps time out: the dispatcher opens the exception that the process declares (implemented)
 
 ### 使用者故事
 身為負責的主管，外部一直沒有回應時，我要收到一張指派給我的例外單，不必自己盯著畫面。
