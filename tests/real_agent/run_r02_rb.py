@@ -23,6 +23,8 @@ Writes ``runset.json`` also when the run is stuck or fails; ``test_rb_r02.py --r
 from __future__ import annotations
 
 import argparse
+import shlex
+import subprocess
 import sys
 import time
 from collections.abc import Callable, Mapping
@@ -41,6 +43,7 @@ from run_s01_d3 import (
     OPERATOR,
     HumanStop,
     Runner,
+    StopAfterSteps,
     Waiting,
     _action,
     _waiting_for,
@@ -97,7 +100,7 @@ R02 = Scenario("r02", "2026-10", "E-TW01", {
 
 def print_ran(data: Path, module: str, *args: str) -> None:
     """Show a scenario input the command gave itself, as the line a person would type."""
-    print(f"  ran:        {human_command_lines(data, module, *args)[1]}", flush=True)
+    print(f"  ran:        {human_command_lines(data, module)[1]}{shlex.join(args)}", flush=True)
 
 
 def approval_item(data: Path, item_id: str) -> dict[str, Any]:
@@ -105,6 +108,13 @@ def approval_item(data: Path, item_id: str) -> dict[str, Any]:
 
     with Reader(data, data.parent / "scratch").in_context():
         return LocalTrackerAdapter().get(item_id)  # type: ignore[no-any-return]
+
+
+def decided(data: Path, item_id: str, run: subprocess.CompletedProcess[str], action: str, role: str) -> dict[str, Any]:
+    """The entry of an approval the command or a person has decided: who and what, as the tracker stored it."""
+    stored = approval_item(data, item_id)
+    return _action("approval", item_id, run, decided_by=stored["decided_by"], role=role, action_type=action,
+                   decision=stored["status"])  # fmt: skip
 
 
 def open_case(root: Path, scenario: Scenario, setup: list[dict[str, Any]], actions: list[dict[str, Any]],
@@ -180,22 +190,27 @@ def r2r_actions(scenario: Scenario, note: str = NOTE) -> Callable[..., list[dict
                 raise HumanStop(f"unexpected_approval: {item['id']} for {action} by {item['approver_role']}")
             approved.add(action)
             pending.append((item, action))
-        out = []
+        out: list[dict[str, Any]] = []
         for item, action in pending:
             hook = scenario.before_approval.get(action)
             if hook:
-                out += hook(root, case_id, runner, operator)
+                try:
+                    out += hook(root, case_id, runner, operator)
+                except HumanStop as exc:
+                    raise StopAfterSteps(str(exc), out + getattr(exc, "taken", [])) from exc
                 if not all(entry["ok"] for entry in out):
                     break  # nothing is approved after a failed step; ``drive`` stops on it
             who = human_for_role(item["approver_role"])
             run = runner(data, "approve", item["id"], "--as", who, "--decision", "approved", "--note", note)
-            if run.returncode == 0:  # a person running the command may have decided otherwise
-                stored = approval_item(data, item["id"])
-                if stored["status"] != "approved":
-                    raise HumanStop(f"approval_{stored['status']}: {item['id']} for {action} by {stored['decided_by']}")
-                who = stored["decided_by"]
-            out.append(_action("approval", item["id"], run, decided_by=who, role=item["approver_role"],
-                               action_type=action))
+            if run.returncode != 0:
+                out.append(_action("approval", item["id"], run, decided_by=who, role=item["approver_role"],
+                                   action_type=action))  # fmt: skip
+                continue
+            entry = decided(data, item["id"], run, action, item["approver_role"])
+            out.append(entry)
+            if entry["decision"] != "approved":  # a person running the command may have decided otherwise
+                raise StopAfterSteps(
+                    f"approval_{entry['decision']}: {item['id']} for {action} by {entry['decided_by']}", out)
         return out or lease_wait(view["steps"], waited)
 
     return next_actions
@@ -236,7 +251,8 @@ def run_scenario(scenario: Scenario, args: argparse.Namespace) -> int:
             clock = None
         write_runset(root, case_id, {
             "scenario": scenario.name, "setup": setup, "human_actions": actions, "act_as": args.act_as,
-            "wait_for_human": manual,  # true only once a step a person had to do was done
+            "wait_for_human": manual,
+            # True only once a person has done a step, also when that was a rejection.
             "real_person_decided": manual and any(a["kind"] in ("approval", "late_posting") for a in actions),
             "rounds": rounds, "final_status": status, "stop": stop,
             "dispatcher_exit": exit_code, "preflights": preflights, "sim_time": clock, **scenario.notes,

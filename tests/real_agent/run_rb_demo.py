@@ -63,7 +63,7 @@ CHECKS = {
     "r15": Check(HERE / "test_rb_r15.py", 3, "not ac4"),
     "r06": Check(HERE / "test_rb_r06.py", 4, "not ac5"),
 }
-STEPS = (("r02", run_r02_rb.main, True), ("r15", run_r15_rb.main, True), ("r06", run_r06_rb.main, False))
+STEPS = (("r02", run_r02_rb.main, True), ("r15", run_r15_rb.main, True), ("r06", run_r06_rb.main, True))
 
 
 def documents(case_id: str) -> tuple[tuple[str, str, tuple[str, ...]], ...]:
@@ -120,9 +120,13 @@ def main(argv: list[str] | None = None) -> int:
                          run_r02_rb.DEFAULT_RUNS_ROOT, run_r02_rb.DEFAULT_LEDGER)
     args = parser.parse_args(argv)
     args.ledger = str(Path(args.ledger).resolve())  # the dispatcher runs at the repository root
-    budget = yaml.safe_load(launch.DISPATCHER_YAML.read_text(encoding="utf-8"))["budget"]
-    milestone = float(budget["milestone_usd"])
-    stop_usd = milestone * float(budget["stop_fraction"])
+    try:
+        budget = yaml.safe_load(launch.DISPATCHER_YAML.read_text(encoding="utf-8"))["budget"]
+        milestone = float(budget["milestone_usd"])
+        stop_usd = milestone * float(budget["stop_fraction"])
+    except (OSError, yaml.YAMLError, KeyError, TypeError, ValueError) as exc:
+        print(f"RESULT: FAIL setup: cannot read the budget in {launch.DISPATCHER_YAML.name}: {type(exc).__name__}")
+        return 1
 
     def spent() -> float:
         return launch.cumulative_usd(Path(args.ledger), cap_usd=milestone)

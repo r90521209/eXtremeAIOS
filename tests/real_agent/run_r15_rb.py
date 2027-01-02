@@ -27,8 +27,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from d3_common import TENANT, erp_query
 from run_p01_pb import idle_check
-from run_r02_rb import R02, Scenario, parser, run_scenario
-from run_s01_d3 import HumanStop, Runner, _action, _waiting_for, case_view
+from run_r02_rb import R02, Scenario, decided, parser, run_scenario
+from run_s01_d3 import (
+    HumanStop,
+    Runner,
+    StopAfterSteps,
+    _action,
+    _waiting_for,
+    case_view,
+)
 from run_s04_d3 import gateway_action
 
 PUBLISH, LOCK = "financial_report.publish", "period.lock"
@@ -98,10 +105,12 @@ def r15() -> Scenario:
         before.update(entries(data))
         done = runner(data, "r2r_demo", "late-posting", "--period", R02.period, "--entity", R02.entity,
                       "--operator", operator)  # fmt: skip
-        if done.returncode == 0 and not undecided(root, case_id):
-            raise HumanStop(f"missed_window: {publish[0]} was decided before the late entry was confirmed")
         new = sorted(entries(data) - before)
         entry_no = new[0] if len(new) == 1 else ""
+        if done.returncode == 0 and not undecided(root, case_id):
+            raise StopAfterSteps(f"missed_window: {publish[0]} was decided before the late entry was confirmed",
+                                 [_action("late_posting", no, done) for no in new]
+                                 + [decided(data, publish[0], done, PUBLISH, R02.approvals[PUBLISH])])  # fmt: skip
         lines = erp_query(data, "SELECT account_id FROM gl_entries WHERE entry_no = ?", (entry_no,))
         entry = _action("late_posting", entry_no or "late-posting", done)
         if done.returncode != 0 or len(lines) != 2:
