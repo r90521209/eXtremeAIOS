@@ -92,11 +92,11 @@ def running_path(data_dir: Path, tenant: str) -> Path:
     return Path(data_dir) / tenant / "dispatcher" / "running.json"
 
 
-def _write_running(path: Path, run_id: str, case_id: str, budget: float) -> None:
+def _write_running(path: Path, run_id: str, case_id: str, budget: float, ledger: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temp = path.with_suffix(".tmp")
-    temp.write_text(json.dumps({"run_id": run_id, "case_id": case_id, "max_budget_usd": budget}) + "\n",
-                    encoding="utf-8")
+    entry = {"run_id": run_id, "case_id": case_id, "max_budget_usd": budget, "ledger": str(ledger.resolve())}
+    temp.write_text(json.dumps(entry) + "\n", encoding="utf-8")
     os.replace(temp, path)
 
 
@@ -274,7 +274,7 @@ def launch_run(
         env=env, cwd=REPO_ROOT, check=False, stdin=subprocess.DEVNULL,  # never the dispatcher's own stdin
     ).stdout.strip()  # fmt: skip
     running = running_path(data_dir, tenant)
-    _write_running(running, run_id, case_id, per_run)  # before claude starts: a killed process must not lose it
+    _write_running(running, run_id, case_id, per_run, ledger)  # before claude starts: a killed process must not lose it
     result: dict[str, Any] = {}
     out_text, err_text = "", ""
     stamp = started = _utc_now()

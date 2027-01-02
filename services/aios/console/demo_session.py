@@ -16,6 +16,7 @@ No code here decides an approval. One lock serialises "check, then start".
 
 from __future__ import annotations
 
+import json
 import math
 import secrets
 import sys
@@ -25,6 +26,8 @@ import uuid
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from fnmatch import fnmatch
+from pathlib import Path
 from typing import Any
 
 import yaml
@@ -32,6 +35,7 @@ import yaml
 from aios.adapters.erp.mock import db as erp_db
 from aios.adapters.erp.mock import read_tools
 from aios.adapters.tracker.local import DB_FILENAME
+from aios.common.filelock import FileLock, LockTimeout
 from aios.console.demo_catalog import (
     AGENT_CASES,
     CATALOG,
@@ -62,7 +66,7 @@ from aios.console.scripts import SCRIPTS
 from aios.console.server import ConsoleService, DemoError, DemoRequest
 from aios.console.sources import ReadOnlyTracker
 from aios.dispatcher import launch
-from aios.dispatcher.run import park
+from aios.dispatcher.run import DEMO_LOCK, park
 
 __all__ = ["CAP_USD", "DemoSession"]
 
@@ -72,6 +76,9 @@ USED_UP = "本次啟動的真實 Agent 額度已用完"
 AMOUNTS_NOT_CONFIRMED = "要先確認目前顯示的預估花費和已花金額，請看最新的數字再確認一次"
 #: POST /demo/reset only with ``{"confirm": true}``; the console asks the person first.
 RESET_NOT_CONFIRMED = "需要確認（confirm: true）才能重來"
+RESET_WAITING = "系統要重來，這件案件沒有開；請在重來結束後再啟動一次"
+KILLED_DISPATCHER_WAIT = 20.0  # longer than the 15 s a dispatcher gives itself to end after its console is gone
+STILL_ENDING = "上一次啟動的派工程式還沒有結束，沒有搬動資料；請稍等一下再啟動一次"
 RESET_HINT = "請按重來"
 DISCARD_MINIMUM_SECONDS = 15.0
 UNREADABLE = "暫時讀不到系統資料，無法開案"
@@ -112,8 +119,12 @@ class DemoSession:
         # One ledger and one runs directory per start, outside the tenant directory: a reset does not zero the spending.
         stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ") + "-" + secrets.token_hex(2)
         self.ledger = root / f"demo-ledger-{stamp}.jsonl"
-        self.dispatcher = DemoDispatcher(root, context.tenant, self.ledger, root / f"demo-runs-{stamp}", CAP_USD)
+        self.runs_dir = root / f"demo-runs-{stamp}"
+        self.dispatcher = self._new_dispatcher()
         self.outside = Outside(root)
+        self._restart_dispatcher = False  # a reset stopped it; kept until it runs again
+        if self._rounds is not None:
+            self._rounds.before_move = self.settle_killed_start
         self.estimates = {str(k): float(v) for k, v in service.console_cfg["demo"]["agent_estimates_usd"].items()}
         budget = yaml.safe_load(launch.DISPATCHER_YAML.read_text(encoding="utf-8"))["budget"]
         self.per_run = float(budget["per_run_usd"])
@@ -123,6 +134,37 @@ class DemoSession:
 
     def _new_runner(self) -> ScriptRunner:
         return ScriptRunner(self.data_dir.parent, self.data_dir / "demo" / "logs", SCRIPTS)
+
+    def _new_dispatcher(self) -> DemoDispatcher:
+        return DemoDispatcher(self.data_dir.parent, self.tenant, self.ledger, self.runs_dir, CAP_USD)
+
+    def settle_killed_start(self) -> None:
+        """Before an earlier demo directory is moved: wait for a dispatcher of a killed console, then pay for its run.
+
+        The run goes to the ledger of the start it belongs to (``running.json`` names it), never to this start's.
+        """
+        root = self.data_dir.parent
+        try:
+            with FileLock(root / DEMO_LOCK, timeout=KILLED_DISPATCHER_WAIT):
+                running = launch.running_path(root, self.tenant)
+                if running.is_file():
+                    launch.settle_leftover(running, self._ledger_of(running), self.per_run)
+        except LockTimeout as exc:
+            raise RoundError(409, STILL_ENDING) from exc
+        except OSError as exc:
+            print(f"console: {type(exc).__name__} settling an earlier run", file=sys.stderr, flush=True)
+            raise RoundError(500, "無法記下上次中斷的真實 Agent 花費，沒有搬動資料；請稍後再啟動一次") from exc
+
+    def _ledger_of(self, running: Path) -> Path:
+        """The demo ledger a left-over run names; only a ledger file of the data root is accepted."""
+        root = self.data_dir.parent
+        try:
+            named = Path(json.loads(running.read_text(encoding="utf-8"))["ledger"])
+            if named.parent.resolve() == root.resolve() and fnmatch(named.name, "demo-ledger-*.jsonl"):
+                return named
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        return root / "demo-ledger-unattributed.jsonl"
 
     def close(self) -> None:
         with self._lock:  # a case that is being started is there when the runner stops
@@ -134,26 +176,65 @@ class DemoSession:
     # --- the round hook (demo_round.RoundComponent): the requests are drained before any of these -------
 
     def running_agents(self) -> list[str]:
-        return []  # a script is not a real agent; XAIOS-345's dispatcher lists its runs
+        """The run the dispatcher is in (``running.json``); a script is not a real agent."""
+        if not self.dispatcher.alive():
+            return []
+        try:
+            running = launch.running_path(self.data_dir.parent, self.tenant)
+            return self._named([str(json.loads(running.read_text(encoding="utf-8"))["case_id"])], "真實 Agent")
+        except FileNotFoundError:
+            return []
+        except (OSError, ValueError, KeyError, TypeError):
+            return ["真實 Agent（執行中的案件讀不到）"]
 
     def halt(self, deadline: float) -> list[str]:
-        return self._named(self.runner.pause(deadline))
+        # The dispatcher goes on: a reset that is given up here must not have killed, and paid for, a run.
+        self.outside.pause()  # first: no new answer while the scripts finish their stages
+        scripts = self.runner.pause(deadline)
+        return self._named(scripts + self.outside.busy(deadline))
 
     def discard(self, deadline: float) -> list[str]:
         # halt shares the deadline and may have used it up: the threads still get their time to end
-        return self._named(self.runner.close(max(DISCARD_MINIMUM_SECONDS, deadline - time.monotonic())))
+        def left() -> float:
+            return max(DISCARD_MINIMUM_SECONDS, deadline - time.monotonic())
+
+        busy = self.runner.close(left())
+        busy += self.outside.close(left())
+        if busy:
+            return self._named(busy)
+        self._restart_dispatcher = self._restart_dispatcher or self.dispatcher.alive()
+        self.dispatcher.stop()  # last: it charges the run it was in
+        return []
 
     def resume(self) -> None:
-        self.runner.resume()
+        with self._lock:
+            self.runner.resume()
+            self.outside.resume()
+            self._start_dispatcher_again()
 
     def restart(self) -> None:
         with self._lock:
             self.runner = self._new_runner()
+            self.outside = Outside(self.data_dir.parent)
+            self.dispatcher = self._new_dispatcher()
             self._cases = []
+            self._start_dispatcher_again()
 
-    def _named(self, case_ids: list[str]) -> list[str]:
-        keys = {case_id: key for case_id, key, _ in self._cases}
-        return [f"{CATALOG[keys[c]].name if c in keys else '示範腳本'}（案件 {c}）" for c in case_ids]
+    def _start_dispatcher_again(self) -> None:
+        """Start the dispatcher a reset stopped, when the round is complete, the console open and money left."""
+        assert self._rounds is not None
+        if not self._restart_dispatcher or self._closed or self._rounds.problem is not None:
+            return  # an incomplete round: starting would write a directory without the marker
+        try:
+            if not self._used_up(self._spent()):
+                self.dispatcher.start()  # now, so that the preflight is over early
+            self._restart_dispatcher = False
+        except Exception as exc:  # noqa: BLE001 - class only; the next confirmed case starts it
+            print(f"console: {type(exc).__name__} restarting the dispatcher", file=sys.stderr, flush=True)
+
+    def _named(self, case_ids: list[str], other: str = "示範腳本") -> list[str]:
+        keys = {case_id: key for case_id, key, _ in list(self._cases)}
+        return [f"{CATALOG[keys[c]].name if c in keys else other}（案件 {c}）" for c in case_ids]
 
     # --- POST /demo/cases ------------------------------------------------------------------------
 
@@ -190,7 +271,10 @@ class DemoSession:
             self._check_can_finish(case)
             self._park_unknown_agent_cases()  # before it starts: it must not wake cases of an earlier start
             self.dispatcher.start()
-        self.dispatcher.wait_ready(READY_TIMEOUT)  # not under the lock: scripted cases go on meanwhile
+        # Not under the lock: scripted cases go on meanwhile. A reset ends the wait: it waits for this request.
+        self.dispatcher.wait_ready(READY_TIMEOUT, self._service.gate.is_shut)
+        if self._service.gate.is_shut():
+            raise DemoError(409, RESET_WAITING)
         with self._lock:
             self._check_open()
             self._check_confirmed(case.key, confirm)  # the spent amount may have moved during the wait
@@ -333,7 +417,8 @@ class DemoSession:
 
     def _agent_block(self, spent: float, dispatcher: DispatcherStatus) -> dict[str, Any]:
         """The money and the dispatcher of the real agent, with the preflight's result for the four servers."""
-        return {"spent_usd": round(spent, 2), "cap_usd": CAP_USD, "dispatcher": dispatcher.state,
+        return {"spent_usd": round(spent, 2), "cap_usd": CAP_USD, "per_run_usd": self.per_run,
+                "dispatcher": dispatcher.state,
                 "reason": USED_UP if self._used_up(spent) else dispatcher.reason, "servers": dispatcher.servers}
 
     def _script_view(self, case_id: str, key: str) -> dict[str, Any]:

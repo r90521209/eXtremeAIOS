@@ -368,6 +368,7 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
 
 - 完成內容：先確認預估與已花金額才開真實 Agent 案件；示範模式 20 美元上限（`--cap-usd`，只能調低）；派工程式被結束時以 `running.json` 補記花費；腳本案件與暫停清單不喚醒；外部回應自動給（`outside.py`，不決定核准）；提示範本要求繁體中文。細節見 `docs/specs/ops-console.md` 第 5.18 節與 `docs/specs/dispatcher.md` 第 2 節。
 - 測試：`tests/integration/test_demo_real_agent_cases.py` 三個測試，每個驗收條件一個，以假的 `claude` 執行；`test_demo_operator_console.py` 的「真實 Agent 尚未提供」預期隨功能改掉。
+- 重來：接上 XAIOS-346 的掛鉤。`halt` 停腳本與外部回應，`discard` 才停派工程式並全額記帳；新一輪完整才重新啟動派工程式。上一次被強制終止留下的執行，在搬舊目錄前記回它自己的帳本。見第 5.17、5.18 節。
 - 未做：沒有以真實 Agent 執行過；改了提示範本，S08、P14 需由人重跑（XAIOS-318）。
 - 已知限制：啟動捷徑屬 XAIOS-347。
 
@@ -375,7 +376,7 @@ D3 帳本累計 US$16.26，里程碑上限 US$60，停止門檻 US$48。
 
 - 完成內容：示範啟動與操控台「重來」共用同一段程式：舊資料改名到 `previous/`（只動帶標記檔的示範目錄，不刪除）、以既有指令建新資料、時鐘與預算期間對齊今天；產品畫面自動回到起點；共用腳本輔助方法寫入的摘要、理由、審查意見與步驟說明改為繁體中文。細節與中途失敗的狀態見 `docs/specs/ops-console.md` 第 5.17 節。
 - 測試：`tests/integration/test_demo_reset.py` 三個測試；`test_demo_writes_require_token` 的 `reset` 預期由 501 改為 400；`test_operator_console_exists_only_in_demo_mode` 原本斷言示範啟動後資料目錄不存在，改為啟動建立的資料在未授權要求後不變。
-- 已知限制：派工程式接上掛鉤屬 XAIOS-345；同一資料根目錄用不同連接埠的兩個示範主控台沒有互鎖。
+- 已知限制：派工程式已由 XAIOS-345 接上掛鉤；同一資料根目錄用不同連接埠的兩個示範主控台沒有互鎖。
 
 ## O2C 腳本化 S01（含合約）與 S03（含生產）跑到結案（XAIOS-271）
 

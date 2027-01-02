@@ -48,10 +48,12 @@ import yaml
 from aios.common.filelock import FileLock
 from aios.dispatcher import launch, preflight
 
-__all__ = ["Dispatcher", "main", "park", "parked_path", "read_parked"]
+__all__ = ["DEMO_LOCK", "Dispatcher", "main", "park", "parked_path", "read_parked"]
 
 HANDLER_SCRIPT = "script"
 PARK_LOCK_TIMEOUT = 10.0
+DEMO_LOCK = "demo-dispatcher"  # below the data root; held by a dispatcher started with --stop-with-parent
+DEMO_LOCK_TIMEOUT = 5.0
 
 
 def parked_path(base: Path) -> Path:
@@ -607,12 +609,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--cap-usd must be a finite number above 0")  # exit 2
 
     _exit_cleanly_on_sigterm()
+    # A dispatcher of the demo console holds this lock as long as it lives (the OS releases it at its death), so that
+    # the next demo start does not move the data of one that is still ending (XAIOS-345).
+    alive = FileLock(Path(args.data_dir).resolve() / DEMO_LOCK, timeout=DEMO_LOCK_TIMEOUT) if args.stop_with_parent else None
+    if alive is not None:
+        alive.acquire()
     parent_lost = _watch_parent() if args.stop_with_parent else None
     try:
         return _serve(args)
     finally:
         if parent_lost is not None and parent_lost.is_set():
             _kill_own_group()  # what claude left behind; the run is already charged and the lock released
+        if alive is not None:
+            alive.release()
 
 
 def _serve(args: argparse.Namespace) -> int:
