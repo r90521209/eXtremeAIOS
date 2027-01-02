@@ -6,9 +6,9 @@ The agent supplies no amount: only whether to compare (which the tenant policy `
 the explanations of material variances.
 
 A variance explanation is ``{line, text, evidence}``: ``line`` is a balance sheet or income statement line key
-(``balance_sheet.inventory``), ``evidence`` lists ids of journals, ledger references, ERP documents or cases that must
-all exist, and ``text`` refers to figures as ``{{ref:<statement>.<line>[.comparison|.change]}}`` (no version id: the
-version does not exist yet) and holds no typed amount.
+(``balance_sheet.inventory``), ``evidence`` lists ids (see :func:`_exists`) that must all exist, and ``text`` refers to figures as ``{{ref:<statement>.<line>[.comparison|.change]}}`` (no version id: the
+version does not exist yet) and holds no typed amount. At least one id must name a ledger entry behind the change of the
+line (:func:`_related`, D78, D83); the sign-off asks the same.
 
 Derived facts (``content_hash`` expires an approval when anything in the content changed, D55):
 ``tie_out_failures``, ``unmapped_accounts``, ``material_variance_count``, ``unexplained_material_variances`` (the
@@ -34,7 +34,7 @@ from aios.adapters.erp.mock.read_tools import (
 from aios.common.errors import ToolError
 from aios.gateway.actions import InvariantResult, VerificationResult
 from aios.gateway.actions._common import read, unwrap
-from aios.gateway.actions._r2r import close_run, previous_period
+from aios.gateway.actions._r2r import SEARCH_LIMIT, close_run, previous_period
 from aios.gateway.actions._typed_amounts import find_typed_amounts
 
 __all__ = ["NEEDS_CONTEXT", "PAYLOAD_SCHEMA", "check_invariants", "derive", "variance_thresholds", "verify"]
@@ -139,13 +139,21 @@ def _compute(
     return content, unmapped, ""
 
 
-def _exists(reference: str, erp: Any, tracker: Any) -> bool:
-    """Whether ``reference`` names a journal, a ledger entry or its reference, an ERP document or a case."""
+def _exists(
+    reference: str, content: Mapping[str, Any], entries: list[dict[str, Any]], erp: Any, tracker: Any
+) -> bool:
+    """Whether ``reference`` names a journal, a ledger entry or its reference, an ERP document, a statements version,
+    the calculation basis of a journal of the period or a case."""
     if read(erp.get_journal(reference), "journal") is not None:
         return True
-    if any(reference in (entry["entry_no"], entry["reference_id"]) for entry in read(erp.get_gl_entries(), "entries")):
+    if any(reference in (entry["entry_no"], entry["reference_id"]) for entry in entries):
         return True
     if any(read(erp.get_document(kind, reference), "document") is not None for kind in DOC_TABLES):
+        return True
+    if read(erp.get_financial_statements(reference), "statements") is not None:
+        return True
+    journals = read(erp.search_journals(content["period"], content["entity_id"], limit=SEARCH_LIMIT), "journals")
+    if any(journal["basis_document_id"] == reference for journal in journals or []):
         return True
     try:
         item = tracker.get_item(reference)["item"]
@@ -154,6 +162,37 @@ def _exists(reference: str, erp: Any, tracker: Any) -> bool:
             return False
         raise
     return item.get("type") == "case"
+
+
+def _line_accounts(line: str, mapping: list[dict[str, Any]]) -> set[str]:
+    """The accounts behind a statement line; what is earned but not closed has every revenue and expense account."""
+    if line == "balance_sheet.unclosed_net_income":
+        return {m["account_id"] for m in mapping if m["category"] in ("revenue", "expense")}
+    return {m["account_id"] for m in mapping if m["line"] == line.partition(".")[2]}
+
+
+def _related(
+    reference: str, line: str, accounts: set[str], content: Mapping[str, Any], entries: list[dict[str, Any]]
+) -> bool:
+    """Whether ``reference`` is the number or the source document of a ledger entry behind the change of ``line``: the
+    company of the statements, an account of the line, and a period that makes the difference (D78, D83).
+
+    A balance changes by the entries after the comparison period, through the period. An income statement line holds one
+    period, so the entries of either period count. Without a comparison only the period itself counts. The case, the
+    run and the documents of the close are never the reference of an entry, so they do not count; its journals do.
+    """
+    period, compared = content["period"], content["comparison_period"]
+
+    def makes_the_difference(posted: str) -> bool:
+        if line.startswith("income_statement."):
+            return posted in (period, compared)
+        return (compared or previous_period(period)) < posted <= period  # type: ignore[no-any-return]
+
+    return any(
+        reference in (entry["entry_no"], entry["reference_id"]) and entry["account_id"] in accounts
+        and entry["entity_id"] == content["entity_id"] and makes_the_difference(entry["period"])
+        for entry in entries
+    )
 
 
 def _explanation_problem(
@@ -173,9 +212,24 @@ def _explanation_problem(
         return f"the explanation of {line} has typed amounts; use {{{{ref:...}}}} references"
     if not evidence:
         return f"the explanation of {line} cites no evidence"
-    missing = [reference for reference in evidence if not _exists(reference, erp, context["tracker"])]
+    entries, mapping = read(erp.get_gl_entries(), "entries"), read(erp.get_account_mapping(), "mapping")
+    if entries is None or mapping is None:
+        return f"the ledger entries behind {line} cannot be read"
+    missing = [r for r in evidence if not _exists(r, content, entries, erp, context["tracker"])]
     if missing:
         return f"the explanation of {line} cites evidence that does not exist: {', '.join(missing)}"
+    accounts = _line_accounts(line, mapping)
+    if not any(_related(reference, line, accounts, content, entries) for reference in evidence):
+        period, compared = content["period"], content["comparison_period"]
+        if not compared:
+            when = f"of {period}"
+        elif line.startswith("income_statement."):
+            when = f"of {compared} or {period}"
+        else:
+            when = f"after {compared}, through {period}"
+        return (f"the explanation of {line} cites no ledger entry behind its change ({when}): cite the entry_no or the "
+                f"reference_id of an entry on account {', '.join(sorted(accounts))} (get_gl_entries); "
+                "the close case, its run and its documents do not count")
     return ""
 
 

@@ -3,7 +3,8 @@
 One test per acceptance criterion (D45). Real MCP server subprocesses, temporary data directories, no fixed ports.
 Steps 1 to 13 run through the real path (9 and 10 skipped); every call leaves its spool line as the runtime hooks
 do, and nothing ingests the run before the first simulation of the package. XAIOS-323 adds that the sign-off row
-needs the gateway action that wrote it.
+needs the gateway action that wrote it. The exception is the completeness test: the test process itself sets its step 2
+done without an action, which the tracker server refuses since D63 (``data_collection_without_action``).
 """
 
 from __future__ import annotations
