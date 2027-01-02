@@ -57,6 +57,7 @@ PORTAL_FILES = {
     "index.html": "text/html; charset=utf-8",
     "app.js": "text/javascript; charset=utf-8",
     "bind.js": "text/javascript; charset=utf-8",
+    "demo-session.js": "text/javascript; charset=utf-8",
     "styles.css": "text/css; charset=utf-8",
     "i18n/en.js": "text/javascript; charset=utf-8",
 }
