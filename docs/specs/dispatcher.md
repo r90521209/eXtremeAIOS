@@ -40,9 +40,26 @@ ERP 事件的對應：事件帶有 `case_id` 或相關單據編號；以案件�
 
 事件在被某次執行處理後標記為已處理。判定方式：執行結束後，原本等待該事件的步驟已離開 `waiting`。
 
+### 等待逾時（D85）
+
+流程定義的 `waits_for` 寫了等待天數（`timeout_days`）與 `on_timeout: exception`。派工程式每輪對每個開啟中的案件，在**所有喚醒規則都不成立**時檢查 `waiting` 的步驟：
+
+- 回應已經到了就照 `event_arrived` 喚醒，不算逾時。由腳本處理、在暫停清單、或有派工程式開的例外單未解決的案件，不檢查。
+- 計時：第一次看到這次等待時，把 ERP 的時間（同 `timer_due`）記入 `state.json` 的 `waits`（鍵為步驟工作項編號）。步驟被加註解只改版本，不重新計時；步驟恢復後再次等待則重新計時。不再等待的紀錄隨手清掉。
+- 超過 `timeout_days`，而且隔一次輪詢間隔再看仍超過，才算逾時。模擬時鐘一次會跳過許多天，多等一次讓同一刻的回應先被讀到。上一輪有動作時迴圈不休息，那一輪不算。
+- 步驟自己設的 `wake_at` 還沒到時不算逾時：那是代理選定的時間，到時由 `timer_due` 喚醒。因此設了 `wake_at` 的等待實際上不會走到這裡的逾時：時間一到就喚醒代理，由代理決定催辦、開例外單或再等；再等就是新的等待，重新計時。
+- 逾時時取得案件鎖，以 `service:dispatcher` 呼叫規則層的 `time_out_wait()`：開一張 `wait_timeout` 例外單給流程宣告的負責角色，並把步驟改為 `blocked`。不啟動代理，不花模型費用。失敗時寫入派工紀錄，下一輪重做。
+- 人解決例外單後，由既有的 `exception_resolved` 喚醒代理；等人期間才到的回應，代理此時會讀到。仍沒有回應就再等，重新計時。
+- ERP 時鐘讀不到時不判斷逾時，照 `timer_due` 的規則開例外單（類型 `other`）。
+
+已知限制：派工程式停機期間才開始的等待，從恢復後第一次看到起算，會比實際晚。等人核准（`awaiting_approval`）的期限不在此列，由核准政策決定。
+
 ### 較嚴的規則與花費上限（D50）
 
-- 處理者標記（D77）：案件事實標記為由腳本處理時，任何規則都不喚醒該案件，喚醒決定照常寫入派工紀錄並註明原因。沒有標記的案件照現有規則處理。
+- 處理者標記（D77）：案件事實標記為由腳本處理時，任何規則都不喚醒該案件，喚醒決定照常寫入派工紀錄並註明原因。沒有標記的案件照現有規則處理。已實作（XAIOS-345）：`facts.handler` 為 `script`。
+- 暫停清單（XAIOS-345）：`<資料目錄>/<租戶>/dispatcher/parked.json` 是案件編號的清單，每輪重讀；清單中的案件任何規則都不喚醒（寫入派工紀錄並註明原因）。每次啟動執行之前再讀一次，本輪中途才被列入的案件也不啟動。檔案存在但讀不到或格式不對時，該輪不喚醒任何案件。這份清單只會減少喚醒。寫入一律經 `run.park()`（檔案鎖 `parked.json.lock`、原子取代；讀不到的清單不覆寫）。
+- `--cap-usd X`（XAIOS-345）：里程碑上限取 `min(設定值, X)`，停止門檻取 `min(設定的 milestone_usd × stop_fraction, X)`，只能調低。不是有限正數時視為用法錯誤（結束碼 2）。不帶時不變。
+- 被強制結束時不漏記花費（XAIOS-345）：啟動 `claude` 前原子寫入 `dispatcher/running.json`（執行編號、案件、該次上限、這次執行所屬帳本的路徑 `ledger`），帳本那一行寫完才刪除。帶 `--stop-with-parent` 時，派工程式整個生命期持有資料根目錄的 `demo-dispatcher.lock`（作業系統鎖，程序死掉即放開；最多等 5 秒，拿不到就不執行），示範啟動以它判斷上一次的派工程式是否已結束。派工程式啟動時（在預檢之前）發現殘留檔：帳本已有該執行編號就只刪檔；否則以該次上限全額記帳再刪檔；讀不到的檔以完整的 `per_run_usd` 記帳。收到 SIGTERM 時走正常的結束流程（終止 `claude`、記帳、匯入該次的證據、放掉鎖）。停止途中的證據匯入最多 10 秒（少於停止寬限 15 秒）；匯入進行中收到 SIGTERM 時重做一次（同一筆紀錄只會寫入一次）。停止時不寫 `record.json`。
 - 示範模式的花費（D77）：以營運總覽頁的示範捷徑啟動時，使用示範模式自己的帳本，每次啟動從零開始，總額上限 20 美元；每次執行與每案件的上限照 `budget` 不變。
 - `new_case`：案件開啟、沒有步驟項目，**且沒有未解決的例外單**。
 - 每個 ERP 事件最多喚醒一次執行：事件編號在執行前寫入 `<資料目錄>/<租戶>/dispatcher/state.json`。執行結束後，原本等待該事件的步驟仍是 `waiting` 時，以 `service:dispatcher` 開例外單（類型 `other`），不再喚醒。派工程式開的例外單未解決前，該案件不再被喚醒。
@@ -55,7 +72,7 @@ ERP 事件的對應：事件帶有 `case_id` 或相關單據編號；以案件�
   - 同一理由，已列入的決定只在該步驟還有待決定（`pending`）的核准單時不再喚醒。待決定的核准單被撤回而步驟仍是 `awaiting_approval` 時，已列入的決定再喚醒一次；仍無進展就開上述例外單。
 - `timer_due`：多個步驟同時到期時，以 `wake_at` 最早的步驟喚醒。執行正常結束後，該步驟仍是 `waiting` 且 `wake_at` 仍不晚於 ERP 的時間時，以 `service:dispatcher` 開例外單（類型 `other`），不再喚醒；改等未來的時間不算（XAIOS-195）。
 - 花費（`dispatcher.yaml` 的 `budget`）：執行前，案件累計（帳本中該 `case_id` 的行）達每案件上限就不啟動並開例外單；否則 `--max-budget-usd` 為 `min(每次上限, 每案件上限 − 案件累計)`。以 `error_max_budget_usd` 或回合上限結束的執行不重試，開例外單。帳本總額達 `milestone_usd × stop_fraction` 時拒絕啟動（結束碼 3）。
-- 啟動：`python -m aios.dispatcher.run --data-dir <dir> [--until-idle] [--ledger P] [--runs-dir D] [--claude EXE] [--max-iterations N]`。每個喚醒決定（含未喚醒與原因）寫一行到 `<資料目錄>/<租戶>/dispatcher/dispatcher-log.jsonl`。鎖檔在 `<資料目錄>/<租戶>/locks/<case_id>.lock`。
+- 啟動：`python -m aios.dispatcher.run --data-dir <dir> [--until-idle] [--ledger P] [--runs-dir D] [--claude EXE] [--max-iterations N] [--poll-seconds S] [--cap-usd X] [--stop-with-parent]`。`--stop-with-parent`（XAIOS-345，預設關閉，不帶時不變）：一條背景執行緒讀標準輸入到結束，也就是握著管線另一端的父程序不論怎麼結束時，派工程式跟著結束。POSIX 走 SIGTERM 的正常結束流程（終止 `claude`、記帳、放掉鎖），最後砍掉自己的程序群組；Windows 用 `taskkill /F /T` 砍自己的程序樹，`running.json` 留下，下次啟動時照上述規則記帳。派工程式啟動的任何子程序（`claude`、證據匯入、設定驗證、`taskkill`）都明確指定標準輸入，一律不繼承它的（Windows 上繼承到正在被讀取的管線會讓子程序卡住）。提示範本（`launch.prompt_template`）另有一行要求給人看的理由、摘要與說明用繁體中文（D77，只改語言）。每個喚醒決定（含未喚醒與原因）寫一行到 `<資料目錄>/<租戶>/dispatcher/dispatcher-log.jsonl`。鎖檔在 `<資料目錄>/<租戶>/locks/<case_id>.lock`。
 
 ## 3. 一次執行 `run_case`
 

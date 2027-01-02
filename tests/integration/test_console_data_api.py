@@ -208,7 +208,9 @@ def test_demo_writes_require_token(world: World) -> None:
                 status, _, body = _request(demo, "POST", path + suffix, headers)
                 assert status in (401, 403), (path, headers, suffix, status)
                 assert token not in body.decode("utf-8")
-            assert _request(demo, "POST", path, {"X-Demo-Token": token})[0] == 501  # passed; no handler registered yet
+            # Passed the guards: the approval (XAIOS-325), new-case (XAIOS-317) and reset (XAIOS-346) handlers refuse
+            # the empty body.
+            assert _request(demo, "POST", path, {"X-Demo-Token": token})[0] == 400
             assert _request(normal, "POST", path, {"X-Demo-Token": token})[0] == 404  # normal mode has no such route
             assert _request(normal, "POST", path)[0] == 404
         demo.register_demo_handler("reset", lambda request: {"route": request.route})
@@ -243,3 +245,21 @@ def test_overview_steps_carry_policy_gates(tmp_path: Path, monkeypatch: pytest.M
                          for a in step.get("actions") or []]
             for step in steps
         }
+
+
+def test_normal_mode_refuses_a_writable_data_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """XAIOS-318 AC5: the start-up self-check (spec section 6), with the check on. The temporary directory is writable
+    on every platform the tests run on, by an ordinary user and by root."""
+    monkeypatch.setenv("AIOS_TENANT", TENANT)
+    monkeypatch.setenv("AIOS_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("AIOS_MODE", "build")
+    context._reset_for_tests()
+    data = context.get_context().data_dir
+    data.mkdir()
+    with pytest.raises(ConsoleStartError) as refused:
+        ConsoleService("normal", port=0)
+    assert str(data) in str(refused.value), refused.value
+    assert list(tmp_path.rglob("*")) == [data]  # the probe file is gone
+    with ConsoleService("demo", port=0).start() as demo:  # demo mode writes its data: no such check
+        assert _request(demo, "GET", "/api/overview")[0] == 200
+    context._reset_for_tests()

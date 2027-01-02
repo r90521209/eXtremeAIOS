@@ -35,7 +35,9 @@ only the gateway decides that state.
 ## 2. Claim
 
 `mcp__tracker__claim_item(item_id, lease_minutes: 20)`. On `ALREADY_CLAIMED` or
-`ROLE_MISMATCH`, stop and return `error`. Do not work on a step you could not claim.
+`ROLE_MISMATCH`, stop and return `error`. On `INVALID_STATUS` the case is not open (for
+example cancelled) or the step cannot be claimed in its status: stop and return `error` with
+that reason; open no exception. Do not work on a step you could not claim.
 
 ## 3. Find out what already exists
 
@@ -45,9 +47,23 @@ Runs can be interrupted and repeated. Before creating anything:
 - Read the ERP for documents this step would create (`search_documents` by order, customer
   or case reference).
 
-If an action is already `verified`, do not repeat it. If one is `approved` but not executed,
-execute it (section 7). If one is `pending_approval`, go to section 6. If one is `failed`,
-go to section 9.
+Then act on the gateway state of each action:
+
+- `verified` -> done; do not repeat it.
+- `approved` -> not executed yet; execute it (section 7).
+- `executing` or `executed` -> a run was interrupted. Call `execute_action` again (section 7):
+  it continues and cannot write twice.
+- `pending_approval` -> section 6.
+- `denied` -> a person rejected it, and that decision stands: section 9, exception type
+  `approval_rejected`. Never treat it as not done; the last paragraph of section 6 says when a
+  changed proposal is allowed. If the approver's note asked for a changed proposal and a later
+  action of the step is that proposal, act on the later action instead.
+- `failed` or `compensated` -> section 9, exception type `execution_failed`.
+- `expired` -> counts as not done: nothing was written and it can never be executed.
+- `rejected` -> counts as not done: here this means a simulation that failed its invariants
+  (section 5 step 2), not a person's decision.
+- `simulated` -> never submitted. Check it again against the current facts (section 5 step 3)
+  before you decide whether to submit it.
 
 ## 4. Decide
 
@@ -70,7 +86,8 @@ not after.
 4. `mcp__gateway__submit_action(action_id, rationale)`. The rationale is read by a human
    approver who has not seen the case: say what, for whom, how much, and why it is correct.
 
-`submit_action` returns `approved` or `pending_approval`.
+`submit_action` returns `approved` or `pending_approval`. Error `SIMULATION_EXPIRED`: the
+simulation is too old or its basis changed; start again at step 1.
 
 ## 6. If approval is pending
 
@@ -78,10 +95,29 @@ The gateway has created the approval item and moved the step to `awaiting_approv
 You do not wait, poll, remind, or ask again.
 
 - First time: add nothing further. Return `awaiting_approval` (section 10).
-- Woken later: `get_action`. If `approved`, transition the step to `in_progress`, claim it
-  (section 2) and go to section 7. If `denied`, transition the step to `in_progress`, claim
-  it (section 2), read the approver's note on the approval item and go to section 9 with
-  exception type `approval_rejected`. If still pending, return `awaiting_approval`.
+- Woken later: `get_action` still answers `pending_approval` after the human has decided; the
+  gateway reads the decision only when `execute_action` is called. So do not judge by that
+  state. For each action of the step in `pending_approval`, take `approval.item_id` from
+  `get_action` and read that item with `mcp__tracker__get_item`:
+  - item `approved`: transition the step to `in_progress` (unless it already is), claim it
+    (section 2; not again if you already hold it) and go to section 7. The gateway checks the
+    decision again; your reading gives no right.
+  - item `rejected`: transition and claim in the same way, call `execute_action` once so that
+    the gateway records the rejection (it answers `denied` and writes nothing to the ERP),
+    read `decision_note` on the item and go to section 9 with exception type
+    `approval_rejected`.
+  - item `pending`: leave it. When every decided action has been handled and one is still
+    pending, do not finish the step. If you hold the step, call `submit_action` once more for
+    the pending action: it creates no second approval and puts the step back to
+    `awaiting_approval`. Then return `awaiting_approval`.
+  - anything else, or the item cannot be read: go to section 9 with exception type `other`.
+
+  One item `rejected` and another still `pending`: handle the rejection and go to section 9;
+  do nothing with the pending one.
+
+  No action of the step is in `pending_approval`: transition the step to `in_progress`, claim
+  it (section 2) and continue at section 3. An `expired` action: as for error `EXPIRED` in
+  section 7.
 
 Never resubmit a denied action with reworded rationale or a slightly changed payload to get
 a different answer. A changed business proposal is allowed only if the approver's note
@@ -93,9 +129,24 @@ explicitly asks for it; say so in the new rationale.
 
 - `verified` -> success. Continue.
 - `failed` or `compensated` -> section 9, exception type `execution_failed`.
-- error `NOT_APPROVED` -> you skipped something. Go back to `get_action`.
-- a retryable error (`ERP_UNAVAILABLE`, `TIMEOUT`) -> call again up to 3 times. The call is
-  idempotent; repeating it cannot write twice.
+- `denied` -> section 9, exception type `approval_rejected`.
+- state `pending_approval` -> nobody has decided yet. Follow section 6.
+- error `EXPIRED` -> the books, the policy or the decision basis changed, so the approval is
+  void and does not carry over to a new request. Read what changed, then go back to section 4
+  and simulate again. If the step now has two `expired` actions of this type that were already
+  submitted (`get_action` shows an `approval`): section 9, exception type `execution_failed`.
+- error `INVALID_STATUS` -> the case is cancelled or closed. Change nothing more, open no
+  exception, and return `error` with the reason in the note.
+- error `NOT_APPROVED` -> read `get_action`. Do not retry except as follows:
+  - `simulated`: you never submitted it; go to section 5 step 3, then submit it.
+  - `pending_approval`: read the approval item once more as in section 6. If it shows
+    `approved` and the gateway still refuses: section 9, exception type `execution_failed`.
+  - any other state: act on that state (section 3).
+- a retryable error (`ERP_UNAVAILABLE`, `TRACKER_UNAVAILABLE`, `TIMEOUT`) -> call again up to
+  3 times. The call is idempotent; repeating it cannot write twice.
+- any other error -> section 9, exception type `other`; do not retry.
+
+Where your process playbook says what to do on one of these answers, follow the playbook.
 
 ## 8. Record and finish
 

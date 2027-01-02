@@ -225,7 +225,7 @@ def reset(seed_file: Path | None = None) -> dict[str, int]:
         target.parent.mkdir(parents=True, exist_ok=True)
         # Autocommit mode: the transaction below is explicit. Foreign keys stay off while the
         # old tables are dropped; foreign_key_check verifies them before the commit.
-        connection = sqlite3.connect(target, isolation_level=None)
+        connection = sqlite3.connect(target, timeout=db.BUSY_TIMEOUT_SECONDS, isolation_level=None)
         try:
             connection.execute("BEGIN IMMEDIATE")
             _rebuild(connection, rows)
@@ -238,9 +238,7 @@ def reset(seed_file: Path | None = None) -> dict[str, int]:
 
 
 def _period_rows(dataset: dict[str, Any], period: str) -> dict[str, list[dict[str, Any]]]:
-    """Table name to rows of the fixed period dataset (``period_dataset`` of the seed); every journal must balance."""
-    if dataset["period"] != period:
-        raise SeedError(f"the seed holds the dataset of period {dataset['period']}, not {period}")
+    """Table name to rows of one fixed period dataset of the seed; every journal must balance."""
     entity = dataset["entity_id"]
     ledger: list[dict[str, Any]] = []
     for journal in dataset["journals"]:
@@ -289,18 +287,24 @@ def _period_rows(dataset: dict[str, Any], period: str) -> dict[str, list[dict[st
 def seed_period(period: str, seed_file: Path | None = None) -> dict[str, int]:
     """Load the fixed dataset of ``period`` (opening balances, transactions, bases) into the reset database.
 
+    The seed holds ``period_dataset`` (the first period, with the opening balances) and ``later_period_datasets``.
+
     One transaction: all or nothing. Loading twice is a no-op (returns an empty dict): the dataset is recognised by
     the entry number of its first journal. It is a demo tool, not a business write, like :func:`reset`.
     """
     source = seed_path() if seed_file is None else seed_file
     try:
-        dataset = yaml.safe_load(source.read_text(encoding="utf-8"))["period_dataset"]
+        seed = yaml.safe_load(source.read_text(encoding="utf-8"))
+        datasets = {d["period"]: d for d in (seed["period_dataset"], *seed.get("later_period_datasets", []))}
+        if period not in datasets:
+            raise SeedError(f"the seed holds the datasets of the periods {', '.join(datasets)}, not {period}")
+        dataset = datasets[period]
         rows = _period_rows(dataset, period)
         first = dataset["journals"][0]["entry_no"]
     except (OSError, UnicodeError, yaml.YAMLError, KeyError, TypeError, IndexError) as exc:
         raise SeedError(f"cannot read the period dataset from {source}: {exc!r}") from exc
     try:
-        connection = sqlite3.connect(database_path(), isolation_level=None)
+        connection = sqlite3.connect(database_path(), timeout=db.BUSY_TIMEOUT_SECONDS, isolation_level=None)
         try:
             connection.execute("PRAGMA foreign_keys = ON")
             connection.execute("BEGIN IMMEDIATE")
@@ -330,7 +334,7 @@ def late_posting(period: str, entity: str, entry_no: str) -> None:
     agents' reach, and no MCP tool or gateway action calls it. A locked or unknown period is refused.
     """
     try:
-        connection = sqlite3.connect(database_path(), isolation_level=None)
+        connection = sqlite3.connect(database_path(), timeout=db.BUSY_TIMEOUT_SECONDS, isolation_level=None)
         try:
             connection.execute("PRAGMA foreign_keys = ON")
             connection.execute("BEGIN IMMEDIATE")

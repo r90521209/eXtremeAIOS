@@ -115,3 +115,41 @@ def test_not_done_while_actions_are_unverified(t, states):
     item_id = with_actions(t, *states)
     t.refused(lambda: move(t, item_id, "done"), "EXIT_CRITERIA_EVIDENCE_MISSING", "completion")
     assert t.adapter.get(item_id)["status"] == "in_progress"
+
+
+# --- D63: a verified action on every R2R step ------------------------------------------------
+def r2r_step(t, step_id: str, role: str) -> str:
+    """A ready step of the case ``t.case_id``, which is made an R2R case here."""
+    t.case_id = t.case("r2r-case", "r2r")
+    return t.adapter.create(
+        "step",
+        {"case_id": t.case_id, "process_id": "r2r", "step_id": step_id, "role": role, "status": "ready"},
+        f"direct-{step_id}",
+    ).item["id"]
+
+
+def test_d63_r2r_step_cannot_complete_without_a_verified_action(t):
+    item_id = r2r_step(t, "source_transactions", "close_management")
+    t.claim(item_id, "r2r-close")
+    set_facts(t, {"cutoff": {"close_run_id": "CR-1", "unposted_documents": 0, "open_operational_cases": 0}})
+
+    def refused() -> None:
+        t.refused(lambda: move(t, item_id, "done", "r2r-close"), "EXIT_CRITERIA_EVIDENCE_MISSING", "completion")
+        assert t.adapter.get(item_id)["status"] == "in_progress"
+
+    refused()  # no action_ids at all
+    t.actions.update({"act-r": "rejected", "act-d": "denied", "act-e": "expired", "act-v": "verified"})
+    t.adapter.update(item_id, {"action_ids": ["act-r", "act-d", "act-e"]}, t.adapter.get(item_id)["version"])
+    refused()
+    t.adapter.update(item_id, {"action_ids": ["act-r", "act-d", "act-e", "act-v"]}, t.adapter.get(item_id)["version"])
+    assert move(t, item_id, "done", "r2r-close")["status"] == "done"
+
+
+def test_d63_other_processes_and_skip_are_unchanged(t):
+    assert move(t, with_actions(t), "done")["status"] == "done"  # O2C, no action
+
+    item_id = r2r_step(t, "intercompany_reconciliation", "reconciliation")
+    set_facts(t, {"close": {"is_group": False}, "cutoff": {"close_run_id": "CR-1"}})
+    t.rules._erp_read = lambda name, args: {"is_group": False}  # D51: the ERP agrees with the case fact
+    item = move(t, item_id, "cancelled", "r2r-orchestrator", outcome="skipped")
+    assert (item["status"], item["outcome"]) == ("cancelled", "skipped")

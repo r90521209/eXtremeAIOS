@@ -1,4 +1,5 @@
 """revenue.recognize (XAIOS-148, D2-6): revenue is posted ex VAT once, after shipment, invoice and receipt confirmation.
+The journal also books the receivable including VAT and the output VAT (D81).
 
 One test per acceptance criterion (D45). Real MCP server subprocesses, temporary data directories, no fixed ports.
 The whole chain is real: 10,000 pcs at 10.5 is 105,000 net (invoice 110,250 with 5% VAT); the customer confirms receipt.
@@ -59,8 +60,9 @@ def test_revenue_recognize_posts_balanced_ex_vat_entry(tmp_path: Path) -> None:
     out = agent.run(recognise)
     assert out["executed"]["state"] == "verified", out
     rows = agent.gl_rows()
-    assert len(rows) == 2 and len({r[0] for r in rows}) == 1
-    assert sorted((r[2], r[3], r[4]) for r in rows) == [("1191", 105000.0, 0.0), ("4101", 0.0, 105000.0)]
+    assert len(rows) == 3 and len({r[0] for r in rows}) == 1
+    assert sorted((r[2], r[3], r[4]) for r in rows) == [
+        ("1191", 110250.0, 0.0), ("2204", 0.0, 5250.0), ("4101", 0.0, 105000.0)]
     assert {(r[1], r[5]) for r in rows} == {("2026-12", invoice["id"])}
 
 
@@ -77,4 +79,4 @@ def test_revenue_recognize_rejects_second_recognition(tmp_path: Path) -> None:
     assert again["state"] == "rejected", again
     failed = {r["id"] for r in again["invariant_results"] if not r["passed"]}
     assert failed == {"not_already_recognized"}
-    assert len(agent.gl_rows()) == 2
+    assert len(agent.gl_rows()) == 3
