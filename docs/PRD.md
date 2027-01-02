@@ -7933,7 +7933,7 @@ Scenario: AC2 已駁回
 ```
 測試：兩個，一條驗收一個，經 MCP 用戶端逐步照第 6 節的順序操作。說明文字本身由審查逐句對照。前置：XAIOS-331 合併後開發；改動 contracts/ 需執行 python3 scripts/validate_config.py，0 錯誤。
 
-## XAIOS-337 Refuse every write into a locked period at simulation (XAIOS-216 Q4 A) (approved, not yet merged)
+## XAIOS-337 Refuse every write into a locked period at simulation (XAIOS-216 Q4 A) (implemented)
 
 ### 使用者故事
 身為會計主管，我要期間鎖帳後沒有任何動作能再寫入該期間，這樣已發布的報表不會在事後被改變。
