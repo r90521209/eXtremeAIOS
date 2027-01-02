@@ -5,8 +5,8 @@
   string anywhere that contains a full account number of the ERP master data or the seed (decision 7: matched
   against the known accounts, not by digit length) has it replaced by the masked form.
 - A note a supplier wrote on a quote or an invoice may name an account that no account field holds (XAIOS-355), so
-  for this text alone a digit rule applies: every run of nine or more digits (hyphens or spaces between them; ISO
-  dates and ERP document numbers apart) is masked in every ``note``, and where another string repeats one of the first notes' runs.
+  for this text alone a digit rule applies: every run of nine or more digits (hyphens or spaces between them, ISO
+  dates apart) is masked in every ``note``, and where another string repeats one of the first notes' runs.
   Over-masking a phone number is accepted.
 - Accounts are replaced in strings and dictionary keys only, never in the serialized text: outside parties write
   account numbers and notes, and a run such as 100000000 must not turn an amount into invalid JSON.
@@ -37,8 +37,7 @@ KEEP_LAST = 4
 _MIN_SECRET_LENGTH = 6  # shorter values would blank out ordinary words
 REDACTED = "[redacted]"
 _NOTE_TABLES = ("supplier_quotes", "inbound_invoices")  # their ``note`` is the supplier's free text
-# Never an account: an ISO date, and a document number of the ERP (``PO-2027-000123``), which a supplier often quotes.
-_NO_ACCOUNT = re.compile(r"(?<!\d)(?:19|20)\d\d-\d\d-\d\d(?![-\d])|(?<![A-Za-z])[A-Z]{1,6}-(?:19|20)\d\d-\d{1,6}(?![-\d])")
+_ISO_DATE = re.compile(r"(?<!\d)(?:19|20)\d\d-\d\d-\d\d(?![-\d])")
 _NOTE_ACCOUNT = re.compile(r"(?<!\d)\d(?:[ \u00a0\u3000\-‐-―－]?\d){8,}")
 _MAX_NOTE_ACCOUNTS = 100  # looked for outside the notes: a note full of numbers must not slow every response down
 
@@ -51,9 +50,9 @@ def mask_account(value: str, keep: int = KEEP_LAST) -> str:
 
 
 def _mask_note(note: str) -> str:
-    """A note with every digit run masked that may be an account; dates and document numbers stay."""
+    """A note with every digit run masked that may be an account; ISO dates stay."""
     parts, last = [], 0
-    for kept in _NO_ACCOUNT.finditer(note):
+    for kept in _ISO_DATE.finditer(note):
         parts += [_NOTE_ACCOUNT.sub(lambda m: mask_account(m[0]), note[last:kept.start()]), kept[0]]
         last = kept.end()
     return "".join(parts) + _NOTE_ACCOUNT.sub(lambda m: mask_account(m[0]), note[last:])
@@ -65,7 +64,7 @@ def _is_account_key(key: str) -> bool:
 
 
 def _note_accounts(note: str) -> list[str]:
-    return _NOTE_ACCOUNT.findall(_NO_ACCOUNT.sub("|", note))
+    return _NOTE_ACCOUNT.findall(_ISO_DATE.sub("|", note))
 
 
 def note_accounts(database: Path | None) -> set[str]:
