@@ -291,6 +291,7 @@ class _ConsoleServer(ThreadingHTTPServer):
     """
 
     daemon_threads = True
+    request_queue_size = 128  # the default of 5 is too short for two screens: Windows refuses the connections beyond it
 
     def server_bind(self) -> None:
         exclusive = getattr(socket, "SO_EXCLUSIVEADDRUSE", None)  # exists on Windows only

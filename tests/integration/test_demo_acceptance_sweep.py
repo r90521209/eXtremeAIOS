@@ -208,7 +208,7 @@ def test_seven_script_cases_through_console_and_product_screen(
                 written = written_by_ai(case_id)
                 assert any(written.values()), key
                 assert not not_chinese(written), (key, not_chinese(written))
-            assert not any(problems), problems
+            assert not any(problems), "\n".join(p for page in problems for p in page)
 
         _in_browser(body)
     assert not claude_trace.exists(), claude_trace.read_text(encoding="utf-8")
