@@ -288,6 +288,8 @@ def evidence_dir_records() -> Iterator[dict[str, Any]]:
 
 def _erp_rows(query: str, params: tuple[Any, ...] = ()) -> list[dict[str, Any]]:
     try:
+        if not erp_db.database_path().exists():  # before the first round: nothing is wrong, so nothing is printed
+            raise SourceUnavailable("erp", "the database does not exist yet")
         with closing(erp_db.connect_readonly()) as db:
             db.row_factory = sqlite3.Row
             return [dict(row) for row in db.execute(query, params).fetchall()]
