@@ -28,10 +28,12 @@ import threading
 import time
 from collections.abc import Callable, Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from aios.common.context import DATA_ROOT_NAME, REPO_ROOT
-from aios.common.filelock import FileLock, LockTimeout
+
+if TYPE_CHECKING:  # it needs PyYAML: at run time imported after the package check
+    from aios.common.filelock import FileLock
 
 __all__ = ["main"]
 
@@ -142,6 +144,8 @@ def _has_claude() -> bool:
 
 def _take_data_root(root: Path) -> FileLock:
     """Create the data root and hold its lock; only one launcher works on a data root."""
+    from aios.common.filelock import FileLock, LockTimeout
+
     try:
         root.mkdir(parents=True, exist_ok=True)
         lock = FileLock(root / LOCK_NAME, timeout=0)
@@ -200,7 +204,7 @@ class Browser:
             [*self.command, f"--user-data-dir={self.profile}", *BROWSER_FLAGS, f"--app={url}"], text=True,
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, **group))  # fmt: skip
 
-    def open(self, first: str, second: str, stop: threading.Event) -> None:
+    def open(self, first: str, second: str, stop: Stop) -> None:
         """Start the browser with ``first``; once it holds its profile, hand ``second`` over to it."""
         self._started = time.monotonic()
         self._launch(first)
@@ -265,7 +269,26 @@ def _remove(directory: Path) -> None:
 # --- stopping ----------------------------------------------------------------------------------
 
 
-def _install_stop_handlers(stop: threading.Event, done: threading.Event,
+class Stop:
+    """Asked to stop. Set from signal handlers, so without a lock: ``threading.Event`` can deadlock there."""
+
+    def __init__(self) -> None:
+        self._set = False
+
+    def set(self) -> None:
+        self._set = True
+
+    def is_set(self) -> bool:
+        return self._set
+
+    def wait(self, timeout: float) -> bool:
+        deadline = time.monotonic() + timeout
+        while not self._set and (left := deadline - time.monotonic()) > 0:
+            time.sleep(min(left, 0.1))
+        return self._set
+
+
+def _install_stop_handlers(stop: Stop, done: threading.Event,
                            at_once: Callable[[], None]) -> Any:  # fmt: skip
     """Ctrl+C, SIGTERM, SIGHUP and (Windows) Ctrl+Break and closing the window ask for a stop."""
     for name in ("SIGINT", "SIGTERM", "SIGHUP", "SIGBREAK"):
@@ -334,7 +357,7 @@ def _kill_children_with_us() -> Any:
 
 def _serve(root: Path, port: int, browser_path: str, claude: bool) -> int:
     """Start the console, open the windows and wait; stop everything on every way out."""
-    stop, done = threading.Event(), threading.Event()
+    stop, done = Stop(), threading.Event()
     holder: dict[str, Any] = {}
 
     def stop_spending() -> None:
@@ -386,9 +409,11 @@ def _serve(root: Path, port: int, browser_path: str, claude: bool) -> int:
         # The order matters: what spends money first, then the service, the browser and its profile.
         _say("正在停止…")
         try:
-            stop_spending()
-            if "service" in holder:
-                holder["service"].close()
+            try:
+                stop_spending()
+            finally:
+                if "service" in holder:
+                    holder["service"].close()
         finally:
             if browser is not None:
                 browser.close()
@@ -427,9 +452,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         claude = _has_claude()
         if not claude:
             _say("提醒：找不到 claude。仍會啟動，腳本案件照常；只有「真實 Agent」的案件不能用。")
-        lock = _take_data_root(root)
         port = _configured_port() if args.port is None else args.port
+        if root.is_dir():  # first, so that a second double click is told that the demo runs, not that its port is taken
+            lock = _take_data_root(root)
         _check_port(port)
+        if lock is None:
+            lock = _take_data_root(root)
         return _serve(root, port, browser, claude)
     except Refused as exc:
         _say(f"無法啟動：{exc}")

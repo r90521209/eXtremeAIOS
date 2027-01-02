@@ -169,7 +169,7 @@ class DemoSession:
     def close(self) -> None:
         with self._lock:  # a case that is being started is there when the runner stops
             self._closed = True
-            self.dispatcher.stop()  # first: nothing spends after this
+            self.dispatcher.close()  # first: nothing spends after this
             self.outside.close()
             self.runner.close()
 
@@ -203,7 +203,7 @@ class DemoSession:
         It does not wait for the session's lock: closing a console window on Windows leaves only a few seconds.
         """
         self._closed = True
-        self.dispatcher.stop()
+        self.dispatcher.close()
 
     # --- the round hook (demo_round.RoundComponent): the requests are drained before any of these -------
 
