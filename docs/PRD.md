@@ -8427,7 +8427,7 @@ Scenario: AC1 供應商寫的備註在步驟詳情顯示為純文字
 ### 驗收條件（D45；tests/integration/test_dispatcher_wake.py）
 AC1 逾時後恰好開一張例外並停下，處理後再喚醒一次；AC2 回應已到不算逾時，服務身分不能做其他改動。全文見 XAIOS-352。
 
-## XAIOS-356 What a supplier writes in an invoice's account field changes nothing else on the screen (approved, not yet merged)
+## XAIOS-356 What a supplier writes in an invoice's account field changes nothing else on the screen (implemented)
 
 ### 使用者故事
 身為使用營運總覽的主管，我要供應商在發票帳號欄填什麼都不影響畫面上的其他資料，這樣外部人員不能弄壞畫面，也不能把單號藏起來。
