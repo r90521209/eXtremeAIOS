@@ -35,9 +35,9 @@ SNAPSHOT = "snapshot"  # in the run set, laid out like its data directory
 DATABASES = (Path(TENANT) / "erp.sqlite", Path(TENANT) / "gateway" / "actions.sqlite")
 
 
-def copy_databases(data: Path, target: Path) -> None:
+def copy_databases(data: Path, target: Path, names: tuple[Path, ...] = DATABASES) -> None:
     """A consistent copy through the SQLite backup API: what is still in a write-ahead log is included."""
-    for name in DATABASES:
+    for name in names:
         (target / name).parent.mkdir(parents=True, exist_ok=True)
         with (closing(sqlite3.connect(f"{(data / name).as_uri()}?mode=ro", uri=True)) as source,
               closing(sqlite3.connect(target / name)) as copy):  # fmt: skip
