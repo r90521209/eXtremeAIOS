@@ -47,7 +47,7 @@ from typing import Any
 import yaml
 from jsonschema import Draft202012Validator, FormatChecker
 
-from aios.common import clock
+from aios.common import clock, sqlite_ro
 from aios.common.context import REPO_ROOT, get_context
 from aios.common.ids import canonical_json
 
@@ -179,7 +179,7 @@ def read_action_state(action_id: str) -> str:
     path = get_context().data_dir / "gateway" / DB_NAME
     if not path.is_file():
         raise UnknownActionRequest(f"no action request '{action_id}'")
-    db = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=_BUSY_TIMEOUT_SECONDS)
+    db = sqlite_ro.connect_readonly(path, timeout=_BUSY_TIMEOUT_SECONDS)
     try:
         row = db.execute("SELECT state FROM action_requests WHERE action_id = ?", (action_id,)).fetchone()
     finally:
@@ -381,7 +381,7 @@ class ActionStore:
 
     def list_all(self) -> list[dict[str, Any]]:
         """Every request, in any state (autonomy downgrade counts, XAIOS-229); read-only, oldest first."""
-        db = sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True, timeout=_BUSY_TIMEOUT_SECONDS)
+        db = sqlite_ro.connect_readonly(self.path, timeout=_BUSY_TIMEOUT_SECONDS)
         try:
             rows = db.execute("SELECT record FROM action_requests ORDER BY rowid").fetchall()
         finally:
@@ -394,7 +394,7 @@ class ActionStore:
         Read-only (separation of duties, XAIOS-61); oldest first. No filter on state or actor.
         """
         wanted = set(action_types)
-        db = sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True, timeout=_BUSY_TIMEOUT_SECONDS)
+        db = sqlite_ro.connect_readonly(self.path, timeout=_BUSY_TIMEOUT_SECONDS)
         try:
             rows = db.execute("SELECT record FROM action_requests ORDER BY rowid").fetchall()
         finally:
@@ -404,7 +404,7 @@ class ActionStore:
 
     def list_for_step_item(self, step_item_id: str) -> list[dict[str, Any]]:
         """Every request bound to the tracker work item ``step_item_id``, in any state; read-only, oldest first."""
-        db = sqlite3.connect(f"{self.path.resolve().as_uri()}?mode=ro", uri=True, timeout=_BUSY_TIMEOUT_SECONDS)
+        db = sqlite_ro.connect_readonly(self.path, timeout=_BUSY_TIMEOUT_SECONDS)
         try:
             rows = db.execute("SELECT record FROM action_requests ORDER BY rowid").fetchall()
         finally:

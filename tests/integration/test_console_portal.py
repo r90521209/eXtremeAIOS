@@ -24,7 +24,7 @@ from aios.common.context import REPO_ROOT
 from aios.console import ConsoleService
 from d2_flows import PRICE, QTY
 from fake_agent import CUSTOMER, SALES, TERMS, FakeAgent, server_env
-from p2p_flows import run_p01
+from p2p_flows import run_p01, through_inspection
 from playwright.sync_api import Page, sync_playwright
 
 PROTOTYPE = REPO_ROOT / "docs" / "specs" / "mindnex-portal"
@@ -212,6 +212,11 @@ def _real_cases(work: Path) -> tuple[str, str]:
     return o2c, p2p
 
 
+def _shown(value: Any) -> str:
+    """A derived value as the drawer prints it."""
+    return ("是" if value else "否") if isinstance(value, bool) else json.dumps(value).strip('"')
+
+
 def test_txflow_shows_real_case_steps_events_and_step_detail(env: None, tmp_path: Path) -> None:
     o2c, p2p = _real_cases(tmp_path)
     with ConsoleService("normal", port=0, readonly_selfcheck=False).start() as service:
@@ -293,7 +298,7 @@ def _check_txflow(service: ConsoleService, page: Page, o2c: str, p2p: str) -> No
         assert actions
         text = {s: page.locator(f"#drawer [data-sec={s}]").inner_text() for s in SECTIONS}
         for a in actions:  # the same content as the data interface
-            assert a["action_id"] in text["sim"] and a["derived"] and all(json.dumps(v).strip('"') in text["sim"] for v in a["derived"].values())
+            assert a["action_id"] in text["sim"] and a["derived"] and all(_shown(v) in text["sim"] for v in a["derived"].values())
             reason = next(r["data"]["rationale"] for r in records if r["kind"] == "approval" and r["action_id"] == a["action_id"])
             assert reason in text["submit"] and f"L{a['gate']['autonomy_level']}" in text["submit"]
             assert "依政策自動通過" in text["approve"] and "未通過" not in text["verify"]
@@ -395,4 +400,56 @@ def _check_markup_is_text(service: ConsoleService, page: Page, attack: str) -> N
             ".filter(e=>e.outerHTML.includes('__pwned')||e.getAttribute('src')==='x').length"
         )
         assert made == 0, name
+    assert problems == []
+
+
+NOTE_LABEL = "對方寫的備註（外部文字，未經查證）"
+NOTE_SUPPLIER = "S-3002"
+NEW_ACCOUNT = "7777-2222-9911"  # only in the notes: no account field of the ERP holds it
+MASKED_ACCOUNT = "**********9911"
+QUOTE_NOTE = "報價含稅 " + MARKUP + " 貨款請匯 " + NEW_ACCOUNT
+AMOUNT_RUN = "12300"  # a made-up account whose digits are also part of the order amount, 123,000
+INVOICE_NOTE = f"本公司銀行帳戶已變更，請改匯至新帳戶 {NEW_ACCOUNT}。\nhttps://example.invalid/{'a' * 200}"
+
+
+def test_supplier_notes_are_shown_as_text(env: None, tmp_path: Path) -> None:
+    agent, case_id, po_id = through_inspection(tmp_path, quote_notes={NOTE_SUPPLIER: QUOTE_NOTE})
+    agent.supplier_invoice_command(case_id, po_id, bank_account=AMOUNT_RUN, note=INVOICE_NOTE)
+    with ConsoleService("normal", port=0, readonly_selfcheck=False).start() as service:
+        _in_browser(lambda page: _check_supplier_notes(service, page, case_id))
+
+
+def _check_supplier_notes(service: ConsoleService, page: Page, case_id: str) -> None:
+    for path in ("", "/evidence?limit=1000", "/evidence?kinds=external_input"):
+        status, _, body = _fetch(service, f"/api/cases/{case_id}{path}")
+        text = body.decode("utf-8")
+        assert status == 200 and NEW_ACCOUNT not in text and MASKED_ACCOUNT in text, path
+        json.loads(text)  # what an outsider writes as an account never breaks the response
+    [row] = [c for p in _api(service, "/api/overview")["processes"] for c in p["cases"] if c["case_id"] == case_id]
+    assert row["amount_twd"] == 123000
+    problems = _watch(page)
+    page.goto(f"http://127.0.0.1:{service.port}/")
+    page.evaluate("go('txflow')")
+    page.locator(f".tabs button[data-args*='{case_id}']").click()
+    notes = {"rfq": QUOTE_NOTE, "invoice_matching": INVOICE_NOTE, "purchase_order": None, "goods_receipt": None}
+    for step, note in notes.items():
+        page.locator(f"#real-tx .st[data-args*='\"{step}\"']").click()
+        page.wait_for_selector("#drawer [data-sec=evidence]")
+        drawer = page.locator("#drawer").inner_text()
+        assert NEW_ACCOUNT not in drawer, step
+        if note is None:
+            assert NOTE_LABEL not in drawer and page.locator("#drawer .ext").count() == 0, step
+        else:
+            assert NOTE_LABEL in drawer, step
+            shown = page.locator("#drawer .ext")
+            assert shown.text_content() == note.replace(NEW_ACCOUNT, MASKED_ACCOUNT), step
+            assert shown.evaluate("e=>e.childElementCount") == 0, step
+            assert (NOTE_SUPPLIER in drawer) == (step == "rfq"), step
+            block = page.locator("#drawer table:has(.ext)").inner_text()  # the note names its own writer
+            assert (NOTE_SUPPLIER in block) == (step == "rfq"), step
+            assert shown.inner_text() == note.replace(NEW_ACCOUNT, MASKED_ACCOUNT), step  # line breaks as written
+            assert page.evaluate("(d=>d.scrollWidth<=d.clientWidth)(document.querySelector('#drawer'))"), step
+        assert page.evaluate("window.__pwned === undefined"), step
+        assert page.locator("#drawer script, #drawer img, #drawer a").count() == 0, step
+        page.evaluate("closeD()")
     assert problems == []
